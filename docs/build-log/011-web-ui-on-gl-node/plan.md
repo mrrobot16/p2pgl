@@ -13,9 +13,10 @@ shaped by the ledger, and `notes/ui-api-inventory.md` is the checklist that
 every screen is covered.
 
 - **Published schema.** `docs/api/schema.graphql`, the SDL of the ledger
-  endpoint, committed; a test fails when it differs from the running
-  schema and says how to regenerate it (an xtask). The UI generates its
-  client from it.
+  endpoint, and `docs/api/node-schema.graphql`, the node endpoint's (the UI
+  creates companies there), committed; a test fails when either differs
+  from what the node builds and says how to regenerate them (`cargo xtask
+  schema`). The UI generates its client from them.
 - **Who am I.** A `me` query: the caller's name and role, the ledger's name
   and label, so a UI can sign in and name the company. A label set when an
   operator adds a ledger.
@@ -42,19 +43,19 @@ every screen is covered.
 - **Companies.** Nothing new on the node: the UI creates one with the
   operator key (`addLedger`, then `grantAccess`) on `/node/graphql`, which
   the CORS layer already covers.
-- **Corrections (entry 012).** A reversal plus a replacement entry, so plain
+- **Corrections (entry 014).** A reversal plus a replacement entry, so plain
   Beancount sums agree; the replaced entry keeps its `ui-id`, so the UI's
   row is the same row. Void, reverse, delete, edits of metadata or
   dimensions, a batch as one atomic change (one undo), and cleared marks.
   The register shows the corrected entry once; the journal keeps all.
   Then reconciliation: a `balance` assertion plus the record of what was
   cleared; undo is a later record; discrepancies are derived.
-- **The store (entry 013).** SQLite per company beside the `.bean`, files
+- **The store (entry 015).** SQLite per company beside the `.bean`, files
   by hash beside it, same keys and roles and endpoint, synced between the
   company's own nodes outside the signed ledger. Starts with a measured
   trial (SQLite against redb, 10,000 contacts and 50,000 receipts and
   drafts, 100 companies on a node, `scripts/measure_ledgers.sh`).
-- **Sign-in (its own entry, before real users).** Email and password on
+- **Sign-in (entry 013, before real users).** Email and password on
   gl-node unlock the person's existing key; no hosted service.
 - **Bank feed.** The 008 inbox serves the bank screen; bank rules are ledger
   records the node applies when it classifies. Inbox items and CSV import
@@ -80,13 +81,14 @@ are this entry's; the rest are entries of their own or units after them.
 7. **Reports:** P&L detail, aging, by payee, then grouping by metadata.
 8. **The ledger file:** both downloads (`bean-check` decided here), then
    adding entries from a file.
-9. **Entry 012, corrections**, then reconciliation; then the ledger file
+9. **Entry 014, corrections**, then reconciliation; then the ledger file
    screen's editing, versions and restore as corrections.
-10. **Entry 013, the store**, then one unit per area: drafts, customers and
+10. **Entry 015, the store**, then one unit per area: drafts, customers and
     vendors, products, estimates, invoices and payments, bills and
     payments, mileage, receipts and attachments, employees, contractors
     and 1099s, bank rules, recurring templates, organization settings.
-11. **Sign-in**, its own entry, before the first real users.
+11. **Entry 013, sign-in**: email and password, invite-only, before the first
+    real users.
 
 **The UI starts now, in `openledger-v0-ui`, written by Claude** (decision
 12), on the queries gl-node already has: the shell and themes, companies,
@@ -109,7 +111,7 @@ checklist per area.
 - **Personal data in the ledger can never be removed** from any node: keys
   are generic, so the UI must keep personal values in the store.
 - **Store sync** is new replication outside the DAG: conflicting edits on
-  two nodes, deletions that must reach every node (013 designs it).
+  two nodes, deletions that must reach every node (015 designs it).
 - **Unbounded lists:** every list query is paged and weighed for M-45; a
   screen that wants everything gets refused on a real ledger.
 - **Browsers and nodes on desk machines:** an HTTPS page on Vercel cannot
@@ -158,4 +160,4 @@ checklist per area.
 - From step 8: both downloads of a test ledger with every kind of record
   pass `bean-check`, with Beancount's balances equal to gl-node's.
 - Docs: README (*An API for web UIs*), CHANGELOG, OPERATIONS (CORS origins
-  for a Vercel UI; the store and its backup, from 013).
+  for a Vercel UI; the store and its backup, from 015).

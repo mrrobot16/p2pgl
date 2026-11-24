@@ -1,0 +1,110 @@
+"""
+A reply accepted: the node now trusted, and where (step 5).
+"""
+type AcceptedLedger {
+	ledger: LedgerInfo!
+	nodeId: String!
+	address: String!
+}
+
+"""
+A company joined from an invitation, and the reply for the inviting
+server's operator to accept (step 5).
+"""
+type JoinedLedger {
+	ledger: LedgerInfo!
+	reply: String!
+	"""
+	The node ids this server now trusts for the company: every server the
+	invitation named, the inviter first. Each must accept the reply.
+	"""
+	trusts: [String!]!
+}
+
+"""
+One ledger, as the node endpoint shows it.
+"""
+type LedgerInfo {
+	name: String!
+	served: Boolean!
+	"""
+	Why it is not served.
+	"""
+	reason: String
+	"""
+	Its node id, for the other nodes' `p2p.bootstrapEndpointIds`; none
+	when it neither signs nor replicates.
+	"""
+	nodeId: String
+	"""
+	The UDP port its P2P endpoint listens on, when fixed.
+	"""
+	listenPort: Int
+}
+
+type NodeMutation {
+	"""
+	Add and start ledger `name`, its folder made in `ledgersDir` with
+	`settings` as its `ledger.json` (none: `{}`, a ledger of its own with
+	no mesh) — or, with `newMeshPorts` (`FROM-TO`), in a mesh of its own
+	on a free UDP port in that range.
+	"""
+	addLedger(name: String!, settings: String, newMeshPorts: String): LedgerInfo!
+	"""
+	Stop ledger `name` and move its folder to `ledgersDir/.removed/`.
+	"""
+	removeLedger(name: String!): RemovedLedger!
+	"""
+	Stop ledger `name` and start it again from its `ledger.json`.
+	"""
+	restartLedger(name: String!): LedgerInfo!
+	"""
+	An invitation to company `name`'s mesh, for a second server: one line
+	with its mesh and this node's id, `address` the host other servers
+	reach this one by (its domain, or its IP address).
+	"""
+	inviteLedger(name: String!, address: String!): String!
+	"""
+	Join the company an invitation invites to: added here in its mesh on
+	a free UDP port of `newMeshPorts` (`FROM-TO`), the inviting server its
+	peer; `address` is this server's. The reply goes back to the inviting
+	server, for `acceptLedger`.
+	"""
+	joinLedger(invitation: String!, address: String!, newMeshPorts: String!): JoinedLedger!
+	"""
+	Accept a reply to this node's invitation: the replying server joins
+	the company's peers here, and the company restarts with it.
+	"""
+	acceptLedger(reply: String!): AcceptedLedger!
+}
+
+type NodeQuery {
+	"""
+	Every ledger the node holds, by name: served, or refused and why.
+	"""
+	ledgers: [LedgerInfo!]!
+}
+
+"""
+A ledger removed: where its folder went.
+"""
+type RemovedLedger {
+	name: String!
+	"""
+	The folder's new place; none when it had no folder left to move.
+	"""
+	movedTo: String
+}
+
+"""
+Directs the executor to include this field or fragment only when the `if` argument is true.
+"""
+directive @include(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
+"""
+Directs the executor to skip this field or fragment when the `if` argument is true.
+"""
+directive @skip(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
+schema {
+	query: NodeQuery
+	mutation: NodeMutation
+}

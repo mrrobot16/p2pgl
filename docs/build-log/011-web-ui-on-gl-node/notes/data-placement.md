@@ -11,8 +11,8 @@ below as `ui-…` are the proposal; units 3 and 4 fix them.
 data/ledgers/acme/
   ledger.json, ledger.bean, ledger.bean.journal   the books (exist)
   bank-inbox.json, secrets.json                   008 and 007 (exist)
-  store/store.db                                  new (013): SQLite
-  store/files/<hash>                              new (013): receipts, attachments
+  store/store.db                                  new (015): SQLite
+  store/files/<hash>                              new (015): receipts, attachments
 ```
 
 | Place | Holds | Changes | Replicates | Others read it |
@@ -47,7 +47,7 @@ screen → the browser. Nothing lives outside gl-node and the browser.
 
 Derived, not stored: an invoice or bill is `DRAFT` in the store, `OPEN` once
 posted, `PAID` once a payment carries its link; a transaction is `VOIDED` or
-`DELETED` by a 012 correction; a reconciliation's discrepancies compare its
+`DELETED` by a 014 correction; a reconciliation's discrepancies compare its
 cleared set with the corrected books.
 
 ## Dimensions

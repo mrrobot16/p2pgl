@@ -60,4 +60,5 @@ them (a typo, a one-line fix) gets no entry.
 | [009](009-node-logs/) | One log line per HTTP request, and `openledger logs [--tail]` | done (3 of 3, e5f93ec) |
 | [010](010-every-request-logged/) | A log line for every request, strangers' and `/health` included (no cap); strangers' lines can be turned off (`http::stranger`) | done (b83fb6a) |
 | [011](011-web-ui-on-gl-node/) | gl-node's GraphQL API for a web UI, built first; a new UI (own repo, Vercel) follows | intent and plan in draft (revised 2026-11-24: full parity with the existing UI; three questions left to their units) |
+| [012](012-full-word-names/) | Full-word names in the Rust code: no single letters (generics and lifetimes aside), no abbreviations; outside names pinned | intent and plan in draft; waits for 011 unit 1 |
 | — | Relay with a company's own certificate authority (`relayCaCert`) | planned (decision C, 2026-10-09) |

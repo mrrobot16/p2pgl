@@ -7,6 +7,14 @@ break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- **The GraphQL schema is published** (011 unit 1): `docs/api/schema.graphql`
+  is what a ledger's endpoint serves, `docs/api/node-schema.graphql` what
+  the node endpoint serves, for clients to generate typed code from. A test
+  fails when the code and the files differ; `cargo xtask schema` rewrites
+  them. README *The published schema*.
+
 ## [0.5.0] — 2026-11-24
 
 Node logs you can read. Every HTTP request writes one line — the company,

@@ -103,7 +103,7 @@ crate.
    (connect, on/off per company, usage and plan).
 7. **Plugin: `/v1/chat`** with read tools, then draft tools for entries,
    then invoices and bills (after the store and those areas), then
-   corrections (after 013). UI: the chat panel and draft cards.
+   corrections (after 015). UI: the chat panel and draft cards.
 8. Later, perhaps: the same tools as an MCP server on the person's own
    machine, with the same propose-then-confirm rule.
 

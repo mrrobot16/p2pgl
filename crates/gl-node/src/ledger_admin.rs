@@ -1109,15 +1109,23 @@ impl NodeMutation {
 
 /// The node endpoint's schema, over `admin`.
 pub(crate) fn node_schema(admin: Arc<NodeAdmin>, introspection: bool) -> NodeSchema {
-    let mut builder = Schema::build(NodeQuery, NodeMutation, EmptySubscription)
+    node_schema_builder(introspection).data(admin).finish()
+}
+
+/// The node endpoint's schema before its data: what `node_schema` serves, and
+/// what `docs/api/node-schema.graphql` publishes (011).
+pub(crate) fn node_schema_builder(
+    introspection: bool,
+) -> async_graphql::SchemaBuilder<NodeQuery, NodeMutation, EmptySubscription> {
+    let builder = Schema::build(NodeQuery, NodeMutation, EmptySubscription)
         .limit_depth(crate::graphql::GRAPHQL_MAX_DEPTH)
         .limit_complexity(NODE_MAX_COMPLEXITY)
-        .extension(crate::request_log::LogFields)
-        .data(admin);
-    if !introspection {
-        builder = builder.disable_introspection();
+        .extension(crate::request_log::LogFields);
+    if introspection {
+        builder
+    } else {
+        builder.disable_introspection()
     }
-    builder.finish()
 }
 
 /// `/node/graphql`: run the request on a task of its own, which a request cut

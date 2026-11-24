@@ -116,6 +116,20 @@ All examples assume the server is running at `http://127.0.0.1:4000`. Pipe throu
 export GL_NODE_API_KEY="$(cat data/api.key)"
 ```
 
+### The published schema
+
+The GraphQL schema a node serves is in the repository, for clients to
+generate typed code from (a web UI, a script):
+
+| File | Endpoint |
+|---|---|
+| `docs/api/schema.graphql` | A ledger's: `/graphql`, `/ledgers/<name>/graphql` |
+| `docs/api/node-schema.graphql` | The node's: `/node/graphql` (the operator key) |
+
+A test fails when the code and these files differ. After changing anything a
+client sees — a type, a field, an argument, a description — run `cargo xtask
+schema` and commit the rewritten files.
+
 ### Health Check
 
 ```bash

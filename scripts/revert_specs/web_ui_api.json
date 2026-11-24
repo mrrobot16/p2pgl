@@ -1,0 +1,44 @@
+{
+  "WU-R1-ledger-schema-unpublished": {
+    "file": "crates/gl-node/src/graphql/types.rs",
+    "old": "/// `\"*\"` (complete) or `\"!\"` (incomplete).",
+    "new": "/// `\"*\"` (complete), or `\"!\"` (incomplete).",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_published_ledger_schema_is_what_a_ledger_serves"
+      ]
+    ]
+  },
+  "WU-R2-node-schema-unpublished": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "/// Every ledger the node holds, by name: served, or refused and why.",
+    "new": "/// Every ledger the node holds, by name: served or refused, and why.",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_published_node_schema_is_what_the_node_endpoint_serves"
+      ]
+    ]
+  },
+  "WU-R3-difference-always-line-one": {
+    "file": "crates/gl-node/src/graphql/published_schema.rs",
+    "old": "                line_number += 1;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_difference_is_reported_by_its_first_line"
+      ]
+    ]
+  }
+}

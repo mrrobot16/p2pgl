@@ -4,6 +4,7 @@
 
 mod measure;
 mod revert_check;
+mod schema;
 
 use std::process::ExitCode;
 
@@ -12,7 +13,8 @@ const USAGE: &str = "usage: cargo xtask <tool> [args]
 tools:
   revert-check     revert checks: undo a mechanism in a scratch copy and run the
                    tests that must catch it (run with no arguments for details)
-  measure-ledgers  measure a gl-node serving many ledgers (--help for details)";
+  measure-ledgers  measure a gl-node serving many ledgers (--help for details)
+  schema           rewrite the published GraphQL schemas in docs/api from the code";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -21,6 +23,7 @@ fn main() -> ExitCode {
     match tool.as_deref() {
         Some("revert-check") => revert_check::main(&rest),
         Some("measure-ledgers") => measure::main(&rest),
+        Some("schema") => schema::main(&rest),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)

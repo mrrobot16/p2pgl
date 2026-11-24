@@ -88,16 +88,16 @@ Made (maintainer, 2026-11-17):
 
 Made (maintainer, 2026-11-24; the recommended answer unless it says so):
 
-2. **Corrections** are their own entry, 012: a reversal plus a replacement
+2. **Corrections** are their own entry, 014: a reversal plus a replacement
    entry, so plain Beancount adds them up to the corrected books. Rejected:
    create-only; marking an entry deleted without reversing it.
 3. **Records that are not ledger entries** go in a store beside each
    ledger's `.bean`, on the node, served through the same endpoint and
-   keys (entry 013). What every node must agree on stays in the ledger.
+   keys (entry 015). What every node must agree on stays in the ledger.
    Rejected: everything in the ledger (personal data could never be
    deleted). *Revised:* the store **syncs between the company's own nodes**,
    as editable data outside the signed ledger, so a second node shows the
-   same customers and drafts; how is 013's to design.
+   same customers and drafts; how is 015's to design.
 4. **Logins:** gl-node's keys and roles. Pasting a key per company is what
    development uses; before real users, a sign-in on gl-node (email and
    password unlocking the person's key) gets its own entry. Rejected:
@@ -118,7 +118,7 @@ Made (maintainer, 2026-11-24; the recommended answer unless it says so):
    of the books as corrected. Adding entries from a file appends signed
    entries (as T35, over HTTP). *Revised:* editing in place, upload,
    versions and restore are kept, as appended corrections — a version is a
-   point in the journal — after 012.
+   point in the journal — after 014.
 10. **Companies** live in the browser: a node URL, a ledger name and a key,
     in `sessionStorage`. The UI may create one with the operator key
     (`addLedger`, then `grantAccess`), and keeps that key nowhere.
@@ -137,7 +137,7 @@ Made (maintainer, 2026-11-24; the recommended answer unless it says so):
     location, …) are **dimensions**: defined once in the ledger, valued on
     an entry or a line, filterable and groupable in the register and
     reports.
-14. **The store is SQLite**, one file per company, opened by gl-node; 013
+14. **The store is SQLite**, one file per company, opened by gl-node; 015
     starts with a measured trial against redb and switches if redb wins on
     what the screens do. Receipts and attachments are files beside it,
     named by hash. Rejected: JSON files, a database server.

@@ -4,6 +4,8 @@ pub mod broadcast;
 pub mod inputs;
 pub mod mutation;
 pub mod plaid;
+#[cfg(test)]
+mod published_schema;
 pub mod query;
 pub mod scalars;
 pub mod subscription;
@@ -50,6 +52,8 @@ pub const GRAPHQL_MAX_COMPLEXITY: usize = 4096;
 /// leaving room for one of every report in a dashboard call.
 pub(crate) const HEAVY_RESOLVER_COMPLEXITY: usize = 512;
 
+/// A ledger endpoint's schema before its data: what every ledger serves, and
+/// what `docs/api/schema.graphql` publishes (011, `published_schema`).
 fn schema_builder(
     enable_introspection: bool,
 ) -> async_graphql::SchemaBuilder<QueryRoot, MutationRoot, SubscriptionRoot> {
