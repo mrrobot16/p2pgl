@@ -1,7 +1,8 @@
 # What the web UI calls, and what gl-node has (2026-11-17)
 
-Read from the UI's code (`accounting-app/newgl-ui`, checked out locally under
-`.do_not_commit_please_ignore/newgl-ui`, which this repo ignores) and from
+Read from the UI's code (`accounting-app/newgl-ui`, checked out locally then
+under `.do_not_commit_please_ignore/newgl-ui`; since 2026-11-24 only under
+`openledger-v0-ui/.do_not_commit_ignore/newgl-ui`, ignored there) and from
 gl-node at `b83fb6a`. The UI's TypeScript types (`src/lib/services/*`,
 `src/modules/accounting/domain/models.ts`) are the contract; no other
 description of `newgl-api` was used.
