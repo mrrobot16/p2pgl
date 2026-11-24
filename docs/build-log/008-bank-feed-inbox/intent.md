@@ -1,6 +1,6 @@
 # Intent: Bank-feed inbox
 
-Author: Hector Garcia, with Claude. Status: approved (2026-11-14).
+Status: approved (2026-11-14).
 
 ## Problem
 A bank sync (007 step 6) writes every new transaction straight into the

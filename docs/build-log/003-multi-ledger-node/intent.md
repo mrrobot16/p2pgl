@@ -1,6 +1,6 @@
 # Intent: several company ledgers on one node
 
-Author: Claude, with the maintainer. Status: **approved** (2026-10-13).
+Status: **approved** (2026-10-13).
 
 ## Problem
 

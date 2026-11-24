@@ -1,6 +1,6 @@
 # Intent: node logs, like `heroku logs --tail`
 
-Author: Claude, with the maintainer. Status: **approved** (2026-11-09).
+Status: **approved** (2026-11-09).
 
 ## Problem
 

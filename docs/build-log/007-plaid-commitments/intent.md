@@ -1,6 +1,6 @@
 # Intent: keep what we told Plaid
 
-Author: Claude, with the maintainer. Status: **approved** (2026-11-10), with the decisions below.
+Status: **approved** (2026-11-10), with the decisions below.
 
 ## Problem
 

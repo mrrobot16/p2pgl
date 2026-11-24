@@ -1,6 +1,6 @@
 # Intent: no Python in the repo
 
-Author: Claude, with the maintainer. Status: **approved** (2026-10-15).
+Status: **approved** (2026-10-15).
 
 ## Problem
 

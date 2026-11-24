@@ -1,6 +1,6 @@
 # Intent: people, keys and roles
 
-Author: Claude, with the maintainer. Status: **approved** (2026-10-09).
+Status: **approved** (2026-10-09).
 
 ## Problem
 

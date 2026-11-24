@@ -1,8 +1,8 @@
 # Intent: gl-node's API for a web UI
 
-Author: Claude, with the maintainer. Status: draft (2026-11-17; decisions 1
-and 5 made 2026-11-17, the rest 2026-11-24 — 3, 8, 9 and 12 revised the
-same day; four questions left to the units named in *Left open*).
+Status: draft (2026-11-17; decisions 1
+and 5 made 2026-11-17, the rest 2026-11-24 — 3, 6, 8, 9 and 12 revised the
+same day; three questions left to the units named in *Left open*).
 
 ## Problem
 
@@ -102,8 +102,12 @@ Made (maintainer, 2026-11-24; the recommended answer unless it says so):
    development uses; before real users, a sign-in on gl-node (email and
    password unlocking the person's key) gets its own entry. Rejected:
    Supabase tokens on the node.
-6. **AI:** out of this entry; `newgl-ai` stays a separate service the UI
-   calls. Rejected: gl-node calls a model itself.
+6. **AI:** *revised:* a paid plugin, written in Rust in its own private
+   repo, that only proposes: categorizing, CSV column mapping, and chat
+   that drafts entries a person then posts. gl-node gives free suggestions
+   from bank rules and the ledger's history, and calls the plugin over an
+   open protocol; it never calls a model itself, and the plugin never holds
+   a key to the books. `newgl-ai` is retired. `notes/ai-plugin-plan.md`.
 7. **How the Vercel UI reaches a node:** the browser calls the node
    directly, over HTTPS, with the UI's origin in `cors.allowedOrigins`.
    Rejected: proxying through Vercel.
@@ -148,4 +152,3 @@ Left open, each decided by the unit that first needs it:
   version — units 3 and 4. Permanent once real books use them.
 - **`bean-check` in a container at release, or by hand** — the downloads
   unit (the repo has no Python, 004).
-- **Whether `newgl-ai` stays** — before the AI screens.

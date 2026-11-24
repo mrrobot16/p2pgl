@@ -1,6 +1,6 @@
 # Intent: <feature name>
 
-Author: <name>. Status: draft | approved (<date>).
+Status: draft | approved (<date>).
 
 ## Problem
 What hurts today, for whom, in one or two sentences.

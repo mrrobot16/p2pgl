@@ -1,7 +1,7 @@
 # Format v2 — the coordinated identity / signature / wire version transition (T45)
 
 **Status: IMPLEMENTED (2026-10-04), on by default since 2026-10-06 — decisions 1–3 taken as recommended. See §7 for where the build departs from this design.**
-**Date: 2026-09-21 · Baseline: HEAD `13beca5` (T18–T44 complete) · Author: security-campaign orchestrator**
+**Date: 2026-09-21 · Baseline: HEAD `13beca5` (T18–T44 complete)**
 
 This document designs the one deliberate compatibility break the remediation campaign
 deferred, and asks for three decisions at the end. It bundles every finding whose real fix

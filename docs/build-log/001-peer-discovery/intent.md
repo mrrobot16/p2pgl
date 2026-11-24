@@ -1,6 +1,6 @@
 # Intent: peer discovery without a third party
 
-Author: Claude, with the maintainer. Status: **approved** (2026-10-08).
+Status: **approved** (2026-10-08).
 
 ## Problem
 

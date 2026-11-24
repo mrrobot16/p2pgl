@@ -1,6 +1,6 @@
 # Intent: list a ledger's accounts
 
-Author: Claude, with the maintainer. Status: **approved** (2026-10-21).
+Status: **approved** (2026-10-21).
 
 ## Problem
 

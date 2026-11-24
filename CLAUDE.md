@@ -56,6 +56,8 @@ HTTP, iroh P2P, config), `security` (signing). Design and audit history live in
   that revert to a file in `scripts/revert_specs/`.
 - A behaviour change updates the README and the CHANGELOG (*Breaking*,
   *Added*, *Security*) in the same unit.
+- Never add an author or byline line (`Author: …`) to any Markdown file:
+  intent and plan files open with their `Status:` line.
 - Network tests build endpoints with `loopback_endpoint_builder()` and dial
   `loopback_addr(&endpoint)` (gl-node `anti_entropy_alpn` tests) — never
   `endpoint.addr()` or a default builder. The dev machine runs LuLu, an

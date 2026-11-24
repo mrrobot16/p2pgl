@@ -1,6 +1,6 @@
 # Intent: a log line for every request
 
-Author: Claude, with the maintainer. Status: **approved** (2026-11-17, the
+Status: **approved** (2026-11-17, the
 maintainer's choices).
 
 ## Problem

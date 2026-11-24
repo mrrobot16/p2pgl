@@ -1,7 +1,7 @@
 # Plan: gl-node's API for a web UI (draft from intent.md, 2026-11-17)
 
 Status: **draft — revised 2026-11-24 for full parity with the existing UI**
-(intent.md decisions 2–14; four questions left to the units named there).
+(intent.md decisions 2–14; three questions left to the units named there).
 All work here is gl-node's. The new UI (`openledger-v0-ui`, Vercel) is
 written alongside, against the published schema. Where each record lives,
 dimensions and the Beancount rules: `notes/data-placement.md`.
@@ -57,7 +57,10 @@ every screen is covered.
 - **Sign-in (its own entry, before real users).** Email and password on
   gl-node unlock the person's existing key; no hosted service.
 - **Bank feed.** The 008 inbox serves the bank screen; bank rules are ledger
-  records the node applies when it classifies.
+  records the node applies when it classifies. Inbox items and CSV import
+  rows carry a suggestion from the rules and the ledger's history (free);
+  the paid AI plugin adds its own later, over an open protocol
+  (`notes/ai-plugin-plan.md`).
 - **Reaching the node from Vercel (decision 7).** The browser calls
   `https://<node>/ledgers/<name>/graphql` directly; the node lists the UI's
   production origin and a fixed preview origin in `cors.allowedOrigins`.
