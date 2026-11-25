@@ -20,8 +20,8 @@ use super::*;
 /// posting is refused.
 #[test]
 fn t98_an_ingested_close_is_data_and_binds_only_this_nodes_own_writes() {
-    let (mut svc, path) = setup_with_accounts();
-    svc.append_transaction(balanced_input()).unwrap(); // 2024-01-15
+    let (mut service, path) = setup_with_accounts();
+    service.append_transaction(balanced_input()).unwrap(); // 2024-01-15
     let local = |day: (u32, u32), narration: &str| {
         let mut input = balanced_input();
         input.date = make_date(2024, day.0, day.1);
@@ -31,25 +31,28 @@ fn t98_an_ingested_close_is_data_and_binds_only_this_nodes_own_writes() {
 
     let before_the_open = remote_close("Assets:Cash", make_date(1970, 1, 1), 9);
     assert!(
-        svc.stage_remote_directive(before_the_open)
+        service
+            .stage_remote_directive(before_the_open)
             .unwrap()
             .is_some(),
         "a close before the open closes nothing"
     );
-    svc.append_transaction(local((1, 20), "after the inert close"))
+    service
+        .append_transaction(local((1, 20), "after the inert close"))
         .expect("local writes go on");
 
     let inside = remote_close("Assets:Cash", make_date(2024, 1, 18), 10);
     assert!(
-        svc.stage_remote_directive(inside).unwrap().is_some(),
+        service.stage_remote_directive(inside).unwrap().is_some(),
         "a close inside a held transaction's interval is data, not refused"
     );
-    svc.append_transaction(local((2, 10), "beside the held 01-20"))
+    service
+        .append_transaction(local((2, 10), "beside the held 01-20"))
         .expect("the close is inert where a transaction is held");
 
     let forward = remote_close("Assets:Cash", make_date(2024, 6, 1), 11);
-    assert!(svc.stage_remote_directive(forward).unwrap().is_some());
-    let refused = svc
+    assert!(service.stage_remote_directive(forward).unwrap().is_some());
+    let refused = service
         .append_transaction(local((6, 15), "after the forward close"))
         .unwrap_err();
     assert!(
@@ -65,12 +68,14 @@ fn t98_an_ingested_close_is_data_and_binds_only_this_nodes_own_writes() {
     peer.metadata
         .insert("openledger-lamport".to_owned(), "12".to_owned());
     assert!(
-        svc.stage_remote_directive(Directive::Transaction(peer))
+        service
+            .stage_remote_directive(Directive::Transaction(peer))
             .unwrap()
             .is_some(),
         "no close refuses a peer's transaction"
     );
-    svc.append_transaction(local((6, 25), "after the peer's posting"))
+    service
+        .append_transaction(local((6, 25), "after the peer's posting"))
         .expect("a held posting makes the forward close inert too");
     std::fs::remove_file(path).ok();
 }
@@ -83,19 +88,23 @@ fn t98_an_ingested_close_is_data_and_binds_only_this_nodes_own_writes() {
 /// interval the held transaction sits in, so local writes still go on.
 #[test]
 fn test_remote_backdated_close_is_data_and_local_writes_go_on() {
-    let (mut svc, path) = setup_with_accounts();
-    svc.append_transaction(balanced_input()).unwrap(); // 2024-01-15
+    let (mut service, path) = setup_with_accounts();
+    service.append_transaction(balanced_input()).unwrap(); // 2024-01-15
 
     let poison = remote_close("Assets:Cash", make_date(2024, 1, 10), 9);
-    let poison_id = LedgerService::content_id(&poison);
-    assert!(svc.stage_remote_directive(poison).unwrap().is_some());
-    assert!(svc.get_directive(&poison_id).is_some(), "a close is data");
+    let poison_identifier = LedgerService::content_identifier(&poison);
+    assert!(service.stage_remote_directive(poison).unwrap().is_some());
+    assert!(
+        service.get_directive(&poison_identifier).is_some(),
+        "a close is data"
+    );
 
     // The consequence that mattered: local writes still work.
     let mut later = balanced_input();
     later.date = make_date(2024, 2, 1);
     later.narration = Some("after the poison close".to_owned());
-    svc.append_transaction(later)
+    service
+        .append_transaction(later)
         .expect("local append must still succeed");
 
     std::fs::remove_file(path).ok();
@@ -105,14 +114,15 @@ fn test_remote_backdated_close_is_data_and_local_writes_go_on() {
 /// accepted — the guard is targeted, not a blanket refusal.
 #[test]
 fn test_remote_forward_dated_close_is_accepted() {
-    let (mut svc, path) = setup_with_accounts();
-    svc.append_transaction(balanced_input()).unwrap(); // 2024-01-15
+    let (mut service, path) = setup_with_accounts();
+    service.append_transaction(balanced_input()).unwrap(); // 2024-01-15
 
     let close = remote_close("Assets:Cash", make_date(2024, 6, 1), 9);
-    assert!(svc.stage_remote_directive(close).unwrap().is_some());
-    assert!(!svc.accounts().is_open("Assets:Cash"));
+    assert!(service.stage_remote_directive(close).unwrap().is_some());
+    assert!(!service.accounts().is_open("Assets:Cash"));
     assert!(
-        svc.accounts()
+        service
+            .accounts()
             .is_open_at("Assets:Cash", make_date(2024, 1, 15)),
         "the close does not retroactively invalidate the earlier transaction"
     );
@@ -131,22 +141,28 @@ fn test_remote_forward_dated_close_is_accepted() {
 #[test]
 fn latest_posting_date_index_agrees_with_a_full_dag_scan_on_every_path() {
     /// The pre-T41 implementation, kept here as the oracle.
-    fn scan(svc: &LedgerService, account: &str) -> Option<NaiveDate> {
+    fn scan(service: &LedgerService, account: &str) -> Option<NaiveDate> {
         let mut latest: Option<NaiveDate> = None;
-        for directive in svc.dag().directives() {
-            if let Directive::Transaction(txn) = directive {
-                if txn.postings.iter().any(|p| p.account == account) {
-                    latest = Some(latest.map_or(txn.date, |d| d.max(txn.date)));
+        for directive in service.dag().directives() {
+            if let Directive::Transaction(transaction) = directive {
+                if transaction
+                    .postings
+                    .iter()
+                    .any(|posting| posting.account == account)
+                {
+                    latest = Some(latest.map_or(transaction.date, |latest_date| {
+                        latest_date.max(transaction.date)
+                    }));
                 }
             }
         }
         latest
     }
-    fn assert_agrees(svc: &LedgerService, stage: &str) {
+    fn assert_agrees(service: &LedgerService, stage: &str) {
         for account in ["Assets:Cash", "Equity:Opening", "Expenses:Food"] {
             assert_eq!(
-                svc.latest_posting_date(account),
-                scan(svc, account),
+                service.latest_posting_date(account),
+                scan(service, account),
                 "index disagrees with a full scan for {account} after {stage}"
             );
         }
@@ -166,38 +182,38 @@ fn latest_posting_date_index_agrees_with_a_full_dag_scan_on_every_path() {
         ),
     )
     .unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     assert_eq!(
-        svc.latest_posting_date("Assets:Cash"),
-        scan(&svc, "Assets:Cash")
+        service.latest_posting_date("Assets:Cash"),
+        scan(&service, "Assets:Cash")
     );
     assert_eq!(
-        svc.latest_posting_date("Assets:Cash"),
+        service.latest_posting_date("Assets:Cash"),
         Some(make_date(2024, 3, 5)),
         "the boot-loaded transaction must be visible to the close rule"
     );
-    assert_agrees(&svc, "boot");
+    assert_agrees(&service, "boot");
 
     // (2) Local append.
     let mut later = balanced_input();
     later.date = make_date(2024, 4, 9);
-    svc.append_transaction(later).unwrap();
+    service.append_transaction(later).unwrap();
     assert_eq!(
-        svc.latest_posting_date("Assets:Cash"),
+        service.latest_posting_date("Assets:Cash"),
         Some(make_date(2024, 4, 9))
     );
-    assert_agrees(&svc, "a local append");
+    assert_agrees(&service, "a local append");
 
     // An EARLIER append must not move the max backwards.
     let mut earlier = balanced_input();
     earlier.date = make_date(2024, 2, 2);
     earlier.narration = Some("backdated".to_owned());
-    svc.append_transaction(earlier).unwrap();
+    service.append_transaction(earlier).unwrap();
     assert_eq!(
-        svc.latest_posting_date("Assets:Cash"),
+        service.latest_posting_date("Assets:Cash"),
         Some(make_date(2024, 4, 9))
     );
-    assert_agrees(&svc, "a backdated local append");
+    assert_agrees(&service, "a backdated local append");
 
     // (3) Remote ingest through `stage_remote_directive`.
     let remote = Directive::Transaction(Transaction {
@@ -231,12 +247,12 @@ fn latest_posting_date_index_agrees_with_a_full_dag_scan_on_every_path() {
         ],
         metadata: remote_envelope(41),
     });
-    svc.insert_remote_directive(remote).unwrap();
+    service.insert_remote_directive(remote).unwrap();
     assert_eq!(
-        svc.latest_posting_date("Expenses:Food"),
+        service.latest_posting_date("Expenses:Food"),
         Some(make_date(2024, 7, 20))
     );
-    assert_agrees(&svc, "a remote ingest");
+    assert_agrees(&service, "a remote ingest");
 
     // (4) Reconcile of a hand edit.
     let mut content = std::fs::read_to_string(&path).unwrap();
@@ -244,19 +260,19 @@ fn latest_posting_date_index_agrees_with_a_full_dag_scan_on_every_path() {
         "\n2024-09-30 * \"Acme\" \"Hand edit\"\n  Assets:Cash  5 USD\n  Equity:Opening  -5 USD\n",
     );
     std::fs::write(&path, content).unwrap();
-    svc.reconcile_file().unwrap();
+    service.reconcile_file().unwrap();
     assert_eq!(
-        svc.latest_posting_date("Assets:Cash"),
+        service.latest_posting_date("Assets:Cash"),
         Some(make_date(2024, 9, 30))
     );
-    assert_agrees(&svc, "a reconcile");
+    assert_agrees(&service, "a reconcile");
 
     // And the whole thing survives a reboot from the canonical file.
     let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     for account in ["Assets:Cash", "Equity:Opening", "Expenses:Food"] {
         assert_eq!(
             rebooted.latest_posting_date(account),
-            svc.latest_posting_date(account),
+            service.latest_posting_date(account),
             "the live index and a fresh boot must agree for {account}"
         );
     }
@@ -287,20 +303,20 @@ fn test_lifecycle_state_is_order_insensitive_and_survives_reboot() {
     let mut files = Vec::new();
     let mut paths = Vec::new();
     for reversed in [false, true] {
-        let (mut svc, path) = boot_empty();
+        let (mut service, path) = boot_empty();
         let mut order: Vec<&Directive> = forward.iter().collect();
         if reversed {
             order.reverse();
         }
         for directive in order {
-            svc.stage_remote_directive(directive.clone()).unwrap();
+            service.stage_remote_directive(directive.clone()).unwrap();
         }
-        svc.persist_or_reload().unwrap();
+        service.persist_or_reload().unwrap();
 
         let live: Vec<bool> = probes
             .iter()
-            .map(|probe| svc.accounts().is_open_at("Assets:Vault", *probe))
-            .chain(std::iter::once(svc.accounts().is_open("Assets:Vault")))
+            .map(|probe| service.accounts().is_open_at("Assets:Vault", *probe))
+            .chain(std::iter::once(service.accounts().is_open("Assets:Vault")))
             .collect();
 
         // Reboot: the state must be a pure function of the persisted set.
@@ -345,21 +361,25 @@ fn test_lifecycle_state_is_order_insensitive_and_survives_reboot() {
 /// writes go on.
 #[test]
 fn test_reconcile_adopts_a_backdated_close_as_data() {
-    let (mut svc, path) = setup_with_accounts();
-    let held = svc.append_transaction(balanced_input()).unwrap().txid; // 2024-01-15
+    let (mut service, path) = setup_with_accounts();
+    let held = service
+        .append_transaction(balanced_input())
+        .unwrap()
+        .transaction_identifier; // 2024-01-15
 
     let mut content = std::fs::read_to_string(&path).unwrap();
     content.push_str("\n2024-01-10 close Assets:Cash\n");
     std::fs::write(&path, &content).unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.new_directives, 1);
     assert_eq!(result.rejected, 0, "the backdated close is data");
-    assert!(svc.contains_directive(&held));
+    assert!(service.contains_directive(&held));
     let mut later = balanced_input();
     later.date = make_date(2024, 2, 1);
     later.narration = Some("after the hand close".to_owned());
-    svc.append_transaction(later)
+    service
+        .append_transaction(later)
         .expect("the close is inert beside the held transaction");
 
     std::fs::remove_file(path).ok();
@@ -367,8 +387,8 @@ fn test_reconcile_adopts_a_backdated_close_as_data() {
 
 #[test]
 fn test_remote_insert_rejects_missing_parent() {
-    let (mut svc, path) = setup_with_accounts();
-    svc.append_transaction(balanced_input()).unwrap();
+    let (mut service, path) = setup_with_accounts();
+    service.append_transaction(balanced_input()).unwrap();
 
     let mut metadata = BTreeMap::new();
     metadata.insert("openledger-author".to_owned(), "peer-remote".to_owned());
@@ -409,16 +429,16 @@ fn test_remote_insert_rejects_missing_parent() {
         metadata,
     });
 
-    let missing = svc.missing_parent_ids(&remote);
+    let missing = service.missing_parent_identifiers(&remote);
     assert_eq!(missing.len(), 1);
-    let error = svc.insert_remote_directive(remote).unwrap_err();
+    let error = service.insert_remote_directive(remote).unwrap_err();
     assert_eq!(error.error_code(), "MISSING_PARENT");
     std::fs::remove_file(path).ok();
 }
 
 #[test]
 fn test_remote_insert_rejects_oversized_narration() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let mut metadata = BTreeMap::new();
     metadata.insert("openledger-author".to_owned(), "peer-remote".to_owned());
     metadata.insert("openledger-lamport".to_owned(), "1".to_owned());
@@ -427,7 +447,7 @@ fn test_remote_insert_rejects_oversized_narration() {
         date: make_date(2024, 1, 16),
         flag: Flag::Complete,
         payee: None,
-        narration: Some("x".repeat(MAX_NARRATION_LENGTH + 1)),
+        narration: Some("x".repeat(MAXIMUM_NARRATION_LENGTH + 1)),
         tags: vec![],
         links: vec![],
         postings: vec![
@@ -454,7 +474,7 @@ fn test_remote_insert_rejects_oversized_narration() {
         ],
         metadata,
     });
-    let error = svc.insert_remote_directive(remote).unwrap_err();
+    let error = service.insert_remote_directive(remote).unwrap_err();
     assert_eq!(error.error_code(), "RESOURCE_LIMIT_EXCEEDED");
     std::fs::remove_file(path).ok();
 }
@@ -470,9 +490,9 @@ fn test_remote_insert_rejects_oversized_narration() {
 /// quarantined `Expenses:Food` is listed.
 #[test]
 fn a_quarantined_open_is_not_in_the_chart_of_accounts() {
-    let (mut svc, path) = setup_with_signed_accounts();
-    svc.compact().unwrap();
-    drop(svc);
+    let (mut service, path) = setup_with_signed_accounts();
+    service.compact().unwrap();
+    drop(service);
     let content = std::fs::read_to_string(&path).unwrap();
     let edited = content.replacen(
         "2024-01-01 open Expenses:Food",
@@ -483,17 +503,17 @@ fn a_quarantined_open_is_not_in_the_chart_of_accounts() {
     std::fs::write(&path, edited).unwrap();
 
     for boot in ["first boot", "after a restart"] {
-        let mut svc = t85_boot(&path);
-        assert_eq!(svc.quarantined_count(), 1, "{boot}: the edited open");
-        let names: Vec<String> = svc
+        let mut service = t85_boot(&path);
+        assert_eq!(service.quarantined_count(), 1, "{boot}: the edited open");
+        let names: Vec<String> = service
             .accounts()
             .summaries()
             .into_iter()
             .map(|summary| summary.name)
             .collect();
         assert_eq!(names, vec!["Assets:Cash", "Equity:Opening"], "{boot}");
-        svc.compact().unwrap();
-        drop(svc);
+        service.compact().unwrap();
+        drop(service);
     }
     remove_ledger_and_journal(&path);
 }

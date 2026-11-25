@@ -22,12 +22,12 @@ use tracing::{debug, error, info, warn, Instrument};
 use zeroize::Zeroizing;
 
 use crate::anti_entropy_alpn::{exchange_with_peer, fetch_want, AntiEntropyHandler};
-use crate::config::P2pConfig;
+use crate::config::PeerToPeerConfiguration;
 use crate::fetch_coordinator::FetchCoordinator;
 
 use p2p::allowlist::PeerAllowlist;
 use p2p::gossip::{decode_broadcast_in, encode_broadcast_in, make_announce};
-use p2p::node::{PeerNode, PeerNodeConfig};
+use p2p::node::{PeerNode, PeerNodeConfiguration};
 use p2p::orphan_buffer::{OrphanBuffer, ORPHAN_EVICTION_INTERVAL};
 use p2p::protocol::WireMessage;
 
@@ -76,60 +76,60 @@ where
 /// single read of a single open file descriptor.
 ///
 /// Returns the `PeerNode` (for injection into GraphQL).
-pub async fn boot_p2p(
-    config: &P2pConfig,
+pub async fn boot_peer_to_peer(
+    configuration: &PeerToPeerConfiguration,
     node_secret_key: &NodeSecretKey,
     codec: p2p::protocol::WireCodec,
 ) -> Result<PeerNode, Box<dyn std::error::Error + Send + Sync>> {
     let secret_key = node_secret_key.iroh_secret_key();
 
-    let endpoint = bind_endpoint(endpoint_builder(config)?.secret_key(secret_key)).await?;
+    let endpoint = bind_endpoint(endpoint_builder(configuration)?.secret_key(secret_key)).await?;
 
-    let node_id = endpoint.id();
+    let node_identifier = endpoint.id();
     info!(
-        node_id = %node_id,
+        node_id = %node_identifier,
         "Iroh endpoint bound"
     );
 
     // Create gossip handle.
     let gossip = iroh_gossip::net::Gossip::builder().spawn(endpoint.clone());
 
-    let allowlist = PeerAllowlist::parse(&config.bootstrap_endpoint_ids)?;
+    let allowlist = PeerAllowlist::parse(&configuration.bootstrap_endpoint_identifiers)?;
 
     // Build PeerNode.
-    let peer_config = PeerNodeConfig {
+    let peer_configuration = PeerNodeConfiguration {
         // Format v2, Facet C: wire-v2 gossip runs on its own topic, so a v1
         // node never receives a frame it cannot decode — the two partition
         // cleanly instead of warning on every hint. The signature domain is
         // resolved apart from this (`signature_domain`), so it is unchanged.
-        swarm_topic: gossip_swarm_topic(&config.swarm_topic, codec),
+        swarm_topic: gossip_swarm_topic(&configuration.swarm_topic, codec),
         // The bootstrap ids reach the node through `allowlist` (built from the
         // same `bootstrapEndpointIds` a few lines up) and nowhere else — the
-        // duplicate `PeerNodeConfig::bootstrap_peers` field it used to be copied
+        // duplicate `PeerNodeConfiguration::bootstrap_peers` field it used to be copied
         // into was read by nothing and was removed in T41.
-        anti_entropy_interval_ms: config.anti_entropy_interval_milliseconds,
+        anti_entropy_interval_ms: configuration.anti_entropy_interval_milliseconds,
     };
 
-    let node = PeerNode::new(endpoint, gossip, peer_config, allowlist);
-    log_node_ready(config);
+    let node = PeerNode::new(endpoint, gossip, peer_configuration, allowlist);
+    log_node_ready(configuration);
 
     Ok(node)
 }
 
-/// The endpoint `boot_p2p` binds, before its key: the relay profile from
+/// The endpoint `boot_peer_to_peer` binds, before its key: the relay profile from
 /// `p2p.relayMode`, plus an address lookup that `p2p.peerAddresses` fills
 /// (`docs/build-log/001-peer-discovery`) — created, wired and its refresh task
 /// started here, in one place, so the builder and the refresh cannot hold two
 /// different lookups. The lookup is added in every mode: with `"n0"` it sits
 /// beside n0's discovery, with `"disabled"` it is the only way this node finds
-/// a peer. Needs a Tokio runtime (the refresh task). Split out of `boot_p2p` so
+/// a peer. Needs a Tokio runtime (the refresh task). Split out of `boot_peer_to_peer` so
 /// a test can bind the production builder on loopback.
 pub(crate) fn endpoint_builder(
-    config: &P2pConfig,
+    configuration: &PeerToPeerConfiguration,
 ) -> Result<iroh::endpoint::Builder, Box<dyn std::error::Error + Send + Sync>> {
     let mut peer_addresses =
-        crate::peer_addresses::PeerAddresses::from_config(&config.peer_addresses)?;
-    let builder = match config.relay_mode.as_str() {
+        crate::peer_addresses::PeerAddresses::from_configuration(&configuration.peer_addresses)?;
+    let builder = match configuration.relay_mode.as_str() {
         "n0" => {
             warn!("p2p.relayMode is n0 — endpoint uses public Iroh relays and discovery");
             iroh::Endpoint::builder(presets::N0)
@@ -143,12 +143,13 @@ pub(crate) fn endpoint_builder(
         // up as well as at its own addresses.
         "custom" => {
             let builder = iroh::Endpoint::builder(presets::Minimal);
-            match config.relay_url.as_deref() {
+            match configuration.relay_url.as_deref() {
                 Some(text) => {
                     let relay = crate::peer_addresses::parse_relay_url(text)?;
                     info!(relay = %relay, "p2p.relayMode is custom — the mesh's own relay and direct addresses only; nothing goes to n0");
                     let bootstrap =
-                        PeerAllowlist::parse(&config.bootstrap_endpoint_ids)?.bootstrap_peers();
+                        PeerAllowlist::parse(&configuration.bootstrap_endpoint_identifiers)?
+                            .bootstrap_peers();
                     peer_addresses = peer_addresses.with_relay(relay.clone(), bootstrap);
                     builder.relay_mode(iroh::RelayMode::custom([relay]))
                 }
@@ -167,13 +168,13 @@ pub(crate) fn endpoint_builder(
     };
     // No relay and no discovery — `"disabled"`, or `"custom"` without a
     // relay — leaves a bootstrap peer with no address unreachable.
-    if config.relay_mode == "disabled"
-        || (config.relay_mode == "custom" && config.relay_url.is_none())
+    if configuration.relay_mode == "disabled"
+        || (configuration.relay_mode == "custom" && configuration.relay_url.is_none())
     {
-        let unreachable: Vec<&String> = config
-            .bootstrap_endpoint_ids
+        let unreachable: Vec<&String> = configuration
+            .bootstrap_endpoint_identifiers
             .iter()
-            .filter(|peer| !config.peer_addresses.contains_key(*peer))
+            .filter(|peer| !configuration.peer_addresses.contains_key(*peer))
             .collect();
         if !unreachable.is_empty() {
             warn!(
@@ -185,10 +186,10 @@ pub(crate) fn endpoint_builder(
     // `p2p.listenPort`: a fixed port peers can be told. IPv4 must bind (a
     // port already in use stops boot, naming it); IPv6 may fail, as iroh's own
     // default IPv6 bind may, on a machine without IPv6.
-    let builder = if config.listen_port == 0 {
+    let builder = if configuration.listen_port == 0 {
         builder
     } else {
-        let port = config.listen_port;
+        let port = configuration.listen_port;
         builder
             .bind_addr_with_opts(
                 (std::net::Ipv4Addr::UNSPECIFIED, port),
@@ -228,12 +229,12 @@ pub(crate) fn endpoint_builder(
 /// useful for triage: source, length and four characters are enough to tell two
 /// nodes' topics apart, and not enough to join with.
 ///
-/// Factored out of [`boot_p2p`] purely so it is testable without binding an
-/// endpoint — see `p2p_ready_log_never_prints_the_swarm_topic`.
-fn log_node_ready(config: &P2pConfig) {
+/// Factored out of [`boot_peer_to_peer`] purely so it is testable without binding an
+/// endpoint — see `peer_to_peer_ready_log_never_prints_the_swarm_topic`.
+fn log_node_ready(configuration: &PeerToPeerConfiguration) {
     info!(
-        topic = %crate::auth::redact(&config.swarm_topic),
-        bootstrap_peers = config.bootstrap_endpoint_ids.len(),
+        topic = %crate::auth::redact(&configuration.swarm_topic),
+        bootstrap_peers = configuration.bootstrap_endpoint_identifiers.len(),
         "P2P node ready"
     );
 }
@@ -262,28 +263,28 @@ pub fn spawn_router(peer_node: &PeerNode, handler: AntiEntropyHandler) -> Router
 
 /// Floor on the anti-entropy tick, applied at the point of use (L-22, T41).
 ///
-/// The same 100 ms `NodeConfig` validation refuses at boot. That check covers
-/// every `gl-node` process, but `p2p::node::PeerNodeConfig` is a `pub` struct a
+/// The same 100 ms `NodeConfiguration` validation refuses at boot. That check covers
+/// every `gl-node` process, but `p2p::node::PeerNodeConfiguration` is a `pub` struct a
 /// library embedder constructs directly, and `0` there is not merely a fast
 /// loop: `tokio::time::interval(Duration::ZERO)` panics, and it does so inside
 /// the spawned replication task — which kills replication while the process
 /// carries on looking healthy, which is exactly L-22's failure mode.
-const MIN_ANTI_ENTROPY_INTERVAL_MS: u64 = 100;
+const MINIMUM_ANTI_ENTROPY_INTERVAL_MS: u64 = 100;
 
-/// Clamp an anti-entropy interval to [`MIN_ANTI_ENTROPY_INTERVAL_MS`], warning
+/// Clamp an anti-entropy interval to [`MINIMUM_ANTI_ENTROPY_INTERVAL_MS`], warning
 /// when it had to (T41).
 ///
 /// Clamp rather than refuse: this is defence in depth behind config validation,
 /// reached only by a caller that bypassed it, and killing replication outright
 /// would be a worse answer than running it at a sane cadence and saying so.
 fn floor_anti_entropy_interval(interval_ms: u64) -> u64 {
-    if interval_ms < MIN_ANTI_ENTROPY_INTERVAL_MS {
+    if interval_ms < MINIMUM_ANTI_ENTROPY_INTERVAL_MS {
         warn!(
             configured_ms = interval_ms,
-            floor_ms = MIN_ANTI_ENTROPY_INTERVAL_MS,
+            floor_ms = MINIMUM_ANTI_ENTROPY_INTERVAL_MS,
             "anti-entropy interval below the supported floor; clamping"
         );
-        return MIN_ANTI_ENTROPY_INTERVAL_MS;
+        return MINIMUM_ANTI_ENTROPY_INTERVAL_MS;
     }
     interval_ms
 }
@@ -294,13 +295,13 @@ fn floor_anti_entropy_interval(interval_ms: u64) -> u64 {
 /// little over two minutes of trying — long enough to ride out discovery and
 /// relay warm-up at boot, short enough that a genuinely misconfigured mesh says
 /// so while an operator is still watching the log.
-const GOSSIP_SUBSCRIBE_MAX_ATTEMPTS: u32 = 8;
+const GOSSIP_SUBSCRIBE_MAXIMUM_ATTEMPTS: u32 = 8;
 
 /// First delay between gossip subscribe attempts; doubles each time (T41).
 const GOSSIP_SUBSCRIBE_BASE_BACKOFF: Duration = Duration::from_millis(500);
 
 /// Ceiling on the doubling gossip-subscribe backoff (T41).
-const GOSSIP_SUBSCRIBE_MAX_BACKOFF: Duration = Duration::from_secs(30);
+const GOSSIP_SUBSCRIBE_MAXIMUM_BACKOFF: Duration = Duration::from_secs(30);
 
 /// Join the gossip topic, retrying a failure with a bounded backoff (T41).
 ///
@@ -329,7 +330,7 @@ where
     E: std::fmt::Display,
 {
     let mut backoff = GOSSIP_SUBSCRIBE_BASE_BACKOFF;
-    for attempt in 1..=GOSSIP_SUBSCRIBE_MAX_ATTEMPTS {
+    for attempt in 1..=GOSSIP_SUBSCRIBE_MAXIMUM_ATTEMPTS {
         match subscribe().await {
             Ok(topic) => {
                 if attempt > 1 {
@@ -341,19 +342,19 @@ where
                 warn!(
                     %error,
                     attempt,
-                    max_attempts = GOSSIP_SUBSCRIBE_MAX_ATTEMPTS,
+                    max_attempts = GOSSIP_SUBSCRIBE_MAXIMUM_ATTEMPTS,
                     retry_in_ms = backoff.as_millis(),
                     "failed to subscribe to the gossip topic; retrying"
                 );
             }
         }
-        if attempt < GOSSIP_SUBSCRIBE_MAX_ATTEMPTS {
+        if attempt < GOSSIP_SUBSCRIBE_MAXIMUM_ATTEMPTS {
             tokio::time::sleep(backoff).await;
-            backoff = (backoff * 2).min(GOSSIP_SUBSCRIBE_MAX_BACKOFF);
+            backoff = (backoff * 2).min(GOSSIP_SUBSCRIBE_MAXIMUM_BACKOFF);
         }
     }
     error!(
-        attempts = GOSSIP_SUBSCRIBE_MAX_ATTEMPTS,
+        attempts = GOSSIP_SUBSCRIBE_MAXIMUM_ATTEMPTS,
         "could not join the gossip topic; this node will replicate by anti-entropy only \
          (announce-driven catch-up is disabled until restart)"
     );
@@ -374,7 +375,7 @@ pub fn spawn_gossip_loop(
     handler: AntiEntropyHandler,
 ) -> tokio::sync::mpsc::Sender<ledger::model::Directive> {
     let gossip = peer_node.gossip().clone();
-    let topic_id = peer_node.topic_id();
+    let topic_identifier = peer_node.topic_identifier();
     // Format v2, Facet C: this node's topic carries its own encoding.
     let codec = handler.wire_codec;
     let registry = peer_node.registry.clone();
@@ -388,7 +389,8 @@ pub fn spawn_gossip_loop(
     crate::spawn_in_span(async move {
         // Join the gossip topic with configured bootstrap peers (R2 / §3.9).
         let Some(topic) =
-            subscribe_with_retry(|| gossip.subscribe(topic_id, bootstrap_peers.clone())).await
+            subscribe_with_retry(|| gossip.subscribe(topic_identifier, bootstrap_peers.clone()))
+                .await
         else {
             return;
         };
@@ -430,7 +432,7 @@ pub fn spawn_gossip_loop(
                 // Handle incoming: gossip messages from peers.
                 Some(event) = stream.next() => {
                     match event {
-                        Ok(iroh_gossip::api::Event::Received(msg)) => {
+                        Ok(iroh_gossip::api::Event::Received(message)) => {
                             // `delivered_from` is the peer that RELAYED this
                             // message to us (the last hop), NOT its origin
                             // (M-12): plumtree forwards every first-seen message
@@ -443,7 +445,7 @@ pub fn spawn_gossip_loop(
                             // ALPN fetch path (author-allowlist + signature),
                             // which is unchanged. Below we merely bound the work
                             // any hint can trigger (M-07).
-                            let relay = msg.delivered_from;
+                            let relay = message.delivered_from;
                             if !allowlist.admits(relay) {
                                 debug!(
                                     relay = %relay,
@@ -451,9 +453,9 @@ pub fn spawn_gossip_loop(
                                 );
                                 continue;
                             }
-                            let data = msg.content.as_ref();
+                            let data = message.content.as_ref();
                             match decode_broadcast_in(codec, data) {
-                                Ok(WireMessage::Announce { id, kind, .. }) => {
+                                Ok(WireMessage::Announce { identifier, kind, .. }) => {
                                     // L-53: `id` is an untrusted string that
                                     // becomes a `FetchCoordinator` key (both
                                     // in-flight and negative-cache) and is then
@@ -469,42 +471,42 @@ pub fn spawn_gossip_loop(
                                     // `openledger-parents` (L-29) use. The id
                                     // is never logged, only its length: it is
                                     // attacker-chosen text.
-                                    if !p2p::protocol::is_content_id(&id) {
+                                    if !p2p::protocol::is_content_identifier(&identifier) {
                                         debug!(
                                             relay = %relay,
-                                            bytes = id.len(),
+                                            bytes = identifier.len(),
                                             "dropping gossip announce with a malformed id (L-53)"
                                         );
                                         continue;
                                     }
-                                    debug!(id = %id, kind = ?kind, "received gossip announce");
+                                    debug!(id = %identifier, kind = ?kind, "received gossip announce");
                                     let have_it = {
-                                        let svc = handler.ledger.read().await;
-                                        svc.get_directive(&id).is_some()
+                                        let service = handler.ledger.read().await;
+                                        service.get_directive(&identifier).is_some()
                                     };
                                     if !have_it {
                                         // Untrusted hint: bound the fetch it
                                         // triggers (M-07). Drop the hint if the
                                         // id is in flight, recently failed, or
                                         // the concurrency cap is saturated.
-                                        let Some(mut guard) = coordinator.try_begin(&id) else {
-                                            debug!(id = %id, "skipping announce fetch: in-flight, recently failed, or fetch limit reached (M-07)");
+                                        let Some(mut guard) = coordinator.try_begin(&identifier) else {
+                                            debug!(id = %identifier, "skipping announce fetch: in-flight, recently failed, or fetch limit reached (M-07)");
                                             continue;
                                         };
                                         let endpoint = endpoint.clone();
                                         let handler = handler.clone();
-                                        let fetch_id = id.clone();
+                                        let fetch_identifier = identifier.clone();
                                         // `relay` is the EndpointId we fetch
                                         // from; it is `Copy`, so the `move`
                                         // block copies it in.
                                         crate::spawn_in_span(async move {
-                                            fetch_want(&endpoint, relay, vec![fetch_id.clone()], &handler).await;
+                                            fetch_want(&endpoint, relay, vec![fetch_identifier.clone()], &handler).await;
                                             // Success = we actually have it now;
                                             // otherwise the guard's Drop
                                             // negative-caches the id so a
                                             // re-announce flood cannot re-trigger
                                             // a fetch every round.
-                                            if handler.ledger.read().await.get_directive(&fetch_id).is_some() {
+                                            if handler.ledger.read().await.get_directive(&fetch_identifier).is_some() {
                                                 guard.mark_succeeded();
                                             }
                                             drop(guard);
@@ -525,17 +527,17 @@ pub fn spawn_gossip_loop(
                                 }
                             }
                         }
-                        Ok(iroh_gossip::api::Event::NeighborUp(peer_id)) => {
-                            if allowlist.admits(peer_id) {
-                                info!(peer = %peer_id, "gossip neighbor up (allowlisted)");
-                                registry.upsert(peer_id.to_string());
+                        Ok(iroh_gossip::api::Event::NeighborUp(peer_identifier)) => {
+                            if allowlist.admits(peer_identifier) {
+                                info!(peer = %peer_identifier, "gossip neighbor up (allowlisted)");
+                                registry.upsert(peer_identifier.to_string());
                             } else {
-                                info!(peer = %peer_id, "ignoring gossip neighbor not on bootstrap allowlist");
+                                info!(peer = %peer_identifier, "ignoring gossip neighbor not on bootstrap allowlist");
                             }
                         }
-                        Ok(iroh_gossip::api::Event::NeighborDown(peer_id)) => {
-                            info!(peer = %peer_id, "gossip neighbor down");
-                            registry.remove(&peer_id.to_string());
+                        Ok(iroh_gossip::api::Event::NeighborDown(peer_identifier)) => {
+                            info!(peer = %peer_identifier, "gossip neighbor down");
+                            registry.remove(&peer_identifier.to_string());
                         }
                         Ok(iroh_gossip::api::Event::Lagged) => {
                             warn!("gossip receiver lagged — some messages may have been dropped");
@@ -559,21 +561,22 @@ pub fn spawn_gossip_loop(
 ///
 /// Every `anti_entropy_interval_ms`, opens an ALPN session with each
 /// configured bootstrap peer and pulls missing directives — at most
-/// `handler.limits.max_concurrent_outbound_exchanges` at once (R-5).
+/// `handler.limits.maximum_concurrent_outbound_exchanges` at once (R-5).
 pub fn spawn_anti_entropy_loop(peer_node: &PeerNode, handler: AntiEntropyHandler) {
-    let interval_ms = floor_anti_entropy_interval(peer_node.config().anti_entropy_interval_ms);
+    let interval_ms =
+        floor_anti_entropy_interval(peer_node.configuration().anti_entropy_interval_ms);
     let endpoint = peer_node.endpoint().clone();
     let allowlist = peer_node.allowlist().clone();
-    let max_concurrent = handler.limits.max_concurrent_outbound_exchanges;
+    let maximum_concurrent = handler.limits.maximum_concurrent_outbound_exchanges;
 
     spawn_anti_entropy_loop_with(
         Duration::from_millis(interval_ms),
         allowlist,
-        max_concurrent,
-        move |peer_id| {
+        maximum_concurrent,
+        move |peer_identifier| {
             let endpoint = endpoint.clone();
             let handler = handler.clone();
-            async move { exchange_with_peer(&endpoint, peer_id, &handler).await }
+            async move { exchange_with_peer(&endpoint, peer_identifier, &handler).await }
         },
     );
 }
@@ -585,7 +588,7 @@ pub fn spawn_anti_entropy_loop(peer_node: &PeerNode, handler: AntiEntropyHandler
 fn spawn_anti_entropy_loop_with<F, Fut>(
     tick: Duration,
     allowlist: PeerAllowlist,
-    max_concurrent: usize,
+    maximum_concurrent: usize,
     exchange: F,
 ) -> tokio::task::JoinHandle<()>
 where
@@ -596,7 +599,8 @@ where
         let mut interval = tokio::time::interval(tick);
         info!(
             interval_ms = tick.as_millis() as u64,
-            max_concurrent, "anti-entropy loop started"
+            max_concurrent = maximum_concurrent,
+            "anti-entropy loop started"
         );
 
         // Both live ACROSS ticks (H-10). An exchange may outlive the tick that
@@ -608,8 +612,8 @@ where
         // R-5: the cross-peer bound. `in_flight` stops a peer getting two
         // exchanges; nothing stopped every allowlisted peer getting one each,
         // at ≈ 130–150 MiB resident apiece against hostile peers. Sized and
-        // justified on `AntiEntropyLimits::max_concurrent_outbound_exchanges`.
-        let exchange_slots = Arc::new(tokio::sync::Semaphore::new(max_concurrent.max(1)));
+        // justified on `AntiEntropyLimits::maximum_concurrent_outbound_exchanges`.
+        let exchange_slots = Arc::new(tokio::sync::Semaphore::new(maximum_concurrent.max(1)));
 
         loop {
             interval.tick().await;
@@ -660,12 +664,12 @@ where
             // and it is what bounds the backlog: `set` can hold at most one task
             // per allowlisted peer, however many ticks pass.
             let mut skipped = 0usize;
-            for peer_id in targets {
-                let Some(claim) = InFlightGuard::claim(&in_flight, peer_id) else {
+            for peer_identifier in targets {
+                let Some(claim) = InFlightGuard::claim(&in_flight, peer_identifier) else {
                     skipped += 1;
                     continue;
                 };
-                let run = exchange(peer_id);
+                let run = exchange(peer_identifier);
                 let slots = Arc::clone(&exchange_slots);
                 set.spawn(
                     async move {
@@ -856,7 +860,7 @@ fn spawn_orphan_eviction_loop_with<F>(
             let (evicted, remaining, cost_bytes) = {
                 let mut buffer = orphan_buffer.write().await;
                 let evicted = buffer.evict_expired(now());
-                (evicted, buffer.len(), buffer.total_cost_bytes())
+                (evicted, buffer.length(), buffer.total_cost_bytes())
             };
 
             if evicted.is_empty() {
@@ -881,7 +885,7 @@ fn spawn_orphan_eviction_loop_with<F>(
 /// The same 32 bytes are both the iroh QUIC identity and the directive-signing
 /// key — `EndpointId` *is* the Ed25519 verifying key, which is why
 /// `openledger-author` can be verified against a peer's endpoint id at all (see
-/// `test_iroh_endpoint_id_matches_dalek_public_key_hex`). Before L-04 the file
+/// `test_iroh_endpoint_identifier_matches_dalek_public_key_hexadecimal`). Before L-04 the file
 /// was opened twice, once per consumer, with a third path-based `stat` for the
 /// permission check: a swap between any two of those steps left the node signing
 /// with one key while announcing another, and the permission check applied to
@@ -911,7 +915,7 @@ impl NodeSecretKey {
     /// signs with P2P off has its real author id too: before T80 it wrote the
     /// boot placeholder under a real signature, and turning P2P on made its
     /// whole history fail verification.
-    pub(crate) fn author_id(&self) -> String {
+    pub(crate) fn author_identifier(&self) -> String {
         self.iroh_secret_key().public().to_string()
     }
 
@@ -990,7 +994,7 @@ enum KeyFileState {
 
 /// Upper bound on a key file's size (T67): 64 hex characters plus generous
 /// room for surrounding whitespace.
-const MAX_SECRET_KEY_FILE_BYTES: u64 = 4096;
+const MAXIMUM_SECRET_KEY_FILE_BYTES: u64 = 4096;
 
 /// Open the key file **once** and read the key out of that same handle (L-04).
 ///
@@ -1015,19 +1019,19 @@ fn read_secret_key_file(path: &Path) -> Result<KeyFileState, Box<dyn std::error:
     // T67: read through a cap, like every other ledger-side read. A key file
     // is 64 hex characters; the bound leaves room for whitespace and refuses a
     // file that is (or grew into) something else before it is buffered whole.
-    let mut hex_content = Zeroizing::new(String::new());
+    let mut hexadecimal_content = Zeroizing::new(String::new());
     (&mut file)
-        .take(MAX_SECRET_KEY_FILE_BYTES + 1)
-        .read_to_string(&mut hex_content)?;
-    if hex_content.len() as u64 > MAX_SECRET_KEY_FILE_BYTES {
+        .take(MAXIMUM_SECRET_KEY_FILE_BYTES + 1)
+        .read_to_string(&mut hexadecimal_content)?;
+    if hexadecimal_content.len() as u64 > MAXIMUM_SECRET_KEY_FILE_BYTES {
         return Err(format!(
-            "Secret key file {} is larger than {MAX_SECRET_KEY_FILE_BYTES} bytes; a node key \
+            "Secret key file {} is larger than {MAXIMUM_SECRET_KEY_FILE_BYTES} bytes; a node key \
              is 64 hex characters (T67)",
             path.display()
         )
         .into());
     }
-    let trimmed = hex_content.trim();
+    let trimmed = hexadecimal_content.trim();
     if trimmed.is_empty() {
         return Ok(KeyFileState::Empty);
     }
@@ -1093,8 +1097,8 @@ pub(crate) fn load_or_create_secret_key(
     }
     let key = SecretKey::generate();
     let bytes = Zeroizing::new(key.to_bytes());
-    let hex_key = Zeroizing::new(hex::encode(*bytes));
-    write_secret_key_file(path, &hex_key)?;
+    let hexadecimal_key = Zeroizing::new(hex::encode(*bytes));
+    write_secret_key_file(path, &hexadecimal_key)?;
     info!(path = %path.display(), "generated and persisted new Iroh secret key");
     Ok(NodeSecretKey { bytes })
 }
@@ -1263,7 +1267,7 @@ fn ensure_secret_key_permissions(
 /// by the same function.
 pub(crate) fn write_secret_key_file(
     path: &Path,
-    hex_key: &str,
+    hexadecimal_key: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -1273,7 +1277,7 @@ pub(crate) fn write_secret_key_file(
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
-    file.write_all(hex_key.as_bytes())?;
+    file.write_all(hexadecimal_key.as_bytes())?;
     // The key is the node's identity: a boot that reported success and then lost
     // the file to a power cut would come back as a different peer. fsync the file
     // and the directory entry, exactly as `persist_atomically` does.
@@ -1307,7 +1311,7 @@ mod tests {
     use tokio::sync::RwLock;
 
     use crate::anti_entropy_alpn::tests::{
-        bind_direct_endpoint, loopback_addr, loopback_endpoint_builder, make_handler,
+        bind_direct_endpoint, loopback_address, loopback_endpoint_builder, make_handler,
         make_handler_with_timeouts, wait_until_dialable, write_open_directive_ledger,
         EmptyPageFloodHandler, NET_TEST_LOCK,
     };
@@ -1324,15 +1328,15 @@ mod tests {
     /// buffer. (Same helper shape as `config`'s `capture_warnings`, at INFO
     /// rather than WARN because the line under test is an INFO line — which is
     /// exactly why M-32 mattered: it printed on every healthy boot.)
-    fn capture_info<T>(body: impl FnOnce() -> T) -> (T, String) {
+    fn capture_information<T>(body: impl FnOnce() -> T) -> (T, String) {
         crate::test_support::keep_two_dispatchers();
         #[derive(Clone, Default)]
         struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
 
         impl std::io::Write for SharedBuffer {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buffer);
+                Ok(buffer.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())
@@ -1377,14 +1381,14 @@ mod tests {
     /// the three other sites that handle the same string. While `p2p.meshId` is
     /// unset — which is every shipped config — it is also the signature domain.
     #[test]
-    fn p2p_ready_log_never_prints_the_swarm_topic() {
+    fn peer_to_peer_ready_log_never_prints_the_swarm_topic() {
         let topic = "acme/private/ledger-topic-2026";
-        let config = P2pConfig {
+        let configuration = PeerToPeerConfiguration {
             swarm_topic: topic.to_owned(),
-            ..P2pConfig::default()
+            ..PeerToPeerConfiguration::default()
         };
 
-        let ((), logged) = capture_info(|| log_node_ready(&config));
+        let ((), logged) = capture_information(|| log_node_ready(&configuration));
 
         assert!(
             logged.contains("P2P node ready"),
@@ -1418,14 +1422,14 @@ mod tests {
     /// value is most of the value. Pinned here because the join credential has
     /// no length floor of its own, so short ones are reachable.
     #[test]
-    fn p2p_ready_log_omits_the_prefix_for_a_short_topic() {
+    fn peer_to_peer_ready_log_omits_the_prefix_for_a_short_topic() {
         let topic = "ab/cd";
-        let config = P2pConfig {
+        let configuration = PeerToPeerConfiguration {
             swarm_topic: topic.to_owned(),
-            ..P2pConfig::default()
+            ..PeerToPeerConfiguration::default()
         };
 
-        let ((), logged) = capture_info(|| log_node_ready(&config));
+        let ((), logged) = capture_information(|| log_node_ready(&configuration));
 
         assert!(!logged.contains(topic), "{logged}");
         assert!(logged.contains("<redacted, 5 bytes>"), "{logged}");
@@ -1433,24 +1437,30 @@ mod tests {
 
     // ─── T41: defensive interval floor (L-22 defence in depth) ─────────────
 
-    /// `NodeConfig` refuses an interval under 100 ms at boot, but
-    /// `PeerNodeConfig` is `pub` and a library embedder constructs it directly.
+    /// `NodeConfiguration` refuses an interval under 100 ms at boot, but
+    /// `PeerNodeConfiguration` is `pub` and a library embedder constructs it directly.
     /// `0` there reaches `tokio::time::interval(Duration::ZERO)`, which panics
     /// inside the spawned replication task: replication dies and the process
     /// keeps serving, which is L-22's failure mode exactly.
     #[tokio::test]
     async fn anti_entropy_interval_is_floored_defensively() {
-        assert_eq!(floor_anti_entropy_interval(0), MIN_ANTI_ENTROPY_INTERVAL_MS);
-        assert_eq!(floor_anti_entropy_interval(1), MIN_ANTI_ENTROPY_INTERVAL_MS);
         assert_eq!(
-            floor_anti_entropy_interval(MIN_ANTI_ENTROPY_INTERVAL_MS - 1),
-            MIN_ANTI_ENTROPY_INTERVAL_MS
+            floor_anti_entropy_interval(0),
+            MINIMUM_ANTI_ENTROPY_INTERVAL_MS
+        );
+        assert_eq!(
+            floor_anti_entropy_interval(1),
+            MINIMUM_ANTI_ENTROPY_INTERVAL_MS
+        );
+        assert_eq!(
+            floor_anti_entropy_interval(MINIMUM_ANTI_ENTROPY_INTERVAL_MS - 1),
+            MINIMUM_ANTI_ENTROPY_INTERVAL_MS
         );
         // At and above the floor the configured value is used unchanged — this
         // is a floor, not a rewrite.
         assert_eq!(
-            floor_anti_entropy_interval(MIN_ANTI_ENTROPY_INTERVAL_MS),
-            MIN_ANTI_ENTROPY_INTERVAL_MS
+            floor_anti_entropy_interval(MINIMUM_ANTI_ENTROPY_INTERVAL_MS),
+            MINIMUM_ANTI_ENTROPY_INTERVAL_MS
         );
         assert_eq!(floor_anti_entropy_interval(5_000), 5_000);
 
@@ -1509,7 +1519,7 @@ mod tests {
             "a permanently failing subscribe must give up"
         );
         assert_eq!(
-            attempts, GOSSIP_SUBSCRIBE_MAX_ATTEMPTS,
+            attempts, GOSSIP_SUBSCRIBE_MAXIMUM_ATTEMPTS,
             "it must make exactly the capped number of attempts"
         );
     }
@@ -1532,7 +1542,7 @@ mod tests {
         let _serialized = NET_TEST_LOCK.lock().await;
 
         let endpoint_server = bind_direct_endpoint().await;
-        let server_id = endpoint_server.id();
+        let server_identifier = endpoint_server.id();
 
         let address_lookup = MemoryLookup::new();
         let endpoint_client = loopback_endpoint_builder()
@@ -1541,25 +1551,25 @@ mod tests {
             .bind()
             .await
             .expect("bind client endpoint with memory address lookup");
-        let client_id = endpoint_client.id();
+        let client_identifier = endpoint_client.id();
 
         let allow_server =
-            PeerAllowlist::parse(&[client_id.to_string()]).expect("server allowlist");
+            PeerAllowlist::parse(&[client_identifier.to_string()]).expect("server allowlist");
         let allow_client =
-            PeerAllowlist::parse(&[server_id.to_string()]).expect("client allowlist");
+            PeerAllowlist::parse(&[server_identifier.to_string()]).expect("client allowlist");
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let server_path = temp_dir.path().join("server.bean");
-        write_open_directive_ledger(&server_path, 5, &server_id.to_string());
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let server_path = temporary_directory.path().join("server.bean");
+        write_open_directive_ledger(&server_path, 5, &server_identifier.to_string());
 
         let ledger_server: SharedLedger = Arc::new(RwLock::new(
-            ledger::service::LedgerService::boot(server_path, server_id.to_string())
+            ledger::service::LedgerService::boot(server_path, server_identifier.to_string())
                 .expect("boot server ledger"),
         ));
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
             ledger::service::LedgerService::boot(
-                temp_dir.path().join("client.bean"),
-                client_id.to_string(),
+                temporary_directory.path().join("client.bean"),
+                client_identifier.to_string(),
             )
             .expect("boot client ledger"),
         ));
@@ -1594,7 +1604,7 @@ mod tests {
 
         // Teach the client where the server lives. The loop itself only ever
         // holds the bare `EndpointId` from the allowlist.
-        address_lookup.add_endpoint_info(loopback_addr(&endpoint_server));
+        address_lookup.add_endpoint_info(loopback_address(&endpoint_server));
 
         // A gossip handle that never subscribes to anything: no topic, no
         // neighbors, no `NeighborUp` — the registry cannot be populated.
@@ -1602,7 +1612,7 @@ mod tests {
         let client_node = PeerNode::new(
             endpoint_client,
             gossip_client,
-            PeerNodeConfig {
+            PeerNodeConfiguration {
                 swarm_topic: "openledger/m11-eclipse".to_owned(),
                 anti_entropy_interval_ms: 200,
             },
@@ -1674,20 +1684,20 @@ mod tests {
             .and_then(|socket| socket.local_addr())
             .expect("a free UDP port")
             .port();
-        let server_config = P2pConfig {
+        let server_configuration = PeerToPeerConfiguration {
             enabled: true,
             relay_mode: "disabled".to_owned(),
             listen_port: server_port,
-            ..P2pConfig::default()
+            ..PeerToPeerConfiguration::default()
         };
-        let endpoint_server = endpoint_builder(&server_config)
+        let endpoint_server = endpoint_builder(&server_configuration)
             .expect("production builder")
             .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
             .alpns(vec![p2p::protocol::ANTI_ENTROPY_ALPN.to_vec()])
             .bind()
             .await
             .expect("bind the server on its listen port");
-        let server_id = endpoint_server.id();
+        let server_identifier = endpoint_server.id();
         assert!(
             endpoint_server
                 .bound_sockets()
@@ -1697,19 +1707,19 @@ mod tests {
             endpoint_server.bound_sockets()
         );
 
-        let config = P2pConfig {
+        let configuration = PeerToPeerConfiguration {
             enabled: true,
             relay_mode: "disabled".to_owned(),
-            bootstrap_endpoint_ids: vec![server_id.to_string()],
+            bootstrap_endpoint_identifiers: vec![server_identifier.to_string()],
             peer_addresses: std::collections::BTreeMap::from([(
-                server_id.to_string(),
+                server_identifier.to_string(),
                 vec![format!("localhost:{server_port}")],
             )]),
-            ..P2pConfig::default()
+            ..PeerToPeerConfiguration::default()
         };
         // The production builder — its lookup and refresh task included —
         // kept on loopback (LuLu, CLAUDE.md).
-        let endpoint_client = endpoint_builder(&config)
+        let endpoint_client = endpoint_builder(&configuration)
             .expect("production builder")
             .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
             .clear_ip_transports()
@@ -1719,30 +1729,31 @@ mod tests {
             .bind()
             .await
             .expect("bind the client");
-        let client_id = endpoint_client.id();
+        let client_identifier = endpoint_client.id();
         wait_until_dialable(&endpoint_client).await;
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let server_path = temp_dir.path().join("server.bean");
-        write_open_directive_ledger(&server_path, 5, &server_id.to_string());
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let server_path = temporary_directory.path().join("server.bean");
+        write_open_directive_ledger(&server_path, 5, &server_identifier.to_string());
         let ledger_server: SharedLedger = Arc::new(RwLock::new(
-            ledger::service::LedgerService::boot(server_path, server_id.to_string())
+            ledger::service::LedgerService::boot(server_path, server_identifier.to_string())
                 .expect("boot server ledger"),
         ));
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
             ledger::service::LedgerService::boot(
-                temp_dir.path().join("client.bean"),
-                client_id.to_string(),
+                temporary_directory.path().join("client.bean"),
+                client_identifier.to_string(),
             )
             .expect("boot client ledger"),
         ));
         let handler_server = make_handler(
             ledger_server.clone(),
-            PeerAllowlist::parse(&[client_id.to_string()]).expect("server allowlist"),
+            PeerAllowlist::parse(&[client_identifier.to_string()]).expect("server allowlist"),
         );
         let handler_client = make_handler_with_timeouts(
             ledger_client.clone(),
-            PeerAllowlist::parse(&config.bootstrap_endpoint_ids).expect("client allowlist"),
+            PeerAllowlist::parse(&configuration.bootstrap_endpoint_identifiers)
+                .expect("client allowlist"),
             AntiEntropyTimeouts {
                 connect: Duration::from_secs(2),
                 io: Duration::from_secs(5),
@@ -1755,7 +1766,7 @@ mod tests {
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
-            exchange_with_peer(&endpoint_client, server_id, &handler_client).await;
+            exchange_with_peer(&endpoint_client, server_identifier, &handler_client).await;
             let count = ledger_client.read().await.directive_count();
             if count == 5 {
                 break;
@@ -1786,17 +1797,17 @@ mod tests {
         // `"disabled"`, and `"custom"` with no relay: neither has a relay or
         // discovery to find a peer that has no address.
         for relay_mode in ["disabled", "custom"] {
-            let config = P2pConfig {
+            let configuration = PeerToPeerConfiguration {
                 enabled: true,
                 relay_mode: relay_mode.to_owned(),
-                bootstrap_endpoint_ids: vec![with_address.clone(), without_address.clone()],
+                bootstrap_endpoint_identifiers: vec![with_address.clone(), without_address.clone()],
                 peer_addresses: std::collections::BTreeMap::from([(
                     with_address.clone(),
                     vec!["127.0.0.1:9".to_owned()],
                 )]),
-                ..P2pConfig::default()
+                ..PeerToPeerConfiguration::default()
             };
-            let (built, logged) = capture_info(|| endpoint_builder(&config));
+            let (built, logged) = capture_information(|| endpoint_builder(&configuration));
             built.expect("builds");
             assert!(
                 logged.contains("have no p2p.peerAddresses entry")
@@ -1816,14 +1827,14 @@ mod tests {
         relay: &iroh::RelayUrl,
         bootstrap: &[iroh::EndpointId],
     ) -> iroh::Endpoint {
-        let config = P2pConfig {
+        let configuration = PeerToPeerConfiguration {
             enabled: true,
             relay_mode: "custom".to_owned(),
             relay_url: Some(relay.to_string()),
-            bootstrap_endpoint_ids: bootstrap.iter().map(ToString::to_string).collect(),
-            ..P2pConfig::default()
+            bootstrap_endpoint_identifiers: bootstrap.iter().map(ToString::to_string).collect(),
+            ..PeerToPeerConfiguration::default()
         };
-        let endpoint = endpoint_builder(&config)
+        let endpoint = endpoint_builder(&configuration)
             .expect("production builder")
             .ca_tls_config(iroh_relay::tls::CaTlsConfig::insecure_skip_verify())
             .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
@@ -1847,8 +1858,8 @@ mod tests {
         client: &iroh::Endpoint,
         within: Duration,
     ) -> usize {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let server_path = temp_dir.path().join("server.bean");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let server_path = temporary_directory.path().join("server.bean");
         write_open_directive_ledger(&server_path, 5, &server.id().to_string());
         let ledger_server: SharedLedger = Arc::new(RwLock::new(
             ledger::service::LedgerService::boot(server_path, server.id().to_string())
@@ -1856,7 +1867,7 @@ mod tests {
         ));
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
             ledger::service::LedgerService::boot(
-                temp_dir.path().join("client.bean"),
+                temporary_directory.path().join("client.bean"),
                 client.id().to_string(),
             )
             .expect("boot client ledger"),
@@ -1906,9 +1917,9 @@ mod tests {
             .await
             .expect("a relay on 127.0.0.1");
         let (server_key, client_key) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
-        let (server_id, client_id) = (server_key.public(), client_key.public());
-        let server = bind_relay_only_node(server_key, &relay, &[client_id]).await;
-        let client = bind_relay_only_node(client_key, &relay, &[server_id]).await;
+        let (server_identifier, client_identifier) = (server_key.public(), client_key.public());
+        let server = bind_relay_only_node(server_key, &relay, &[client_identifier]).await;
+        let client = bind_relay_only_node(client_key, &relay, &[server_identifier]).await;
 
         assert_eq!(
             client.address_lookup().expect("lookups").len(),
@@ -1951,19 +1962,24 @@ mod tests {
             iroh::SecretKey::generate(),
             iroh::SecretKey::generate(),
         );
-        let (server_id, member_id, stranger_id) = (
+        let (server_identifier, member_identifier, stranger_identifier) = (
             server_key.public(),
             member_key.public(),
             stranger_key.public(),
         );
         let (_map, relay, _relay_server) = iroh::test_utils::run_relay_server_with_access(
             true,
-            Arc::new(Allowlist([server_id, member_id].into())),
+            Arc::new(Allowlist([server_identifier, member_identifier].into())),
         )
         .await
         .expect("a relay on 127.0.0.1");
-        let server = bind_relay_only_node(server_key, &relay, &[member_id, stranger_id]).await;
-        let member = bind_relay_only_node(member_key, &relay, &[server_id]).await;
+        let server = bind_relay_only_node(
+            server_key,
+            &relay,
+            &[member_identifier, stranger_identifier],
+        )
+        .await;
+        let member = bind_relay_only_node(member_key, &relay, &[server_identifier]).await;
         assert_eq!(
             records_pulled_through(&server, &member, Duration::from_secs(30)).await,
             5,
@@ -1971,14 +1987,14 @@ mod tests {
         );
 
         // The stranger is refused by the relay: it never comes online there.
-        let stranger_config = P2pConfig {
+        let stranger_configuration = PeerToPeerConfiguration {
             enabled: true,
             relay_mode: "custom".to_owned(),
             relay_url: Some(relay.to_string()),
-            bootstrap_endpoint_ids: vec![server_id.to_string()],
-            ..P2pConfig::default()
+            bootstrap_endpoint_identifiers: vec![server_identifier.to_string()],
+            ..PeerToPeerConfiguration::default()
         };
-        let stranger = endpoint_builder(&stranger_config)
+        let stranger = endpoint_builder(&stranger_configuration)
             .expect("production builder")
             .ca_tls_config(iroh_relay::tls::CaTlsConfig::insecure_skip_verify())
             .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
@@ -2033,8 +2049,8 @@ mod tests {
 
         let endpoint_source = bind_direct_endpoint().await;
         let endpoint_flood = bind_direct_endpoint().await;
-        let source_id = endpoint_source.id();
-        let flood_id = endpoint_flood.id();
+        let source_identifier = endpoint_source.id();
+        let flood_identifier = endpoint_flood.id();
 
         let address_lookup = MemoryLookup::new();
         let endpoint_client = loopback_endpoint_builder()
@@ -2043,22 +2059,22 @@ mod tests {
             .bind()
             .await
             .expect("bind client endpoint with memory address lookup");
-        let client_id = endpoint_client.id();
+        let client_identifier = endpoint_client.id();
 
         // The healthy peer: five independent opens, so one exchange round
         // transfers the lot with no orphan buffering.
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let source_path = temp_dir.path().join("source.bean");
-        write_open_directive_ledger(&source_path, 5, &source_id.to_string());
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let source_path = temporary_directory.path().join("source.bean");
+        write_open_directive_ledger(&source_path, 5, &source_identifier.to_string());
         let ledger_source: SharedLedger = Arc::new(RwLock::new(
-            ledger::service::LedgerService::boot(source_path, source_id.to_string())
+            ledger::service::LedgerService::boot(source_path, source_identifier.to_string())
                 .expect("boot source ledger"),
         ));
         let source_count = ledger_source.read().await.directive_count();
         assert_eq!(source_count, 5, "seed: five independent opens");
 
         let allow_source =
-            PeerAllowlist::parse(&[client_id.to_string()]).expect("source allowlist");
+            PeerAllowlist::parse(&[client_identifier.to_string()]).expect("source allowlist");
         let router_source = Router::builder(endpoint_source.clone())
             .accept(
                 p2p::protocol::ANTI_ENTROPY_ALPN,
@@ -2072,13 +2088,14 @@ mod tests {
 
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
             ledger::service::LedgerService::boot(
-                temp_dir.path().join("client.bean"),
-                client_id.to_string(),
+                temporary_directory.path().join("client.bean"),
+                client_identifier.to_string(),
             )
             .expect("boot client ledger"),
         ));
-        let allow_client = PeerAllowlist::parse(&[source_id.to_string(), flood_id.to_string()])
-            .expect("client allowlist");
+        let allow_client =
+            PeerAllowlist::parse(&[source_identifier.to_string(), flood_identifier.to_string()])
+                .expect("client allowlist");
         let handler_client = make_handler_with_timeouts(
             ledger_client.clone(),
             allow_client.clone(),
@@ -2099,7 +2116,7 @@ mod tests {
         // Only the flooder is resolvable to begin with: the loop holds bare
         // `EndpointId`s, so the source's dial cannot even start until its
         // address is published below.
-        address_lookup.add_endpoint_info(loopback_addr(&endpoint_flood));
+        address_lookup.add_endpoint_info(loopback_address(&endpoint_flood));
 
         // A gossip handle that never subscribes: the registry stays empty and
         // targets come from the allowlist alone, as in the M-11 test above.
@@ -2107,7 +2124,7 @@ mod tests {
         let client_node = PeerNode::new(
             endpoint_client,
             gossip_client,
-            PeerNodeConfig {
+            PeerNodeConfiguration {
                 swarm_topic: "openledger/h10-page-flood".to_owned(),
                 anti_entropy_interval_ms: 200,
             },
@@ -2126,7 +2143,7 @@ mod tests {
 
         // NOW make the healthy peer reachable. Everything after this point
         // depends on a tick that the wedged drain would never have delivered.
-        address_lookup.add_endpoint_info(loopback_addr(&endpoint_source));
+        address_lookup.add_endpoint_info(loopback_address(&endpoint_source));
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
         let converged = loop {
@@ -2207,10 +2224,10 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
         const BOUND: usize = 3;
-        let ids: Vec<String> = (0..=BOUND)
+        let identifiers: Vec<String> = (0..=BOUND)
             .map(|_| SecretKey::generate().public().to_string())
             .collect();
-        let allowlist = PeerAllowlist::parse(&ids).expect("allowlist");
+        let allowlist = PeerAllowlist::parse(&identifiers).expect("allowlist");
         let order = allowlist.bootstrap_peers();
         assert_eq!(order.len(), BOUND + 1, "N + 1 admitted peers");
         let healthy = *order.last().expect("a last peer");
@@ -2290,7 +2307,7 @@ mod tests {
         let endpoint_source = bind_direct_endpoint().await;
         let endpoint_flood_a = bind_direct_endpoint().await;
         let endpoint_flood_b = bind_direct_endpoint().await;
-        let source_id = endpoint_source.id();
+        let source_identifier = endpoint_source.id();
 
         let address_lookup = MemoryLookup::new();
         let endpoint_client = loopback_endpoint_builder()
@@ -2299,19 +2316,19 @@ mod tests {
             .bind()
             .await
             .expect("bind client endpoint with memory address lookup");
-        let client_id = endpoint_client.id();
+        let client_identifier = endpoint_client.id();
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let source_path = temp_dir.path().join("source.bean");
-        write_open_directive_ledger(&source_path, 5, &source_id.to_string());
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let source_path = temporary_directory.path().join("source.bean");
+        write_open_directive_ledger(&source_path, 5, &source_identifier.to_string());
         let ledger_source: SharedLedger = Arc::new(RwLock::new(
-            ledger::service::LedgerService::boot(source_path, source_id.to_string())
+            ledger::service::LedgerService::boot(source_path, source_identifier.to_string())
                 .expect("boot source ledger"),
         ));
         let source_count = ledger_source.read().await.directive_count();
 
         let allow_source =
-            PeerAllowlist::parse(&[client_id.to_string()]).expect("source allowlist");
+            PeerAllowlist::parse(&[client_identifier.to_string()]).expect("source allowlist");
         let router_source = Router::builder(endpoint_source.clone())
             .accept(
                 p2p::protocol::ANTI_ENTROPY_ALPN,
@@ -2327,13 +2344,13 @@ mod tests {
 
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
             ledger::service::LedgerService::boot(
-                temp_dir.path().join("client.bean"),
-                client_id.to_string(),
+                temporary_directory.path().join("client.bean"),
+                client_identifier.to_string(),
             )
             .expect("boot client ledger"),
         ));
         let allow_client = PeerAllowlist::parse(&[
-            source_id.to_string(),
+            source_identifier.to_string(),
             endpoint_flood_a.id().to_string(),
             endpoint_flood_b.id().to_string(),
         ])
@@ -2350,7 +2367,7 @@ mod tests {
             },
         );
         // N + 1 = 3 admitted peers, bound N = 2.
-        handler_client.limits.max_concurrent_outbound_exchanges = 2;
+        handler_client.limits.maximum_concurrent_outbound_exchanges = 2;
 
         wait_until_dialable(&endpoint_client).await;
         wait_until_dialable(&endpoint_source).await;
@@ -2358,14 +2375,14 @@ mod tests {
         wait_until_dialable(&endpoint_flood_b).await;
 
         // Only the flooders resolve at first, so they take both slots.
-        address_lookup.add_endpoint_info(loopback_addr(&endpoint_flood_a));
-        address_lookup.add_endpoint_info(loopback_addr(&endpoint_flood_b));
+        address_lookup.add_endpoint_info(loopback_address(&endpoint_flood_a));
+        address_lookup.add_endpoint_info(loopback_address(&endpoint_flood_b));
 
         let gossip_client = iroh_gossip::net::Gossip::builder().spawn(endpoint_client.clone());
         let client_node = PeerNode::new(
             endpoint_client,
             gossip_client,
-            PeerNodeConfig {
+            PeerNodeConfiguration {
                 swarm_topic: "openledger/r5-outbound-bound".to_owned(),
                 anti_entropy_interval_ms: 200,
             },
@@ -2379,7 +2396,7 @@ mod tests {
             0,
             "precondition: the healthy peer is still unreachable"
         );
-        address_lookup.add_endpoint_info(loopback_addr(&endpoint_source));
+        address_lookup.add_endpoint_info(loopback_address(&endpoint_source));
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
         let converged = loop {
@@ -2460,12 +2477,12 @@ mod tests {
             vec!["missing-parent".to_owned()],
             Some("peer-a".to_owned()),
         );
-        assert_eq!(buffer.read().await.len(), 1);
+        assert_eq!(buffer.read().await.length(), 1);
 
         // A clock one TTL plus a margin ahead: everything already in the buffer
         // is expired as far as the loop is concerned.
         spawn_orphan_eviction_loop_with(buffer.clone(), Duration::from_millis(20), || {
-            Instant::now() + p2p::orphan_buffer::MAX_ORPHAN_AGE + Duration::from_secs(60)
+            Instant::now() + p2p::orphan_buffer::MAXIMUM_ORPHAN_AGE + Duration::from_secs(60)
         });
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -2495,14 +2512,14 @@ mod tests {
     fn orphan_eviction_cadence_is_the_ttl_quarter() {
         assert_eq!(
             ORPHAN_EVICTION_INTERVAL,
-            p2p::orphan_buffer::MAX_ORPHAN_AGE / 4
+            p2p::orphan_buffer::MAXIMUM_ORPHAN_AGE / 4
         );
     }
 
     #[test]
     fn test_load_or_create_secret_key_creates_new() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("test.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("test.secret");
 
         let key1 = load_or_create_secret_key(&key_path).unwrap();
         assert!(key_path.exists(), "Key file should be created");
@@ -2517,8 +2534,8 @@ mod tests {
     fn test_secret_key_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("perm.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("perm.secret");
         load_or_create_secret_key(&key_path).unwrap();
 
         let mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
@@ -2530,8 +2547,8 @@ mod tests {
     fn test_secret_key_load_rejects_group_readable() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("open.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("open.secret");
         std::fs::write(&key_path, hex::encode([7u8; 32])).unwrap();
         let mut permissions = std::fs::metadata(&key_path).unwrap().permissions();
         permissions.set_mode(0o644);
@@ -2563,9 +2580,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_secret_key_write_refuses_to_follow_a_planted_symlink() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("planted.secret");
-        let attacker_target = dir.path().join("attacker-owned");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("planted.secret");
+        let attacker_target = directory.path().join("attacker-owned");
         std::os::unix::fs::symlink(&attacker_target, &key_path).expect("plant symlink");
 
         let error = write_secret_key_file(&key_path, &hex::encode([5u8; 32]))
@@ -2600,11 +2617,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_secret_key_read_refuses_to_follow_a_symlink() {
-        let dir = tempfile::tempdir().unwrap();
-        let planted_key = dir.path().join("elsewhere.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let planted_key = directory.path().join("elsewhere.secret");
         write_secret_key_file(&planted_key, &hex::encode([0x42u8; 32]))
             .expect("write a well-formed 0600 key to the symlink target");
-        let key_path = dir.path().join("node.secret");
+        let key_path = directory.path().join("node.secret");
         std::os::unix::fs::symlink(&planted_key, &key_path).expect("plant symlink");
 
         for (loader, result) in [
@@ -2640,8 +2657,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_secret_key_read_refuses_a_non_regular_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("a-directory.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("a-directory.secret");
         std::fs::create_dir(&key_path).unwrap();
 
         let error = load_secret_key(&key_path).expect_err("a directory is not a key file");
@@ -2659,8 +2676,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_secret_key_read_refuses_a_fifo_without_blocking() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("fifo.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("fifo.secret");
         let status = std::process::Command::new("mkfifo")
             .arg(&key_path)
             .status()
@@ -2672,10 +2689,10 @@ mod tests {
             let _ = sender.send((
                 load_secret_key(&polled)
                     .map(|_| ())
-                    .map_err(|e| e.to_string()),
+                    .map_err(|error| error.to_string()),
                 load_or_create_secret_key(&polled)
                     .map(|_| ())
-                    .map_err(|e| e.to_string()),
+                    .map_err(|error| error.to_string()),
             ));
         });
         let (load, load_or_create) = receiver
@@ -2693,10 +2710,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_secret_key_read_refuses_a_hard_linked_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let original = dir.path().join("original.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let original = directory.path().join("original.secret");
         write_secret_key_file(&original, &hex::encode([3u8; 32])).unwrap();
-        let key_path = dir.path().join("node.secret");
+        let key_path = directory.path().join("node.secret");
         std::fs::hard_link(&original, &key_path).unwrap();
         let error = load_secret_key(&key_path).expect_err("a hard-linked key is refused");
         assert!(error.to_string().contains("hard links"), "{error}");
@@ -2737,8 +2754,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_permission_check_refuses_a_key_owned_by_another_uid() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("foreign.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("foreign.secret");
         write_secret_key_file(&key_path, &hex::encode([6u8; 32])).unwrap();
         let file = File::open(&key_path).unwrap();
         let ours = effective_uid();
@@ -2762,8 +2779,8 @@ mod tests {
     fn test_effective_uid_matches_the_owner_of_a_key_we_create() {
         use std::os::unix::fs::MetadataExt;
 
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("own.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("own.secret");
         let created = load_or_create_secret_key(&key_path).expect("create");
 
         assert_eq!(
@@ -2787,8 +2804,8 @@ mod tests {
     fn test_empty_secret_key_file_is_regenerated() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("crashed.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("crashed.secret");
         write_secret_key_file(&key_path, "").expect("simulate a write that died before write_all");
         assert_eq!(std::fs::metadata(&key_path).unwrap().len(), 0);
 
@@ -2818,8 +2835,8 @@ mod tests {
     /// Whitespace-only is empty too — a crashed write can leave a stray newline.
     #[test]
     fn test_whitespace_only_secret_key_file_is_regenerated() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("whitespace.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("whitespace.secret");
         write_secret_key_file(&key_path, "\n").expect("write whitespace-only key file");
 
         let key =
@@ -2835,9 +2852,9 @@ mod tests {
     /// nothing to bootstrap a new key into.
     #[test]
     fn test_load_secret_key_refuses_to_invent_a_key() {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
 
-        let missing = dir.path().join("absent.secret");
+        let missing = directory.path().join("absent.secret");
         let error = load_secret_key(&missing).expect_err("missing key must be fatal");
         assert!(error.to_string().contains("does not exist"), "got: {error}");
         assert!(
@@ -2845,7 +2862,7 @@ mod tests {
             "the load-only path must not create a key"
         );
 
-        let empty = dir.path().join("empty.secret");
+        let empty = directory.path().join("empty.secret");
         write_secret_key_file(&empty, "").unwrap();
         let error = load_secret_key(&empty).expect_err("empty key must be fatal");
         assert!(error.to_string().contains("is empty"), "got: {error}");
@@ -2862,11 +2879,11 @@ mod tests {
     /// being read. `fstat` on the descriptor reports the 0600 inode we hold.
     #[cfg(unix)]
     #[test]
-    fn test_permission_check_stats_the_open_handle_not_the_path() {
+    fn test_permission_check_statistics_the_open_handle_not_the_path() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("swapped.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("swapped.secret");
         std::fs::write(&key_path, hex::encode([3u8; 32])).unwrap();
         let mut permissions = std::fs::metadata(&key_path).unwrap().permissions();
         permissions.set_mode(0o600);
@@ -2890,8 +2907,8 @@ mod tests {
     /// directive signer are the same key, byte for byte.
     #[test]
     fn test_one_load_backs_both_the_iroh_identity_and_the_signer() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("shared.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("shared.secret");
 
         let material = load_or_create_secret_key(&key_path).expect("create key");
 
@@ -2903,7 +2920,7 @@ mod tests {
 
         assert_eq!(
             endpoint_identity,
-            signer.public_key_hex(),
+            signer.public_key_hexadecimal(),
             "the endpoint identity and the signer must derive from the one loaded key"
         );
     }
@@ -2911,8 +2928,8 @@ mod tests {
     /// `NodeSecretKey`'s `Debug` must not print key material.
     #[test]
     fn test_node_secret_key_debug_is_redacted() {
-        let dir = tempfile::tempdir().unwrap();
-        let key_path = dir.path().join("redacted.secret");
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("redacted.secret");
         let material = load_or_create_secret_key(&key_path).unwrap();
 
         let rendered = format!("{material:?}");
@@ -2924,16 +2941,16 @@ mod tests {
     }
 
     #[test]
-    fn test_iroh_endpoint_id_matches_dalek_public_key_hex() {
+    fn test_iroh_endpoint_identifier_matches_dalek_public_key_hexadecimal() {
         let secret = SecretKey::generate();
-        let iroh_hex = secret.public().to_string();
+        let iroh_hexadecimal = secret.public().to_string();
         let dalek = security::signing::PeerKeySignatureProvider::from_bytes(
             &secret.to_bytes(),
             String::new(),
         );
         assert_eq!(
-            iroh_hex,
-            dalek.public_key_hex(),
+            iroh_hexadecimal,
+            dalek.public_key_hexadecimal(),
             "openledger-author (EndpointId Display) must equal the Ed25519 verifying-key hex used to verify signatures"
         );
     }
@@ -2944,16 +2961,16 @@ mod tests {
     /// signs with — so a node that signs with P2P off writes the author id it
     /// will have with P2P on, and its consistency check never fires.
     #[test]
-    fn t80_the_author_id_from_the_key_is_the_endpoint_id_and_the_signing_key() {
+    fn t80_the_author_identifier_from_the_key_is_the_endpoint_identifier_and_the_signing_key() {
         let secret = SecretKey::generate();
         let key = NodeSecretKey {
             bytes: Zeroizing::new(secret.to_bytes()),
         };
         let signer =
             security::signing::PeerKeySignatureProvider::from_bytes(key.bytes(), String::new());
-        assert_eq!(key.author_id(), secret.public().to_string());
-        assert_eq!(key.author_id(), signer.public_key_hex());
-        assert_ne!(key.author_id(), ledger::service::PLACEHOLDER_AUTHOR);
+        assert_eq!(key.author_identifier(), secret.public().to_string());
+        assert_eq!(key.author_identifier(), signer.public_key_hexadecimal());
+        assert_ne!(key.author_identifier(), ledger::service::PLACEHOLDER_AUTHOR);
     }
 
     /// 003 step 5: a future that holds a span entered across an await — as

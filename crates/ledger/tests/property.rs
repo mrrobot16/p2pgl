@@ -207,10 +207,10 @@ proptest! {
             .map_err(|errors| TestCaseError::fail(format!("{text:?} failed to parse: {errors:?}")))?;
         prop_assert_eq!(parsed.len(), 1);
         match &parsed[0] {
-            Directive::Transaction(txn) => {
-                prop_assert_eq!(&txn.postings[0].account, &account);
-                prop_assert_eq!(&txn.tags, &vec![tag]);
-                prop_assert_eq!(&txn.links, &vec![link]);
+            Directive::Transaction(transaction) => {
+                prop_assert_eq!(&transaction.postings[0].account, &account);
+                prop_assert_eq!(&transaction.tags, &vec![tag]);
+                prop_assert_eq!(&transaction.links, &vec![link]);
             }
             other => prop_assert!(false, "expected a transaction, got {:?}", other),
         }
@@ -254,11 +254,11 @@ proptest! {
 
 // ─── L-15: the serializer is injective over every reachable posting shape ────
 //
-// `compute_content_id` hashes the canonical serialization, so two distinct
+// `compute_content_identifier` hashes the canonical serialization, so two distinct
 // postings that render to the same bytes give two distinct directives ONE id —
 // the second is dropped as a G-Set duplicate and a signature over one body
 // authenticates the other. The two known collapses are `amount: None` carrying
-// a cost/price and `CostSpec { amount: None, date: Some(..) }`; both are now
+// a cost/price and `CostSpecification { amount: None, date: Some(..) }`; both are now
 // refused by `weights::posting_weight`, which every transaction ingress runs.
 // These properties pin the two halves of that closure: the shapes the parser can
 // actually produce are injective under the real serializer, and the two refused
@@ -273,10 +273,10 @@ fn posting_line() -> impl Strategy<Value = String> {
     let annotation = prop_oneof![
         Just(String::new()),
         Just(" {}".to_owned()),
-        (1i64..500).prop_map(|n| format!(" {{{n}.00 USD}}")),
-        (1i64..500).prop_map(|n| format!(" {{{n}.00 USD, 2020-03-04}}")),
-        (1i64..500).prop_map(|n| format!(" @ {n}.00 USD")),
-        (1i64..500).prop_map(|n| format!(" @@ {n}.00 USD")),
+        (1i64..500).prop_map(|number| format!(" {{{number}.00 USD}}")),
+        (1i64..500).prop_map(|number| format!(" {{{number}.00 USD, 2020-03-04}}")),
+        (1i64..500).prop_map(|number| format!(" @ {number}.00 USD")),
+        (1i64..500).prop_map(|number| format!(" @@ {number}.00 USD")),
     ];
     prop_oneof![
         Just("  Assets:Stock".to_owned()),
@@ -302,11 +302,11 @@ proptest! {
             let text = format!("2024-01-15 * \"x\"\n{line}\n  Equity:Opening\n");
             let parsed = parse_file(&text)
                 .map_err(|errors| TestCaseError::fail(format!("{text:?}: {errors:?}")))?;
-            let Directive::Transaction(txn) = &parsed[0] else {
+            let Directive::Transaction(transaction) = &parsed[0] else {
                 return Err(TestCaseError::fail("expected a transaction"));
             };
-            let posting = txn.postings[0].clone();
-            let mut one = Transaction { postings: vec![posting.clone()], ..txn.clone() };
+            let posting = transaction.postings[0].clone();
+            let mut one = Transaction { postings: vec![posting.clone()], ..transaction.clone() };
             one.postings.truncate(1);
             Ok((posting, full_file_serialize(&[Directive::Transaction(one)], &[])))
         };
@@ -334,15 +334,15 @@ proptest! {
         day in 1u32..=28,
         total_price in any::<bool>(),
     ) {
-        let cost = ledger::model::CostSpec {
+        let cost = ledger::model::CostSpecification {
             amount: Some(Amount { number: Decimal::from(number), currency: "USD".to_owned() }),
             date: None,
         };
         let price_amount = Amount { number: Decimal::from(number), currency: "USD".to_owned() };
         let price = if total_price {
-            ledger::model::PriceSpec::Total(price_amount)
+            ledger::model::PriceSpecification::Total(price_amount)
         } else {
-            ledger::model::PriceSpec::Unit(price_amount)
+            ledger::model::PriceSpecification::Unit(price_amount)
         };
 
         let elided = Posting {
@@ -369,11 +369,11 @@ proptest! {
             prop_assert!(sum_weights(std::slice::from_ref(&shaped)).is_err());
         }
 
-        // (b) `CostSpec { amount: None, date: Some(..) }`.
+        // (b) `CostSpecification { amount: None, date: Some(..) }`.
         let dated_empty = Posting {
             account: "Assets:Stock".to_owned(),
             amount: Some(Amount { number: Decimal::from(number), currency: "AAPL".to_owned() }),
-            cost: Some(ledger::model::CostSpec {
+            cost: Some(ledger::model::CostSpecification {
                 amount: None,
                 date: NaiveDate::from_ymd_opt(2020, 3, day),
             }),
@@ -381,7 +381,7 @@ proptest! {
             metadata: BTreeMap::new(),
         };
         let undated_empty = Posting {
-            cost: Some(ledger::model::CostSpec { amount: None, date: None }),
+            cost: Some(ledger::model::CostSpecification { amount: None, date: None }),
             ..dated_empty.clone()
         };
         prop_assert_ne!(&dated_empty, &undated_empty);

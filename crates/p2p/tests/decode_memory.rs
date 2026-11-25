@@ -34,10 +34,11 @@ use std::sync::{Mutex, MutexGuard};
 
 use p2p::cbor_scan::CborScanError;
 use p2p::protocol::{
-    DirectiveKind, SupplyEntry, WireCodec, WireError, WireMessage, MAX_MESSAGE_SIZE,
-    MAX_SUPPLY_ENTRIES, MAX_WANT_IDS, SUPPLY_TYPE_DISCRIMINATOR, SUPPLY_VARIANT_DISCRIMINATOR_V2,
+    DirectiveKind, SupplyEntry, WireCodec, WireError, WireMessage, MAXIMUM_MESSAGE_SIZE,
+    MAXIMUM_SUPPLY_ENTRIES, MAXIMUM_WANT_IDENTIFIERS, SUPPLY_TYPE_DISCRIMINATOR,
+    SUPPLY_VARIANT_DISCRIMINATOR_V2,
 };
-use p2p::union_merge::{validate_supply_entry, MergeError, MAX_REPORTED_PARSE_ERRORS};
+use p2p::union_merge::{validate_supply_entry, MergeError, MAXIMUM_REPORTED_PARSE_ERRORS};
 
 /// Serializes the measuring tests in this binary — see the module docs.
 static MEASUREMENT: Mutex<()> = Mutex::new(());
@@ -104,7 +105,7 @@ fn peak_allocated_during<T>(call: impl FnOnce() -> T) -> (T, usize) {
 /// Elements in the crafted frame's `entries` array header.
 ///
 /// One CBOR byte each (`0x00`, integer zero), so the frame lands just under the
-/// 16 MiB `MAX_MESSAGE_SIZE` — the largest frame the receive path will even
+/// 16 MiB `MAXIMUM_MESSAGE_SIZE` — the largest frame the receive path will even
 /// consider, which is where the amplification is worst.
 const FORGED_ENTRIES: u32 = 16_000_000;
 
@@ -138,7 +139,7 @@ fn forged_supply_frame() -> Vec<u8> {
     frame
 }
 
-/// A real, maximal-cardinality `Supply`: `MAX_SUPPLY_ENTRIES` entries with a
+/// A real, maximal-cardinality `Supply`: `MAXIMUM_SUPPLY_ENTRIES` entries with a
 /// 32 KiB economic body each, encoded by the production serializer.
 ///
 /// Every entry carries every key the closed envelope set allows (H-09), which is
@@ -146,9 +147,9 @@ fn forged_supply_frame() -> Vec<u8> {
 /// walks against is sized for exactly this, so a frame that decodes here is a
 /// frame the gate cannot be refusing in production.
 fn honest_supply_frame() -> Vec<u8> {
-    let entries: Vec<SupplyEntry> = (0..MAX_SUPPLY_ENTRIES)
+    let entries: Vec<SupplyEntry> = (0..MAXIMUM_SUPPLY_ENTRIES)
         .map(|index| SupplyEntry {
-            id: format!("{index:064x}"),
+            identifier: format!("{index:064x}"),
             kind: DirectiveKind::Open,
             economic_bean: "x".repeat(32 * 1024),
             envelope: ledger::service::ENVELOPE_KEYS
@@ -186,7 +187,7 @@ fn oversized_supply_frame_is_rejected_within_a_bounded_peak() {
     // ── The attack ──────────────────────────────────────────────────────────
     let frame = forged_supply_frame();
     assert!(
-        frame.len() <= MAX_MESSAGE_SIZE as usize,
+        frame.len() <= MAXIMUM_MESSAGE_SIZE as usize,
         "the frame must be one the receive path would accept on size"
     );
     let budget = frame.len() * PEAK_BUDGET_MULTIPLE;
@@ -204,7 +205,7 @@ fn oversized_supply_frame_is_rejected_within_a_bounded_peak() {
         WireError::BatchTooLarge {
             kind: "supply",
             count: FORGED_ENTRIES as usize,
-            max: MAX_SUPPLY_ENTRIES,
+            maximum: MAXIMUM_SUPPLY_ENTRIES,
         },
         "the frame must be REJECTED, not merely rejected cheaply"
     );
@@ -223,7 +224,7 @@ fn oversized_supply_frame_is_rejected_within_a_bounded_peak() {
     let (decoded, honest_peak) = peak_allocated_during(|| WireMessage::decode_checked(&honest));
 
     println!(
-        "honest frame: {} bytes, {MAX_SUPPLY_ENTRIES} entries, peak {honest_peak} bytes \
+        "honest frame: {} bytes, {MAXIMUM_SUPPLY_ENTRIES} entries, peak {honest_peak} bytes \
          ({:.2}× frame, budget {honest_budget})",
         honest.len(),
         honest_peak as f64 / honest.len() as f64,
@@ -231,7 +232,7 @@ fn oversized_supply_frame_is_rejected_within_a_bounded_peak() {
     let Ok(WireMessage::Supply { entries, .. }) = decoded else {
         panic!("a maximal honest Supply must still decode");
     };
-    assert_eq!(entries.len(), MAX_SUPPLY_ENTRIES);
+    assert_eq!(entries.len(), MAXIMUM_SUPPLY_ENTRIES);
     assert!(
         honest_peak <= honest_budget,
         "an honest {}-byte Supply peaked at {honest_peak} bytes, over the \
@@ -255,7 +256,7 @@ const WANT_PREFIX_BYTES: u32 = 23;
 /// frame the ALPN read path will accept, and therefore the worst case for this
 /// arm. (The `gl-node` constant is not reachable from a `p2p` test, so the
 /// number is restated here rather than imported.)
-const FORGED_WANT_IDS: u32 = 1024 * 1024 - WANT_PREFIX_BYTES;
+const FORGED_WANT_IDENTIFIERS: u32 = 1024 * 1024 - WANT_PREFIX_BYTES;
 
 /// A ~1 MiB frame that is a genuine `Want` right up to its `ids` array header,
 /// which then claims a million one-byte elements.
@@ -264,24 +265,25 @@ const FORGED_WANT_IDS: u32 = 1024 * 1024 - WANT_PREFIX_BYTES;
 /// byte, which is what makes this the densest element count a frame of this size
 /// can carry — and the shape the T43 residual note measured at 80×.
 fn forged_want_frame() -> Vec<u8> {
-    let mut frame = Vec::with_capacity(FORGED_WANT_IDS as usize + WANT_PREFIX_BYTES as usize);
+    let mut frame =
+        Vec::with_capacity(FORGED_WANT_IDENTIFIERS as usize + WANT_PREFIX_BYTES as usize);
     frame.push(0xa3);
     frame.extend_from_slice(b"\x64type\x64want");
     frame.extend_from_slice(b"\x61v\x01");
     frame.extend_from_slice(b"\x63ids\x9a");
-    frame.extend_from_slice(&FORGED_WANT_IDS.to_be_bytes());
+    frame.extend_from_slice(&FORGED_WANT_IDENTIFIERS.to_be_bytes());
     assert_eq!(frame.len(), WANT_PREFIX_BYTES as usize);
-    frame.resize(frame.len() + FORGED_WANT_IDS as usize, 0x60);
+    frame.resize(frame.len() + FORGED_WANT_IDENTIFIERS as usize, 0x60);
     frame
 }
 
-/// A real, maximal-cardinality `Want`: `MAX_WANT_IDS` sixty-four-hex ids,
+/// A real, maximal-cardinality `Want`: `MAXIMUM_WANT_IDENTIFIERS` sixty-four-hex ids,
 /// encoded by the production serializer.
 fn honest_want_frame() -> Vec<u8> {
-    let ids = (0..MAX_WANT_IDS)
+    let identifiers = (0..MAXIMUM_WANT_IDENTIFIERS)
         .map(|index| format!("{index:064x}"))
         .collect();
-    WireMessage::want(ids).to_cbor().unwrap()
+    WireMessage::want(identifiers).to_cbor().unwrap()
 }
 
 /// T43b: a 1 MiB `Want` claiming a million ids is rejected, and rejecting it
@@ -329,7 +331,7 @@ fn oversized_want_frame_is_rejected_within_a_bounded_peak() {
     let (result, peak) = peak_allocated_during(|| WireMessage::decode_checked(&frame));
 
     println!(
-        "forged want: {} bytes, {FORGED_WANT_IDS} claimed ids, peak {peak} bytes \
+        "forged want: {} bytes, {FORGED_WANT_IDENTIFIERS} claimed ids, peak {peak} bytes \
          ({:.2}× frame, budget {budget})",
         frame.len(),
         peak as f64 / frame.len() as f64,
@@ -338,8 +340,8 @@ fn oversized_want_frame_is_rejected_within_a_bounded_peak() {
         result.unwrap_err(),
         WireError::BatchTooLarge {
             kind: "want",
-            count: FORGED_WANT_IDS as usize,
-            max: MAX_WANT_IDS,
+            count: FORGED_WANT_IDENTIFIERS as usize,
+            maximum: MAXIMUM_WANT_IDENTIFIERS,
         },
         "the frame must be REJECTED, not merely rejected cheaply"
     );
@@ -358,15 +360,15 @@ fn oversized_want_frame_is_rejected_within_a_bounded_peak() {
     let (decoded, honest_peak) = peak_allocated_during(|| WireMessage::decode_checked(&honest));
 
     println!(
-        "honest want: {} bytes, {MAX_WANT_IDS} ids, peak {honest_peak} bytes \
+        "honest want: {} bytes, {MAXIMUM_WANT_IDENTIFIERS} ids, peak {honest_peak} bytes \
          ({:.2}× frame, budget {honest_budget})",
         honest.len(),
         honest_peak as f64 / honest.len() as f64,
     );
-    let Ok(WireMessage::Want { ids, .. }) = decoded else {
+    let Ok(WireMessage::Want { identifiers, .. }) = decoded else {
         panic!("a maximal honest Want must still decode");
     };
-    assert_eq!(ids.len(), MAX_WANT_IDS);
+    assert_eq!(identifiers.len(), MAXIMUM_WANT_IDENTIFIERS);
     assert!(
         honest_peak <= honest_budget,
         "an honest {}-byte Want peaked at {honest_peak} bytes, over the \
@@ -381,7 +383,7 @@ fn oversized_want_frame_is_rejected_within_a_bounded_peak() {
 /// Elements in the crafted frame's HIDDEN array header.
 ///
 /// One CBOR byte each, so both frames below land just under the 16 MiB
-/// `MAX_MESSAGE_SIZE` — the largest frame the receive path will consider, and
+/// `MAXIMUM_MESSAGE_SIZE` — the largest frame the receive path will consider, and
 /// the size T26's peek gate deliberately admits for a `Supply`. This is the same
 /// count `FORGED_ENTRIES` uses, for the same reason: it is the densest element
 /// count a frame of this size can carry.
@@ -411,7 +413,7 @@ fn hidden_tail_supply_frame() -> Vec<u8> {
 ///
 /// `{"type": "supply", "v": 1, "entries": [[16 M items]]}`. The `entries` header
 /// claims exactly one element and is telling the truth, so no bound on the entry
-/// COUNT can see this frame — it is inside `MAX_SUPPLY_ENTRIES` by a factor of
+/// COUNT can see this frame — it is inside `MAXIMUM_SUPPLY_ENTRIES` by a factor of
 /// 256. Only a bound on what one entry may be WORTH refuses it.
 fn hidden_entry_supply_frame() -> Vec<u8> {
     let mut frame = Vec::with_capacity(HIDDEN_ITEMS as usize + 32);
@@ -463,7 +465,7 @@ fn supply_payload_hidden_from_the_entry_count_is_rejected_within_a_bounded_peak(
     // ── Hidden behind an empty `entries` ────────────────────────────────────
     let frame = hidden_tail_supply_frame();
     assert!(
-        frame.len() <= MAX_MESSAGE_SIZE as usize,
+        frame.len() <= MAXIMUM_MESSAGE_SIZE as usize,
         "the frame must be one the receive path would accept on size"
     );
     let budget = frame.len() * PEAK_BUDGET_MULTIPLE;
@@ -521,7 +523,7 @@ fn supply_payload_hidden_from_the_entry_count_is_rejected_within_a_bounded_peak(
     let (decoded, honest_peak) = peak_allocated_during(|| WireMessage::decode_checked(&honest));
 
     println!(
-        "honest supply: {} bytes, {MAX_SUPPLY_ENTRIES} entries with a full envelope, peak \
+        "honest supply: {} bytes, {MAXIMUM_SUPPLY_ENTRIES} entries with a full envelope, peak \
          {honest_peak} bytes ({:.2}× frame, budget {honest_budget})",
         honest.len(),
         honest_peak as f64 / honest.len() as f64,
@@ -529,7 +531,7 @@ fn supply_payload_hidden_from_the_entry_count_is_rejected_within_a_bounded_peak(
     let Ok(WireMessage::Supply { entries, .. }) = decoded else {
         panic!("a maximal honest Supply must still decode");
     };
-    assert_eq!(entries.len(), MAX_SUPPLY_ENTRIES);
+    assert_eq!(entries.len(), MAXIMUM_SUPPLY_ENTRIES);
     assert_eq!(
         entries[0].envelope.len(),
         ledger::service::ENVELOPE_KEYS.len(),
@@ -550,7 +552,7 @@ fn supply_payload_hidden_from_the_entry_count_is_rejected_within_a_bounded_peak(
 /// is not its hash — the id-form check passes and the body is what decides.
 fn entry_with_body(body: String) -> SupplyEntry {
     SupplyEntry {
-        id: "0".repeat(64),
+        identifier: "0".repeat(64),
         kind: DirectiveKind::Open,
         economic_bean: body,
         envelope: std::collections::BTreeMap::new(),
@@ -574,23 +576,23 @@ const ENTRY_PEAK_BUDGET_MULTIPLE: usize = 4;
 #[test]
 fn a_thousand_block_body_is_refused_within_a_bounded_peak_and_a_small_error() {
     let _measuring = measurement_lock();
-    let mib = 1024 * 1024;
+    let mebibytes = 1024 * 1024;
     let shapes = [
-        ("\"x\\n\" x 512k", "x\n".repeat(mib / 2)),
-        ("\"x\\n\\n\" x 349k", "x\n\n".repeat(mib / 3)),
-        ("\" x\\n\" x 349k", " x\n".repeat(mib / 3)),
+        ("\"x\\n\" x 512k", "x\n".repeat(mebibytes / 2)),
+        ("\"x\\n\\n\" x 349k", "x\n\n".repeat(mebibytes / 3)),
+        ("\" x\\n\" x 349k", " x\n".repeat(mebibytes / 3)),
     ];
     for (name, body) in shapes {
-        let body_len = body.len();
+        let body_length = body.len();
         let entry = entry_with_body(body);
-        let budget = body_len * ENTRY_PEAK_BUDGET_MULTIPLE;
+        let budget = body_length * ENTRY_PEAK_BUDGET_MULTIPLE;
         let (result, peak) = peak_allocated_during(|| validate_supply_entry(&entry));
         let error = result.expect_err("a body of bad blocks must be refused");
         let rendered = error.to_string();
         println!(
-            "{name}: body {body_len} bytes, peak {peak} bytes ({:.2}× body, budget {budget}), \
+            "{name}: body {body_length} bytes, peak {peak} bytes ({:.2}× body, budget {budget}), \
              error {} bytes",
-            peak as f64 / body_len as f64,
+            peak as f64 / body_length as f64,
             rendered.len()
         );
         assert!(
@@ -599,7 +601,7 @@ fn a_thousand_block_body_is_refused_within_a_bounded_peak_and_a_small_error() {
         );
         assert!(
             peak <= budget,
-            "{name}: validating a {body_len}-byte body peaked at {peak} bytes, over the \
+            "{name}: validating a {body_length}-byte body peaked at {peak} bytes, over the \
              {ENTRY_PEAK_BUDGET_MULTIPLE}× budget of {budget}"
         );
         assert!(
@@ -613,40 +615,44 @@ fn a_thousand_block_body_is_refused_within_a_bounded_peak_and_a_small_error() {
 /// H-18, the bounded parser on its own: a body that PASSES the block count
 /// (one header) and then fails 349k times inside `parse_file_bounded` — stray
 /// indented lines before a bad header. This is the layer that used to keep
-/// one `ParseError` per failure; it now keeps `MAX_REPORTED_PARSE_ERRORS`
+/// one `ParseError` per failure; it now keeps `MAXIMUM_REPORTED_PARSE_ERRORS`
 /// and counts the rest, so the peak is bounded by the body, not by the
 /// failure count, and the rendered error is a constant size.
 #[test]
 fn the_bounded_parser_peaks_within_budget_on_a_body_the_block_count_admits() {
     let _measuring = measurement_lock();
-    let mib = 1024 * 1024;
-    // `mib / 3 - 1` stray lines plus the header: just under the 1 MiB bean cap.
-    let body = format!("{}x\n", " x\n".repeat(mib / 3 - 1));
-    assert!(body.len() <= mib && body.len() > mib - 8, "{}", body.len());
-    let body_len = body.len();
+    let mebibytes = 1024 * 1024;
+    // `mebibytes / 3 - 1` stray lines plus the header: just under the 1 MiB bean cap.
+    let body = format!("{}x\n", " x\n".repeat(mebibytes / 3 - 1));
+    assert!(
+        body.len() <= mebibytes && body.len() > mebibytes - 8,
+        "{}",
+        body.len()
+    );
+    let body_length = body.len();
     assert_eq!(ledger::parse::count_directive_headers(&body), 1);
     let entry = entry_with_body(body);
-    let budget = body_len * ENTRY_PEAK_BUDGET_MULTIPLE;
+    let budget = body_length * ENTRY_PEAK_BUDGET_MULTIPLE;
 
     let (result, peak) = peak_allocated_during(|| validate_supply_entry(&entry));
     let error = result.expect_err("a body of stray lines must be refused");
     let rendered = error.to_string();
     println!(
-        "stray-lines-then-header: body {body_len} bytes, peak {peak} bytes ({:.2}× body, \
+        "stray-lines-then-header: body {body_length} bytes, peak {peak} bytes ({:.2}× body, \
          budget {budget}), error {} bytes",
-        peak as f64 / body_len as f64,
+        peak as f64 / body_length as f64,
         rendered.len()
     );
     let MergeError::ParseError(detail) = &error else {
         panic!("expected a parse error, got {error}");
     };
     assert!(
-        detail.starts_with(&format!("{} parse error(s); first: ", mib / 3)),
+        detail.starts_with(&format!("{} parse error(s); first: ", mebibytes / 3)),
         "{detail}"
     );
     assert_eq!(
         detail.matches("Unexpected indented line").count(),
-        MAX_REPORTED_PARSE_ERRORS
+        MAXIMUM_REPORTED_PARSE_ERRORS
     );
     assert!(
         peak <= budget,
@@ -658,34 +664,34 @@ fn the_bounded_parser_peaks_within_budget_on_a_body_the_block_count_admits() {
     let (bounded, parser_peak) = peak_allocated_during(|| {
         ledger::parse::parse_file_bounded(
             &entry.economic_bean,
-            MAX_REPORTED_PARSE_ERRORS,
+            MAXIMUM_REPORTED_PARSE_ERRORS,
             ledger::parse::ParseLimits::RESOURCE,
         )
     });
     let bounded = bounded.expect_err("must fail");
     println!(
         "parse_file_bounded alone: peak {parser_peak} bytes ({:.2}× body), kept {} of {}",
-        parser_peak as f64 / body_len as f64,
+        parser_peak as f64 / body_length as f64,
         bounded.errors.len(),
         bounded.total
     );
-    assert_eq!(bounded.errors.len(), MAX_REPORTED_PARSE_ERRORS);
-    assert_eq!(bounded.total, mib / 3);
+    assert_eq!(bounded.errors.len(), MAXIMUM_REPORTED_PARSE_ERRORS);
+    assert_eq!(bounded.total, mebibytes / 3);
     assert!(parser_peak <= budget);
 }
 
 // ─── T75 / M-48: bodies that PARSE, and the frame that queues them ──────────
 
-const MIB: usize = 1024 * 1024;
+const MEBIBYTES: usize = 1024 * 1024;
 
 /// A `Supply` entry for `body` under its TRUE id and a transaction envelope,
 /// so nothing but a cardinality cap can refuse it — exactly the entry the
 /// audit measured `Ok` at 41.7×.
-fn entry_with_true_id(body: String) -> SupplyEntry {
+fn entry_with_true_identifier(body: String) -> SupplyEntry {
     let parsed = ledger::parse::parse_file(&body).expect("the shape parses on the file path");
     assert_eq!(parsed.len(), 1);
     SupplyEntry {
-        id: ledger::hash::compute_content_id(&parsed[0]),
+        identifier: ledger::hash::compute_content_identifier(&parsed[0]),
         kind: DirectiveKind::from_directive(&parsed[0]),
         economic_bean: body,
         envelope: std::collections::BTreeMap::from([
@@ -701,7 +707,7 @@ fn postings_with_metadata_body(narration: &str) -> String {
     let line = "  Assets:A 1 USD\n  k: \"\"\n";
     format!(
         "2024-01-01 * \"{narration}\"\n{}",
-        line.repeat((MIB - 60) / line.len())
+        line.repeat((MEBIBYTES - 60) / line.len())
     )
 }
 
@@ -735,7 +741,7 @@ fn parsed_flood_bodies_are_refused_within_the_entry_budget() {
     let posting = "  Assets:A 1 USD\n";
     let mut posting_metadata = String::from("2024-01-01 *\n  Assets:A 1 USD\n");
     let mut key = 0usize;
-    while posting_metadata.len() + 14 < MIB {
+    while posting_metadata.len() + 14 < MEBIBYTES {
         posting_metadata.push_str(&format!("  k{key:06}: \"\"\n"));
         key += 1;
     }
@@ -744,7 +750,7 @@ fn parsed_flood_bodies_are_refused_within_the_entry_budget() {
             "61678 postings",
             format!(
                 "2024-01-01 *\n{}",
-                posting.repeat((MIB - 40) / posting.len())
+                posting.repeat((MEBIBYTES - 40) / posting.len())
             ),
         ),
         (
@@ -753,13 +759,13 @@ fn parsed_flood_bodies_are_refused_within_the_entry_budget() {
         ),
         (
             "349518 tags",
-            format!("2024-01-01 *{}\n", " #a".repeat((MIB - 20) / 3)),
+            format!("2024-01-01 *{}\n", " #a".repeat((MEBIBYTES - 20) / 3)),
         ),
         (
             "open + 349515 currencies",
             format!(
                 "2024-01-01 open Assets:A US{}\n",
-                ",US".repeat((MIB - 30) / 3)
+                ",US".repeat((MEBIBYTES - 30) / 3)
             ),
         ),
         ("74896 posting metadata keys", posting_metadata),
@@ -768,19 +774,19 @@ fn parsed_flood_bodies_are_refused_within_the_entry_budget() {
     // reports all of them rather than the first.
     let mut failures = Vec::new();
     for (name, body) in shapes {
-        let body_len = body.len();
+        let body_length = body.len();
         assert!(
-            body_len <= ledger::service::MAX_ECONOMIC_BEAN_LENGTH,
+            body_length <= ledger::service::MAXIMUM_ECONOMIC_BEAN_LENGTH,
             "{name}"
         );
-        let entry = entry_with_true_id(body);
-        let budget = body_len * ENTRY_PEAK_BUDGET_MULTIPLE;
+        let entry = entry_with_true_identifier(body);
+        let budget = body_length * ENTRY_PEAK_BUDGET_MULTIPLE;
         let (result, peak) = peak_allocated_during(|| validate_supply_entry(&entry));
         let verdict = result.as_ref().map(|_| "Ok").map_err(ToString::to_string);
         println!(
-            "{name}: body {body_len} bytes, peak {peak} bytes ({:.2}× body, budget {budget}): \
+            "{name}: body {body_length} bytes, peak {peak} bytes ({:.2}× body, budget {budget}): \
              {verdict:?}",
-            peak as f64 / body_len as f64,
+            peak as f64 / body_length as f64,
         );
         if !matches!(result, Err(MergeError::ResourceLimitExceeded(_))) {
             failures.push(format!(
@@ -789,9 +795,9 @@ fn parsed_flood_bodies_are_refused_within_the_entry_budget() {
         }
         if peak > budget {
             failures.push(format!(
-                "{name}: validating a {body_len}-byte body peaked at {peak} bytes ({:.2}×), \
+                "{name}: validating a {body_length}-byte body peaked at {peak} bytes ({:.2}×), \
                  over the {ENTRY_PEAK_BUDGET_MULTIPLE}× budget of {budget}",
-                peak as f64 / body_len as f64
+                peak as f64 / body_length as f64
             ));
         }
     }
@@ -801,17 +807,17 @@ fn parsed_flood_bodies_are_refused_within_the_entry_budget() {
     // header (the audit's 9.0×), stopped while the lines are collected.
     let junk = format!(
         "2024-01-01 open Assets:A\n{}",
-        "  x\n".repeat((MIB - 30) / 4)
+        "  x\n".repeat((MEBIBYTES - 30) / 4)
     );
-    let junk_len = junk.len();
+    let junk_length = junk.len();
     let entry = entry_with_body(junk);
     let (result, peak) = peak_allocated_during(|| validate_supply_entry(&entry));
     println!(
-        "262k junk body lines: body {junk_len} bytes, peak {peak} bytes ({:.2}× body)",
-        peak as f64 / junk_len as f64
+        "262k junk body lines: body {junk_length} bytes, peak {peak} bytes ({:.2}× body)",
+        peak as f64 / junk_length as f64
     );
     assert!(matches!(result, Err(MergeError::ResourceLimitExceeded(_))));
-    assert!(peak <= junk_len * ENTRY_PEAK_BUDGET_MULTIPLE);
+    assert!(peak <= junk_length * ENTRY_PEAK_BUDGET_MULTIPLE);
 }
 
 /// Peak permitted while phase 1 of `apply_supply_entries` runs over an
@@ -837,17 +843,17 @@ fn parsed_flood_bodies_are_refused_within_the_entry_budget() {
 const HONEST_FRAME_PEAK_MULTIPLE: usize = 16;
 
 /// The densest transaction the wire admits (T88 / L-102): `postings`
-/// shortest-line postings, `dir_meta` directive metadata keys and
+/// shortest-line postings, `directory_meta` directive metadata keys and
 /// `posting_meta` posting metadata keys spread across the postings (0925 A3's
 /// generator).
 fn densest_admitted_transaction(
     postings: usize,
-    dir_meta: usize,
+    directory_meta: usize,
     posting_meta: usize,
     tag: usize,
 ) -> String {
     let mut body = format!("2024-01-01 * \"{tag}\"\n");
-    for key in 0..dir_meta {
+    for key in 0..directory_meta {
         body.push_str(&format!("  m{key}: \"\"\n"));
     }
     let per_posting = posting_meta / postings;
@@ -909,10 +915,12 @@ fn a_frame_of_flood_bodies_is_refused_within_the_frame_budget() {
 
     // ── The attack ──────────────────────────────────────────────────────────
     let entries: Vec<SupplyEntry> = (0..15)
-        .map(|index| entry_with_true_id(postings_with_metadata_body(&format!("{index:03}"))))
+        .map(|index| {
+            entry_with_true_identifier(postings_with_metadata_body(&format!("{index:03}")))
+        })
         .collect();
     let frame = WireMessage::supply(entries.clone()).to_cbor().unwrap();
-    assert!(frame.len() <= MAX_MESSAGE_SIZE as usize);
+    assert!(frame.len() <= MAXIMUM_MESSAGE_SIZE as usize);
     let budget = frame.len() * ENTRY_PEAK_BUDGET_MULTIPLE;
     let (staged, peak) = phase_one(&entries);
     println!(
@@ -931,18 +939,18 @@ fn a_frame_of_flood_bodies_is_refused_within_the_frame_budget() {
     drop(entries);
 
     // ── Honest traffic ──────────────────────────────────────────────────────
-    let honest: Vec<SupplyEntry> = (0..MAX_SUPPLY_ENTRIES)
+    let honest: Vec<SupplyEntry> = (0..MAXIMUM_SUPPLY_ENTRIES)
         .map(|index| {
             let mut body = format!("2024-01-01 * \"Grocer\" \"weekly shop {index}\"\n");
-            for item in 0..ledger::service::MAX_POSTINGS_PER_TRANSACTION - 1 {
+            for item in 0..ledger::service::MAXIMUM_POSTINGS_PER_TRANSACTION - 1 {
                 body.push_str(&format!("  Expenses:Food:Item{item:04}   1.00 USD\n"));
             }
             body.push_str("  Assets:Cash  -999.00 USD\n");
-            entry_with_true_id(body)
+            entry_with_true_identifier(body)
         })
         .collect();
     let honest_frame = WireMessage::supply(honest.clone()).to_cbor().unwrap();
-    assert!(honest_frame.len() <= MAX_MESSAGE_SIZE as usize);
+    assert!(honest_frame.len() <= MAXIMUM_MESSAGE_SIZE as usize);
     let honest_budget = honest_frame.len() * HONEST_FRAME_PEAK_MULTIPLE;
     let (honest_staged, honest_peak) = phase_one(&honest);
     println!(
@@ -952,7 +960,7 @@ fn a_frame_of_flood_bodies_is_refused_within_the_frame_budget() {
         honest_peak as f64 / honest_frame.len() as f64,
     );
     assert_eq!(
-        honest_staged, MAX_SUPPLY_ENTRIES,
+        honest_staged, MAXIMUM_SUPPLY_ENTRIES,
         "every honest entry is staged"
     );
     assert!(
@@ -964,18 +972,18 @@ fn a_frame_of_flood_bodies_is_refused_within_the_frame_budget() {
     drop(honest);
 
     // ── The densest frame the wire admits (T88 / L-102) ────────────────────
-    let densest: Vec<SupplyEntry> = (0..MAX_SUPPLY_ENTRIES)
+    let densest: Vec<SupplyEntry> = (0..MAXIMUM_SUPPLY_ENTRIES)
         .map(|index| {
-            entry_with_true_id(densest_admitted_transaction(
-                ledger::service::MAX_POSTINGS_PER_TRANSACTION,
+            entry_with_true_identifier(densest_admitted_transaction(
+                ledger::service::MAXIMUM_POSTINGS_PER_TRANSACTION,
                 96,
-                ledger::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
+                ledger::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
                 index,
             ))
         })
         .collect();
     let densest_frame = WireMessage::supply(densest.clone()).to_cbor().unwrap();
-    assert!(densest_frame.len() <= MAX_MESSAGE_SIZE as usize);
+    assert!(densest_frame.len() <= MAXIMUM_MESSAGE_SIZE as usize);
     let densest_budget = densest_frame.len() * HONEST_FRAME_PEAK_MULTIPLE;
     let (densest_staged, densest_peak) = phase_one(&densest);
     println!(
@@ -985,7 +993,7 @@ fn a_frame_of_flood_bodies_is_refused_within_the_frame_budget() {
         densest_peak as f64 / densest_frame.len() as f64,
     );
     assert_eq!(
-        densest_staged, MAX_SUPPLY_ENTRIES,
+        densest_staged, MAXIMUM_SUPPLY_ENTRIES,
         "every admitted entry is staged"
     );
     assert!(
@@ -1008,17 +1016,17 @@ fn a_frame_of_flood_bodies_is_refused_within_the_frame_budget() {
 const ADMITTED_FRAME_PEAK_BYTES: usize = 224 << 20;
 
 /// A transaction of `postings` shortest-line postings carrying `keys[i]`
-/// posting metadata keys each, valued `value`, plus `dir_meta` directive keys
+/// posting metadata keys each, valued `value`, plus `directory_meta` directive keys
 /// (0926 A5's generator).
 fn admitted_variant(
     postings: usize,
     keys: &[usize],
     value: &str,
-    dir_meta: usize,
+    directory_meta: usize,
     tag: usize,
 ) -> String {
     let mut body = format!("2024-01-01 * \"{tag}\"\n");
-    for key in 0..dir_meta {
+    for key in 0..directory_meta {
         body.push_str(&format!("  m{key}: \"{value}\"\n"));
     }
     for (index, count) in keys.iter().enumerate().take(postings) {
@@ -1047,23 +1055,25 @@ fn admitted_variant(
 #[test]
 fn every_admitted_frame_shape_peaks_under_an_absolute_bound() {
     let _measuring = measurement_lock();
-    let postings = ledger::service::MAX_POSTINGS_PER_TRANSACTION;
+    let postings = ledger::service::MAXIMUM_POSTINGS_PER_TRANSACTION;
     let spread = |total: usize| -> Vec<usize> {
         (0..postings)
             .map(|index| total / postings + usize::from(index < total % postings))
             .collect()
     };
-    let legacy = ledger::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY;
+    let legacy = ledger::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY;
     for (name, keys, value) in [
         ("one key per posting", spread(postings), ""),
         ("4,096 keys, one-byte values", spread(legacy), "x"),
     ] {
-        let entries: Vec<SupplyEntry> = (0..MAX_SUPPLY_ENTRIES)
-            .map(|index| entry_with_true_id(admitted_variant(postings, &keys, value, 96, index)))
+        let entries: Vec<SupplyEntry> = (0..MAXIMUM_SUPPLY_ENTRIES)
+            .map(|index| {
+                entry_with_true_identifier(admitted_variant(postings, &keys, value, 96, index))
+            })
             .collect();
         let frame = WireMessage::supply(entries.clone()).to_cbor().unwrap();
         assert!(
-            frame.len() <= MAX_MESSAGE_SIZE as usize,
+            frame.len() <= MAXIMUM_MESSAGE_SIZE as usize,
             "{name}: fits a frame"
         );
         let (staged, peak) = phase_one(&entries);
@@ -1073,7 +1083,7 @@ fn every_admitted_frame_shape_peaks_under_an_absolute_bound() {
             peak as f64 / frame.len() as f64,
         );
         assert_eq!(
-            staged, MAX_SUPPLY_ENTRIES,
+            staged, MAXIMUM_SUPPLY_ENTRIES,
             "{name}: every admitted entry is staged"
         );
         assert!(
@@ -1120,8 +1130,8 @@ fn wire_v2_frames_are_refused_or_decoded_within_the_same_bounds() {
     hidden.resize(hidden.len() + HIDDEN_ITEMS as usize, 0x00);
     let mut want = vec![0xa1];
     want.extend_from_slice(b"\x64want\xa2\x61v\x02\x63ids\x9a");
-    want.extend_from_slice(&FORGED_WANT_IDS.to_be_bytes());
-    want.resize(want.len() + FORGED_WANT_IDS as usize, 0x60);
+    want.extend_from_slice(&FORGED_WANT_IDENTIFIERS.to_be_bytes());
+    want.resize(want.len() + FORGED_WANT_IDENTIFIERS as usize, 0x60);
 
     for (label, frame, expected) in [
         (
@@ -1130,7 +1140,7 @@ fn wire_v2_frames_are_refused_or_decoded_within_the_same_bounds() {
             Some(WireError::BatchTooLarge {
                 kind: "supply",
                 count: FORGED_ENTRIES as usize,
-                max: MAX_SUPPLY_ENTRIES,
+                maximum: MAXIMUM_SUPPLY_ENTRIES,
             }),
         ),
         ("hidden entry", &hidden, None),
@@ -1139,12 +1149,12 @@ fn wire_v2_frames_are_refused_or_decoded_within_the_same_bounds() {
             &want,
             Some(WireError::BatchTooLarge {
                 kind: "want",
-                count: FORGED_WANT_IDS as usize,
-                max: MAX_WANT_IDS,
+                count: FORGED_WANT_IDENTIFIERS as usize,
+                maximum: MAXIMUM_WANT_IDENTIFIERS,
             }),
         ),
     ] {
-        assert!(frame.len() <= MAX_MESSAGE_SIZE as usize);
+        assert!(frame.len() <= MAXIMUM_MESSAGE_SIZE as usize);
         let budget = frame.len() * PEAK_BUDGET_MULTIPLE;
         let (result, peak) = peak_allocated_during(|| WireMessage::decode_checked_in(codec, frame));
         println!("v2 {label}: {} bytes, peak {peak} bytes", frame.len());
@@ -1159,9 +1169,9 @@ fn wire_v2_frames_are_refused_or_decoded_within_the_same_bounds() {
         assert!(peak <= budget, "{label}: peak {peak} over {budget}");
     }
 
-    let entries: Vec<SupplyEntry> = (0..MAX_SUPPLY_ENTRIES)
+    let entries: Vec<SupplyEntry> = (0..MAXIMUM_SUPPLY_ENTRIES)
         .map(|index| SupplyEntry {
-            id: format!("{index:064x}"),
+            identifier: format!("{index:064x}"),
             kind: DirectiveKind::Open,
             economic_bean: "x".repeat(32 * 1024),
             envelope: ledger::service::ENVELOPE_KEYS
@@ -1178,7 +1188,7 @@ fn wire_v2_frames_are_refused_or_decoded_within_the_same_bounds() {
         honest.len()
     );
     assert!(
-        matches!(decoded, Ok(WireMessage::Supply { ref entries, .. }) if entries.len() == MAX_SUPPLY_ENTRIES)
+        matches!(decoded, Ok(WireMessage::Supply { ref entries, .. }) if entries.len() == MAXIMUM_SUPPLY_ENTRIES)
     );
     assert!(
         peak <= budget,

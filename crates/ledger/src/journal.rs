@@ -491,7 +491,7 @@ fn directory_acl_lets_others_write(directory: &std::fs::File) -> bool {
         fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
         fn acl_get_entry(
             acl: *mut libc::c_void,
-            entry_id: libc::c_int,
+            entry_identifier: libc::c_int,
             entry: *mut *mut libc::c_void,
         ) -> libc::c_int;
         fn acl_get_tag_type(entry: *mut libc::c_void, tag: *mut libc::c_int) -> libc::c_int;
@@ -574,7 +574,7 @@ pub enum JournalError {
 }
 
 impl std::fmt::Display for JournalError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             JournalError::TooLarge { length, budget } => {
                 // M-35: the one shape that produces this on a node nobody
@@ -582,7 +582,7 @@ impl std::fmt::Display for JournalError {
                 // rename and the journal removal — the journal is then older
                 // than the `.bean` and every record in it is already folded in.
                 write!(
-                    f,
+                    formatter,
                     "ledger journal is {length} bytes (max {budget}); a journal older than the \
                      .bean it sits beside may be the leftover of a compaction that crashed before \
                      removing it, in which case its records are already folded into the .bean \
@@ -590,9 +590,12 @@ impl std::fmt::Display for JournalError {
                 )
             }
             JournalError::Corrupt { offset, reason } => {
-                write!(f, "ledger journal is corrupt at byte {offset}: {reason}")
+                write!(
+                    formatter,
+                    "ledger journal is corrupt at byte {offset}: {reason}"
+                )
             }
-            JournalError::Io(error) => write!(f, "ledger journal I/O error: {error}"),
+            JournalError::Io(error) => write!(formatter, "ledger journal I/O error: {error}"),
         }
     }
 }
@@ -639,7 +642,7 @@ pub fn record_bytes(payload: &str) -> String {
 
 /// Read and validate a journal, tolerating exactly one torn trailing record.
 ///
-/// `budget` caps the file size. Boot passes the whole `MAX_LEDGER_FILE_BYTES`
+/// `budget` caps the file size. Boot passes the whole `MAXIMUM_LEDGER_FILE_BYTES`
 /// (M-35: the append path, not this read, is what keeps canonical ∪ journal
 /// under the cap). It is also the bound a record header's claimed length is
 /// checked against: a claim larger than any journal this node could have
@@ -941,7 +944,11 @@ fn parse_header(header: &str) -> Option<(usize, &str)> {
         Err(error) if *error.kind() == std::num::IntErrorKind::PosOverflow => usize::MAX,
         Err(_) => return None,
     };
-    if hash.len() != 64 || !hash.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+    if hash.len() != 64
+        || !hash
+            .chars()
+            .all(|character| matches!(character, '0'..='9' | 'a'..='f'))
+    {
         return None;
     }
     Some((length, hash))
@@ -996,7 +1003,7 @@ pub fn append_record(path: &Path, record: &str) -> Result<(u64, bool), std::io::
     let length = file.metadata()?.len();
 
     if created {
-        sync_parent_directory(path);
+        synchronize_parent_directory(path);
     }
     Ok((length, created))
 }
@@ -1006,7 +1013,7 @@ pub fn append_record(path: &Path, record: &str) -> Result<(u64, bool), std::io::
 pub fn remove_journal(path: &Path) -> Result<(), std::io::Error> {
     match std::fs::remove_file(path) {
         Ok(()) => {
-            sync_parent_directory(path);
+            synchronize_parent_directory(path);
             Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1054,14 +1061,14 @@ pub fn retire_torn_journal(path: &Path) -> Result<Option<PathBuf>, std::io::Erro
         target = PathBuf::from(format!("{base}-{attempt}"));
     }
     std::fs::rename(path, &target)?;
-    sync_parent_directory(path);
+    synchronize_parent_directory(path);
     Ok(Some(target))
 }
 
 /// Best-effort fsync of the directory holding `path`, so a create or unlink of
 /// the entry itself is durable. Mirrors what `persist_atomically` does after
 /// its rename.
-fn sync_parent_directory(path: &Path) {
+fn synchronize_parent_directory(path: &Path) {
     let directory = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -1105,7 +1112,7 @@ pub enum FileTrust {
     /// under another account; `gl-node` warns separately when a file holding
     /// the API key is readable by others). Its own variant so the refusal and
     /// any later tightening name the config, not the ledger.
-    OperatorConfig,
+    OperatorConfiguration,
     /// A node-private file the node **reads** — the journal at boot and in the
     /// L-13 reload. Never followed through a symlink; must be owned by this
     /// uid, have exactly one link, and be writable by nobody else. Group/world
@@ -1146,7 +1153,7 @@ pub struct CheckedFile {
 /// L-49 race), in this order:
 ///
 /// 1. **`lstat`** (or `stat` for [`FileTrust::OperatorLedger`] and
-///    [`FileTrust::OperatorConfig`], which follow a symlink by policy) and
+///    [`FileTrust::OperatorConfiguration`], which follow a symlink by policy) and
 ///    require a regular file. Refusing here means a FIFO, device or directory
 ///    is never opened at all.
 /// 2. **`open`** with `O_NONBLOCK` — a FIFO swapped in after step 1 opens
@@ -1181,7 +1188,10 @@ fn open_checked_impl(
 ) -> std::io::Result<CheckedFile> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-    let follow = matches!(trust, FileTrust::OperatorLedger | FileTrust::OperatorConfig);
+    let follow = matches!(
+        trust,
+        FileTrust::OperatorLedger | FileTrust::OperatorConfiguration
+    );
     let inspect = |path: &Path| {
         if follow {
             std::fs::metadata(path)
@@ -1440,7 +1450,7 @@ mod tests {
         }
     }
 
-    fn temp_journal(name: &str) -> PathBuf {
+    fn temporary_journal(name: &str) -> PathBuf {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1458,7 +1468,7 @@ mod tests {
 
     #[test]
     fn records_round_trip_in_append_order() {
-        let path = temp_journal("round-trip");
+        let path = temporary_journal("round-trip");
         append_record(&path, &record_bytes("first\n")).unwrap();
         append_record(&path, &record_bytes("second\n")).unwrap();
         append_record(&path, &record_bytes("third\n")).unwrap();
@@ -1472,14 +1482,14 @@ mod tests {
 
     #[test]
     fn an_absent_journal_is_an_empty_scan() {
-        let scan = read_journal(&temp_journal("absent"), 1 << 20).unwrap();
+        let scan = read_journal(&temporary_journal("absent"), 1 << 20).unwrap();
         assert!(scan.payloads.is_empty());
         assert_eq!(scan.file_bytes, 0);
     }
 
     #[test]
     fn a_payload_truncated_mid_record_is_a_torn_tail() {
-        let path = temp_journal("torn-payload");
+        let path = temporary_journal("torn-payload");
         append_record(&path, &record_bytes("kept\n")).unwrap();
         append_record(&path, &record_bytes("0123456789abcdef\n")).unwrap();
 
@@ -1495,7 +1505,7 @@ mod tests {
 
     #[test]
     fn a_header_truncated_mid_line_is_a_torn_tail() {
-        let path = temp_journal("torn-header");
+        let path = temporary_journal("torn-header");
         append_record(&path, &record_bytes("kept\n")).unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
         bytes.extend_from_slice(b";;olj 12 abc");
@@ -1509,7 +1519,7 @@ mod tests {
 
     #[test]
     fn a_payload_with_the_wrong_hash_fails_closed() {
-        let path = temp_journal("bad-hash");
+        let path = temporary_journal("bad-hash");
         append_record(&path, &record_bytes("original\n")).unwrap();
         append_record(&path, &record_bytes("trailing\n")).unwrap();
         // Flip one byte inside the FIRST payload: full length is present, so
@@ -1532,7 +1542,7 @@ mod tests {
 
     #[test]
     fn a_malformed_complete_header_fails_closed() {
-        let path = temp_journal("bad-header");
+        let path = temporary_journal("bad-header");
         write_private(&path, b";;olj not-a-number deadbeef\nbody\n");
         let error = read_journal(&path, 1 << 20).unwrap_err();
         assert!(
@@ -1558,8 +1568,8 @@ mod tests {
     /// tail; M-43 (T68) makes it `Corrupt` — no journal this node writes can
     /// claim more than the budget — which is still an answer, not a panic.
     #[test]
-    fn l41_a_usize_max_header_length_fails_closed_not_a_panic() {
-        let path = temp_journal("l41-usize-max");
+    fn l41_a_usize_maximum_header_length_fails_closed_not_a_panic() {
+        let path = temporary_journal("l41-usize-max");
         let mut bytes = header_claiming(&usize::MAX.to_string()).into_bytes();
         bytes.extend_from_slice(b"a few payload bytes\n");
         write_private(&path, &bytes);
@@ -1577,15 +1587,15 @@ mod tests {
     /// record's offset (M-43), without a panic.
     #[test]
     fn l41_a_header_length_that_overflows_the_cursor_fails_closed() {
-        let path = temp_journal("l41-cursor-overflow");
+        let path = temporary_journal("l41-cursor-overflow");
         append_record(&path, &record_bytes("kept\n")).unwrap();
         let kept = std::fs::read(&path).unwrap();
 
         // Pick the length so that `cursor + length == usize::MAX + 1`, where
         // `cursor` is the offset just past this header line. The claimed
         // length has 20 digits, which fixes the header's own length.
-        let header_len = header_claiming(&usize::MAX.to_string()).len();
-        let cursor_after_header = kept.len() + header_len;
+        let header_length = header_claiming(&usize::MAX.to_string()).len();
+        let cursor_after_header = kept.len() + header_length;
         let length = usize::MAX - cursor_after_header + 1;
         assert_eq!(length.to_string().len(), usize::MAX.to_string().len());
         assert!(
@@ -1611,7 +1621,7 @@ mod tests {
     /// something else on the other.
     #[test]
     fn l41_a_length_wider_than_usize_fails_closed_too() {
-        let path = temp_journal("l41-wide");
+        let path = temporary_journal("l41-wide");
         append_record(&path, &record_bytes("kept\n")).unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
         let kept = bytes.len();
@@ -1630,7 +1640,7 @@ mod tests {
     /// number at all is still a malformed complete header, and fails closed.
     #[test]
     fn l41_a_non_numeric_length_still_fails_closed() {
-        let path = temp_journal("l41-not-a-number");
+        let path = temporary_journal("l41-not-a-number");
         write_private(&path, header_claiming("-1"));
         let error = read_journal(&path, 1 << 20).unwrap_err();
         assert!(
@@ -1678,7 +1688,7 @@ mod tests {
 
     #[test]
     fn an_over_budget_journal_fails_closed() {
-        let path = temp_journal("over-budget");
+        let path = temporary_journal("over-budget");
         append_record(&path, &record_bytes("some payload\n")).unwrap();
         let error = read_journal(&path, 4).unwrap_err();
         assert!(
@@ -1690,14 +1700,14 @@ mod tests {
 
     #[test]
     fn removing_an_absent_journal_succeeds() {
-        remove_journal(&temp_journal("never-existed")).unwrap();
+        remove_journal(&temporary_journal("never-existed")).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn the_journal_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
-        let path = temp_journal("permissions");
+        let path = temporary_journal("permissions");
         append_record(&path, &record_bytes("secret\n")).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(
@@ -1722,7 +1732,11 @@ mod tests {
 
     /// Rewrite the length field of the header starting at `offset`.
     fn with_length(bytes: &[u8], offset: usize, length: &str) -> Vec<u8> {
-        let end = offset + bytes[offset..].iter().position(|b| *b == b'\n').unwrap();
+        let end = offset
+            + bytes[offset..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap();
         let header = std::str::from_utf8(&bytes[offset..end]).unwrap();
         let mut fields = header.splitn(3, ' ');
         let (tag, old, hash) = (
@@ -1756,7 +1770,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let path = temp_journal(&format!("m43-{index}"));
+            let path = temporary_journal(&format!("m43-{index}"));
             let (bytes, second) = three_records(&path);
             write_private(&path, with_length(&bytes, second, length));
 
@@ -1790,7 +1804,7 @@ mod tests {
     /// Bug-catch: drop the `over_budget` term and this is `Ok` (torn).
     #[test]
     fn m43_an_over_budget_claim_on_the_last_record_fails_closed() {
-        let path = temp_journal("m43-budget");
+        let path = temporary_journal("m43-budget");
         append_record(&path, &record_bytes("kept\n")).unwrap();
         let kept = std::fs::metadata(&path).unwrap().len();
         let mut bytes = std::fs::read(&path).unwrap();
@@ -1813,7 +1827,7 @@ mod tests {
     /// the bytes are never deleted on the strength of this classification.
     #[test]
     fn m43_an_in_budget_over_long_claim_on_the_last_record_is_still_torn() {
-        let path = temp_journal("m43-last");
+        let path = temporary_journal("m43-last");
         let (bytes, _) = three_records(&path);
         let third = bytes.len() - record_bytes("2024-01-01 open Assets:Three USD\n").len();
         let damaged = with_length(&bytes, third, "999999");
@@ -1834,7 +1848,7 @@ mod tests {
     /// recorded SHA-256").
     #[test]
     fn m44_a_zero_filled_final_payload_is_a_torn_tail() {
-        let path = temp_journal("m44-zero-fill");
+        let path = temporary_journal("m44-zero-fill");
         append_record(&path, &record_bytes("2024-01-02 open Assets:Kept USD\n")).unwrap();
         let record = record_bytes("2024-01-03 open Assets:Lost USD\n");
         append_record(&path, &record).unwrap();
@@ -1863,9 +1877,14 @@ mod tests {
     /// payload with a record after it is corruption, and fails closed.
     #[test]
     fn m44_a_nul_in_a_non_final_payload_is_still_corrupt() {
-        let path = temp_journal("m44-mid");
+        let path = temporary_journal("m44-mid");
         let (mut bytes, second) = three_records(&path);
-        let payload = second + bytes[second..].iter().position(|b| *b == b'\n').unwrap() + 1;
+        let payload = second
+            + bytes[second..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap()
+            + 1;
         bytes[payload + 3] = 0;
         write_private(&path, &bytes);
         let error = read_journal(&path, 1 << 20).expect_err("mid-file NUL is corruption");
@@ -1923,7 +1942,7 @@ mod tests {
                 b"2023-12-01 open Assets:OldFolded USD\n".as_slice(),
             ),
         ] {
-            let path = temp_journal("t78-stale");
+            let path = temporary_journal("t78-stale");
             let (bytes, last) = with_stale_final_payload(&path, stale);
             assert!(!bytes.contains(&0), "{shape}: the fixture holds no NUL");
             let scan = read_journal(&path, 1 << 20)
@@ -1952,9 +1971,14 @@ mod tests {
     #[test]
     fn t78_a_checksum_failure_before_the_end_or_over_an_intact_record_is_corrupt() {
         // Stale text in the MIDDLE record.
-        let path = temp_journal("t78-mid");
+        let path = temporary_journal("t78-mid");
         let (mut bytes, second) = three_records(&path);
-        let payload = second + bytes[second..].iter().position(|b| *b == b'\n').unwrap() + 1;
+        let payload = second
+            + bytes[second..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap()
+            + 1;
         bytes[payload..payload + 10].copy_from_slice(b"2023-12-01");
         write_private(&path, &bytes);
         let error = read_journal(&path, 1 << 20).expect_err("mid-journal stale text");
@@ -1965,9 +1989,14 @@ mod tests {
         std::fs::remove_file(path).ok();
 
         // The second of three claims exactly the bytes left in the file.
-        let path = temp_journal("t78-swallow");
+        let path = temporary_journal("t78-swallow");
         let (bytes, second) = three_records(&path);
-        let header_end = second + bytes[second..].iter().position(|b| *b == b'\n').unwrap() + 1;
+        let header_end = second
+            + bytes[second..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap()
+            + 1;
         let to_end = (bytes.len() - header_end).to_string();
         let damaged = with_length(&bytes, second, &to_end);
         write_private(&path, &damaged);
@@ -2039,11 +2068,11 @@ mod tests {
 
     /// Swap two directories atomically (the attacker's move in M-68).
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn swap_directories(a: &std::ffi::CStr, b: &std::ffi::CStr) {
+    fn swap_directories(first_path: &std::ffi::CStr, second_path: &std::ffi::CStr) {
         // SAFETY: two NUL-terminated paths; the call only renames.
         #[cfg(target_os = "macos")]
         unsafe {
-            libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP);
+            libc::renamex_np(first_path.as_ptr(), second_path.as_ptr(), libc::RENAME_SWAP);
         }
         // SAFETY: as above, through the raw syscall (glibc may lack the wrapper).
         #[cfg(target_os = "linux")]
@@ -2051,9 +2080,9 @@ mod tests {
             libc::syscall(
                 libc::SYS_renameat2,
                 libc::AT_FDCWD,
-                a.as_ptr(),
+                first_path.as_ptr(),
                 libc::AT_FDCWD,
-                b.as_ptr(),
+                second_path.as_ptr(),
                 libc::RENAME_EXCHANGE,
             );
         }
@@ -2103,17 +2132,17 @@ mod tests {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let swapper = {
             let stop = std::sync::Arc::clone(&stop);
-            let a = std::ffi::CString::new(node.as_os_str().as_bytes()).unwrap();
-            let b = std::ffi::CString::new(evil.as_os_str().as_bytes()).unwrap();
+            let node_path = std::ffi::CString::new(node.as_os_str().as_bytes()).unwrap();
+            let evil_path = std::ffi::CString::new(evil.as_os_str().as_bytes()).unwrap();
             std::thread::spawn(move || {
                 let mut swaps = 0u64;
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    swap_directories(&a, &b);
+                    swap_directories(&node_path, &evil_path);
                     swaps += 1;
                 }
                 // Leave the operator's directory where it started.
                 if swaps % 2 == 1 {
-                    swap_directories(&a, &b);
+                    swap_directories(&node_path, &evil_path);
                 }
                 swaps
             })
@@ -2187,16 +2216,16 @@ mod tests {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let swapper = {
             let stop = std::sync::Arc::clone(&stop);
-            let a = std::ffi::CString::new(node.as_os_str().as_bytes()).unwrap();
-            let b = std::ffi::CString::new(evil.as_os_str().as_bytes()).unwrap();
+            let node_path = std::ffi::CString::new(node.as_os_str().as_bytes()).unwrap();
+            let evil_path = std::ffi::CString::new(evil.as_os_str().as_bytes()).unwrap();
             std::thread::spawn(move || {
                 let mut swaps = 0u64;
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    swap_directories(&a, &b);
+                    swap_directories(&node_path, &evil_path);
                     swaps += 1;
                 }
                 if swaps % 2 == 1 {
-                    swap_directories(&a, &b);
+                    swap_directories(&node_path, &evil_path);
                 }
                 swaps
             })
@@ -2457,7 +2486,7 @@ mod tests {
     #[test]
     fn l105_a_damaged_length_over_an_append_torn_inside_its_tag_is_corrupt() {
         for cut in 1..=5usize {
-            let path = temp_journal(&format!("l105-cut-{cut}"));
+            let path = temporary_journal(&format!("l105-cut-{cut}"));
             let (bytes, second) = three_records(&path);
             let third = second
                 + bytes[second..]
@@ -2467,7 +2496,12 @@ mod tests {
                     .unwrap()
                 + 1;
             let torn = bytes[..third + cut].to_vec();
-            let header_end = second + torn[second..].iter().position(|b| *b == b'\n').unwrap() + 1;
+            let header_end = second
+                + torn[second..]
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .unwrap()
+                + 1;
             let damaged = with_length(&torn, second, &(torn.len() - header_end).to_string());
             write_private(&path, &damaged);
             match read_journal(&path, 64 * 1024 * 1024) {
@@ -2484,7 +2518,7 @@ mod tests {
             }
             std::fs::remove_file(&path).ok();
 
-            let path = temp_journal(&format!("l105-control-{cut}"));
+            let path = temporary_journal(&format!("l105-control-{cut}"));
             write_private(&path, &torn);
             let scan = read_journal(&path, 64 * 1024 * 1024).expect("a torn tail");
             assert_eq!(scan.payloads.len(), 2, "control, cut {cut}");
@@ -2509,7 +2543,7 @@ mod tests {
     #[test]
     fn l122_an_over_long_length_over_an_append_torn_inside_its_tag_is_corrupt() {
         for cut in 1..=5usize {
-            let path = temp_journal(&format!("l122-cut-{cut}"));
+            let path = temporary_journal(&format!("l122-cut-{cut}"));
             let (bytes, second) = three_records(&path);
             let third = second
                 + bytes[second..]
@@ -2519,7 +2553,12 @@ mod tests {
                     .unwrap()
                 + 1;
             let torn = bytes[..third + cut].to_vec();
-            let header_end = second + torn[second..].iter().position(|b| *b == b'\n').unwrap() + 1;
+            let header_end = second
+                + torn[second..]
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .unwrap()
+                + 1;
             let over = (torn.len() - header_end + 64).to_string();
             write_private(&path, with_length(&torn, second, &over));
             match read_journal(&path, 64 * 1024 * 1024) {
@@ -2542,7 +2581,7 @@ mod tests {
             }
             std::fs::remove_file(&path).ok();
         }
-        let path = temp_journal("l122-control");
+        let path = temporary_journal("l122-control");
         let (bytes, second) = three_records(&path);
         let third = second
             + bytes[second..]
@@ -2552,7 +2591,12 @@ mod tests {
                 .unwrap()
             + 1;
         let two = bytes[..third].to_vec();
-        let header_end = second + two[second..].iter().position(|b| *b == b'\n').unwrap() + 1;
+        let header_end = second
+            + two[second..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap()
+            + 1;
         let over = (two.len() - header_end + 64).to_string();
         write_private(&path, with_length(&two, second, &over));
         let scan = read_journal(&path, 64 * 1024 * 1024).expect("a torn final record");
@@ -2573,7 +2617,7 @@ mod tests {
     /// read returns `Ok` with one intact record.
     #[test]
     fn l85_a_damaged_length_over_a_torn_later_append_is_corrupt() {
-        let path = temp_journal("l85-torn-successor");
+        let path = temporary_journal("l85-torn-successor");
         let (bytes, second) = three_records(&path);
         let third = second
             + bytes[second..]
@@ -2583,7 +2627,12 @@ mod tests {
                 .unwrap()
             + 1;
         let torn = bytes[..third + (bytes.len() - third) / 2].to_vec();
-        let header_end = second + torn[second..].iter().position(|b| *b == b'\n').unwrap() + 1;
+        let header_end = second
+            + torn[second..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap()
+            + 1;
         let to_end = (torn.len() - header_end).to_string();
         let damaged = with_length(&torn, second, &to_end);
         write_private(&path, &damaged);
@@ -2601,7 +2650,7 @@ mod tests {
 
         // Control: the same torn third with the second record intact is an
         // ordinary torn tail.
-        let path = temp_journal("l85-control");
+        let path = temporary_journal("l85-control");
         let (bytes, second) = three_records(&path);
         let third = second
             + bytes[second..]
@@ -2631,7 +2680,12 @@ mod tests {
         std::os::unix::fs::symlink(directory.join("absent.json"), &link).unwrap();
         let mut options = OpenOptions::new();
         options.read(true);
-        let error = match open_checked(&link, &options, FileTrust::OperatorConfig, "config file") {
+        let error = match open_checked(
+            &link,
+            &options,
+            FileTrust::OperatorConfiguration,
+            "config file",
+        ) {
             Ok(_) => panic!("a dangling link must be refused"),
             Err(error) => error,
         };
@@ -2676,11 +2730,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn m36_a_fifo_journal_is_refused_without_blocking() {
-        let path = temp_journal("m36-fifo");
+        let path = temporary_journal("m36-fifo");
         mkfifo(&path);
         let append_path = path.clone();
         let appended = within(5, move || {
-            append_record(&append_path, &record_bytes("x\n")).map_err(|e| e.to_string())
+            append_record(&append_path, &record_bytes("x\n")).map_err(|error| error.to_string())
         });
         let error = appended.expect_err("a FIFO is not a journal");
         assert!(error.contains("not a regular file"), "{error}");
@@ -2689,7 +2743,7 @@ mod tests {
         let read = within(5, move || {
             read_journal(&read_path, 1 << 20)
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|error| error.to_string())
         });
         assert!(read.is_err(), "boot's journal read must refuse a FIFO too");
         std::fs::remove_file(path).ok();
@@ -2699,7 +2753,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn t67_read_journal_refuses_a_symlinked_journal() {
-        let path = temp_journal("t67-read-link");
+        let path = temporary_journal("t67-read-link");
         let target = path.with_extension("target");
         append_record(&target, &record_bytes("elsewhere\n")).unwrap();
         std::os::unix::fs::symlink(&target, &path).unwrap();
@@ -2718,7 +2772,7 @@ mod tests {
     #[test]
     fn l58_append_refuses_a_world_readable_journal_and_leaves_it_unchanged() {
         use std::os::unix::fs::PermissionsExt;
-        let path = temp_journal("l58-mode");
+        let path = temporary_journal("l58-mode");
         std::fs::write(&path, b"").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -2747,7 +2801,7 @@ mod tests {
     #[test]
     fn l58_append_refuses_a_hard_linked_journal_and_leaves_it_unchanged() {
         use std::os::unix::fs::PermissionsExt;
-        let path = temp_journal("l58-link");
+        let path = temporary_journal("l58-link");
         let elsewhere = path.with_extension("elsewhere");
         std::fs::write(&elsewhere, b"").unwrap();
         std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -2773,7 +2827,7 @@ mod tests {
     /// over-cap read succeeds.
     #[test]
     fn m36_a_stream_one_byte_past_the_cap_is_refused() {
-        let cap = crate::service::MAX_LEDGER_FILE_BYTES;
+        let cap = crate::service::MAXIMUM_LEDGER_FILE_BYTES;
         let over = read_to_end_capped(std::io::repeat(b';').take(cap + 1), 0, cap);
         assert_eq!(
             over.expect_err("64 MiB + 1 must be refused").kind(),
@@ -2795,7 +2849,7 @@ mod tests {
     #[test]
     fn r17_effective_uid_owns_the_files_this_process_creates() {
         use std::os::unix::fs::MetadataExt;
-        let path = temp_journal("r17-uid");
+        let path = temporary_journal("r17-uid");
         append_record(&path, &record_bytes("x\n")).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().uid(), effective_uid());
         std::fs::remove_file(path).ok();

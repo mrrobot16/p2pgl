@@ -27,7 +27,7 @@ use crate::model::*;
 ///
 /// Every reader indexes `chars` only over what it has already consumed
 /// (`self.chars[start..self.position]`), so the lazy fill is invisible to
-/// them; the three methods that look ahead without consuming — [`Self::at_eol`],
+/// them; the three methods that look ahead without consuming — [`Self::at_end_of_line`],
 /// [`Self::rest_of_line`], [`Self::column_of_rest`] — walk a clone of `rest`
 /// instead of materialising it.
 struct Scanner<'line> {
@@ -97,7 +97,7 @@ impl<'line> Scanner<'line> {
     }
 
     /// True if remaining content is empty, whitespace-only, or a comment.
-    fn at_eol(&self) -> bool {
+    fn at_end_of_line(&self) -> bool {
         for character in self.remaining() {
             if character == ';' {
                 return true;
@@ -115,7 +115,7 @@ impl<'line> Scanner<'line> {
     }
 
     /// The unconsumed remainder of the line, with surrounding whitespace
-    /// trimmed. Empty exactly when [`Self::at_eol`] is true (M-25).
+    /// trimmed. Empty exactly when [`Self::at_end_of_line`] is true (M-25).
     ///
     /// Only used to quote the offending text back to the operator; nothing
     /// parses it.
@@ -144,7 +144,7 @@ impl<'line> Scanner<'line> {
         for expected_digit_count in [4usize, 2, 2] {
             for _ in 0..expected_digit_count {
                 match self.advance() {
-                    Some(c) if c.is_ascii_digit() => {}
+                    Some(character) if character.is_ascii_digit() => {}
                     _ => return Err("Expected date in YYYY-MM-DD format".to_owned()),
                 }
             }
@@ -234,16 +234,16 @@ impl<'line> Scanner<'line> {
         }
         let number_string: String = self.chars[start..self.position]
             .iter()
-            .filter(|c| **c != ',')
+            .filter(|character| **character != ',')
             .collect();
         // H-17: `from_str_exact`, not `from_str`. The latter silently rounds a
         // fraction longer than 28 digits, so the number held — and hashed, and
         // judged against the cap in `read_summed_amount` — was not the number
         // the file says.
-        Decimal::from_str_exact(&number_string).map_err(|e| {
+        Decimal::from_str_exact(&number_string).map_err(|error| {
             // T83 / L-92: say why when the spelling is too long.
             crate::validate::explain_unrepresentable_amount(&number_string)
-                .unwrap_or_else(|| format!("Invalid number: {e}"))
+                .unwrap_or_else(|| format!("Invalid number: {error}"))
         })
     }
 
@@ -281,7 +281,7 @@ impl<'line> Scanner<'line> {
 
     /// An amount that is summed into a balance or feeds one — posting units,
     /// `{cost}`, `@`/`@@` price — under the amount cap
-    /// ([`crate::limits::MAX_AMOUNT_MAGNITUDE`], `|amount| ≤ 10^21`, H-17 /
+    /// ([`crate::limits::MAXIMUM_AMOUNT_MAGNITUDE`], `|amount| ≤ 10^21`, H-17 /
     /// T76).
     ///
     /// Every `.bean` body is read here, so this is the cap on the wire
@@ -319,7 +319,10 @@ impl<'line> Scanner<'line> {
         label: &str,
         allowed: fn(char) -> bool,
     ) -> Result<(), String> {
-        let Some((offset, character)) = token.chars().enumerate().find(|(_, c)| !allowed(*c))
+        let Some((offset, character)) = token
+            .chars()
+            .enumerate()
+            .find(|(_, character)| !allowed(*character))
         else {
             return Ok(());
         };
@@ -556,7 +559,10 @@ pub fn validate_metadata_key(key: &str) -> Result<(), String> {
             "Metadata key must start with a lowercase ASCII letter, got '{first}' in: {key}"
         ));
     }
-    if let Some(character) = key.chars().find(|c| !is_label_character(*c)) {
+    if let Some(character) = key
+        .chars()
+        .find(|character| !is_label_character(*character))
+    {
         return Err(format!(
             "Invalid character '{character}' (U+{:04X}) in metadata key: {key}",
             character as u32
@@ -636,11 +642,11 @@ pub fn parse_file(input: &str) -> Result<Vec<Directive>, Vec<ParseError>> {
     parse_file_with_cap(input, None, ParseLimits::UNLIMITED).map_err(|bounded| bounded.errors)
 }
 
-/// The errors of a [`parse_file_bounded`] run: the first `max_errors` in
+/// The errors of a [`parse_file_bounded`] run: the first `maximum_errors` in
 /// source order, plus how many there were in all (H-18).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundedParseErrors {
-    /// At most the `max_errors` the caller asked for, in source order.
+    /// At most the `maximum_errors` the caller asked for, in source order.
     pub errors: Vec<ParseError>,
     /// Every block that failed, counted whether or not it was kept.
     pub total: usize,
@@ -668,19 +674,19 @@ pub struct BoundedParseErrors {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParseLimits {
     /// Postings in one transaction.
-    pub max_postings: usize,
+    pub maximum_postings: usize,
     /// Tags on one transaction header.
-    pub max_tags: usize,
+    pub maximum_tags: usize,
     /// Links on one transaction header.
-    pub max_links: usize,
+    pub maximum_links: usize,
     /// Distinct keys in one directive's own metadata map.
-    pub max_metadata_keys: usize,
+    pub maximum_metadata_keys: usize,
     /// Distinct posting-level metadata keys, summed over one transaction's
     /// postings.
-    pub max_posting_metadata_keys: usize,
+    pub maximum_posting_metadata_keys: usize,
     /// Currencies in one `open` directive's constraint list.
-    pub max_currencies: usize,
-    /// Whether a summed amount past [`crate::limits::MAX_AMOUNT_MAGNITUDE`]
+    pub maximum_currencies: usize,
+    /// Whether a summed amount past [`crate::limits::MAXIMUM_AMOUNT_MAGNITUDE`]
     /// is refused while it is read (T76). On for every ingress; off only in
     /// [`ParseLimits::IDENTIFY`] (T81).
     pub amount_cap: bool,
@@ -689,12 +695,12 @@ pub struct ParseLimits {
 impl ParseLimits {
     /// No caps — [`parse_file`], the file loader.
     pub const UNLIMITED: ParseLimits = ParseLimits {
-        max_postings: usize::MAX,
-        max_tags: usize::MAX,
-        max_links: usize::MAX,
-        max_metadata_keys: usize::MAX,
-        max_posting_metadata_keys: usize::MAX,
-        max_currencies: usize::MAX,
+        maximum_postings: usize::MAX,
+        maximum_tags: usize::MAX,
+        maximum_links: usize::MAX,
+        maximum_metadata_keys: usize::MAX,
+        maximum_posting_metadata_keys: usize::MAX,
+        maximum_currencies: usize::MAX,
         amount_cap: true,
     };
 
@@ -717,8 +723,9 @@ impl ParseLimits {
     /// [`crate::service::ResourceRule::History`] for the matching check on
     /// the parsed directive.
     pub const WIRE: ParseLimits = ParseLimits {
-        max_posting_metadata_keys: crate::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
-        max_currencies: crate::limits::MAX_CURRENCIES_PER_OPEN_LEGACY,
+        maximum_posting_metadata_keys:
+            crate::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
+        maximum_currencies: crate::limits::MAXIMUM_CURRENCIES_PER_OPEN_LEGACY,
         ..ParseLimits::RESOURCE
     };
 
@@ -726,12 +733,12 @@ impl ParseLimits {
     /// `service::enforce_resource_limits` refuses by — referenced here, never
     /// restated. The wire's parser (`validate_supply_entry`) uses this.
     pub const RESOURCE: ParseLimits = ParseLimits {
-        max_postings: crate::service::MAX_POSTINGS_PER_TRANSACTION,
-        max_tags: crate::service::MAX_TAGS_PER_TRANSACTION,
-        max_links: crate::service::MAX_LINKS_PER_TRANSACTION,
-        max_metadata_keys: crate::service::MAX_METADATA_KEYS_PER_DIRECTIVE,
-        max_posting_metadata_keys: crate::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION,
-        max_currencies: crate::limits::MAX_CURRENCIES_PER_OPEN,
+        maximum_postings: crate::service::MAXIMUM_POSTINGS_PER_TRANSACTION,
+        maximum_tags: crate::service::MAXIMUM_TAGS_PER_TRANSACTION,
+        maximum_links: crate::service::MAXIMUM_LINKS_PER_TRANSACTION,
+        maximum_metadata_keys: crate::service::MAXIMUM_METADATA_KEYS_PER_DIRECTIVE,
+        maximum_posting_metadata_keys: crate::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION,
+        maximum_currencies: crate::limits::MAXIMUM_CURRENCIES_PER_OPEN,
         amount_cap: true,
     };
 
@@ -745,10 +752,10 @@ impl ParseLimits {
     /// block loop refuses it while COLLECTING the lines, before any of them is
     /// parsed: the 16 bytes per line of `body_lines` were themselves 9× a body
     /// of 262,144 four-byte lines.
-    fn max_body_lines(&self) -> usize {
-        self.max_postings
-            .saturating_add(self.max_metadata_keys)
-            .saturating_add(self.max_posting_metadata_keys)
+    fn maximum_body_lines(&self) -> usize {
+        self.maximum_postings
+            .saturating_add(self.maximum_metadata_keys)
+            .saturating_add(self.maximum_posting_metadata_keys)
     }
 }
 
@@ -762,7 +769,7 @@ pub struct ParseLimitExceeded {
     /// What was counted, e.g. `"postings"`.
     pub what: &'static str,
     /// The cap.
-    pub max: usize,
+    pub maximum: usize,
 }
 
 impl std::fmt::Display for ParseLimitExceeded {
@@ -770,7 +777,7 @@ impl std::fmt::Display for ParseLimitExceeded {
         write!(
             formatter,
             "Too many {}: more than {} (max {}), at line {}; parsing stopped there",
-            self.what, self.max, self.max, self.line
+            self.what, self.maximum, self.maximum, self.line
         )
     }
 }
@@ -790,21 +797,25 @@ impl LimitGate {
     fn check(
         &mut self,
         count: usize,
-        max: usize,
+        maximum: usize,
         what: &'static str,
         line: usize,
     ) -> Result<(), ParseError> {
-        if count <= max {
+        if count <= maximum {
             return Ok(());
         }
-        let exceeded = ParseLimitExceeded { line, what, max };
+        let exceeded = ParseLimitExceeded {
+            line,
+            what,
+            maximum,
+        };
         let error = ParseError::new(line, 1, exceeded.to_string(), ParseErrorKind::BadStructure);
         self.tripped = Some(exceeded);
         Err(error)
     }
 }
 
-/// [`parse_file`] for input a PEER wrote: keep at most `max_errors` errors,
+/// [`parse_file`] for input a PEER wrote: keep at most `maximum_errors` errors,
 /// count the rest (T66 / H-18).
 ///
 /// `parse_file` pushes one `ParseError` per failed block with no cap, and a
@@ -812,12 +823,12 @@ impl LimitGate {
 /// ~195 MB of transient allocation and a 55 MB error string per entry, after
 /// every frame cap had already been paid. The block loop is the same one the
 /// file loader runs; the only difference is that an error past the cap is
-/// dropped as soon as it is made, so the live set is `max_errors` deep no
+/// dropped as soon as it is made, so the live set is `maximum_errors` deep no
 /// matter how long the body is. The count still covers every block, so the
 /// caller can say "524,288 parse errors; first: …" rather than pretend there
 /// were three.
 ///
-/// `max_errors == 0` keeps nothing and only counts.
+/// `maximum_errors == 0` keeps nothing and only counts.
 ///
 /// `limits` (T75 / M-48) are counted inside the block loop: the parse STOPS at
 /// the first posting, tag, link, metadata key, currency or body line past its
@@ -826,10 +837,10 @@ impl LimitGate {
 /// behaviour with the error cap.
 pub fn parse_file_bounded(
     input: &str,
-    max_errors: usize,
+    maximum_errors: usize,
     limits: ParseLimits,
 ) -> Result<Vec<Directive>, BoundedParseErrors> {
-    parse_file_with_cap(input, Some(max_errors), limits)
+    parse_file_with_cap(input, Some(maximum_errors), limits)
 }
 
 /// How many directive blocks [`parse_file`] would see in `input` (T66 / H-18).
@@ -859,12 +870,12 @@ pub fn count_directive_headers(input: &str) -> usize {
 
 /// The one block loop behind [`parse_file`] and [`parse_file_bounded`].
 ///
-/// `max_errors` of `None` keeps every error (the file loader); `Some(n)` keeps
+/// `maximum_errors` of `None` keeps every error (the file loader); `Some(n)` keeps
 /// the first `n` and counts the rest (the wire path, H-18). `limits` stop the
 /// parse at the first count past a cap (the wire path, T75).
 fn parse_file_with_cap(
     input: &str,
-    max_errors: Option<usize>,
+    maximum_errors: Option<usize>,
     limits: ParseLimits,
 ) -> Result<Vec<Directive>, BoundedParseErrors> {
     let input = strip_byte_order_mark(input);
@@ -872,14 +883,14 @@ fn parse_file_with_cap(
         limits,
         tripped: None,
     };
-    let max_body_lines = limits.max_body_lines();
+    let maximum_body_lines = limits.maximum_body_lines();
 
     let mut directives = Vec::new();
     let mut errors = Vec::new();
     let mut total_errors = 0usize;
     let mut note_error = |errors: &mut Vec<ParseError>, error: ParseError| {
         total_errors += 1;
-        if max_errors.is_none_or(|cap| errors.len() < cap) {
+        if maximum_errors.is_none_or(|cap| errors.len() < cap) {
             errors.push(error);
         }
     };
@@ -920,7 +931,7 @@ fn parse_file_with_cap(
                         if gate
                             .check(
                                 body_lines.len() + 1,
-                                max_body_lines,
+                                maximum_body_lines,
                                 "body lines in one directive",
                                 body_index + 1,
                             )
@@ -1014,7 +1025,7 @@ const TRAILING_CONTENT_EXCERPT_CHARS: usize = 60;
 /// out what they lost" (L-12) never fired, because nothing was ever refused.
 ///
 /// So the rule is now: after the last token a form legitimately accepts, the
-/// line must be at end-of-line. [`Scanner::at_eol`] — not a bare
+/// line must be at end-of-line. [`Scanner::at_end_of_line`] — not a bare
 /// `position == len` — is what makes that safe, because it is the established
 /// shape here (`parse_open`'s optional currency list and `parse_posting_line`'s
 /// elided-posting check both use it): trailing spaces, tabs and a `;` comment
@@ -1028,7 +1039,7 @@ fn reject_trailing_content(
     line_number: usize,
     form: &str,
 ) -> Result<(), ParseError> {
-    if scanner.at_eol() {
+    if scanner.at_end_of_line() {
         return Ok(());
     }
     let excerpt = excerpt_token(&scanner.rest_of_line());
@@ -1056,7 +1067,7 @@ fn parse_directive_block(
     // needs to be.
     gate.check(
         directive.metadata().len(),
-        gate.limits.max_metadata_keys,
+        gate.limits.maximum_metadata_keys,
         "metadata keys",
         line_number,
     )?;
@@ -1226,7 +1237,7 @@ fn parse_transaction(
                 })?;
                 tags.push(tag);
                 // T75: counted as read — a 349,518-tag header stops at the 101st.
-                gate.check(tags.len(), gate.limits.max_tags, "tags", line_number)?;
+                gate.check(tags.len(), gate.limits.maximum_tags, "tags", line_number)?;
             }
             Some('^') => {
                 let link = scanner.read_link().map_err(|message| {
@@ -1238,7 +1249,7 @@ fn parse_transaction(
                     )
                 })?;
                 links.push(link);
-                gate.check(links.len(), gate.limits.max_links, "links", line_number)?;
+                gate.check(links.len(), gate.limits.maximum_links, "links", line_number)?;
             }
             _ => break,
         }
@@ -1286,7 +1297,7 @@ fn parse_open(
     // Optional comma-separated currency list.
     let mut currencies = Vec::new();
     scanner.skip_whitespace();
-    if !scanner.at_eol() {
+    if !scanner.at_end_of_line() {
         // First currency (no leading comma).
         let currency = scanner.read_currency().map_err(|message| {
             ParseError::new(
@@ -1317,7 +1328,7 @@ fn parse_open(
                 // at the first currency past the cap.
                 gate.check(
                     currencies.len(),
-                    gate.limits.max_currencies,
+                    gate.limits.maximum_currencies,
                     "currencies in one open",
                     line_number,
                 )?;
@@ -1328,7 +1339,7 @@ fn parse_open(
     }
 
     // M-25. Note this is reached on both arms: an `open` with no currency list
-    // at all took the `at_eol` branch above, which already proved the line is
+    // at all took the `at_end_of_line` branch above, which already proved the line is
     // finished, so the check is a no-op there rather than a second rule.
     reject_trailing_content(scanner, line_number, "an open directive")?;
 
@@ -1653,7 +1664,7 @@ fn parse_transaction_body(
                 }
                 gate.check(
                     posting_metadata_keys,
-                    gate.limits.max_posting_metadata_keys,
+                    gate.limits.maximum_posting_metadata_keys,
                     "posting metadata keys in one transaction",
                     line_number,
                 )?;
@@ -1661,7 +1672,7 @@ fn parse_transaction_body(
                 metadata.insert(key, value);
                 gate.check(
                     metadata.len(),
-                    gate.limits.max_metadata_keys,
+                    gate.limits.maximum_metadata_keys,
                     "metadata keys",
                     line_number,
                 )?;
@@ -1670,7 +1681,7 @@ fn parse_transaction_body(
             posting_count += 1;
             gate.check(
                 posting_count,
-                gate.limits.max_postings,
+                gate.limits.maximum_postings,
                 "postings",
                 line_number,
             )?;
@@ -1817,7 +1828,7 @@ fn parse_posting_line(
     scanner.skip_whitespace();
 
     // Remaining content is optional: amount [cost] [price].
-    if scanner.at_eol() {
+    if scanner.at_end_of_line() {
         // Elided posting (I2).
         return Ok(Posting {
             account,
@@ -1844,7 +1855,7 @@ fn parse_posting_line(
 
     // Optional cost: `{...}`.
     let cost = if scanner.peek() == Some('{') {
-        Some(parse_cost_spec(&mut scanner, line_number)?)
+        Some(parse_cost_specification(&mut scanner, line_number)?)
     } else {
         None
     };
@@ -1853,12 +1864,12 @@ fn parse_posting_line(
 
     // Optional price: `@ ...` or `@@ ...`.
     let price = if scanner.peek() == Some('@') {
-        Some(parse_price_spec(&mut scanner, line_number)?)
+        Some(parse_price_specification(&mut scanner, line_number)?)
     } else {
         None
     };
 
-    // M-25. The elided-posting arm above already returned on `at_eol`, so this
+    // M-25. The elided-posting arm above already returned on `at_end_of_line`, so this
     // is the only exit that could have carried junk — and it is the one that
     // mattered most: `Assets:Cash 1 USD this is dropped` was adopted as a plain
     // `Assets:Cash 1 USD` with no trace of what went missing.
@@ -1874,7 +1885,10 @@ fn parse_posting_line(
 }
 
 /// Parse a cost specification: `{[AMOUNT [, DATE]]}`.
-fn parse_cost_spec(scanner: &mut Scanner, line_number: usize) -> Result<CostSpec, ParseError> {
+fn parse_cost_specification(
+    scanner: &mut Scanner,
+    line_number: usize,
+) -> Result<CostSpecification, ParseError> {
     // Consume opening `{`.
     scanner.advance();
     scanner.skip_whitespace();
@@ -1882,7 +1896,7 @@ fn parse_cost_spec(scanner: &mut Scanner, line_number: usize) -> Result<CostSpec
     // Empty cost `{}`.
     if scanner.peek() == Some('}') {
         scanner.advance();
-        return Ok(CostSpec {
+        return Ok(CostSpecification {
             amount: None,
             date: None,
         });
@@ -1946,14 +1960,17 @@ fn parse_cost_spec(scanner: &mut Scanner, line_number: usize) -> Result<CostSpec
         }
     }
 
-    Ok(CostSpec {
+    Ok(CostSpecification {
         amount: Some(amount),
         date,
     })
 }
 
 /// Parse a price annotation: `@ AMOUNT` or `@@ AMOUNT`.
-fn parse_price_spec(scanner: &mut Scanner, line_number: usize) -> Result<PriceSpec, ParseError> {
+fn parse_price_specification(
+    scanner: &mut Scanner,
+    line_number: usize,
+) -> Result<PriceSpecification, ParseError> {
     // Consume `@`.
     scanner.advance();
 
@@ -1973,7 +1990,7 @@ fn parse_price_spec(scanner: &mut Scanner, line_number: usize) -> Result<PriceSp
         )
     })?;
 
-    // L-16, as in `parse_cost_spec`. `@@` matters most: `price_weight`'s total
+    // L-16, as in `parse_cost_specification`. `@@` matters most: `price_weight`'s total
     // arm re-signs the absolute value from the posting, so `@@ -110 USD` and
     // `@@ 110 USD` weigh the same but serialize — and hash — differently.
     if !is_valid_cost_or_price_number(amount.number) {
@@ -1991,9 +2008,9 @@ fn parse_price_spec(scanner: &mut Scanner, line_number: usize) -> Result<PriceSp
     }
 
     if is_total {
-        Ok(PriceSpec::Total(amount))
+        Ok(PriceSpecification::Total(amount))
     } else {
-        Ok(PriceSpec::Unit(amount))
+        Ok(PriceSpecification::Unit(amount))
     }
 }
 
@@ -2036,13 +2053,16 @@ mod tests {
             with_mark.len(),
             "L-28: a BOM must not change how many directives a file holds"
         );
-        let plain_ids: Vec<String> = plain.iter().map(crate::hash::compute_content_id).collect();
-        let marked_ids: Vec<String> = with_mark
+        let plain_identifiers: Vec<String> = plain
             .iter()
-            .map(crate::hash::compute_content_id)
+            .map(crate::hash::compute_content_identifier)
+            .collect();
+        let marked_identifiers: Vec<String> = with_mark
+            .iter()
+            .map(crate::hash::compute_content_identifier)
             .collect();
         assert_eq!(
-            plain_ids, marked_ids,
+            plain_identifiers, marked_identifiers,
             "L-28: a BOM must not change any content id"
         );
     }
@@ -2233,16 +2253,22 @@ mod tests {
         let directives = parse_file(input).unwrap();
         assert_eq!(directives.len(), 1);
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                assert_eq!(txn.date, NaiveDate::from_ymd_opt(2024, 1, 15).unwrap());
-                assert_eq!(txn.flag, Flag::Complete);
-                assert_eq!(txn.payee.as_deref(), Some("Grocery Store"));
-                assert_eq!(txn.narration.as_deref(), Some("Weekly shopping"));
-                assert_eq!(txn.postings.len(), 2);
-                assert_eq!(txn.postings[0].account, "Expenses:Food");
-                assert_eq!(txn.postings[0].amount.as_ref().unwrap().number, dec!(50.00));
+            Directive::Transaction(transaction) => {
                 assert_eq!(
-                    txn.postings[1].amount.as_ref().unwrap().number,
+                    transaction.date,
+                    NaiveDate::from_ymd_opt(2024, 1, 15).unwrap()
+                );
+                assert_eq!(transaction.flag, Flag::Complete);
+                assert_eq!(transaction.payee.as_deref(), Some("Grocery Store"));
+                assert_eq!(transaction.narration.as_deref(), Some("Weekly shopping"));
+                assert_eq!(transaction.postings.len(), 2);
+                assert_eq!(transaction.postings[0].account, "Expenses:Food");
+                assert_eq!(
+                    transaction.postings[0].amount.as_ref().unwrap().number,
+                    dec!(50.00)
+                );
+                assert_eq!(
+                    transaction.postings[1].amount.as_ref().unwrap().number,
                     dec!(-50.00)
                 );
             }
@@ -2255,9 +2281,9 @@ mod tests {
         let input = "2024-01-15 * \"Just narration\"\n  Assets:Cash 100.00 USD\n  Equity:Opening\n";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                assert!(txn.payee.is_none());
-                assert_eq!(txn.narration.as_deref(), Some("Just narration"));
+            Directive::Transaction(transaction) => {
+                assert!(transaction.payee.is_none());
+                assert_eq!(transaction.narration.as_deref(), Some("Just narration"));
             }
             other => panic!("Expected Transaction, got {other:?}"),
         }
@@ -2268,9 +2294,9 @@ mod tests {
         let input = "2024-01-15 *\n  Assets:Cash 100.00 USD\n  Equity:Opening -100.00 USD\n";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                assert!(txn.payee.is_none());
-                assert!(txn.narration.is_none());
+            Directive::Transaction(transaction) => {
+                assert!(transaction.payee.is_none());
+                assert!(transaction.narration.is_none());
             }
             other => panic!("Expected Transaction, got {other:?}"),
         }
@@ -2282,9 +2308,9 @@ mod tests {
             "2024-01-15 * \"Shopping\" #groceries #weekly ^receipt-001\n  Assets:Cash -50.00 USD\n  Expenses:Food 50.00 USD\n";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                assert_eq!(txn.tags, vec!["groceries", "weekly"]);
-                assert_eq!(txn.links, vec!["receipt-001"]);
+            Directive::Transaction(transaction) => {
+                assert_eq!(transaction.tags, vec!["groceries", "weekly"]);
+                assert_eq!(transaction.links, vec!["receipt-001"]);
             }
             other => panic!("Expected Transaction, got {other:?}"),
         }
@@ -2295,21 +2321,21 @@ mod tests {
         let input = "2024-01-15 ! \"Pending\"\n  Assets:Cash 100.00 USD\n  Equity:Opening\n";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                assert_eq!(txn.flag, Flag::Incomplete);
+            Directive::Transaction(transaction) => {
+                assert_eq!(transaction.flag, Flag::Incomplete);
             }
             other => panic!("Expected Transaction, got {other:?}"),
         }
     }
 
     #[test]
-    fn test_parse_transaction_txn_keyword() {
+    fn test_parse_transaction_transaction_keyword() {
         let input = "2024-01-15 txn \"Using txn keyword\"\n  Assets:Cash 100.00 USD\n  Equity:Opening -100.00 USD\n";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                assert_eq!(txn.flag, Flag::Complete); // txn defaults to *
-                assert_eq!(txn.narration.as_deref(), Some("Using txn keyword"));
+            Directive::Transaction(transaction) => {
+                assert_eq!(transaction.flag, Flag::Complete); // txn defaults to *
+                assert_eq!(transaction.narration.as_deref(), Some("Using txn keyword"));
             }
             other => panic!("Expected Transaction, got {other:?}"),
         }
@@ -2320,9 +2346,9 @@ mod tests {
         let input = "2024-01-15 * \"Test\"\n  Assets:Cash 100.00 USD\n  Equity:Opening\n";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                assert!(txn.postings[0].amount.is_some());
-                assert!(txn.postings[1].amount.is_none()); // elided
+            Directive::Transaction(transaction) => {
+                assert!(transaction.postings[0].amount.is_some());
+                assert!(transaction.postings[1].amount.is_none()); // elided
             }
             other => panic!("Expected Transaction, got {other:?}"),
         }
@@ -2334,8 +2360,8 @@ mod tests {
             "2024-01-15 *\n  Assets:Stock 10 AAPL {150.00 USD}\n  Assets:Cash -1500.00 USD\n";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                let posting = &txn.postings[0];
+            Directive::Transaction(transaction) => {
+                let posting = &transaction.postings[0];
                 assert!(posting.cost.is_some());
                 let cost = posting.cost.as_ref().unwrap();
                 assert_eq!(cost.amount.as_ref().unwrap().number, dec!(150.00));
@@ -2352,8 +2378,8 @@ mod tests {
             "2024-06-15 *\n  Assets:Stock 10 AAPL {150.00 USD, 2024-01-01}\n  Assets:Cash -1500.00 USD\n";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                let cost = txn.postings[0].cost.as_ref().unwrap();
+            Directive::Transaction(transaction) => {
+                let cost = transaction.postings[0].cost.as_ref().unwrap();
                 assert_eq!(
                     cost.date,
                     Some(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap())
@@ -2385,9 +2411,10 @@ mod tests {
             );
             let errors = parse_file(&input).expect_err(&format!("{annotation} must be refused"));
             assert!(
-                errors.iter().any(
-                    |e| e.kind == ParseErrorKind::InvalidNumber && e.message.contains(expected)
-                ),
+                errors
+                    .iter()
+                    .any(|error| error.kind == ParseErrorKind::InvalidNumber
+                        && error.message.contains(expected)),
                 "{annotation}: expected {expected:?}, got {errors:?}"
             );
         }
@@ -2420,10 +2447,10 @@ mod tests {
             "2024-01-15 *\n  Assets:Foreign 100.00 EUR @ 1.10 USD\n  Assets:Cash -110.00 USD\n";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                let price = txn.postings[0].price.as_ref().unwrap();
+            Directive::Transaction(transaction) => {
+                let price = transaction.postings[0].price.as_ref().unwrap();
                 match price {
-                    PriceSpec::Unit(amount) => {
+                    PriceSpecification::Unit(amount) => {
                         assert_eq!(amount.number, dec!(1.10));
                         assert_eq!(amount.currency, "USD");
                     }
@@ -2440,10 +2467,10 @@ mod tests {
             "2024-01-15 *\n  Assets:Foreign 100.00 EUR @@ 110.00 USD\n  Assets:Cash -110.00 USD\n";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                let price = txn.postings[0].price.as_ref().unwrap();
+            Directive::Transaction(transaction) => {
+                let price = transaction.postings[0].price.as_ref().unwrap();
                 match price {
-                    PriceSpec::Total(amount) => {
+                    PriceSpecification::Total(amount) => {
                         assert_eq!(amount.number, dec!(110.00));
                     }
                     other => panic!("Expected Total price, got {other:?}"),
@@ -2465,10 +2492,10 @@ mod tests {
 ";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                assert_eq!(txn.author(), Some("local-peer"));
-                assert!(txn.parent_ids().is_empty());
-                assert_eq!(txn.lamport_clock(), Some(1));
+            Directive::Transaction(transaction) => {
+                assert_eq!(transaction.author(), Some("local-peer"));
+                assert!(transaction.parent_identifiers().is_empty());
+                assert_eq!(transaction.lamport_clock(), Some(1));
             }
             other => panic!("Expected Transaction, got {other:?}"),
         }
@@ -2484,8 +2511,11 @@ mod tests {
 ";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                assert_eq!(txn.postings[0].metadata.get("category").unwrap(), "revenue");
+            Directive::Transaction(transaction) => {
+                assert_eq!(
+                    transaction.postings[0].metadata.get("category").unwrap(),
+                    "revenue"
+                );
             }
             other => panic!("Expected Transaction, got {other:?}"),
         }
@@ -2647,17 +2677,17 @@ mod tests {
                      Assets:Cash-2 -50.00 USD\n  Expenses:Food 50.00 USD\n";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                assert_eq!(txn.tags, vec!["gro-ceries_2024"]);
-                assert_eq!(txn.links, vec!["receipt-001"]);
-                assert_eq!(txn.postings[0].account, "Assets:Cash-2");
+            Directive::Transaction(transaction) => {
+                assert_eq!(transaction.tags, vec!["gro-ceries_2024"]);
+                assert_eq!(transaction.links, vec!["receipt-001"]);
+                assert_eq!(transaction.postings[0].account, "Assets:Cash-2");
             }
             other => panic!("Expected Transaction, got {other:?}"),
         }
     }
 
     #[test]
-    fn test_ascii_golden_fixture_content_ids_are_unchanged() {
+    fn test_ascii_golden_fixture_content_identifiers_are_unchanged() {
         // L-25 compatibility pin: restricting the charset must leave every
         // existing ASCII ledger identical, ids included. The fixture covers all
         // ten directive types plus an ASCII tag (`#setup`) and link
@@ -2668,7 +2698,7 @@ mod tests {
 
         let joined = directives
             .iter()
-            .map(crate::hash::compute_content_id)
+            .map(crate::hash::compute_content_identifier)
             .collect::<Vec<_>>()
             .join("\n");
         use sha2::Digest;
@@ -2896,7 +2926,7 @@ mod tests {
             let input =
                 format!("2024-01-15 *\n  Assets:Cash {number} USD\n  Equity:Opening -1 USD\n");
             let directives =
-                parse_file(&input).unwrap_or_else(|e| panic!("{number} must parse: {e:?}"));
+                parse_file(&input).unwrap_or_else(|error| panic!("{number} must parse: {error:?}"));
             let Directive::Transaction(transaction) = &directives[0] else {
                 panic!("expected a transaction");
             };
@@ -2912,8 +2942,8 @@ mod tests {
                 format!("2024-01-15 balance Assets:Cash {number} USD\n"),
                 format!("2024-01-15 price EUR {number} USD\n"),
             ] {
-                let directives =
-                    parse_file(&input).unwrap_or_else(|e| panic!("{input} must parse: {e:?}"));
+                let directives = parse_file(&input)
+                    .unwrap_or_else(|error| panic!("{input} must parse: {error:?}"));
                 let spelled = match &directives[0] {
                     Directive::Balance(balance) => balance.amount.number.to_string(),
                     Directive::Price(price) => price.amount.number.to_string(),
@@ -2977,7 +3007,7 @@ mod tests {
     }
 
     #[test]
-    fn test_envelope_parent_ids_parsing() {
+    fn test_envelope_parent_identifiers_parsing() {
         let input = "\
 2024-01-15 * \"Test\"
   openledger-parents: \"abc123,def456,789abc\"
@@ -2986,8 +3016,8 @@ mod tests {
 ";
         let directives = parse_file(input).unwrap();
         match &directives[0] {
-            Directive::Transaction(txn) => {
-                let parents = txn.parent_ids();
+            Directive::Transaction(transaction) => {
+                let parents = transaction.parent_identifiers();
                 assert_eq!(parents, vec!["abc123", "def456", "789abc"]);
             }
             other => panic!("Expected Transaction, got {other:?}"),
@@ -3024,7 +3054,9 @@ mod tests {
         );
 
         // Verify first directive is an open.
-        assert!(matches!(&directives[0], Directive::Open(o) if o.account == "Assets:Cash"));
+        assert!(
+            matches!(&directives[0], Directive::Open(opened) if opened.account == "Assets:Cash")
+        );
 
         // Verify the open with currencies.
         match &directives[0] {
@@ -3035,25 +3067,31 @@ mod tests {
         }
 
         // Verify the funded transaction has envelope metadata.
-        let funding_txn = directives.iter().find_map(|d| match d {
-            Directive::Transaction(t) if t.narration.as_deref() == Some("Initial funding") => {
-                Some(t)
+        let funding_transaction = directives.iter().find_map(|directive| match directive {
+            Directive::Transaction(transaction)
+                if transaction.narration.as_deref() == Some("Initial funding") =>
+            {
+                Some(transaction)
             }
             _ => None,
         });
-        let txn = funding_txn.expect("Should find 'Initial funding' transaction");
-        assert_eq!(txn.author(), Some("local"));
-        assert_eq!(txn.lamport_clock(), Some(1));
-        assert!(txn.parent_ids().is_empty());
-        assert_eq!(txn.tags, vec!["setup"]);
-        assert_eq!(txn.links, vec!["opening-001"]);
+        let transaction = funding_transaction.expect("Should find 'Initial funding' transaction");
+        assert_eq!(transaction.author(), Some("local"));
+        assert_eq!(transaction.lamport_clock(), Some(1));
+        assert!(transaction.parent_identifiers().is_empty());
+        assert_eq!(transaction.tags, vec!["setup"]);
+        assert_eq!(transaction.links, vec!["opening-001"]);
 
         // Verify the stock purchase has a cost spec.
-        let stock_txn = directives.iter().find_map(|d| match d {
-            Directive::Transaction(t) if t.narration.as_deref() == Some("Buy stock") => Some(t),
+        let stock_transaction = directives.iter().find_map(|directive| match directive {
+            Directive::Transaction(transaction)
+                if transaction.narration.as_deref() == Some("Buy stock") =>
+            {
+                Some(transaction)
+            }
             _ => None,
         });
-        let stock = stock_txn.expect("Should find 'Buy stock' transaction");
+        let stock = stock_transaction.expect("Should find 'Buy stock' transaction");
         let cost = stock.postings[0]
             .cost
             .as_ref()
@@ -3078,12 +3116,18 @@ mod tests {
         // Verify USD and EUR transactions exist.
         let currencies: Vec<_> = directives
             .iter()
-            .filter_map(|d| {
-                if let Directive::Transaction(t) = d {
+            .filter_map(|directive| {
+                if let Directive::Transaction(transaction) = directive {
                     Some(
-                        t.postings
+                        transaction
+                            .postings
                             .iter()
-                            .filter_map(|p| p.amount.as_ref().map(|a| a.currency.clone()))
+                            .filter_map(|posting| {
+                                posting
+                                    .amount
+                                    .as_ref()
+                                    .map(|amount| amount.currency.clone())
+                            })
                             .collect::<Vec<_>>(),
                     )
                 } else {
@@ -3108,9 +3152,12 @@ mod tests {
         );
 
         // Find a posting with a cost.
-        let has_cost = directives.iter().any(|d| {
-            if let Directive::Transaction(t) = d {
-                t.postings.iter().any(|p| p.cost.is_some())
+        let has_cost = directives.iter().any(|directive| {
+            if let Directive::Transaction(transaction) = directive {
+                transaction
+                    .postings
+                    .iter()
+                    .any(|posting| posting.cost.is_some())
             } else {
                 false
             }
@@ -3126,10 +3173,12 @@ mod tests {
         let fixture = include_str!("../../../testfixtures/fixture-pad-balance.bean");
         let directives = parse_file(fixture).unwrap();
         // Should have opens + transaction + pad + balance.
-        let has_pad = directives.iter().any(|d| matches!(d, Directive::Pad(_)));
+        let has_pad = directives
+            .iter()
+            .any(|directive| matches!(directive, Directive::Pad(_)));
         let has_balance = directives
             .iter()
-            .any(|d| matches!(d, Directive::Balance(_)));
+            .any(|directive| matches!(directive, Directive::Balance(_)));
         assert!(has_pad, "Pad-balance fixture must contain a pad directive");
         assert!(
             has_balance,
@@ -3219,7 +3268,7 @@ mod tests {
     /// Every line form, not just the four that were proven.
     ///
     /// The finding's list was what someone happened to try; the defect was that
-    /// `at_eol` had three call sites in the whole grammar. This walks each form
+    /// `at_end_of_line` had three call sites in the whole grammar. This walks each form
     /// so a new one cannot be added without the check.
     #[test]
     fn m25_every_line_form_refuses_trailing_junk() {
@@ -3246,9 +3295,9 @@ mod tests {
     }
 
     /// The other half of M-25: what the grammar genuinely allows must still
-    /// parse. `at_eol` treats spaces, tabs and a `;` comment as end-of-line, so
+    /// parse. `at_end_of_line` treats spaces, tabs and a `;` comment as end-of-line, so
     /// a comment after ANY line form is still legal — which is the whole reason
-    /// the check is written in terms of `at_eol` rather than "nothing left".
+    /// the check is written in terms of `at_end_of_line` rather than "nothing left".
     #[test]
     fn m25_comments_and_whitespace_are_still_end_of_line() {
         let input = "2024-01-01 open Assets:Cash USD, EUR   ; multi-currency  \n\
@@ -3316,7 +3365,7 @@ mod tests {
 
     // ── T66 / H-18: the bounded parse entry point for the wire path ──────
 
-    /// `parse_file_bounded` keeps the first `max_errors` in source order and
+    /// `parse_file_bounded` keeps the first `maximum_errors` in source order and
     /// counts every failed block, while `parse_file` still keeps them all.
     #[test]
     fn parse_file_bounded_keeps_the_first_errors_and_counts_the_rest() {
@@ -3325,7 +3374,11 @@ mod tests {
         assert_eq!(bounded.errors.len(), 3);
         assert_eq!(bounded.total, 1000);
         assert_eq!(
-            bounded.errors.iter().map(|e| e.line).collect::<Vec<_>>(),
+            bounded
+                .errors
+                .iter()
+                .map(|error| error.line)
+                .collect::<Vec<_>>(),
             vec![1, 2, 3],
             "the kept errors are the FIRST ones, in source order"
         );
@@ -3376,7 +3429,8 @@ mod tests {
             "2024-01-01 open Assets:Cash USD\n  meta: \"v\"\n; c\n2024-01-02 note Assets:Cash \"n\"\n",
         ];
         for input in all_parse {
-            let directives = parse_file(input).unwrap_or_else(|e| panic!("{input:?}: {e:?}"));
+            let directives =
+                parse_file(input).unwrap_or_else(|error| panic!("{input:?}: {error:?}"));
             assert_eq!(
                 count_directive_headers(input),
                 directives.len(),
@@ -3445,10 +3499,12 @@ mod tests {
 
     // ── T75 / M-48, L-78: cardinality caps counted inside the block loop ─
 
-    use crate::limits::{MAX_CURRENCIES_PER_OPEN, MAX_POSTING_METADATA_KEYS_PER_TRANSACTION};
+    use crate::limits::{
+        MAXIMUM_CURRENCIES_PER_OPEN, MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION,
+    };
     use crate::service::{
-        MAX_LINKS_PER_TRANSACTION, MAX_METADATA_KEYS_PER_DIRECTIVE, MAX_POSTINGS_PER_TRANSACTION,
-        MAX_TAGS_PER_TRANSACTION,
+        MAXIMUM_LINKS_PER_TRANSACTION, MAXIMUM_METADATA_KEYS_PER_DIRECTIVE,
+        MAXIMUM_POSTINGS_PER_TRANSACTION, MAXIMUM_TAGS_PER_TRANSACTION,
     };
 
     /// A transaction of `postings` single-unit postings under one header.
@@ -3480,17 +3536,20 @@ mod tests {
     fn parse_limits_admit_the_cap_and_stop_one_past_it() {
         // Postings.
         assert_eq!(
-            tripped(&transaction_with_postings(MAX_POSTINGS_PER_TRANSACTION)),
+            tripped(&transaction_with_postings(MAXIMUM_POSTINGS_PER_TRANSACTION)),
             None
         );
-        let over = tripped(&transaction_with_postings(MAX_POSTINGS_PER_TRANSACTION + 1)).unwrap();
+        let over = tripped(&transaction_with_postings(
+            MAXIMUM_POSTINGS_PER_TRANSACTION + 1,
+        ))
+        .unwrap();
         assert_eq!(
-            (over.what, over.max),
-            ("postings", MAX_POSTINGS_PER_TRANSACTION)
+            (over.what, over.maximum),
+            ("postings", MAXIMUM_POSTINGS_PER_TRANSACTION)
         );
         assert_eq!(
             over.line,
-            MAX_POSTINGS_PER_TRANSACTION + 2,
+            MAXIMUM_POSTINGS_PER_TRANSACTION + 2,
             "the 1,001st posting's line"
         );
 
@@ -3501,41 +3560,47 @@ mod tests {
                 format!(" {sigil}t").repeat(count)
             )
         };
-        assert_eq!(tripped(&header("#", MAX_TAGS_PER_TRANSACTION)), None);
-        let over = tripped(&header("#", MAX_TAGS_PER_TRANSACTION + 1)).unwrap();
+        assert_eq!(tripped(&header("#", MAXIMUM_TAGS_PER_TRANSACTION)), None);
+        let over = tripped(&header("#", MAXIMUM_TAGS_PER_TRANSACTION + 1)).unwrap();
         assert_eq!(
-            (over.what, over.max, over.line),
-            ("tags", MAX_TAGS_PER_TRANSACTION, 1)
+            (over.what, over.maximum, over.line),
+            ("tags", MAXIMUM_TAGS_PER_TRANSACTION, 1)
         );
-        assert_eq!(tripped(&header("^", MAX_LINKS_PER_TRANSACTION)), None);
-        let over = tripped(&header("^", MAX_LINKS_PER_TRANSACTION + 1)).unwrap();
-        assert_eq!((over.what, over.max), ("links", MAX_LINKS_PER_TRANSACTION));
+        assert_eq!(tripped(&header("^", MAXIMUM_LINKS_PER_TRANSACTION)), None);
+        let over = tripped(&header("^", MAXIMUM_LINKS_PER_TRANSACTION + 1)).unwrap();
+        assert_eq!(
+            (over.what, over.maximum),
+            ("links", MAXIMUM_LINKS_PER_TRANSACTION)
+        );
 
         // Directive metadata: a transaction's, counted as read, and an
         // `open`'s, checked on the finished map.
         let keys = |count: usize, indent: &str| -> String {
             (0..count)
-                .map(|i| format!("{indent}k{i}: \"v\"\n"))
+                .map(|index| format!("{indent}k{index}: \"v\"\n"))
                 .collect()
         };
-        let txn = |count: usize| {
+        let transaction = |count: usize| {
             format!(
                 "2024-01-01 * \"n\"\n{}  Assets:Cash  1 USD\n  Equity:Open  -1 USD\n",
                 keys(count, "  ")
             )
         };
-        assert_eq!(tripped(&txn(MAX_METADATA_KEYS_PER_DIRECTIVE)), None);
-        let over = tripped(&txn(MAX_METADATA_KEYS_PER_DIRECTIVE + 1)).unwrap();
         assert_eq!(
-            (over.what, over.max),
-            ("metadata keys", MAX_METADATA_KEYS_PER_DIRECTIVE)
+            tripped(&transaction(MAXIMUM_METADATA_KEYS_PER_DIRECTIVE)),
+            None
+        );
+        let over = tripped(&transaction(MAXIMUM_METADATA_KEYS_PER_DIRECTIVE + 1)).unwrap();
+        assert_eq!(
+            (over.what, over.maximum),
+            ("metadata keys", MAXIMUM_METADATA_KEYS_PER_DIRECTIVE)
         );
         let open = |count: usize| format!("2024-01-01 open Assets:Cash USD\n{}", keys(count, "  "));
-        assert_eq!(tripped(&open(MAX_METADATA_KEYS_PER_DIRECTIVE)), None);
-        let over = tripped(&open(MAX_METADATA_KEYS_PER_DIRECTIVE + 1)).unwrap();
+        assert_eq!(tripped(&open(MAXIMUM_METADATA_KEYS_PER_DIRECTIVE)), None);
+        let over = tripped(&open(MAXIMUM_METADATA_KEYS_PER_DIRECTIVE + 1)).unwrap();
         assert_eq!(
-            (over.what, over.max),
-            ("metadata keys", MAX_METADATA_KEYS_PER_DIRECTIVE)
+            (over.what, over.maximum),
+            ("metadata keys", MAXIMUM_METADATA_KEYS_PER_DIRECTIVE)
         );
 
         // Posting metadata, summed over the postings: half on each of two.
@@ -3547,33 +3612,33 @@ mod tests {
             )
         };
         assert_eq!(
-            tripped(&split(MAX_POSTING_METADATA_KEYS_PER_TRANSACTION)),
+            tripped(&split(MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION)),
             None
         );
-        let over = tripped(&split(MAX_POSTING_METADATA_KEYS_PER_TRANSACTION + 1)).unwrap();
+        let over = tripped(&split(MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION + 1)).unwrap();
         assert_eq!(
-            (over.what, over.max),
+            (over.what, over.maximum),
             (
                 "posting metadata keys in one transaction",
-                MAX_POSTING_METADATA_KEYS_PER_TRANSACTION
+                MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION
             )
         );
 
         // Currencies in an `open` (L-78).
         let currencies = |count: usize| {
-            let list: Vec<String> = (0..count).map(|i| format!("C{i:03}")).collect();
+            let list: Vec<String> = (0..count).map(|index| format!("C{index:03}")).collect();
             format!("2024-01-01 open Assets:Cash {}\n", list.join(","))
         };
-        assert_eq!(tripped(&currencies(MAX_CURRENCIES_PER_OPEN)), None);
-        let over = tripped(&currencies(MAX_CURRENCIES_PER_OPEN + 1)).unwrap();
+        assert_eq!(tripped(&currencies(MAXIMUM_CURRENCIES_PER_OPEN)), None);
+        let over = tripped(&currencies(MAXIMUM_CURRENCIES_PER_OPEN + 1)).unwrap();
         assert_eq!(
-            (over.what, over.max, over.line),
-            ("currencies in one open", MAX_CURRENCIES_PER_OPEN, 1)
+            (over.what, over.maximum, over.line),
+            ("currencies in one open", MAXIMUM_CURRENCIES_PER_OPEN, 1)
         );
 
         // Body lines: a repeated key is ONE map entry, so only the line count
         // can refuse this — and it does, while collecting.
-        let lines = ParseLimits::RESOURCE.max_body_lines();
+        let lines = ParseLimits::RESOURCE.maximum_body_lines();
         let repeated = |count: usize| {
             format!(
                 "2024-01-01 open Assets:Cash USD\n{}",
@@ -3583,7 +3648,7 @@ mod tests {
         assert_eq!(tripped(&repeated(lines)), None);
         let over = tripped(&repeated(lines + 1)).unwrap();
         assert_eq!(
-            (over.what, over.max),
+            (over.what, over.maximum),
             ("body lines in one directive", lines)
         );
         assert_eq!(over.line, lines + 2);
@@ -3595,7 +3660,7 @@ mod tests {
     fn a_tripped_cap_stops_the_parse_and_renders_small() {
         let input = format!(
             "x\n{}{}",
-            transaction_with_postings(MAX_POSTINGS_PER_TRANSACTION + 1),
+            transaction_with_postings(MAXIMUM_POSTINGS_PER_TRANSACTION + 1),
             "y\n".repeat(50)
         );
         let bounded = parse_file_bounded(&input, 3, ParseLimits::RESOURCE).unwrap_err();
@@ -3616,12 +3681,15 @@ mod tests {
     /// caps), and `ParseLimits::UNLIMITED` is exactly `parse_file`.
     #[test]
     fn the_file_loader_applies_no_parse_limits() {
-        let body = transaction_with_postings(MAX_POSTINGS_PER_TRANSACTION + 1);
+        let body = transaction_with_postings(MAXIMUM_POSTINGS_PER_TRANSACTION + 1);
         let parsed = parse_file(&body).expect("the file path is unchanged");
         let Directive::Transaction(transaction) = &parsed[0] else {
             panic!("a transaction");
         };
-        assert_eq!(transaction.postings.len(), MAX_POSTINGS_PER_TRANSACTION + 1);
+        assert_eq!(
+            transaction.postings.len(),
+            MAXIMUM_POSTINGS_PER_TRANSACTION + 1
+        );
         assert_eq!(
             parse_file_bounded(&body, 3, ParseLimits::UNLIMITED).unwrap(),
             parsed

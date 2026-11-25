@@ -13,9 +13,9 @@ fn test_remote_lamport_at_the_ceiling_is_refused_not_adopted() {
     // and the stamp now apply the SAME predicate — before, `CEILING - 1` was
     // refused here while `union_merge` accepted it and the stamp wrote it,
     // and the two tests pinned both halves of that contradiction.
-    let (mut svc, path) = boot_with_history_at(NEAR_CEILING, "test-peer");
+    let (mut service, path) = boot_with_history_at(NEAR_CEILING, "test-peer");
     let date = make_date(2024, 1, 1);
-    let count = svc.directive_count();
+    let count = service.directive_count();
 
     for (lamport, label) in [
         (LAMPORT_CEILING, "at the ceiling"),
@@ -25,8 +25,8 @@ fn test_remote_lamport_at_the_ceiling_is_refused_not_adopted() {
         ),
         (u64::MAX, "saturating"),
     ] {
-        let before = svc.lamport_clock();
-        let error = svc
+        let before = service.lamport_clock();
+        let error = service
             .stage_remote_directive(remote_open("Assets:Remote", date, lamport))
             .unwrap_err();
         assert_eq!(error.error_code(), "LAMPORT_CEILING", "{label}");
@@ -35,19 +35,20 @@ fn test_remote_lamport_at_the_ceiling_is_refused_not_adopted() {
             "T63: the refusal names the author to remove from the allowlist: {error}"
         );
         assert_eq!(
-            svc.lamport_clock(),
+            service.lamport_clock(),
             before,
             "refused, therefore not adopted: {label}"
         );
-        assert_eq!(svc.directive_count(), count, "{label}");
+        assert_eq!(service.directive_count(), count, "{label}");
     }
 
     // The largest legal value is still accepted — the guard is a bound, not
     // a blanket refusal — and it leaves the clock on the last value this
     // node may hold.
-    svc.stage_remote_directive(remote_open("Assets:Remote", date, LAMPORT_CEILING - 2))
+    service
+        .stage_remote_directive(remote_open("Assets:Remote", date, LAMPORT_CEILING - 2))
         .unwrap();
-    assert_eq!(svc.lamport_clock(), LAMPORT_CEILING - 1);
+    assert_eq!(service.lamport_clock(), LAMPORT_CEILING - 1);
     std::fs::remove_file(path).ok();
 
     // On a fresh node the VALUE verdict still comes first for an illegal
@@ -80,19 +81,20 @@ fn test_authoring_refuses_at_the_lamport_ceiling() {
     // the restart half below can assert the boot warning fires for the
     // state a peer can actually reach (clock `CEILING - 1`). It used to
     // test `clock >= CEILING`, which this state never satisfies.
-    let (mut svc, path) = boot_with_history_at(NEAR_CEILING, "test-peer");
-    svc.insert_remote_directive(remote_open(
-        "Assets:Remote",
-        make_date(2024, 1, 1),
-        LAMPORT_CEILING - 2,
-    ))
-    .unwrap();
-    assert_eq!(svc.lamport_clock(), LAMPORT_CEILING - 1);
+    let (mut service, path) = boot_with_history_at(NEAR_CEILING, "test-peer");
+    service
+        .insert_remote_directive(remote_open(
+            "Assets:Remote",
+            make_date(2024, 1, 1),
+            LAMPORT_CEILING - 2,
+        ))
+        .unwrap();
+    assert_eq!(service.lamport_clock(), LAMPORT_CEILING - 1);
     let file_before = std::fs::read_to_string(&path).unwrap();
-    let directives_before = svc.directive_count();
+    let directives_before = service.directive_count();
 
     // `stamp_directive_envelope`.
-    let error = svc
+    let error = service
         .open_account("Assets:Later".to_owned(), make_date(2024, 1, 1), vec![])
         .unwrap_err();
     assert_eq!(error.error_code(), "LAMPORT_CEILING");
@@ -107,16 +109,16 @@ fn test_authoring_refuses_at_the_lamport_ceiling() {
     );
 
     // `stamp_transaction_envelope`.
-    let error = svc.append_transaction(balanced_input()).unwrap_err();
+    let error = service.append_transaction(balanced_input()).unwrap_err();
     assert_eq!(error.error_code(), "LAMPORT_CEILING");
 
-    assert_eq!(svc.lamport_clock(), LAMPORT_CEILING - 1);
-    assert_eq!(svc.directive_count(), directives_before);
+    assert_eq!(service.lamport_clock(), LAMPORT_CEILING - 1);
+    assert_eq!(service.directive_count(), directives_before);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), file_before);
 
     // The restart half (H-12 fact 1): the file re-derives `CEILING - 1`
     // and boot SAYS so, naming the author.
-    drop(svc);
+    drop(service);
     let (rebooted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap());
     let mut rebooted = rebooted;
@@ -148,9 +150,9 @@ fn test_boot_warns_exactly_when_authoring_is_refused() {
     ] {
         let path = test_file_path();
         std::fs::write(&path, history_file_at(history)).unwrap();
-        let (svc, logged) =
+        let (service, logged) =
             capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap());
-        let mut svc = svc;
+        let mut service = service;
         assert_eq!(
             logged.contains("at the Lamport ceiling"),
             refused,
@@ -161,14 +163,19 @@ fn test_boot_warns_exactly_when_authoring_is_refused() {
             !refused,
             "history at {history}: {logged}"
         );
-        let outcome = svc.open_account("Assets:Later".to_owned(), make_date(2024, 1, 1), vec![]);
+        let outcome =
+            service.open_account("Assets:Later".to_owned(), make_date(2024, 1, 1), vec![]);
         assert_eq!(
             outcome.is_err(),
             refused,
             "history at {history}: {outcome:?}"
         );
-        if let Ok(id) = outcome {
-            let stamped = svc.get_directive(&id).unwrap().lamport_clock().unwrap();
+        if let Ok(identifier) = outcome {
+            let stamped = service
+                .get_directive(&identifier)
+                .unwrap()
+                .lamport_clock()
+                .unwrap();
             assert_eq!(stamped, LAMPORT_CEILING - 2, "the largest legal stamp");
         }
         std::fs::remove_file(path).ok();
@@ -177,7 +184,7 @@ fn test_boot_warns_exactly_when_authoring_is_refused() {
     // An ordinary history warns about nothing.
     let path = test_file_path();
     std::fs::write(&path, history_file_at(1_000)).unwrap();
-    let (_svc, logged) =
+    let (_service, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap());
     assert!(!logged.contains("H-12"), "{logged}");
     std::fs::remove_file(path).ok();
@@ -195,22 +202,24 @@ fn test_h12_every_directive_a_node_authors_is_accepted_by_a_peer() {
         (LAMPORT_CEILING - 4, 1),
         (LAMPORT_CEILING - 5, 2),
     ] {
-        let (mut a, path_a) = boot_with_history_at(NEAR_CEILING, "node-a");
-        let (mut b, path_b) = boot_with_history_at(NEAR_CEILING, "node-b");
+        let (mut node_a, path_a) = boot_with_history_at(NEAR_CEILING, "node-a");
+        let (mut node_b, path_b) = boot_with_history_at(NEAR_CEILING, "node-b");
         let hostile = remote_open("Assets:Remote", date, poison);
-        a.stage_remote_directive(hostile.clone()).unwrap();
-        b.stage_remote_directive(hostile).unwrap();
+        node_a.stage_remote_directive(hostile.clone()).unwrap();
+        node_b.stage_remote_directive(hostile).unwrap();
 
         let mut authored = 0;
         let error = loop {
-            match a.open_account(format!("Assets:Later{authored}"), date, vec![]) {
-                Ok(id) => {
-                    let directive = a.get_directive(&id).unwrap().clone();
+            match node_a.open_account(format!("Assets:Later{authored}"), date, vec![]) {
+                Ok(identifier) => {
+                    let directive = node_a.get_directive(&identifier).unwrap().clone();
                     let lamport = directive.lamport_clock().unwrap();
                     assert!(lamport_value_is_legal(lamport), "stamped {lamport}");
-                    b.stage_remote_directive(directive).unwrap_or_else(|error| {
-                        panic!("peer refused A's directive at lamport {lamport}: {error}")
-                    });
+                    node_b
+                        .stage_remote_directive(directive)
+                        .unwrap_or_else(|error| {
+                            panic!("peer refused A's directive at lamport {lamport}: {error}")
+                        });
                     authored += 1;
                     assert!(authored <= 3, "the ceiling must stop authoring");
                 }
@@ -230,41 +239,52 @@ fn test_h12_every_directive_a_node_authors_is_accepted_by_a_peer() {
 /// up, the same directive is accepted.
 #[test]
 fn test_adoption_ratchet_bounds_one_step() {
-    let (mut svc, path) = boot_with_history_at(1_000, "test-peer");
+    let (mut service, path) = boot_with_history_at(1_000, "test-peer");
     let date = make_date(2024, 1, 1);
-    let local = svc.lamport_clock();
-    let count = svc.directive_count();
+    let local = service.lamport_clock();
+    let count = service.directive_count();
 
-    let over = remote_open("Assets:Over", date, local + MAX_LAMPORT_ADVANCE + 1);
-    let exact = remote_open("Assets:Exact", date, local + MAX_LAMPORT_ADVANCE);
+    let over = remote_open("Assets:Over", date, local + MAXIMUM_LAMPORT_ADVANCE + 1);
+    let exact = remote_open("Assets:Exact", date, local + MAXIMUM_LAMPORT_ADVANCE);
     for (directive, label) in [(&over, "2^32 + 1"), (&exact, "exactly 2^32")] {
-        let error = svc.stage_remote_directive(directive.clone()).unwrap_err();
+        let error = service
+            .stage_remote_directive(directive.clone())
+            .unwrap_err();
         assert_eq!(error.error_code(), "LAMPORT_ADVANCE", "{label}");
         assert!(error.to_string().contains("peer-remote"), "{error}");
         assert_eq!(
-            svc.lamport_clock(),
+            service.lamport_clock(),
             local,
             "{label}: the clock must not move"
         );
-        assert_eq!(svc.directive_count(), count, "{label}: nothing inserted");
+        assert_eq!(
+            service.directive_count(),
+            count,
+            "{label}: nothing inserted"
+        );
     }
 
-    svc.stage_remote_directive(remote_open(
-        "Assets:Within",
-        date,
-        local + MAX_LAMPORT_ADVANCE - 1,
-    ))
-    .unwrap()
-    .expect("inserted");
+    service
+        .stage_remote_directive(remote_open(
+            "Assets:Within",
+            date,
+            local + MAXIMUM_LAMPORT_ADVANCE - 1,
+        ))
+        .unwrap()
+        .expect("inserted");
     assert_eq!(
-        svc.lamport_clock(),
-        local + MAX_LAMPORT_ADVANCE,
+        service.lamport_clock(),
+        local + MAXIMUM_LAMPORT_ADVANCE,
         "the largest single advance is exactly 2^32"
     );
 
     // State-dependent: both refusals are acceptable now.
-    svc.stage_remote_directive(over).unwrap().expect("inserted");
-    svc.stage_remote_directive(exact)
+    service
+        .stage_remote_directive(over)
+        .unwrap()
+        .expect("inserted");
+    service
+        .stage_remote_directive(exact)
         .unwrap()
         .expect("inserted");
     std::fs::remove_file(path).ok();
@@ -276,44 +296,48 @@ fn test_adoption_ratchet_bounds_one_step() {
 /// either.
 #[test]
 fn test_adoption_ratchet_and_rule_apply_to_the_file_path() {
-    let (mut svc, path) = boot_with_history_at(1_000, "test-peer");
-    let local = svc.lamport_clock();
-    let paste = |svc: &mut LedgerService, account: &str, lamport: u64| {
+    let (mut service, path) = boot_with_history_at(1_000, "test-peer");
+    let local = service.lamport_clock();
+    let paste = |service: &mut LedgerService, account: &str, lamport: u64| {
         let mut text = std::fs::read_to_string(&path).unwrap();
         text.push_str(&format!(
             "\n2024-01-01 open {account}\n  openledger-author: \"peer-remote\"\n  \
                  openledger-lamport: \"{lamport}\"\n"
         ));
         std::fs::write(&path, text).unwrap();
-        svc.reconcile_file().unwrap()
+        service.reconcile_file().unwrap()
     };
 
     for (account, lamport) in [
-        ("Assets:Over", local + MAX_LAMPORT_ADVANCE),
+        ("Assets:Over", local + MAXIMUM_LAMPORT_ADVANCE),
         // Legal on no path since T63; the file path used to accept it,
         // because it bounded `max(local, incoming)` with `>= CEILING`.
         ("Assets:Ceiling", LAMPORT_CEILING - 1),
     ] {
-        let result = paste(&mut svc, account, lamport);
+        let result = paste(&mut service, account, lamport);
         assert_eq!(result.rejected, 1, "{account}");
         assert_eq!(result.new_directives, 0, "{account}");
         assert_eq!(
-            svc.lamport_clock(),
+            service.lamport_clock(),
             local,
             "{account}: the clock must not move"
         );
     }
 
-    let result = paste(&mut svc, "Assets:Within", local + MAX_LAMPORT_ADVANCE - 1);
+    let result = paste(
+        &mut service,
+        "Assets:Within",
+        local + MAXIMUM_LAMPORT_ADVANCE - 1,
+    );
     assert_eq!(result.new_directives, 1);
-    assert_eq!(svc.lamport_clock(), local + MAX_LAMPORT_ADVANCE - 1);
+    assert_eq!(service.lamport_clock(), local + MAXIMUM_LAMPORT_ADVANCE - 1);
     std::fs::remove_file(path).ok();
 
     // The RULE alone, with the ratchet out of the way (a clock within one
     // step of the ceiling): `CEILING - 1` is refused, `CEILING - 2` is the
     // largest value the file path adopts — the same bound as the wire.
-    let (mut svc, near_path) = boot_with_history_at(NEAR_CEILING, "test-peer");
-    let local = svc.lamport_clock();
+    let (mut service, near_path) = boot_with_history_at(NEAR_CEILING, "test-peer");
+    let local = service.lamport_clock();
     let mut paste_near = |account: &str, lamport: u64| {
         let mut text = std::fs::read_to_string(&near_path).unwrap();
         text.push_str(&format!(
@@ -321,14 +345,14 @@ fn test_adoption_ratchet_and_rule_apply_to_the_file_path() {
                  openledger-lamport: \"{lamport}\"\n"
         ));
         std::fs::write(&near_path, text).unwrap();
-        svc.reconcile_file().unwrap()
+        service.reconcile_file().unwrap()
     };
     let result = paste_near("Assets:Ceiling", LAMPORT_CEILING - 1);
     assert_eq!((result.rejected, result.new_directives), (1, 0));
     let result = paste_near("Assets:Last", LAMPORT_CEILING - 2);
     assert_eq!((result.rejected, result.new_directives), (0, 1));
-    assert!(svc.lamport_clock() > local);
-    assert_eq!(svc.lamport_clock(), LAMPORT_CEILING - 2);
+    assert!(service.lamport_clock() > local);
+    assert_eq!(service.lamport_clock(), LAMPORT_CEILING - 2);
     std::fs::remove_file(near_path).ok();
 }
 
@@ -363,10 +387,11 @@ fn test_boot_clock_counts_quarantined_directives_only_when_own() {
             &[],
         );
         std::fs::write(&path, file).unwrap();
-        let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-        assert_eq!(svc.quarantined_count(), 1, "{author}");
-        assert_eq!(svc.lamport_clock(), expected_clock, "{author}");
-        svc.open_account("Assets:Later".to_owned(), date, vec![])
+        let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+        assert_eq!(service.quarantined_count(), 1, "{author}");
+        assert_eq!(service.lamport_clock(), expected_clock, "{author}");
+        service
+            .open_account("Assets:Later".to_owned(), date, vec![])
             .unwrap_or_else(|error| panic!("{author}: authoring must work: {error}"));
         std::fs::remove_file(path).ok();
     }
@@ -424,11 +449,11 @@ fn test_fresh_node_converges_with_a_history_reaching_1e9() {
     assert!(fresh.lamport_clock() > source.lamport_clock() - 1);
 
     // And the joined node's own writes replicate back.
-    let id = fresh
+    let identifier = fresh
         .open_account("Assets:Joined".to_owned(), date, vec![])
         .unwrap();
     source
-        .stage_remote_directive(fresh.get_directive(&id).unwrap().clone())
+        .stage_remote_directive(fresh.get_directive(&identifier).unwrap().clone())
         .unwrap()
         .expect("the mesh accepts the new node's directive");
 
@@ -482,7 +507,7 @@ proptest::proptest! {
 
     /// T63 property: from any legal clock, no ingest path — peer staging,
     /// file adoption, local authoring — moves the clock past
-    /// `LAMPORT_CEILING - 1`, or by more than `MAX_LAMPORT_ADVANCE` in one
+    /// `LAMPORT_CEILING - 1`, or by more than `MAXIMUM_LAMPORT_ADVANCE` in one
     /// step, and every value stamped is legal.
     #[test]
     fn prop_no_ingest_path_breaks_the_lamport_rule(
@@ -492,47 +517,47 @@ proptest::proptest! {
                 proptest::prelude::any::<u64>(),
                 (LAMPORT_CEILING - 8)..=(LAMPORT_CEILING + 8),
                 0u64..16,
-                (MAX_LAMPORT_ADVANCE - 4)..=(MAX_LAMPORT_ADVANCE + 4),
-                (2 * MAX_LAMPORT_ADVANCE - 4)..=(2 * MAX_LAMPORT_ADVANCE + 4),
+                (MAXIMUM_LAMPORT_ADVANCE - 4)..=(MAXIMUM_LAMPORT_ADVANCE + 4),
+                (2 * MAXIMUM_LAMPORT_ADVANCE - 4)..=(2 * MAXIMUM_LAMPORT_ADVANCE + 4),
             ], proptest::prelude::any::<bool>()),
             1..24,
         ),
     ) {
-        let (mut svc, path) = boot_empty();
-        svc.lamport_clock = start;
+        let (mut service, path) = boot_empty();
+        service.lamport_clock = start;
         let date = make_date(2024, 1, 1);
         for (index, (kind, raw, relative)) in operations.into_iter().enumerate() {
-            let before = svc.lamport_clock();
+            let before = service.lamport_clock();
             // Half the values are offsets from the clock, so the ratchet's
             // boundary is actually exercised.
             let value = if relative { before.saturating_add(raw) } else { raw };
             let account = format!("Assets:P{index}");
             match kind {
                 0 => {
-                    let _ = svc.stage_remote_directive(remote_open(&account, date, value));
+                    let _ = service.stage_remote_directive(remote_open(&account, date, value));
                 }
                 1 => {
                     let directive = remote_open(&account, date, value);
-                    let content_id = compute_content_id(&directive);
+                    let content_identifier = compute_content_identifier(&directive);
                     let mut tally = AdoptionTally::default();
-                    let _ = svc.adopt_file_directive(directive, content_id, &mut tally, AdoptionPath::Live);
+                    let _ = service.adopt_file_directive(directive, content_identifier, &mut tally, AdoptionPath::Live);
                 }
                 _ => {
-                    if let Ok(id) = svc.open_account(account, date, vec![]) {
-                        let stamped = svc.get_directive(&id).unwrap().lamport_clock().unwrap();
+                    if let Ok(identifier) = service.open_account(account, date, vec![]) {
+                        let stamped = service.get_directive(&identifier).unwrap().lamport_clock().unwrap();
                         proptest::prop_assert!(lamport_value_is_legal(stamped));
                         proptest::prop_assert_eq!(stamped, before + 1);
                     }
                 }
             }
-            let after = svc.lamport_clock();
+            let after = service.lamport_clock();
             proptest::prop_assert!(after >= before);
             proptest::prop_assert!(
                 after <= before.max(LAMPORT_CEILING - 1),
                 "clock {} past CEILING - 1 from {}", after, before
             );
             proptest::prop_assert!(
-                after - before <= MAX_LAMPORT_ADVANCE,
+                after - before <= MAXIMUM_LAMPORT_ADVANCE,
                 "clock advanced {} in one step", after - before
             );
         }
@@ -544,10 +569,10 @@ proptest::proptest! {
 /// the amount cap covers what is summed, so a peer's `balance` and `price`
 /// amounts — compared or quoted, never summed — are admitted at any size
 /// (pre-T65 history holds such `balance` lines), while a peer transaction
-/// amount past `MAX_AMOUNT_MAGNITUDE` is still refused on the same path.
+/// amount past `MAXIMUM_AMOUNT_MAGNITUDE` is still refused on the same path.
 #[test]
 fn test_t76_remote_balance_and_price_amounts_are_not_capped() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let huge = rust_decimal::Decimal::MAX;
     let balance = Directive::Balance(Balance {
         date: make_date(2024, 2, 1),
@@ -567,14 +592,16 @@ fn test_t76_remote_balance_and_price_amounts_are_not_capped() {
         },
         metadata: remote_envelope(10),
     });
-    let count = svc.directive_count();
-    svc.stage_remote_directive(balance)
+    let count = service.directive_count();
+    service
+        .stage_remote_directive(balance)
         .expect("a balance amount is not capped");
-    svc.stage_remote_directive(price)
+    service
+        .stage_remote_directive(price)
         .expect("a price amount is not capped");
-    assert_eq!(svc.directive_count(), count + 2);
+    assert_eq!(service.directive_count(), count + 2);
 
-    let mut over = crate::limits::MAX_AMOUNT_MAGNITUDE.to_string();
+    let mut over = crate::limits::MAXIMUM_AMOUNT_MAGNITUDE.to_string();
     over.push_str(".0000001");
     let over: rust_decimal::Decimal = over.parse().unwrap();
     let transaction = Directive::Transaction(Transaction {
@@ -612,10 +639,10 @@ fn test_t76_remote_balance_and_price_amounts_are_not_capped() {
             metadata
         },
     });
-    let error = svc.stage_remote_directive(transaction).unwrap_err();
+    let error = service.stage_remote_directive(transaction).unwrap_err();
     assert!(error.to_string().contains("H-17"), "{error}");
     assert_eq!(error.error_code(), "INVALID_POSTING");
-    assert_eq!(svc.directive_count(), count + 2);
+    assert_eq!(service.directive_count(), count + 2);
     std::fs::remove_file(path).ok();
 }
 
@@ -633,13 +660,13 @@ fn test_h19_boot_warns_on_a_lamport_gap_in_the_history() {
     std::fs::write(&path, history_file_at(5_000_000_000)).unwrap();
     // T89 / L-100: judged by `verify_own_history` (which gl-node calls
     // at every boot), over the history the node will serve.
-    let (svc, logged) = capture_warnings(|| {
-        let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-        svc.verify_own_history();
-        svc
+    let (service, logged) = capture_warnings(|| {
+        let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+        service.verify_own_history();
+        service
     });
-    assert_eq!(svc.directive_count(), 3);
-    assert_eq!(svc.lamport_clock(), 5_000_000_001);
+    assert_eq!(service.directive_count(), 3);
+    assert_eq!(service.lamport_clock(), 5_000_000_001);
     assert!(
         logged.contains("uncrossable")
             && logged.contains("lamport gap")
@@ -671,14 +698,14 @@ fn test_h19_lamport_gap_predicate() {
         1,
         2,
         3,
-        3 + MAX_LAMPORT_ADVANCE - 1,
-        3 + MAX_LAMPORT_ADVANCE,
+        3 + MAXIMUM_LAMPORT_ADVANCE - 1,
+        3 + MAXIMUM_LAMPORT_ADVANCE,
     ];
     assert_eq!(
         largest_lamport_gap(jump),
-        (MAX_LAMPORT_ADVANCE - 1, 3 + MAX_LAMPORT_ADVANCE - 1)
+        (MAXIMUM_LAMPORT_ADVANCE - 1, 3 + MAXIMUM_LAMPORT_ADVANCE - 1)
     );
-    const { assert!(MAX_LAMPORT_ADVANCE > LAMPORT_GAP_WARN) };
+    const { assert!(MAXIMUM_LAMPORT_ADVANCE > LAMPORT_GAP_WARN) };
     assert!(largest_lamport_gap([LAMPORT_GAP_WARN - 1]).0 < LAMPORT_GAP_WARN);
     assert!(largest_lamport_gap([u64::MAX]).0 >= LAMPORT_GAP_WARN);
 }
@@ -687,28 +714,29 @@ fn test_h19_lamport_gap_predicate() {
 /// and adopts silently. The warning must never fire on an honest node.
 #[test]
 fn test_h19_warning_is_silent_on_a_dense_history() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     for day in 2..12 {
         let mut input = balanced_input();
         input.date = make_date(2024, 1, day);
-        svc.append_transaction(input).unwrap();
+        service.append_transaction(input).unwrap();
     }
     let (_, logged) = capture_warnings(|| {
         for (index, account) in ["Assets:R1", "Assets:R2", "Assets:R3"].iter().enumerate() {
             // Adoptions above and below the local clock — both move it.
             let lamport = if index % 2 == 0 {
-                svc.lamport_clock() + 5
+                service.lamport_clock() + 5
             } else {
                 2
             };
-            svc.stage_remote_directive(remote_open(account, make_date(2024, 1, 1), lamport))
+            service
+                .stage_remote_directive(remote_open(account, make_date(2024, 1, 1), lamport))
                 .unwrap()
                 .expect("adopted");
         }
     });
     assert!(!logged.contains("lamport gap"), "{logged}");
-    svc.persist_or_reload().unwrap();
-    drop(svc);
+    service.persist_or_reload().unwrap();
+    drop(service);
     let (rebooted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap());
     assert!(
@@ -731,19 +759,20 @@ fn test_h19_warning_is_silent_on_a_dense_history() {
 /// never opens a gap.
 #[test]
 fn test_h19_adoption_warns_once_per_jump_and_names_the_jumping_author() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let date = make_date(2024, 1, 1);
-    let local = svc.lamport_clock();
+    let local = service.lamport_clock();
     let (_, logged) = capture_warnings(|| {
-        svc.stage_remote_directive(remote_open(
-            "Assets:Jump",
-            date,
-            local + MAX_LAMPORT_ADVANCE - 1,
-        ))
-        .unwrap()
-        .expect("the maximal legal jump is adopted — the ratchet is unchanged");
+        service
+            .stage_remote_directive(remote_open(
+                "Assets:Jump",
+                date,
+                local + MAXIMUM_LAMPORT_ADVANCE - 1,
+            ))
+            .unwrap()
+            .expect("the maximal legal jump is adopted — the ratchet is unchanged");
     });
-    assert_eq!(svc.lamport_clock(), local + MAX_LAMPORT_ADVANCE);
+    assert_eq!(service.lamport_clock(), local + MAXIMUM_LAMPORT_ADVANCE);
     assert_eq!(logged.matches("lamport gap").count(), 1, "{logged}");
     assert!(
         logged.contains("peer-remote") && logged.contains("H-19"),
@@ -753,21 +782,24 @@ fn test_h19_adoption_warns_once_per_jump_and_names_the_jumping_author() {
     // Gated: more adoptions (below and just above the clock) and a local
     // append do not repeat it.
     let (_, logged) = capture_warnings(|| {
-        svc.stage_remote_directive(remote_open("Assets:Low", date, 2))
+        service
+            .stage_remote_directive(remote_open("Assets:Low", date, 2))
             .unwrap()
             .expect("adopted");
-        let clock = svc.lamport_clock();
-        svc.stage_remote_directive(remote_open("Assets:High", date, clock + 10))
+        let clock = service.lamport_clock();
+        service
+            .stage_remote_directive(remote_open("Assets:High", date, clock + 10))
             .unwrap()
             .expect("adopted");
-        svc.append_transaction(balanced_input()).unwrap();
+        service.append_transaction(balanced_input()).unwrap();
     });
     assert!(logged.is_empty(), "gated: {logged}");
 
     // A second jump is a second gap, and warns again.
-    let clock = svc.lamport_clock();
+    let clock = service.lamport_clock();
     let (_, logged) = capture_warnings(|| {
-        svc.stage_remote_directive(remote_open("Assets:Later", date, clock + LAMPORT_GAP_WARN))
+        service
+            .stage_remote_directive(remote_open("Assets:Later", date, clock + LAMPORT_GAP_WARN))
             .unwrap()
             .expect("adopted");
     });
@@ -779,7 +811,7 @@ fn test_h19_adoption_warns_once_per_jump_and_names_the_jumping_author() {
     text.push_str(&format!(
         "\n2024-01-01 open Assets:Pasted\n  openledger-author: \"peer-paste\"\n  \
              openledger-lamport: \"{}\"\n",
-        fresh.lamport_clock() + MAX_LAMPORT_ADVANCE - 1
+        fresh.lamport_clock() + MAXIMUM_LAMPORT_ADVANCE - 1
     ));
     std::fs::write(&fresh_path, text).unwrap();
     let (result, logged) = capture_warnings(|| fresh.reconcile_file().unwrap());
@@ -799,18 +831,19 @@ fn test_h19_adoption_warns_once_per_jump_and_names_the_jumping_author() {
 /// carried the clock there, not the victim.
 #[test]
 fn test_h12_ceiling_diagnostics_name_the_peer_not_the_victim_that_authored_on_top() {
-    let (mut svc, path) = boot_with_history_at(LAMPORT_CEILING - 4, "test-peer");
+    let (mut service, path) = boot_with_history_at(LAMPORT_CEILING - 4, "test-peer");
     // The victim authors on top: its own stamp, CEILING - 2, is now the
     // highest value it holds.
-    svc.open_account("Assets:Mine".to_owned(), make_date(2024, 1, 1), vec![])
+    service
+        .open_account("Assets:Mine".to_owned(), make_date(2024, 1, 1), vec![])
         .unwrap();
-    assert_eq!(svc.lamport_clock(), LAMPORT_CEILING - 2);
+    assert_eq!(service.lamport_clock(), LAMPORT_CEILING - 2);
     assert_eq!(
-        svc.highest_lamport_author().as_deref(),
+        service.highest_lamport_author().as_deref(),
         Some("peer-history"),
         "the highest foreign author, not this node"
     );
-    let error = svc
+    let error = service
         .open_account("Assets:Next".to_owned(), make_date(2024, 1, 1), vec![])
         .unwrap_err();
     assert_eq!(error.error_code(), "LAMPORT_CEILING");
@@ -819,8 +852,8 @@ fn test_h12_ceiling_diagnostics_name_the_peer_not_the_victim_that_authored_on_to
         message.contains("author peer-history") && !message.contains("author test-peer"),
         "{message}"
     );
-    svc.persist_or_reload().unwrap();
-    drop(svc);
+    service.persist_or_reload().unwrap();
+    drop(service);
     let (_, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap());
     assert!(
@@ -885,13 +918,13 @@ fn test_a_rejected_remote_directive_does_not_move_the_clock() {
     // step at a time. (T98 / decision (54): no ingested `close` is refused
     // any more, so the refused directive is a transaction on an account no
     // `open` admits.)
-    let (mut svc, path) = setup_with_accounts();
-    svc.append_transaction(balanced_input()).unwrap(); // 2024-01-15
-    let before = svc.lamport_clock();
+    let (mut service, path) = setup_with_accounts();
+    service.append_transaction(balanced_input()).unwrap(); // 2024-01-15
+    let before = service.lamport_clock();
 
     let mut refused = remote_transaction("on an account never opened", false);
     refused.postings[0].account = "Assets:Nowhere".to_owned();
-    let error = svc
+    let error = service
         .stage_remote_directive(Directive::Transaction(refused))
         .unwrap_err();
     assert!(
@@ -902,16 +935,17 @@ fn test_a_rejected_remote_directive_does_not_move_the_clock() {
         "{error}"
     );
     assert_eq!(
-        svc.lamport_clock(),
+        service.lamport_clock(),
         before,
         "a remote directive rejected during validation must not move the clock"
     );
 
     // Control: an accepted directive still adopts, `max(local, remote) + 1`
     // exactly as before. Nothing about the ordering change weakens §3.4.2.
-    svc.stage_remote_directive(remote_open("Assets:Fresh", make_date(2024, 1, 1), 41))
+    service
+        .stage_remote_directive(remote_open("Assets:Fresh", make_date(2024, 1, 1), 41))
         .unwrap();
-    assert_eq!(svc.lamport_clock(), 42);
+    assert_eq!(service.lamport_clock(), 42);
 
     std::fs::remove_file(path).ok();
 }
@@ -926,7 +960,7 @@ fn b14_the_gap_left_by_removing_one_author() {
     let step = (1u64 << 28) - 1;
     let history = |steps: u64| {
         let mut records = vec![(1u64, "peer-a")];
-        records.extend((1..=steps).map(|k| (1 + k * step, "peer-b")));
+        records.extend((1..=steps).map(|round| (1 + round * step, "peer-b")));
         records.push((2 + steps * step, "peer-a"));
         records
     };
@@ -935,7 +969,7 @@ fn b14_the_gap_left_by_removing_one_author() {
     assert_eq!(author, "peer-b");
     assert_eq!(top, 2 + 17 * step);
     assert_eq!(gap, top - 1);
-    assert!(gap > MAX_LAMPORT_ADVANCE && step < LAMPORT_GAP_WARN);
+    assert!(gap > MAXIMUM_LAMPORT_ADVANCE && step < LAMPORT_GAP_WARN);
     assert_eq!(gap_left_by_removing_an_author(history(15), None), None);
     // Another author at one of the values keeps it in the history.
     let mut shared = history(17);
@@ -967,11 +1001,11 @@ fn b14_boot_warns_when_one_authors_steps_add_up_past_the_ratchet() {
     let mut text = String::from(
         "2024-01-01 open Assets:A0\n  openledger-author: \"peer-a\"\n  openledger-lamport: \"1\"\n",
     );
-    for k in 1..=17u64 {
+    for round in 1..=17u64 {
         text.push_str(&format!(
-            "\n2024-01-01 open Assets:B{k}\n  openledger-author: \"peer-b\"\n  \
+            "\n2024-01-01 open Assets:B{round}\n  openledger-author: \"peer-b\"\n  \
              openledger-lamport: \"{}\"\n",
-            1 + k * step
+            1 + round * step
         ));
     }
     text.push_str(&format!(
@@ -981,14 +1015,14 @@ fn b14_boot_warns_when_one_authors_steps_add_up_past_the_ratchet() {
     ));
     let path = test_file_path();
     std::fs::write(&path, text).unwrap();
-    let (svc, logged) = capture_warnings(|| {
-        let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-        svc.verify_own_history();
-        svc
+    let (service, logged) = capture_warnings(|| {
+        let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+        service.verify_own_history();
+        service
     });
-    assert_eq!(svc.directive_count(), 19);
+    assert_eq!(service.directive_count(), 19);
     assert!(
-        svc.lamport_gap() < LAMPORT_GAP_WARN,
+        service.lamport_gap() < LAMPORT_GAP_WARN,
         "no single gap is diagnosed"
     );
     assert!(
@@ -1019,11 +1053,11 @@ fn b14_a_single_gap_by_one_author_does_not_hide_another_authors_steps() {
          openledger-lamport: \"{}\"\n",
         1 + jump
     ));
-    for k in 1..=17u64 {
+    for round in 1..=17u64 {
         text.push_str(&format!(
-            "\n2024-01-01 open Assets:B{k}\n  openledger-author: \"peer-b\"\n  \
+            "\n2024-01-01 open Assets:B{round}\n  openledger-author: \"peer-b\"\n  \
              openledger-lamport: \"{}\"\n",
-            1 + jump + k * step
+            1 + jump + round * step
         ));
     }
     text.push_str(&format!(
@@ -1033,13 +1067,13 @@ fn b14_a_single_gap_by_one_author_does_not_hide_another_authors_steps() {
     ));
     let path = test_file_path();
     std::fs::write(&path, text).unwrap();
-    let (svc, logged) = capture_warnings(|| {
-        let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-        svc.verify_own_history();
-        svc
+    let (service, logged) = capture_warnings(|| {
+        let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+        service.verify_own_history();
+        service
     });
     assert!(
-        svc.lamport_gap() >= LAMPORT_GAP_WARN,
+        service.lamport_gap() >= LAMPORT_GAP_WARN,
         "premise: one single gap"
     );
     assert!(

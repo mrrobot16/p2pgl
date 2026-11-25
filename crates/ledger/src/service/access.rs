@@ -15,9 +15,9 @@ impl LedgerService {
     /// stage.
     pub fn validate_own_transaction(
         &self,
-        txn: &Transaction,
+        transaction: &Transaction,
     ) -> Result<Transaction, ValidationError> {
-        validate_transaction_as_author(txn, &self.accounts, &|account, interval| {
+        validate_transaction_as_author(transaction, &self.accounts, &|account, interval| {
             self.read_model.holds_posting_in(account, interval)
         })
     }
@@ -57,8 +57,8 @@ impl LedgerService {
     }
 
     /// The author ID (Iroh EndpointId or placeholder).
-    pub fn author_id(&self) -> &str {
-        &self.author_id
+    pub fn author_identifier(&self) -> &str {
+        &self.author_identifier
     }
 
     /// How many persists have found the `.bean` changed underneath them and
@@ -78,7 +78,7 @@ impl LedgerService {
 
     /// Total number of directives.
     pub fn directive_count(&self) -> usize {
-        self.dag.len()
+        self.dag.length()
     }
 
     /// Current DAG head count.
@@ -87,8 +87,8 @@ impl LedgerService {
     }
 
     /// Get a directive by content ID.
-    pub fn get_directive(&self, content_id: &str) -> Option<&Directive> {
-        self.dag.get(content_id)
+    pub fn get_directive(&self, content_identifier: &str) -> Option<&Directive> {
+        self.dag.get(content_identifier)
     }
 
     /// The directive a peer may be SERVED under `content_id` (T93 / L-116,
@@ -102,14 +102,14 @@ impl LedgerService {
     /// rewrite puts its envelope on disk, the only envelope any peer ever sees
     /// is the one the file keeps. The id is the body's, so a record naming it
     /// (a local write on top) stays valid either way.
-    pub fn served_directive(&self, content_id: &str) -> Option<&Directive> {
+    pub fn served_directive(&self, content_identifier: &str) -> Option<&Directive> {
         if self
-            .withheld_ids()
-            .is_some_and(|withheld| withheld.contains(content_id))
+            .withheld_identifiers()
+            .is_some_and(|withheld| withheld.contains(content_identifier))
         {
             return None;
         }
-        self.dag.get(content_id)
+        self.dag.get(content_identifier)
     }
 
     /// The records this node does not offer peers yet, or `None` when there
@@ -122,15 +122,15 @@ impl LedgerService {
     /// peer under the `(author, lamport)` pair this node reissues after a
     /// restart. Cached under its [`WithheldKey`]; computed only while either
     /// set is non-empty.
-    pub(super) fn withheld_ids(&self) -> Option<std::sync::Arc<HashSet<String>>> {
-        if self.adopted_from_file.is_empty() && self.pending_ids.is_empty() {
+    pub(super) fn withheld_identifiers(&self) -> Option<std::sync::Arc<HashSet<String>>> {
+        if self.adopted_from_file.is_empty() && self.pending_identifiers.is_empty() {
             return None;
         }
         let key: WithheldKey = (
-            self.dag.len(),
+            self.dag.length(),
             self.adopted_from_file.len(),
-            self.pending_ids.len(),
-            self.pending_ids.last().cloned(),
+            self.pending_identifiers.len(),
+            self.pending_identifiers.last().cloned(),
         );
         let mut snapshot = self
             .withheld_snapshot
@@ -141,11 +141,11 @@ impl LedgerService {
                 return Some(std::sync::Arc::clone(withheld));
             }
         }
-        let mut withheld: HashSet<String> = self.pending_ids.iter().cloned().collect();
+        let mut withheld: HashSet<String> = self.pending_identifiers.iter().cloned().collect();
         let mut frontier: Vec<String> = self.adopted_from_file.iter().cloned().collect();
         withheld.extend(frontier.iter().cloned());
-        while let Some(id) = frontier.pop() {
-            for child in self.dag.children_of(&id).unwrap_or_default() {
+        while let Some(identifier) = frontier.pop() {
+            for child in self.dag.children_of(&identifier).unwrap_or_default() {
                 if withheld.insert(child.clone()) {
                     frontier.push(child.clone());
                 }
@@ -159,31 +159,32 @@ impl LedgerService {
     /// [`Self::head_txids`] over what this node serves (T93 / L-116; T100): a
     /// head [`Self::served_directive`] withholds is replaced by those of its
     /// parents that no served record names.
-    pub fn served_head_txids(&self) -> std::collections::HashSet<String> {
-        let Some(withheld) = self.withheld_ids() else {
-            return self.head_txids();
+    pub fn served_head_transaction_identifiers(&self) -> std::collections::HashSet<String> {
+        let Some(withheld) = self.withheld_identifiers() else {
+            return self.head_transaction_identifiers();
         };
-        let unserved = |id: &str| withheld.contains(id);
+        let unserved = |identifier: &str| withheld.contains(identifier);
         let mut served_heads: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut seen: HashSet<String> = HashSet::new();
         let mut frontier: Vec<String> = self.dag.heads().iter().cloned().collect();
-        while let Some(id) = frontier.pop() {
-            if !seen.insert(id.clone()) {
+        while let Some(identifier) = frontier.pop() {
+            if !seen.insert(identifier.clone()) {
                 continue;
             }
-            if !unserved(&id) {
+            if !unserved(&identifier) {
                 let named_by_served = self
                     .dag
-                    .children_of(&id)
+                    .children_of(&identifier)
                     .is_some_and(|children| children.iter().any(|child| !unserved(child)));
                 if !named_by_served {
-                    served_heads.insert(id);
+                    served_heads.insert(identifier);
                 }
                 continue;
             }
-            if let Some(Directive::Transaction(txn)) = self.dag.get(&id) {
+            if let Some(Directive::Transaction(transaction)) = self.dag.get(&identifier) {
                 frontier.extend(
-                    txn.parent_ids()
+                    transaction
+                        .parent_identifiers()
                         .into_iter()
                         .filter(|parent| self.dag.get(parent).is_some())
                         .map(str::to_owned),
@@ -193,31 +194,31 @@ impl LedgerService {
         served_heads
     }
 
-    /// [`Self::sorted_directive_ids`] over what this node serves (T93 /
+    /// [`Self::sorted_directive_identifiers`] over what this node serves (T93 /
     /// L-116; T100).
-    pub fn served_sorted_directive_ids(&self) -> std::sync::Arc<[String]> {
-        let all = self.sorted_directive_ids();
-        let Some(withheld) = self.withheld_ids() else {
+    pub fn served_sorted_directive_identifiers(&self) -> std::sync::Arc<[String]> {
+        let all = self.sorted_directive_identifiers();
+        let Some(withheld) = self.withheld_identifiers() else {
             return all;
         };
         let key: WithheldKey = (
-            self.dag.len(),
+            self.dag.length(),
             self.adopted_from_file.len(),
-            self.pending_ids.len(),
-            self.pending_ids.last().cloned(),
+            self.pending_identifiers.len(),
+            self.pending_identifiers.last().cloned(),
         );
         let mut snapshot = self
-            .served_id_snapshot
+            .served_identifier_snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((cached, ids)) = snapshot.as_ref() {
+        if let Some((cached, identifiers)) = snapshot.as_ref() {
             if *cached == key {
-                return std::sync::Arc::clone(ids);
+                return std::sync::Arc::clone(identifiers);
             }
         }
         let served: std::sync::Arc<[String]> = all
             .iter()
-            .filter(|id| !withheld.contains(id.as_str()))
+            .filter(|identifier| !withheld.contains(identifier.as_str()))
             .cloned()
             .collect::<Vec<_>>()
             .into();
@@ -226,8 +227,8 @@ impl LedgerService {
     }
 
     /// Compute the content ID for a directive (for lookups).
-    pub fn content_id(directive: &Directive) -> String {
-        compute_content_id(directive)
+    pub fn content_identifier(directive: &Directive) -> String {
+        compute_content_identifier(directive)
     }
 
     /// Update the author identity (called when P2P boots and we learn our EndpointId).
@@ -257,8 +258,8 @@ impl LedgerService {
     /// would stamp past [`LAMPORT_CEILING`] is not applied (the node cannot
     /// author there anyway); the clock is still raised, so every later stamp
     /// refuses loudly instead of re-issuing a pair.
-    pub fn set_author_id(&mut self, author_id: String) {
-        self.author_id = author_id;
+    pub fn set_author_identifier(&mut self, author_identifier: String) {
+        self.author_identifier = author_identifier;
         // T89 / L-96: the placeholder's records are this node's too.
         let placeholder_high = self
             .boot_outside_dag_lamports
@@ -267,7 +268,7 @@ impl LedgerService {
             .unwrap_or(0);
         let own_high = self
             .boot_outside_dag_lamports
-            .get(self.author_id.as_str())
+            .get(self.author_identifier.as_str())
             .copied()
             .unwrap_or(0)
             .max(placeholder_high);
@@ -305,7 +306,7 @@ impl LedgerService {
         if self.lamport_clock != before || carried_by_placeholder {
             if !lamport_value_is_legal(self.lamport_clock.saturating_add(1)) {
                 warn!(
-                    author = %self.author_id,
+                    author = %self.author_identifier,
                     own_high,
                     lamport_clock = self.lamport_clock,
                     ceiling = LAMPORT_CEILING,
@@ -317,9 +318,9 @@ impl LedgerService {
                      \"local\", written before signing) and that lamport in the .bean and delete \
                      or repair it, then restart (L-91, L-96, H-12)"
                 );
-            } else if LAMPORT_CEILING - self.lamport_clock <= MAX_LAMPORT_ADVANCE {
+            } else if LAMPORT_CEILING - self.lamport_clock <= MAXIMUM_LAMPORT_ADVANCE {
                 warn!(
-                    author = %self.author_id,
+                    author = %self.author_identifier,
                     own_high,
                     lamport_clock = self.lamport_clock,
                     ceiling = LAMPORT_CEILING,
@@ -334,7 +335,7 @@ impl LedgerService {
         }
         if self.lamport_clock != before {
             info!(
-                author = %self.author_id,
+                author = %self.author_identifier,
                 own_high,
                 lamport_clock = self.lamport_clock,
                 "this node's own records outside the DAG (quarantined, or held as unparsable \
@@ -347,7 +348,7 @@ impl LedgerService {
 
     /// Install the signer reconcile uses to stamp adopted entries (L-11).
     ///
-    /// Called once at boot, alongside [`Self::set_author_id`] and before the
+    /// Called once at boot, alongside [`Self::set_author_identifier`] and before the
     /// file watcher starts, so an adoption can never race an unset signer.
     /// Passing a provider that has signing disabled is fine and is what a
     /// signing-off node does: the callback returns `None` and adoption behaves
@@ -398,7 +399,7 @@ impl LedgerService {
     }
 
     /// Get the set of current DAG head txids (for anti-entropy exchange).
-    pub fn head_txids(&self) -> std::collections::HashSet<String> {
+    pub fn head_transaction_identifiers(&self) -> std::collections::HashSet<String> {
         self.dag.heads().iter().cloned().collect()
     }
 
@@ -407,30 +408,30 @@ impl LedgerService {
     /// **O(N) `String` clones per call** (L-35). Kept, with its signature, for
     /// the callers that genuinely want an owned, mutable set; the anti-entropy
     /// hot paths should use [`Self::contains_directive`] /
-    /// [`Self::is_head`] for membership and [`Self::sorted_directive_ids`] for
+    /// [`Self::is_head`] for membership and [`Self::sorted_directive_identifiers`] for
     /// the advert.
-    pub fn all_directive_ids(&self) -> std::collections::HashSet<String> {
+    pub fn all_directive_identifiers(&self) -> std::collections::HashSet<String> {
         self.dag
-            .content_ids()
+            .content_identifiers()
             .into_iter()
-            .map(|s| s.to_owned())
+            .map(|text| text.to_owned())
             .collect()
     }
 
     /// Is `content_id` in the DAG? O(1), no allocation (L-35).
     ///
-    /// The membership half of what `all_directive_ids()` was being cloned for:
+    /// The membership half of what `all_directive_identifiers()` was being cloned for:
     /// computing a Want list against a peer's advert, and `drain_orphans`'
     /// "is this parent here yet?". Exact under the write lock too — a staged
     /// directive is in the DAG from the moment it is staged — so a caller that
     /// kept a cloned set in step with its own inserts can drop the set.
-    pub fn contains_directive(&self, content_id: &str) -> bool {
-        self.dag.get(content_id).is_some()
+    pub fn contains_directive(&self, content_identifier: &str) -> bool {
+        self.dag.get(content_identifier).is_some()
     }
 
     /// Is `txid` one of the current DAG heads? O(1), no allocation (L-35).
-    pub fn is_head(&self, txid: &str) -> bool {
-        self.dag.heads().contains(txid)
+    pub fn is_head(&self, transaction_identifier: &str) -> bool {
+        self.dag.heads().contains(transaction_identifier)
     }
 
     /// Every content id in the DAG, sorted ascending, as a shared snapshot
@@ -438,7 +439,7 @@ impl LedgerService {
     ///
     /// # Why
     ///
-    /// `all_directive_ids()` clones every id into a fresh `HashSet<String>`,
+    /// `all_directive_identifiers()` clones every id into a fresh `HashSet<String>`,
     /// and anti-entropy called it twice per peer per tick plus once per
     /// inbound advert — O(N) allocations each time, under the ledger's read
     /// lock, whether or not anything had changed. The advert then copied the
@@ -452,40 +453,42 @@ impl LedgerService {
     /// at rest that is O(1) per tick instead of O(N); on a busy one it is at
     /// most one rebuild per batch of arrivals, however many peers ask. The
     /// invalidation key is the DAG's size, which is exact because the DAG is
-    /// grow-only (see `directive_id_snapshot`).
-    pub fn sorted_directive_ids(&self) -> std::sync::Arc<[String]> {
-        let size = self.dag.len();
+    /// grow-only (see `directive_identifier_snapshot`).
+    pub fn sorted_directive_identifiers(&self) -> std::sync::Arc<[String]> {
+        let size = self.dag.length();
         let mut snapshot = self
-            .directive_id_snapshot
+            .directive_identifier_snapshot
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((taken_at, ids)) = snapshot.as_ref() {
+        if let Some((taken_at, identifiers)) = snapshot.as_ref() {
             if *taken_at == size {
-                return std::sync::Arc::clone(ids);
+                return std::sync::Arc::clone(identifiers);
             }
         }
-        let mut ids: Vec<String> = self
+        let mut identifiers: Vec<String> = self
             .dag
-            .content_ids()
+            .content_identifiers()
             .into_iter()
             .map(str::to_owned)
             .collect();
-        ids.sort_unstable();
-        let ids: std::sync::Arc<[String]> = ids.into();
-        *snapshot = Some((size, std::sync::Arc::clone(&ids)));
-        ids
+        identifiers.sort_unstable();
+        let identifiers: std::sync::Arc<[String]> = identifiers.into();
+        *snapshot = Some((size, std::sync::Arc::clone(&identifiers)));
+        identifiers
     }
 
     /// Parent txids on `directive` that are not yet in the local DAG (§3.4.4).
-    pub fn missing_parent_ids(&self, directive: &Directive) -> Vec<String> {
+    pub fn missing_parent_identifiers(&self, directive: &Directive) -> Vec<String> {
         let Directive::Transaction(transaction) = directive else {
             return Vec::new();
         };
         transaction
-            .parent_ids()
+            .parent_identifiers()
             .into_iter()
-            .filter(|parent_id| !parent_id.is_empty() && self.dag.get(parent_id).is_none())
-            .map(|parent_id| parent_id.to_owned())
+            .filter(|parent_identifier| {
+                !parent_identifier.is_empty() && self.dag.get(parent_identifier).is_none()
+            })
+            .map(|parent_identifier| parent_identifier.to_owned())
             .collect()
     }
 }

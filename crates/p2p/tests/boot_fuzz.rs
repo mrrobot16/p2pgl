@@ -20,7 +20,7 @@
 //! node's id, plus the peer's DAG rule (parents resolve) and I1.
 //!
 //! The pipeline under test mirrors `gl-node/src/main.rs`: `boot` with the
-//! placeholder author `"local"` → `set_author_id(real)` → `set_signer` →
+//! placeholder author `"local"` → `set_author_identifier(real)` → `set_signer` →
 //! `finalize_operator_input` → startup compaction → and a second run of the
 //! same pipeline, which must serve exactly the same set (the fixed point).
 //!
@@ -102,7 +102,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use chrono::NaiveDate;
-use ledger::hash::compute_content_id;
+use ledger::hash::compute_content_identifier;
 use ledger::journal::{append_record, journal_path_for};
 use ledger::model::{Amount, Directive, Flag, Transaction};
 use ledger::parse::parse_file;
@@ -123,7 +123,7 @@ use sha2::{Digest, Sha256};
 // ─── Constants ───────────────────────────────────────────────────────────────
 
 /// The mesh id every signature in this harness is bound to (L-23).
-const MESH_ID: &str = "mesh-bootfuzz";
+const MESH_IDENTIFIER: &str = "mesh-bootfuzz";
 
 /// Accounts the fixture opens, with their currency constraints.
 const ACCOUNTS: [(&str, &[&str]); 5] = [
@@ -158,25 +158,25 @@ const KEY_SIGNATURE: &str = "openledger-signature";
 
 // ─── Deterministic RNG (no `rand` dependency needed) ─────────────────────────
 
-struct Rng(u64);
+struct RandomGenerator(u64);
 
-impl Rng {
+impl RandomGenerator {
     fn new(seed: u64) -> Self {
-        Rng((seed ^ 0x9E37_79B9_7F4A_7C15) | 1)
+        RandomGenerator((seed ^ 0x9E37_79B9_7F4A_7C15) | 1)
     }
 
     fn next(&mut self) -> u64 {
         // xorshift64*
-        let mut x = self.0;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.0 = x;
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        let mut state = self.0;
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        self.0 = state;
+        state.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
-    fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound
     }
 
     fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
@@ -186,28 +186,28 @@ impl Rng {
 
 // ─── Scratch paths ───────────────────────────────────────────────────────────
 
-static DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static DIRECTORY_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-fn fresh_dir(label: &str) -> PathBuf {
-    let count = DIR_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let nanos = std::time::SystemTime::now()
+fn fresh_directory(label: &str) -> PathBuf {
+    let count = DIRECTORY_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let nanoseconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "openledger-bootfuzz-{}-{nanos}-{count}-{label}",
+    let directory = std::env::temp_dir().join(format!(
+        "openledger-bootfuzz-{}-{nanoseconds}-{count}-{label}",
         std::process::id()
     ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
 }
 
 fn ymd(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).unwrap()
 }
 
-fn short(id: &str) -> &str {
-    &id[..id.len().min(8)]
+fn short(identifier: &str) -> &str {
+    &identifier[..identifier.len().min(8)]
 }
 
 // ─── Signer plumbing ─────────────────────────────────────────────────────────
@@ -215,7 +215,7 @@ fn short(id: &str) -> &str {
 fn signer_for(provider: &Arc<PeerKeySignatureProvider>) -> DirectiveSigner {
     let provider = Arc::clone(provider);
     Arc::new(
-        move |content_id: &str,
+        move |content_identifier: &str,
               is_transaction: bool,
               parents: &str,
               lamport: &str,
@@ -223,7 +223,7 @@ fn signer_for(provider: &Arc<PeerKeySignatureProvider>) -> DirectiveSigner {
             provider.sign_in(
                 p2p::union_merge::signature_version(format),
                 &SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction,
                     parents,
                     lamport,
@@ -237,7 +237,7 @@ fn signer_for(provider: &Arc<PeerKeySignatureProvider>) -> DirectiveSigner {
 /// `verify_signature` over the same message and the same mesh id (A2).
 fn verifier() -> DirectiveVerifier {
     Arc::new(
-        move |content_id: &str,
+        move |content_identifier: &str,
               is_transaction: bool,
               parents: &str,
               lamport: &str,
@@ -247,14 +247,14 @@ fn verifier() -> DirectiveVerifier {
             security::signing::verify_signature_in(
                 p2p::union_merge::signature_version(format),
                 &SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction,
                     parents,
                     lamport,
                 },
                 signature,
                 author,
-                MESH_ID,
+                MESH_IDENTIFIER,
             )
             .is_ok()
         },
@@ -270,7 +270,7 @@ fn foreign_provider(truth: &Truth) -> Arc<PeerKeySignatureProvider> {
     }
     Arc::new(PeerKeySignatureProvider::from_bytes(
         &key,
-        MESH_ID.to_owned(),
+        MESH_IDENTIFIER.to_owned(),
     ))
 }
 
@@ -279,9 +279,9 @@ fn sign_kind(
     is_transaction: bool,
 ) -> impl Fn(&str, &str, &str) -> Option<String> {
     let provider = Arc::clone(provider);
-    move |content_id: &str, parents: &str, lamport: &str| {
+    move |content_identifier: &str, parents: &str, lamport: &str| {
         provider.sign(&SignableMessage {
-            content_id,
+            content_identifier,
             is_transaction,
             parents,
             lamport,
@@ -301,18 +301,22 @@ struct Truth {
     /// id → the `SupplyEntry` the node served (body + four-key envelope).
     entries: BTreeMap<String, SupplyEntry>,
     /// Signature value → id, to map a file block back to its record.
-    ids_by_signature: BTreeMap<String, String>,
+    identifiers_by_signature: BTreeMap<String, String>,
     balances: BTreeMap<String, CurrencyBalances>,
     /// Kept alive so the directory survives as long as the truth does.
-    _dir: PathBuf,
+    _directory: PathBuf,
 }
 
-fn random_transaction(rng: &mut Rng, date: NaiveDate, index: usize) -> TransactionInput {
-    let legs = 1 + rng.below(3) as usize; // 2–4 postings
+fn random_transaction(
+    random_generator: &mut RandomGenerator,
+    date: NaiveDate,
+    index: usize,
+) -> TransactionInput {
+    let legs = 1 + random_generator.below(3) as usize; // 2–4 postings
     let mut postings = Vec::new();
     let mut total = Decimal::ZERO;
     for leg in 0..legs {
-        let cents = 100 + rng.below(9_900) as i64;
+        let cents = 100 + random_generator.below(9_900) as i64;
         let number = Decimal::new(cents, 2);
         total += number;
         postings.push(PostingInput {
@@ -334,26 +338,26 @@ fn random_transaction(rng: &mut Rng, date: NaiveDate, index: usize) -> Transacti
         cost: None,
         price: None,
     });
-    let word = *rng.pick(&WORDS);
+    let word = *random_generator.pick(&WORDS);
     TransactionInput {
         date,
-        flag: if rng.below(4) == 0 {
+        flag: if random_generator.below(4) == 0 {
             Flag::Incomplete
         } else {
             Flag::Complete
         },
-        payee: if rng.below(2) == 0 {
-            Some((*rng.pick(&PAYEES)).to_owned())
+        payee: if random_generator.below(2) == 0 {
+            Some((*random_generator.pick(&PAYEES)).to_owned())
         } else {
             None
         },
         narration: Some(format!("{word} {index}")),
-        tags: if rng.below(3) == 0 {
+        tags: if random_generator.below(3) == 0 {
             vec!["fuzz".to_owned()]
         } else {
             vec![]
         },
-        links: if rng.below(3) == 0 {
+        links: if random_generator.below(3) == 0 {
             vec![format!("ref{index}")]
         } else {
             vec![]
@@ -369,94 +373,100 @@ const FIXTURE_HAND_RECORD: &str = "\n2024-01-28 * \"Hand\" \"typed with a note\"
 
 /// Generate a node-written fixture from `seed`.
 fn generate_fixture(seed: u64) -> Truth {
-    let mut rng = Rng::new(seed);
-    let dir = fresh_dir("fixture");
-    let path = dir.join("ledger.bean");
+    let mut random_generator = RandomGenerator::new(seed);
+    let directory = fresh_directory("fixture");
+    let path = directory.join("ledger.bean");
 
     let mut key = [0u8; 32];
     for chunk in key.chunks_mut(8) {
-        let bytes = rng.next().to_le_bytes();
+        let bytes = random_generator.next().to_le_bytes();
         chunk.copy_from_slice(&bytes[..chunk.len()]);
     }
     let provider = Arc::new(PeerKeySignatureProvider::from_bytes(
         &key,
-        MESH_ID.to_owned(),
+        MESH_IDENTIFIER.to_owned(),
     ));
-    let author = provider.public_key_hex();
+    let author = provider.public_key_hexadecimal();
 
     // The honest node authors its history through its own API.
-    let mut svc = LedgerService::boot(path.clone(), author.clone()).unwrap();
-    svc.set_signer(signer_for(&provider));
+    let mut service = LedgerService::boot(path.clone(), author.clone()).unwrap();
+    service.set_signer(signer_for(&provider));
     let open_date = ymd(2024, 1, 1);
     for (account, currencies) in ACCOUNTS {
-        svc.open_account_signing(
-            account.to_owned(),
-            open_date,
-            currencies.iter().map(|c| (*c).to_owned()).collect(),
+        service
+            .open_account_signing(
+                account.to_owned(),
+                open_date,
+                currencies
+                    .iter()
+                    .map(|currency| (*currency).to_owned())
+                    .collect(),
+                sign_kind(&provider, false),
+            )
+            .unwrap();
+    }
+    let count = 3 + random_generator.below(4) as usize;
+    let mut day = 2;
+    for index in 0..count {
+        day += 1 + random_generator.below(3) as u32;
+        let input = random_transaction(&mut random_generator, ymd(2024, 1, day), index);
+        service
+            .append_transaction_signing(input, sign_kind(&provider, true))
+            .unwrap();
+    }
+    service
+        .close_account_signing(
+            "Expenses:Travel".to_owned(),
+            ymd(2024, 2, 1),
             sign_kind(&provider, false),
         )
         .unwrap();
-    }
-    let count = 3 + rng.below(4) as usize;
-    let mut day = 2;
-    for index in 0..count {
-        day += 1 + rng.below(3) as u32;
-        let input = random_transaction(&mut rng, ymd(2024, 1, day), index);
-        svc.append_transaction_signing(input, sign_kind(&provider, true))
-            .unwrap();
-    }
-    svc.close_account_signing(
-        "Expenses:Travel".to_owned(),
-        ymd(2024, 2, 1),
-        sign_kind(&provider, false),
-    )
-    .unwrap();
-    svc.compact().unwrap();
-    drop(svc);
+    service.compact().unwrap();
+    drop(service);
 
     // One hand-typed record with body metadata, adopted, signed and written by
     // the node's own boot pipeline — so it too is node-written history.
     let mut text = std::fs::read_to_string(&path).unwrap();
     text.push_str(FIXTURE_HAND_RECORD);
     std::fs::write(&path, text).unwrap();
-    let svc = run_pipeline(&path, &provider).expect("fixture pipeline");
-    drop(svc);
+    let service = run_pipeline(&path, &provider).expect("fixture pipeline");
+    drop(service);
 
     // The truth is what the honest node serves from its own canonical file.
     let text = std::fs::read_to_string(&path).unwrap();
-    let svc = LedgerService::boot(path.clone(), author.clone()).unwrap();
+    let service = LedgerService::boot(path.clone(), author.clone()).unwrap();
     assert_eq!(
-        svc.unsigned_operator_input_count(),
+        service.unsigned_operator_input_count(),
         0,
         "fixture is canonical"
     );
-    assert_eq!(svc.quarantined_count(), 0, "fixture is clean");
+    assert_eq!(service.quarantined_count(), 0, "fixture is clean");
     let mut entries = BTreeMap::new();
-    let mut ids_by_signature = BTreeMap::new();
-    for id in svc.all_directive_ids() {
-        let directive = svc.get_directive(&id).unwrap();
+    let mut identifiers_by_signature = BTreeMap::new();
+    for identifier in service.all_directive_identifiers() {
+        let directive = service.get_directive(&identifier).unwrap();
         let entry = make_supply_entry(directive);
-        assert_eq!(entry.id, id);
+        assert_eq!(entry.identifier, identifier);
         let signature = entry
             .envelope
             .get(KEY_SIGNATURE)
-            .unwrap_or_else(|| panic!("fixture record {id} is unsigned"))
+            .unwrap_or_else(|| panic!("fixture record {identifier} is unsigned"))
             .clone();
-        ids_by_signature.insert(signature, id.clone());
-        entries.insert(id, entry);
+        identifiers_by_signature.insert(signature, identifier.clone());
+        entries.insert(identifier, entry);
     }
-    let balances = balances_of(&svc);
+    let balances = balances_of(&service);
     let truth = Truth {
         text,
         author,
         provider,
         entries,
-        ids_by_signature,
+        identifiers_by_signature,
         balances,
-        _dir: dir,
+        _directory: directory,
     };
     // A fixture must pass its own oracle, or the harness is broken.
-    let snapshot = snapshot_of(&svc);
+    let snapshot = snapshot_of(&service);
     let failures = audit(&snapshot, &truth, &Effect::default(), Checks::ALL);
     assert!(
         failures.is_empty(),
@@ -481,40 +491,41 @@ fn run_pipeline_until(
     provider: &Arc<PeerKeySignatureProvider>,
     compact: bool,
 ) -> Result<LedgerService, String> {
-    let mut svc = LedgerService::boot(path.to_path_buf(), "local".to_owned())
+    let mut service = LedgerService::boot(path.to_path_buf(), "local".to_owned())
         .map_err(|error| format!("boot refused the file: {error}"))?;
-    svc.set_author_id(provider.public_key_hex());
-    svc.set_signer(signer_for(provider));
+    service.set_author_identifier(provider.public_key_hexadecimal());
+    service.set_signer(signer_for(provider));
     // A2: `main.rs` installs the verifier right after the signer (signing is
     // on), so a foreign-authored record is judged by its author's key.
-    svc.set_verifier(verifier());
-    if svc.unsigned_operator_input_count() > 0 {
-        svc.finalize_operator_input();
+    service.set_verifier(verifier());
+    if service.unsigned_operator_input_count() > 0 {
+        service.finalize_operator_input();
     }
-    svc.verify_own_history();
+    service.verify_own_history();
     if compact {
-        svc.compact()
+        service
+            .compact()
             .map_err(|error| format!("startup compaction failed: {error}"))?;
     }
-    Ok(svc)
+    Ok(service)
 }
 
 // ─── Snapshot of what a booted node serves ───────────────────────────────────
 
 struct Snapshot {
     served: BTreeMap<String, Directive>,
-    quarantined_ids: BTreeSet<String>,
+    quarantined_identifiers: BTreeSet<String>,
     quarantined_count: usize,
     /// `journal`-style listing: txid → the read model's copy.
     journal: BTreeMap<String, Transaction>,
     balances: BTreeMap<String, CurrencyBalances>,
 }
 
-fn balances_of(svc: &LedgerService) -> BTreeMap<String, CurrencyBalances> {
+fn balances_of(service: &LedgerService) -> BTreeMap<String, CurrencyBalances> {
     ACCOUNTS
         .iter()
         .map(|(account, _)| {
-            let balances = svc
+            let balances = service
                 .read_model()
                 .account_balance(account, None)
                 .map(|entry| entry.balances)
@@ -524,31 +535,36 @@ fn balances_of(svc: &LedgerService) -> BTreeMap<String, CurrencyBalances> {
         .collect()
 }
 
-fn snapshot_of(svc: &LedgerService) -> Snapshot {
-    let served = svc
-        .all_directive_ids()
+fn snapshot_of(service: &LedgerService) -> Snapshot {
+    let served = service
+        .all_directive_identifiers()
         .into_iter()
-        .map(|id| {
-            let directive = svc.get_directive(&id).unwrap().clone();
-            (id, directive)
+        .map(|identifier| {
+            let directive = service.get_directive(&identifier).unwrap().clone();
+            (identifier, directive)
         })
         .collect();
-    let journal = svc
+    let journal = service
         .read_model()
         .journal(None, None, None, usize::MAX, 0)
         .into_iter()
-        .map(|indexed| (indexed.txid.clone(), indexed.transaction.clone()))
+        .map(|indexed| {
+            (
+                indexed.transaction_identifier.clone(),
+                indexed.transaction.clone(),
+            )
+        })
         .collect();
     Snapshot {
         served,
-        quarantined_ids: svc
-            .quarantined_ids()
+        quarantined_identifiers: service
+            .quarantined_identifiers()
             .into_iter()
             .map(str::to_owned)
             .collect(),
-        quarantined_count: svc.quarantined_count(),
+        quarantined_count: service.quarantined_count(),
         journal,
-        balances: balances_of(svc),
+        balances: balances_of(service),
     }
 }
 
@@ -556,7 +572,7 @@ impl Snapshot {
     fn entries(&self) -> BTreeMap<String, SupplyEntry> {
         self.served
             .iter()
-            .map(|(id, directive)| (id.clone(), make_supply_entry(directive)))
+            .map(|(identifier, directive)| (identifier.clone(), make_supply_entry(directive)))
             .collect()
     }
 }
@@ -581,7 +597,7 @@ struct Checks {
     /// that adopts operator input; T73 re-indexes the finalised copy.
     read_model_parity: bool,
     /// T84 / H-23 (decision (15)), the single-node oracle: every transaction
-    /// the node serves names only parents it serves. `known_ids` below lets a
+    /// the node serves names only parents it serves. `known_identifiers` below lets a
     /// parent resolve in the truth — right on a mesh, where a peer holds it —
     /// so it could not see a node that serves a record whose parent no
     /// replica it talks to may hold (X1 `c3j`, A1 `strand`).
@@ -639,27 +655,27 @@ fn envelope_summary(directive: &Directive) -> String {
 /// The peer's view of one served record: the real wire validators, the DAG
 /// parent rule and I1.
 fn peer_would_accept(
-    id: &str,
+    identifier: &str,
     directive: &Directive,
-    known_ids: &BTreeSet<String>,
+    known_identifiers: &BTreeSet<String>,
     allowlist: &PeerAllowlist,
 ) -> Result<(), String> {
     let entry = make_supply_entry(directive);
-    if entry.id != id {
+    if entry.identifier != identifier {
         return Err(format!(
             "served under id {} but its body hashes to {}",
-            short(id),
-            short(&entry.id)
+            short(identifier),
+            short(&entry.identifier)
         ));
     }
     validate_supply_entry(&entry).map_err(|error| format!("validate_supply_entry: {error}"))?;
-    verify_remote_signature(directive, true, MESH_ID)
+    verify_remote_signature(directive, true, MESH_IDENTIFIER)
         .map_err(|error| format!("verify_remote_signature: {error}"))?;
     verify_author_allowlisted(directive, allowlist)
         .map_err(|error| format!("verify_author_allowlisted: {error}"))?;
-    if let Directive::Transaction(txn) = directive {
-        for parent in txn.parent_ids() {
-            if !known_ids.contains(parent) {
+    if let Directive::Transaction(transaction) = directive {
+        for parent in transaction.parent_identifiers() {
+            if !known_identifiers.contains(parent) {
                 return Err(format!(
                     "DAG: names parent {} that exists nowhere (L-75 shape)",
                     short(parent)
@@ -667,7 +683,7 @@ fn peer_would_accept(
             }
         }
         let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
-        for posting in &txn.postings {
+        for posting in &transaction.postings {
             let Some(amount) = &posting.amount else {
                 return Err("I1: an elided posting is served unresolved".to_owned());
             };
@@ -677,7 +693,7 @@ fn peer_would_accept(
             if !sum.is_zero() {
                 return Err(format!(
                     "I1: {} postings sum to {sum} {currency}",
-                    txn.postings.len()
+                    transaction.postings.len()
                 ));
             }
         }
@@ -691,19 +707,21 @@ fn replay_through_local_api(snapshot: &Snapshot, truth: &Truth) -> Vec<String> {
     let mut new_records: Vec<(&String, &Directive)> = snapshot
         .served
         .iter()
-        .filter(|(id, _)| !truth.entries.contains_key(*id))
+        .filter(|(identifier, _)| !truth.entries.contains_key(*identifier))
         .collect();
     if new_records.is_empty() {
         return Vec::new();
     }
-    new_records.sort_by_key(|(id, directive)| (directive.date(), directive.type_priority(), *id));
+    new_records.sort_by_key(|(identifier, directive)| {
+        (directive.date(), directive.type_priority(), *identifier)
+    });
 
-    let dir = fresh_dir("replica");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("replica");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, &truth.text).unwrap();
     let mut replica = LedgerService::boot(path, truth.author.clone()).unwrap();
     let mut failures = Vec::new();
-    for (id, directive) in new_records {
+    for (identifier, directive) in new_records {
         let result = match directive {
             Directive::Open(open) => replica
                 .open_account(open.account.clone(), open.date, open.currencies.clone())
@@ -711,15 +729,15 @@ fn replay_through_local_api(snapshot: &Snapshot, truth: &Truth) -> Vec<String> {
             Directive::Close(close) => replica
                 .close_account(close.account.clone(), close.date)
                 .map(|_| ()),
-            Directive::Transaction(txn) => replica
+            Directive::Transaction(transaction) => replica
                 .append_transaction(TransactionInput {
-                    date: txn.date,
-                    flag: txn.flag,
-                    payee: txn.payee.clone(),
-                    narration: txn.narration.clone(),
-                    tags: txn.tags.clone(),
-                    links: txn.links.clone(),
-                    postings: txn
+                    date: transaction.date,
+                    flag: transaction.flag,
+                    payee: transaction.payee.clone(),
+                    narration: transaction.narration.clone(),
+                    tags: transaction.tags.clone(),
+                    links: transaction.links.clone(),
+                    postings: transaction
                         .postings
                         .iter()
                         .map(|posting| PostingInput {
@@ -736,12 +754,12 @@ fn replay_through_local_api(snapshot: &Snapshot, truth: &Truth) -> Vec<String> {
         if let Err(error) = result {
             failures.push(format!(
                 "adopted record {} that the local API refuses: {error} ({})",
-                short(id),
+                short(identifier),
                 envelope_summary(directive)
             ));
         }
     }
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     failures
 }
 
@@ -766,7 +784,7 @@ fn audit_with(
 
     // A parent is resolvable on a peer if the node serves it or the mesh
     // already holds it (the truth): a deleted line is re-supplied by peers.
-    let known_ids: BTreeSet<String> = snapshot
+    let known_identifiers: BTreeSet<String> = snapshot
         .served
         .keys()
         .chain(truth.entries.keys())
@@ -774,11 +792,12 @@ fn audit_with(
         .collect();
 
     // 1. Everything served is peer-acceptable.
-    for (id, directive) in &snapshot.served {
-        if let Err(error) = peer_would_accept(id, directive, &known_ids, &allowlist) {
+    for (identifier, directive) in &snapshot.served {
+        if let Err(error) = peer_would_accept(identifier, directive, &known_identifiers, &allowlist)
+        {
             failures.push(format!(
                 "served-but-refused {}: {error} ({})",
-                short(id),
+                short(identifier),
                 envelope_summary(directive)
             ));
         }
@@ -786,17 +805,17 @@ fn audit_with(
 
     // 2. Unmodified node-written records survive with their original id and
     //    envelope (or sit in the quarantine, still on disk).
-    for (id, entry) in &truth.entries {
-        if effect.deleted.contains(id) || effect.touched.contains(id) {
+    for (identifier, entry) in &truth.entries {
+        if effect.deleted.contains(identifier) || effect.touched.contains(identifier) {
             continue;
         }
-        match snapshot.served.get(id) {
+        match snapshot.served.get(identifier) {
             Some(directive) => {
                 let now = make_supply_entry(directive);
                 if now.envelope != entry.envelope {
                     failures.push(format!(
                         "node-written record {} is served with a changed envelope: was {:?}, now {:?}",
-                        short(id),
+                        short(identifier),
                         summarise_envelope(&entry.envelope),
                         summarise_envelope(&now.envelope)
                     ));
@@ -804,26 +823,27 @@ fn audit_with(
                 if now.economic_bean != entry.economic_bean {
                     failures.push(format!(
                         "node-written record {} is served with a changed body",
-                        short(id)
+                        short(identifier)
                     ));
                 }
             }
-            None if snapshot.quarantined_ids.contains(id) => {}
+            None if snapshot.quarantined_identifiers.contains(identifier) => {}
             None => failures.push(format!(
                 "node-written record {} vanished: not served, not quarantined",
-                short(id)
+                short(identifier)
             )),
         }
     }
 
     // 3. An edited record is served under its id, or something was quarantined
     //    — it never leaves the served set silently (the H-20 signal).
-    for id in &effect.touched {
-        let present = snapshot.served.contains_key(id) || snapshot.quarantined_ids.contains(id);
+    for identifier in &effect.touched {
+        let present = snapshot.served.contains_key(identifier)
+            || snapshot.quarantined_identifiers.contains(identifier);
         if !present && snapshot.quarantined_count == 0 {
             failures.push(format!(
                 "edited record {} left the served set silently: not served, nothing quarantined",
-                short(id)
+                short(identifier)
             ));
         }
     }
@@ -833,15 +853,15 @@ fn audit_with(
 
     // 6. T84 / H-23: nothing served names a parent the node does not serve.
     if checks.served_set_self_contained {
-        for (id, directive) in &snapshot.served {
-            let Directive::Transaction(txn) = directive else {
+        for (identifier, directive) in &snapshot.served {
+            let Directive::Transaction(transaction) = directive else {
                 continue;
             };
-            for parent in txn.parent_ids() {
+            for parent in transaction.parent_identifiers() {
                 if !snapshot.served.contains_key(parent) {
                     failures.push(format!(
                         "served {} names parent {}, which this node does not serve (H-23)",
-                        short(id),
+                        short(identifier),
                         short(parent)
                     ));
                 }
@@ -856,32 +876,35 @@ fn audit_with(
 
     // 5. L-74: the read model and the DAG agree on every served transaction.
     if checks.read_model_parity {
-        for (id, directive) in &snapshot.served {
+        for (identifier, directive) in &snapshot.served {
             let Directive::Transaction(dag_copy) = directive else {
                 continue;
             };
-            match snapshot.journal.get(id) {
+            match snapshot.journal.get(identifier) {
                 None => failures.push(format!(
                     "served transaction {} is absent from the journal listing",
-                    short(id)
+                    short(identifier)
                 )),
                 Some(journal_copy) => {
                     for key in [KEY_AUTHOR, KEY_LAMPORT, KEY_PARENTS, KEY_SIGNATURE] {
                         if journal_copy.metadata.get(key) != dag_copy.metadata.get(key) {
                             failures.push(format!(
                                 "journal and get_directive disagree on {} {key}: journal={:?} dag={:?} (L-74)",
-                                short(id),
-                                journal_copy.metadata.get(key).map(|v| short(v)),
-                                dag_copy.metadata.get(key).map(|v| short(v))
+                                short(identifier),
+                                journal_copy.metadata.get(key).map(|value| short(value)),
+                                dag_copy.metadata.get(key).map(|value| short(value))
                             ));
                         }
                     }
                 }
             }
         }
-        for id in snapshot.journal.keys() {
-            if !snapshot.served.contains_key(id) {
-                failures.push(format!("journal lists {} which is not served", short(id)));
+        for identifier in snapshot.journal.keys() {
+            if !snapshot.served.contains_key(identifier) {
+                failures.push(format!(
+                    "journal lists {} which is not served",
+                    short(identifier)
+                ));
             }
         }
     }
@@ -902,13 +925,13 @@ fn offer_to(
     let entry = make_supply_entry(directive);
     let parsed =
         validate_supply_entry(&entry).map_err(|error| format!("validate_supply_entry: {error}"))?;
-    verify_remote_signature(&parsed, true, MESH_ID)
+    verify_remote_signature(&parsed, true, MESH_IDENTIFIER)
         .map_err(|error| format!("verify_remote_signature: {error}"))?;
     verify_author_allowlisted(&parsed, allowlist)
         .map_err(|error| format!("verify_author_allowlisted: {error}"))?;
-    if let Directive::Transaction(txn) = &parsed {
-        if let Some(parent) = txn
-            .parent_ids()
+    if let Directive::Transaction(transaction) = &parsed {
+        if let Some(parent) = transaction
+            .parent_identifiers()
             .into_iter()
             .find(|parent| peer.get_directive(parent).is_none())
         {
@@ -933,10 +956,10 @@ fn stage_in_rounds(
         let before = pending.len();
         let mut refused = BTreeMap::new();
         pending.retain(
-            |(id, directive)| match offer_to(peer, directive, allowlist) {
+            |(identifier, directive)| match offer_to(peer, directive, allowlist) {
                 Ok(()) => false,
                 Err(reason) => {
-                    refused.insert(id.clone(), reason);
+                    refused.insert(identifier.clone(), reason);
                     true
                 }
             },
@@ -962,43 +985,47 @@ fn fresh_peer_audit(
     allowlist: &PeerAllowlist,
 ) -> Vec<String> {
     let mut failures = Vec::new();
-    let dir = fresh_dir("fresh-peer");
-    let own = PeerKeySignatureProvider::from_bytes(&[0x77; 32], MESH_ID.to_owned());
-    let mut peer = LedgerService::boot(dir.join("ledger.bean"), own.public_key_hex())
+    let directory = fresh_directory("fresh-peer");
+    let own = PeerKeySignatureProvider::from_bytes(&[0x77; 32], MESH_IDENTIFIER.to_owned());
+    let mut peer = LedgerService::boot(directory.join("ledger.bean"), own.public_key_hexadecimal())
         .expect("an empty ledger boots");
     let mut served: Vec<(String, Directive)> = snapshot
         .served
         .iter()
-        .map(|(id, directive)| (id.clone(), directive.clone()))
+        .map(|(identifier, directive)| (identifier.clone(), directive.clone()))
         .collect();
-    served.sort_by_key(|(id, directive)| (directive.lamport_clock().unwrap_or(0), id.clone()));
-    for (id, reason) in stage_in_rounds(&mut peer, served, allowlist) {
+    served.sort_by_key(|(identifier, directive)| {
+        (directive.lamport_clock().unwrap_or(0), identifier.clone())
+    });
+    for (identifier, reason) in stage_in_rounds(&mut peer, served, allowlist) {
         failures.push(format!(
             "served {} is never adopted by a fresh peer: {reason}",
-            short(&id)
+            short(&identifier)
         ));
     }
     let held: Vec<(String, Directive)> = snapshot
-        .quarantined_ids
+        .quarantined_identifiers
         .iter()
-        .filter(|id| !effect.touched.contains(*id) && !effect.deleted.contains(*id))
-        .filter_map(|id| {
-            let directive = validate_supply_entry(truth.entries.get(id)?).ok()?;
-            Some((id.clone(), directive))
+        .filter(|identifier| {
+            !effect.touched.contains(*identifier) && !effect.deleted.contains(*identifier)
+        })
+        .filter_map(|identifier| {
+            let directive = validate_supply_entry(truth.entries.get(identifier)?).ok()?;
+            Some((identifier.clone(), directive))
         })
         .collect();
     let refused = stage_in_rounds(&mut peer, held.clone(), allowlist);
-    for (id, _) in &held {
-        if !refused.contains_key(id) {
+    for (identifier, _) in &held {
+        if !refused.contains_key(identifier) {
             failures.push(format!(
                 "held {}, which a fresh peer holding the served set adopts in the form the mesh \
                  holds it (an over-quarantine)",
-                short(id)
+                short(identifier)
             ));
         }
     }
     drop(peer);
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     failures
 }
 
@@ -1012,42 +1039,48 @@ fn summarise_envelope(envelope: &BTreeMap<String, String>) -> BTreeMap<&str, Str
 /// The reboot must serve exactly what the first boot served.
 fn fixed_point(first: &Snapshot, second: &Snapshot) -> Vec<String> {
     let mut failures = Vec::new();
-    let (a, b) = (first.entries(), second.entries());
-    for id in a.keys().filter(|id| !b.contains_key(*id)) {
+    let (first_entries, second_entries) = (first.entries(), second.entries());
+    for identifier in first_entries
+        .keys()
+        .filter(|identifier| !second_entries.contains_key(*identifier))
+    {
         failures.push(format!(
             "fixed point: {} served after the first boot but not after the reboot",
-            short(id)
+            short(identifier)
         ));
     }
-    for id in b.keys().filter(|id| !a.contains_key(*id)) {
+    for identifier in second_entries
+        .keys()
+        .filter(|identifier| !first_entries.contains_key(*identifier))
+    {
         failures.push(format!(
             "fixed point: {} served after the reboot but not after the first boot ({})",
-            short(id),
-            envelope_summary(&second.served[id])
+            short(identifier),
+            envelope_summary(&second.served[identifier])
         ));
     }
-    for (id, entry) in &a {
-        if let Some(other) = b.get(id) {
+    for (identifier, entry) in &first_entries {
+        if let Some(other) = second_entries.get(identifier) {
             if entry != other {
                 failures.push(format!(
                     "fixed point: {} changed envelope or body across the reboot",
-                    short(id)
+                    short(identifier)
                 ));
             }
         }
     }
-    if first.quarantined_ids != second.quarantined_ids {
+    if first.quarantined_identifiers != second.quarantined_identifiers {
         failures.push(format!(
             "fixed point: quarantine changed across the reboot: {:?} -> {:?}",
             first
-                .quarantined_ids
+                .quarantined_identifiers
                 .iter()
-                .map(|id| short(id))
+                .map(|identifier| short(identifier))
                 .collect::<Vec<_>>(),
             second
-                .quarantined_ids
+                .quarantined_identifiers
                 .iter()
-                .map(|id| short(id))
+                .map(|identifier| short(identifier))
                 .collect::<Vec<_>>()
         ));
     }
@@ -1107,7 +1140,7 @@ fn posting_lines(block: &str) -> Vec<usize> {
                     .trim_start()
                     .chars()
                     .next()
-                    .is_some_and(|c| c.is_ascii_uppercase())
+                    .is_some_and(|character| character.is_ascii_uppercase())
         })
         .map(|(index, _)| index)
         .collect()
@@ -1134,9 +1167,9 @@ fn strip_envelope(block: &str) -> String {
 }
 
 /// The truth id of a signed block, by its signature.
-fn truth_id_of(truth: &Truth, block: &str) -> Option<String> {
+fn truth_identifier_of(truth: &Truth, block: &str) -> Option<String> {
     let signature = envelope_value(block, KEY_SIGNATURE)?;
-    truth.ids_by_signature.get(&signature).cloned()
+    truth.identifiers_by_signature.get(&signature).cloned()
 }
 
 // ─── Mutation operators ──────────────────────────────────────────────────────
@@ -1304,10 +1337,10 @@ fn signed_foreign_block(provider: &PeerKeySignatureProvider, forged: bool) -> St
     let directive = parse_file(&format!("{body}\n"))
         .expect("foreign body parses")
         .remove(0);
-    let id = compute_content_id(&directive);
+    let identifier = compute_content_identifier(&directive);
     let mut signature = provider
         .sign(&SignableMessage {
-            content_id: &id,
+            content_identifier: &identifier,
             is_transaction: true,
             parents: "",
             lamport: "1",
@@ -1320,7 +1353,7 @@ fn signed_foreign_block(provider: &PeerKeySignatureProvider, forged: bool) -> St
     set_lines(body, |lines| {
         lines.insert(
             1,
-            format!("  {KEY_AUTHOR}: \"{}\"", provider.public_key_hex()),
+            format!("  {KEY_AUTHOR}: \"{}\"", provider.public_key_hexadecimal()),
         );
         lines.insert(2, format!("  {KEY_LAMPORT}: \"1\""));
         lines.insert(3, format!("  {KEY_PARENTS}: \"\""));
@@ -1404,7 +1437,7 @@ const A1_LATER_HAND_TRANSACTION: &str = "2024-01-31 * \"Hand\" \"stamped on top 
 const A1_0926_LATE_FOOD_OPEN: &str = "2024-01-06 open Expenses:Food";
 
 /// A lamport past the adoption ratchet from any fixture clock: more than
-/// [`ledger::service::MAX_LAMPORT_ADVANCE`] above it (A1-1).
+/// [`ledger::service::MAXIMUM_LAMPORT_ADVANCE`] above it (A1-1).
 const A1_PAST_RATCHET: u64 = 5_000_000_000;
 
 /// Apply `operator` to the node-written `text`; `position` picks the target
@@ -1414,7 +1447,7 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
     let mut blocks = split_blocks(text);
     let mut journal: Option<String> = None;
     let mut extra_authors: Vec<String> = Vec::new();
-    let signed_txns: Vec<usize> = blocks
+    let signed_transactions: Vec<usize> = blocks
         .iter()
         .enumerate()
         .filter(|(_, block)| is_transaction_block(block) && is_signed_block(block))
@@ -1432,12 +1465,12 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
     let touch = |effect: &mut Effect, block: &str| {
         effect
             .touched
-            .push(truth_id_of(truth, block).expect("signed block has a truth id"));
+            .push(truth_identifier_of(truth, block).expect("signed block has a truth id"));
     };
 
     match operator {
         Operator::EditNarration => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             blocks[index] = set_lines(&blocks[index], |lines| {
                 let header = &lines[0];
@@ -1448,7 +1481,7 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
             });
         }
         Operator::EditAmountBalanced | Operator::EditAmountUnbalanced => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             let postings = posting_lines(&blocks[index]);
             let balanced = operator == Operator::EditAmountBalanced;
@@ -1462,7 +1495,7 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
             });
         }
         Operator::DedentPosting | Operator::BomBeforePosting | Operator::StrayWordLine => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             let postings = posting_lines(&blocks[index]);
             let line = postings[position % postings.len()];
@@ -1475,7 +1508,7 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
         Operator::DeleteLamportLine
         | Operator::DeleteAuthorLine
         | Operator::DeleteSignatureLine => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             let key = match operator {
                 Operator::DeleteLamportLine => KEY_LAMPORT,
@@ -1493,28 +1526,28 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
                 lines.insert(1, format!("  {KEY_PARENTS}: \"{NOWHERE_PARENT}\""))
             })),
         Operator::DuplicateSignedBlockRaw => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             blocks.push(strip_envelope(&blocks[index]));
         }
         Operator::DuplicateRawOfCycleMember => {
             // T1 = a signed transaction; T2 = a later one that names T1 as a
             // parent (the fixture is a chain, so the next one does). Point
             // T1's parents at T2 — a cycle — and append a raw copy of T2.
-            let slot = position % signed_txns.len();
-            let (first, second) = signed_txns[slot..]
+            let slot = position % signed_transactions.len();
+            let (first, second) = signed_transactions[slot..]
                 .windows(2)
                 .map(|pair| (pair[0], pair[1]))
                 .find(|(t1, t2)| {
-                    let t1_id = truth_id_of(truth, &blocks[*t1]).unwrap();
+                    let t1_identifier = truth_identifier_of(truth, &blocks[*t1]).unwrap();
                     envelope_value(&blocks[*t2], KEY_PARENTS)
-                        .is_some_and(|parents| parents.contains(&t1_id))
+                        .is_some_and(|parents| parents.contains(&t1_identifier))
                 })?;
-            let t2_id = truth_id_of(truth, &blocks[second]).unwrap();
+            let t2_identifier = truth_identifier_of(truth, &blocks[second]).unwrap();
             touch(&mut effect, &blocks[first]);
             blocks[first] = set_lines(&blocks[first], |lines| {
                 for line in lines.iter_mut() {
                     if line.trim_start().starts_with(KEY_PARENTS) {
-                        *line = format!("  {KEY_PARENTS}: \"{t2_id}\"");
+                        *line = format!("  {KEY_PARENTS}: \"{t2_identifier}\"");
                     }
                 }
             });
@@ -1524,7 +1557,7 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
             let index = pick(&signed_any);
             effect
                 .deleted
-                .push(truth_id_of(truth, &blocks[index]).unwrap());
+                .push(truth_identifier_of(truth, &blocks[index]).unwrap());
             blocks.remove(index);
         }
         Operator::Crlf => return Some(Mutation::text(text.replace('\n', "\r\n"), effect)),
@@ -1541,7 +1574,7 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
         }
         // ── A2 ──
         Operator::EditParentsLine => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             blocks[index] = set_lines(&blocks[index], |lines| {
                 for line in lines.iter_mut() {
@@ -1552,7 +1585,7 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
             });
         }
         Operator::EditLamportLine | Operator::EditLamportLineHuge => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             let lamport: u64 = envelope_value(&blocks[index], KEY_LAMPORT)
                 .expect("signed block has a lamport")
@@ -1572,7 +1605,7 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
             });
         }
         Operator::DuplicateLamportLineEdited => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             let lamport: u64 = envelope_value(&blocks[index], KEY_LAMPORT)
                 .expect("signed block has a lamport")
@@ -1587,32 +1620,32 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
             });
         }
         Operator::JournalEditedCopy => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             let edited = edit_narration(&blocks[index]);
             journal = Some(journal_record(&format!("{edited}\n")));
             // The `.bean` is untouched; the record is edited in the journal.
         }
         Operator::StrayWordAfterHeader => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             blocks[index] = set_lines(&blocks[index], |lines| lines.insert(1, "oops".to_owned()));
         }
         Operator::PasteSignedForeignBlock | Operator::PasteForgedForeignBlock => {
             let provider = foreign_provider(truth);
-            extra_authors.push(provider.public_key_hex());
+            extra_authors.push(provider.public_key_hexadecimal());
             blocks.push(signed_foreign_block(
                 &provider,
                 operator == Operator::PasteForgedForeignBlock,
             ));
         }
         Operator::EditNarrationPlusAppendHand => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             blocks[index] = edit_narration(&blocks[index]);
             blocks.push(HAND_TRANSACTION.to_owned());
         }
         Operator::PasteHeaderInsideSignedBlock => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             let first_posting = posting_lines(&blocks[index])[0];
             blocks[index] = set_lines(&blocks[index], |lines| {
@@ -1623,46 +1656,46 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
             });
         }
         Operator::AppendHandTransactionQuarantinedParent => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             blocks[index] = edit_narration(&blocks[index]);
-            let quarantined_id = compute_content_id(
+            let quarantined_identifier = compute_content_identifier(
                 &parse_file(&format!("{}\n", blocks[index]))
                     .expect("edited block parses")
                     .remove(0),
             );
             blocks.push(set_lines(HAND_TRANSACTION, |lines| {
-                lines.insert(1, format!("  {KEY_PARENTS}: \"{quarantined_id}\""))
+                lines.insert(1, format!("  {KEY_PARENTS}: \"{quarantined_identifier}\""))
             }));
         }
         Operator::ForeignAuthorHalfEnvelope => {
             let provider = foreign_provider(truth);
-            extra_authors.push(provider.public_key_hex());
+            extra_authors.push(provider.public_key_hexadecimal());
             blocks.push(set_lines(HAND_TRANSACTION, |lines| {
                 lines.insert(
                     1,
-                    format!("  {KEY_AUTHOR}: \"{}\"", provider.public_key_hex()),
+                    format!("  {KEY_AUTHOR}: \"{}\"", provider.public_key_hexadecimal()),
                 )
             }));
         }
         // ── A1 ──
         Operator::ForeignAuthorPlusHandOnTop => {
             let provider = foreign_provider(truth);
-            extra_authors.push(provider.public_key_hex());
+            extra_authors.push(provider.public_key_hexadecimal());
             blocks.push(set_lines(HAND_TRANSACTION, |lines| {
                 lines.insert(
                     1,
-                    format!("  {KEY_AUTHOR}: \"{}\"", provider.public_key_hex()),
+                    format!("  {KEY_AUTHOR}: \"{}\"", provider.public_key_hexadecimal()),
                 )
             }));
             blocks.push(A1_LATER_HAND_TRANSACTION.to_owned());
         }
         Operator::EditNarrationPlusForgedForeignPlusHand => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             blocks[index] = edit_narration(&blocks[index]);
             let provider = foreign_provider(truth);
-            extra_authors.push(provider.public_key_hex());
+            extra_authors.push(provider.public_key_hexadecimal());
             blocks.push(signed_foreign_block(&provider, true));
             blocks.push(A1_LATER_HAND_TRANSACTION.to_owned());
         }
@@ -1683,7 +1716,7 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
             blocks.push(HAND_TRANSACTION.to_owned());
         }
         Operator::EditLamportLinePastRatchetPlusAppendHand => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             blocks[index] = set_lines(&blocks[index], |lines| {
                 for line in lines.iter_mut() {
@@ -1710,12 +1743,12 @@ fn mutate(truth: &Truth, operator: Operator, position: usize) -> Option<Mutation
                 .position(|block| block.starts_with("2024-01-01 open Expenses:Food"))?;
             effect
                 .deleted
-                .push(truth_id_of(truth, &blocks[index]).expect("signed open"));
+                .push(truth_identifier_of(truth, &blocks[index]).expect("signed open"));
             blocks.remove(index);
             blocks.push("2024-01-01 open Expenses:Food".to_owned());
         }
         Operator::StripEnvelopeOfSignedRecord => {
-            let index = pick(&signed_txns);
+            let index = pick(&signed_transactions);
             touch(&mut effect, &blocks[index]);
             blocks[index] = strip_envelope(&blocks[index]);
         }
@@ -1753,8 +1786,8 @@ fn run_case(truth: &Truth, operator: Operator, position: usize, checks: Checks) 
             first: None,
         };
     };
-    let dir = fresh_dir("case");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("case");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, &mutated).unwrap();
     if let Some(record) = &journal {
         append_record(&journal_path_for(&path), record).expect("journal record written");
@@ -1765,9 +1798,9 @@ fn run_case(truth: &Truth, operator: Operator, position: usize, checks: Checks) 
     let mut first_snapshot = None;
     match run_pipeline(&path, &truth.provider) {
         Err(error) => failures.push(format!("first boot: {error}")),
-        Ok(svc) => {
-            let first = snapshot_of(&svc);
-            drop(svc);
+        Ok(service) => {
+            let first = snapshot_of(&service);
+            drop(service);
             failures.extend(
                 audit_with(&first, truth, &effect, checks, &extra_authors)
                     .into_iter()
@@ -1776,14 +1809,14 @@ fn run_case(truth: &Truth, operator: Operator, position: usize, checks: Checks) 
             adopted = first
                 .served
                 .iter()
-                .filter(|(id, _)| !truth.entries.contains_key(*id))
-                .map(|(id, directive)| (id.clone(), directive.clone()))
+                .filter(|(identifier, _)| !truth.entries.contains_key(*identifier))
+                .map(|(identifier, directive)| (identifier.clone(), directive.clone()))
                 .collect();
             match run_pipeline(&path, &truth.provider) {
                 Err(error) => failures.push(format!("reboot: {error}")),
-                Ok(svc) => {
-                    let second = snapshot_of(&svc);
-                    drop(svc);
+                Ok(service) => {
+                    let second = snapshot_of(&service);
+                    drop(service);
                     failures.extend(
                         audit_with(&second, truth, &effect, checks, &extra_authors)
                             .into_iter()
@@ -1795,7 +1828,7 @@ fn run_case(truth: &Truth, operator: Operator, position: usize, checks: Checks) 
             first_snapshot = Some(first);
         }
     }
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     CaseReport {
         applied: true,
         failures,
@@ -1831,18 +1864,18 @@ fn assert_refused_with_descendants(
     refused: usize,
     context: &str,
 ) {
-    let held = snapshot.quarantined_ids.len();
+    let held = snapshot.quarantined_identifiers.len();
     assert!(
         held >= refused,
         "{context}: {held} quarantined, expected at least the {refused} refused"
     );
     let node_written = snapshot
-        .quarantined_ids
+        .quarantined_identifiers
         .iter()
-        .filter(|id| {
+        .filter(|identifier| {
             truth
                 .entries
-                .get(*id)
+                .get(*identifier)
                 .is_some_and(|entry| entry.kind == DirectiveKind::Transaction)
         })
         .count();
@@ -1906,18 +1939,23 @@ fn op_h_delete_signature_line() {
 fn op_i_append_hand_transaction_is_adopted_and_signed() {
     let report = assert_holds(Operator::AppendHandTransaction, 10, 0, Checks::ALL);
     assert_eq!(report.adopted.len(), 1, "exactly the hand record is new");
-    let (id, directive) = report.adopted.iter().next().unwrap();
-    let Directive::Transaction(txn) = directive else {
+    let (identifier, directive) = report.adopted.iter().next().unwrap();
+    let Directive::Transaction(transaction) = directive else {
         panic!("the hand record is a transaction");
     };
     assert_eq!(
-        txn.narration.as_deref(),
+        transaction.narration.as_deref(),
         Some("appended while the node was stopped")
     );
     let truth_author = generate_fixture(10).author;
-    assert_eq!(txn.author(), Some(truth_author.as_str()), "{}", short(id));
-    assert!(txn.signature().is_some(), "signed at finalize");
-    assert!(txn.lamport_clock().is_some(), "stamped at boot");
+    assert_eq!(
+        transaction.author(),
+        Some(truth_author.as_str()),
+        "{}",
+        short(identifier)
+    );
+    assert!(transaction.signature().is_some(), "signed at finalize");
+    assert!(transaction.lamport_clock().is_some(), "stamped at boot");
 }
 
 #[test]
@@ -2039,7 +2077,7 @@ fn op_s_duplicated_lamport_line_resolves_to_the_last_spelling() {
 fn op_t_journal_edited_copy_is_verified_and_quarantined() {
     let report = assert_holds(Operator::JournalEditedCopy, 34, 1, Checks::ALL);
     assert!(report.adopted.is_empty(), "nothing new is served");
-    assert_eq!(report.first.unwrap().quarantined_ids.len(), 1);
+    assert_eq!(report.first.unwrap().quarantined_identifiers.len(), 1);
 }
 
 /// A stray word right after the header line leaves a head that is the bare
@@ -2057,7 +2095,10 @@ fn op_u_stray_word_after_header_holds_the_block_whole() {
     // T84 / H-23: the block itself is held as raw text, not by id; what
     // names it is held by id with it (no peer could adopt it).
     assert_refused_with_descendants(&first, &generate_fixture(35), 0, "op_u");
-    assert_eq!(first.quarantined_count, 1 + first.quarantined_ids.len());
+    assert_eq!(
+        first.quarantined_count,
+        1 + first.quarantined_identifiers.len()
+    );
 }
 
 /// A block signed by another allowlisted peer, pasted in, is verified with
@@ -2066,7 +2107,7 @@ fn op_u_stray_word_after_header_holds_the_block_whole() {
 #[test]
 fn op_v_pasted_block_signed_by_another_allowlisted_peer_is_served() {
     let truth = generate_fixture(36);
-    let foreign = foreign_provider(&truth).public_key_hex();
+    let foreign = foreign_provider(&truth).public_key_hexadecimal();
     let report = run_case(&truth, Operator::PasteSignedForeignBlock, 0, Checks::ALL);
     assert!(report.failures.is_empty(), "{:#?}", report.failures);
     assert_eq!(report.adopted.len(), 1);
@@ -2087,7 +2128,7 @@ fn op_v_pasted_block_signed_by_another_allowlisted_peer_is_served() {
 fn op_w_pasted_block_with_a_forged_signature_is_quarantined() {
     let report = assert_holds(Operator::PasteForgedForeignBlock, 37, 0, Checks::ALL);
     assert!(report.adopted.is_empty());
-    assert_eq!(report.first.unwrap().quarantined_ids.len(), 1);
+    assert_eq!(report.first.unwrap().quarantined_identifiers.len(), 1);
 }
 
 /// H-22 (0924 A2-1), closed by T79: the operator fixes a typo in a line the
@@ -2119,7 +2160,7 @@ fn op_y_hand_header_pasted_inside_a_signed_block() {
 /// served, and orphaned on every peer. A hand parent must now be a record
 /// this node serves, so the line is quarantined with its parent.
 #[test]
-fn op_z_hand_parent_naming_the_quarantined_id() {
+fn op_z_hand_parent_naming_the_quarantined_identifier() {
     assert_holds(
         Operator::AppendHandTransactionQuarantinedParent,
         40,
@@ -2149,7 +2190,7 @@ fn op_aa_foreign_author_half_envelope_is_served_unsigned() {
 fn op_ac_a_history_signed_under_the_placeholder_is_served_whole() {
     let report = assert_holds(Operator::PlaceholderAuthorEverywhere, 43, 0, Checks::ALL);
     assert_eq!(
-        report.first.expect("ran").quarantined_ids.len(),
+        report.first.expect("ran").quarantined_identifiers.len(),
         0,
         "nothing is quarantined"
     );
@@ -2163,15 +2204,15 @@ fn op_ac_a_history_signed_under_the_placeholder_is_served_whole() {
 fn op_ab_huge_lamport_edit_of_a_quarantined_record_does_not_move_the_clock() {
     let truth = generate_fixture(42);
     let mutation = mutate(&truth, Operator::EditLamportLineHuge, 0).unwrap();
-    let dir = fresh_dir("huge");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("huge");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, &mutation.text).unwrap();
-    let svc = run_pipeline(&path, &truth.provider).unwrap();
+    let service = run_pipeline(&path, &truth.provider).unwrap();
     // T84: the edited record, with what descends from it.
-    assert_refused_with_descendants(&snapshot_of(&svc), &truth, 1, "op_ab");
-    let clock = svc.lamport_clock();
-    drop(svc);
-    std::fs::remove_dir_all(dir).ok();
+    assert_refused_with_descendants(&snapshot_of(&service), &truth, 1, "op_ab");
+    let clock = service.lamport_clock();
+    drop(service);
+    std::fs::remove_dir_all(directory).ok();
     assert!(
         clock < 4_000_000_000,
         "the clock ({clock}) follows a lamport the node never served"
@@ -2182,22 +2223,22 @@ fn op_ab_huge_lamport_edit_of_a_quarantined_record_does_not_move_the_clock() {
 /// with a quarantined own record beside the hand record: the next boot
 /// derives a byte-identical envelope (same lamport, same parents, same
 /// signature), and a second `finalize_operator_input` is a no-op. The
-/// 0923 §9 claim, re-checked now that `set_author_id` (T78) may shift
+/// 0923 §9 claim, re-checked now that `set_author_identifier` (T78) may shift
 /// lamports and the verify pass may shrink the DAG.
 #[test]
 fn composite_crash_between_finalize_and_compaction_is_byte_identical() {
     let truth = generate_fixture(43);
     let mutation = mutate(&truth, Operator::EditNarrationPlusAppendHand, 0).unwrap();
-    let dir = fresh_dir("crash");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("crash");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, &mutation.text).unwrap();
-    let hand_entry = |svc: &LedgerService| {
-        let id = svc
-            .all_directive_ids()
+    let hand_entry = |service: &LedgerService| {
+        let identifier = service
+            .all_directive_identifiers()
             .into_iter()
-            .find(|id| !truth.entries.contains_key(id))
+            .find(|identifier| !truth.entries.contains_key(identifier))
             .expect("the hand record is served");
-        make_supply_entry(svc.get_directive(&id).unwrap())
+        make_supply_entry(service.get_directive(&identifier).unwrap())
     };
     let first = run_pipeline_until(&path, &truth.provider, false).unwrap();
     let entry_first = hand_entry(&first);
@@ -2209,7 +2250,7 @@ fn composite_crash_between_finalize_and_compaction_is_byte_identical() {
     assert_eq!(entry_first, entry_second, "byte-identical across the crash");
     assert_eq!(second.finalize_operator_input(), 0, "idempotent");
     drop(second);
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
 }
 
 // ─── Bug-catch proofs of the oracle itself ───────────────────────────────────
@@ -2220,13 +2261,13 @@ fn composite_crash_between_finalize_and_compaction_is_byte_identical() {
 fn oracle_detects_a_served_but_refused_record() {
     let truth = generate_fixture(21);
     let mut snapshot = {
-        let dir = fresh_dir("oracle");
-        let path = dir.join("ledger.bean");
+        let directory = fresh_directory("oracle");
+        let path = directory.join("ledger.bean");
         std::fs::write(&path, &truth.text).unwrap();
-        let svc = LedgerService::boot(path, truth.author.clone()).unwrap();
-        let snapshot = snapshot_of(&svc);
-        drop(svc);
-        std::fs::remove_dir_all(dir).ok();
+        let service = LedgerService::boot(path, truth.author.clone()).unwrap();
+        let snapshot = snapshot_of(&service);
+        drop(service);
+        std::fs::remove_dir_all(directory).ok();
         snapshot
     };
     assert!(audit(&snapshot, &truth, &Effect::default(), Checks::ALL).is_empty());
@@ -2235,12 +2276,12 @@ fn oracle_detects_a_served_but_refused_record() {
     let (victim, directive) = snapshot
         .served
         .iter_mut()
-        .find(|(_, d)| matches!(d, Directive::Transaction(_)))
+        .find(|(_, directive)| matches!(directive, Directive::Transaction(_)))
         .unwrap();
-    let Directive::Transaction(txn) = directive else {
+    let Directive::Transaction(transaction) = directive else {
         unreachable!()
     };
-    let signature = txn.metadata.get_mut(KEY_SIGNATURE).unwrap();
+    let signature = transaction.metadata.get_mut(KEY_SIGNATURE).unwrap();
     let flipped = if signature.starts_with('0') { '1' } else { '0' };
     signature.replace_range(0..1, &flipped.to_string());
     let victim = victim.clone();
@@ -2256,7 +2297,7 @@ fn oracle_detects_a_served_but_refused_record() {
     );
     // The same corruption fed straight to the wire validator says the same.
     assert!(matches!(
-        verify_remote_signature(&snapshot.served[&victim], true, MESH_ID),
+        verify_remote_signature(&snapshot.served[&victim], true, MESH_IDENTIFIER),
         Err(p2p::union_merge::MergeError::InvalidSignature(_))
     ));
 }
@@ -2267,19 +2308,19 @@ fn oracle_detects_a_served_but_refused_record() {
 fn oracle_detects_a_vanished_node_written_record() {
     let truth = generate_fixture(22);
     let mut snapshot = {
-        let dir = fresh_dir("oracle");
-        let path = dir.join("ledger.bean");
+        let directory = fresh_directory("oracle");
+        let path = directory.join("ledger.bean");
         std::fs::write(&path, &truth.text).unwrap();
-        let svc = LedgerService::boot(path, truth.author.clone()).unwrap();
-        let snapshot = snapshot_of(&svc);
-        drop(svc);
-        std::fs::remove_dir_all(dir).ok();
+        let service = LedgerService::boot(path, truth.author.clone()).unwrap();
+        let snapshot = snapshot_of(&service);
+        drop(service);
+        std::fs::remove_dir_all(directory).ok();
         snapshot
     };
     let victim = snapshot
         .served
         .keys()
-        .find(|id| matches!(snapshot.served[*id], Directive::Transaction(_)))
+        .find(|identifier| matches!(snapshot.served[*identifier], Directive::Transaction(_)))
         .unwrap()
         .clone();
     snapshot.served.remove(&victim);
@@ -2304,8 +2345,8 @@ fn oracle_detects_a_vanished_node_written_record() {
     let other = snapshot
         .served
         .iter()
-        .find(|(_, d)| matches!(d, Directive::Open(_)))
-        .map(|(id, _)| id.clone())
+        .find(|(_, directive)| matches!(directive, Directive::Open(_)))
+        .map(|(identifier, _)| identifier.clone())
         .unwrap();
     let Some(Directive::Open(open)) = snapshot.served.get_mut(&other) else {
         unreachable!()
@@ -2314,7 +2355,7 @@ fn oracle_detects_a_vanished_node_written_record() {
         .insert(KEY_LAMPORT.to_owned(), "999999".to_owned());
     let failures = audit(&snapshot, &truth, &effect, Checks::ALL);
     assert!(
-        failures.iter().any(|f| f.starts_with(&format!(
+        failures.iter().any(|failure| failure.starts_with(&format!(
             "node-written record {} is served with a changed envelope",
             short(&other)
         ))),
@@ -2326,14 +2367,14 @@ fn oracle_detects_a_vanished_node_written_record() {
 #[test]
 fn oracle_detects_a_moving_fixed_point() {
     let truth = generate_fixture(23);
-    let dir = fresh_dir("oracle");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("oracle");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, &truth.text).unwrap();
-    let svc = LedgerService::boot(path, truth.author.clone()).unwrap();
-    let first = snapshot_of(&svc);
-    let mut second = snapshot_of(&svc);
-    drop(svc);
-    std::fs::remove_dir_all(dir).ok();
+    let service = LedgerService::boot(path, truth.author.clone()).unwrap();
+    let first = snapshot_of(&service);
+    let mut second = snapshot_of(&service);
+    drop(service);
+    std::fs::remove_dir_all(directory).ok();
     assert!(fixed_point(&first, &second).is_empty());
     let victim = second.served.keys().last().unwrap().clone();
     second.served.remove(&victim);
@@ -2502,13 +2543,17 @@ fn served_named<'a>(
     narration: &str,
 ) -> Option<(&'a String, &'a Directive)> {
     snapshot.served.iter().find(|(_, directive)| {
-        matches!(directive, Directive::Transaction(txn) if txn.narration.as_deref() == Some(narration))
+        matches!(directive, Directive::Transaction(transaction) if transaction.narration.as_deref() == Some(narration))
     })
 }
 
 fn parents_of(directive: &Directive) -> Vec<String> {
     match directive {
-        Directive::Transaction(txn) => txn.parent_ids().into_iter().map(str::to_owned).collect(),
+        Directive::Transaction(transaction) => transaction
+            .parent_identifiers()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -2527,10 +2572,10 @@ fn parents_of(directive: &Directive) -> Vec<String> {
 fn a1_foreign_author_line_with_a_hand_line_stamped_on_top() {
     let report = assert_holds(Operator::ForeignAuthorPlusHandOnTop, 51, 0, Checks::ALL);
     let first = report.first.expect("ran");
-    assert_eq!(first.quarantined_ids.len(), 1, "the foreign line");
+    assert_eq!(first.quarantined_identifiers.len(), 1, "the foreign line");
     let (_, later) = served_named(&first, "stamped on top of the other edits")
         .expect("the later line is served");
-    let foreign = first.quarantined_ids.iter().next().unwrap();
+    let foreign = first.quarantined_identifiers.iter().next().unwrap();
     assert!(
         !parents_of(later).contains(foreign),
         "the later line was rebased off the refused foreign line"
@@ -2559,7 +2604,11 @@ fn a1_foreign_author_half_envelope_is_refused_not_reattributed() {
             .collect::<Vec<_>>()
     );
     let first = report.first.expect("ran");
-    assert_eq!(first.quarantined_ids.len(), 1, "held in the quarantine");
+    assert_eq!(
+        first.quarantined_identifiers.len(),
+        1,
+        "held in the quarantine"
+    );
 }
 
 /// Two verification passes, two rebases (A1 hunt (1)): `set_signer`'s pass
@@ -2593,12 +2642,12 @@ fn a1_two_passes_rebase_to_what_a_boot_without_the_refused_records_stamps() {
         .into_iter()
         .filter(|block| !block.contains("(edited)") && !block.contains("\"Peer\""))
         .collect();
-    let dir = fresh_dir("a1-clean");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a1-clean");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, join_blocks(&kept)).unwrap();
     let clean = run_pipeline(&path, &truth.provider).unwrap();
     let clean = snapshot_of(&clean);
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     let (_, reference) = served_named(&clean, "stamped on top of the other edits")
         .expect("served on the clean boot");
     assert_eq!(parents_of(rebased), parents_of(reference));
@@ -2613,7 +2662,7 @@ fn a1_two_passes_rebase_to_what_a_boot_without_the_refused_records_stamps() {
 fn a1_a_hand_line_spelling_the_placeholder_author_is_refused_on_a_signing_node() {
     let report = assert_holds(Operator::PlaceholderSpelledHandLine, 54, 0, Checks::ALL);
     assert!(report.adopted.is_empty());
-    assert_eq!(report.first.expect("ran").quarantined_ids.len(), 1);
+    assert_eq!(report.first.expect("ran").quarantined_identifiers.len(), 1);
 }
 
 /// The T79 residual's shape at boot (A1 hunt (2)): the history `open` of an
@@ -2649,10 +2698,10 @@ fn a1_an_edited_open_with_a_hand_reopen_and_transaction_is_served_through_the_re
     );
     let first = report.first.expect("ran");
     assert_eq!(
-        first.quarantined_ids.len(),
+        first.quarantined_identifiers.len(),
         1,
         "only the edited open is held: {:?}",
-        first.quarantined_ids
+        first.quarantined_identifiers
     );
 }
 
@@ -2664,30 +2713,30 @@ fn a1_an_edited_open_with_a_hand_reopen_and_transaction_is_served_through_the_re
 fn a1_crash_between_finalize_and_compaction_with_a_refused_foreign_line() {
     let truth = generate_fixture(56);
     let mutation = mutate(&truth, Operator::ForeignAuthorPlusHandOnTop, 0).unwrap();
-    let dir = fresh_dir("a1-crash");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a1-crash");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, &mutation.text).unwrap();
-    let later = |svc: &LedgerService| {
-        let snapshot = snapshot_of(svc);
-        let (id, directive) =
+    let later = |service: &LedgerService| {
+        let snapshot = snapshot_of(service);
+        let (identifier, directive) =
             served_named(&snapshot, "stamped on top of the other edits").expect("served");
         (
-            id.clone(),
+            identifier.clone(),
             make_supply_entry(directive),
-            snapshot.quarantined_ids,
+            snapshot.quarantined_identifiers,
         )
     };
     let first = run_pipeline_until(&path, &truth.provider, false).unwrap();
-    let (id_first, entry_first, quarantined_first) = later(&first);
+    let (identifier_first, entry_first, quarantined_first) = later(&first);
     drop(first);
     let mut second = run_pipeline_until(&path, &truth.provider, false).unwrap();
-    let (id_second, entry_second, quarantined_second) = later(&second);
-    assert_eq!(id_first, id_second);
+    let (identifier_second, entry_second, quarantined_second) = later(&second);
+    assert_eq!(identifier_first, identifier_second);
     assert_eq!(entry_first, entry_second, "byte-identical across the crash");
     assert_eq!(quarantined_first, quarantined_second);
     assert_eq!(second.finalize_operator_input(), 0, "idempotent");
     drop(second);
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
 }
 
 /// T79 item (d), as decision (15) re-decided it (T84 / H-23; A1 hunt (3)):
@@ -2703,13 +2752,13 @@ fn a1_crash_between_finalize_and_compaction_with_a_refused_foreign_line() {
 #[test]
 fn a1_d_a_served_child_of_an_envelope_edited_record_is_named_in_a_warning() {
     let truth = generate_fixture(57);
-    let (dir, path, child) = a1_envelope_edited_parent_with_a_child(&truth);
-    let (svc, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
-    let snapshot = snapshot_of(&svc);
-    drop(svc);
+    let (directory, path, child) = a1_envelope_edited_parent_with_a_child(&truth);
+    let (service, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
+    let snapshot = snapshot_of(&service);
+    drop(service);
     assert_refused_with_descendants(&snapshot, &truth, 1, "a1_d");
     assert!(
-        !snapshot.served.contains_key(&child) && snapshot.quarantined_ids.contains(&child),
+        !snapshot.served.contains_key(&child) && snapshot.quarantined_identifiers.contains(&child),
         "the child is held, not served"
     );
     assert!(
@@ -2718,7 +2767,7 @@ fn a1_d_a_served_child_of_an_envelope_edited_record_is_named_in_a_warning() {
             && logged.contains(&child),
         "the H-23 WARN names the child: {logged}"
     );
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
 }
 
 /// The first signed transaction that another signed transaction names as a
@@ -2732,15 +2781,15 @@ fn a1_envelope_edited_parent_with_a_child(truth: &Truth) -> (PathBuf, PathBuf, S
     let (parent, child) = signed
         .iter()
         .find_map(|parent| {
-            let parent_id = truth_id_of(truth, &blocks[*parent])?;
+            let parent_identifier = truth_identifier_of(truth, &blocks[*parent])?;
             let child = signed.iter().find(|child| {
                 envelope_value(&blocks[**child], KEY_PARENTS)
-                    .is_some_and(|parents| parents.contains(&parent_id))
+                    .is_some_and(|parents| parents.contains(&parent_identifier))
             })?;
             Some((*parent, *child))
         })
         .expect("the fixture is a chain");
-    let child_id = truth_id_of(truth, &blocks[child]).unwrap();
+    let child_identifier = truth_identifier_of(truth, &blocks[child]).unwrap();
     let lamport: u64 = envelope_value(&blocks[parent], KEY_LAMPORT)
         .unwrap()
         .parse()
@@ -2752,10 +2801,10 @@ fn a1_envelope_edited_parent_with_a_child(truth: &Truth) -> (PathBuf, PathBuf, S
             }
         }
     });
-    let dir = fresh_dir("a1-d");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a1-d");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, join_blocks(&blocks)).unwrap();
-    (dir, path, child_id)
+    (directory, path, child_identifier)
 }
 
 /// A1-2 (0925): the operator follows the per-record H-20 remedy for the (d)
@@ -2774,14 +2823,14 @@ fn a1_envelope_edited_parent_with_a_child(truth: &Truth) -> (PathBuf, PathBuf, S
 #[test]
 fn a1_2_the_prescribed_remedy_leaves_a_stranded_child_and_no_warning() {
     let truth = generate_fixture(58);
-    let (dir, path, child) = a1_envelope_edited_parent_with_a_child(&truth);
-    let svc = run_pipeline(&path, &truth.provider).unwrap();
-    let quarantined: Vec<String> = svc
-        .quarantined_ids()
+    let (directory, path, child) = a1_envelope_edited_parent_with_a_child(&truth);
+    let service = run_pipeline(&path, &truth.provider).unwrap();
+    let quarantined: Vec<String> = service
+        .quarantined_identifiers()
         .into_iter()
         .map(str::to_owned)
         .collect();
-    drop(svc);
+    drop(service);
     // T84: the edited record and, with it, the child and what descends from
     // it; the block to delete is the child's parent.
     let parent = truth.entries[&child].envelope[KEY_PARENTS].clone();
@@ -2795,20 +2844,20 @@ fn a1_2_the_prescribed_remedy_leaves_a_stranded_child_and_no_warning() {
             parse_file(&format!("{block}\n"))
                 .ok()
                 .and_then(|mut parsed| parsed.pop())
-                .map(|directive| compute_content_id(&directive))
+                .map(|directive| compute_content_identifier(&directive))
                 .as_ref()
                 != Some(&quarantined[0])
         })
         .collect();
     std::fs::write(&path, join_blocks(&blocks)).unwrap();
-    let (svc, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
-    let snapshot = snapshot_of(&svc);
-    drop(svc);
+    let (service, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
+    let snapshot = snapshot_of(&service);
+    drop(service);
     assert!(
         !snapshot.served.contains_key(&quarantined[0]),
         "premise: its parent is served by no one"
     );
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     assert!(
         !snapshot.served.contains_key(&child),
         "a record whose parent no replica can hold is not served (decision (15))"
@@ -2841,34 +2890,34 @@ fn a1_1_a_hand_line_stamped_over_an_edited_lamport_is_accepted_by_a_peer() {
         0,
     )
     .unwrap();
-    let dir = fresh_dir("a1-1");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a1-1");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, &mutation.text).unwrap();
-    let svc = run_pipeline(&path, &truth.provider).unwrap();
-    let snapshot = snapshot_of(&svc);
-    let clock = svc.lamport_clock();
-    drop(svc);
-    let (hand_id, hand) = served_named(&snapshot, "appended while the node was stopped")
-        .map(|(id, directive)| (id.clone(), directive.clone()))
+    let service = run_pipeline(&path, &truth.provider).unwrap();
+    let snapshot = snapshot_of(&service);
+    let clock = service.lamport_clock();
+    drop(service);
+    let (hand_identifier, hand) = served_named(&snapshot, "appended while the node was stopped")
+        .map(|(identifier, directive)| (identifier.clone(), directive.clone()))
         .expect("the hand line is served");
 
     // A signing peer that holds the truth, on the real intake + stage path.
-    let peer_dir = fresh_dir("a1-1-peer");
-    let peer_path = peer_dir.join("ledger.bean");
+    let peer_directory = fresh_directory("a1-1-peer");
+    let peer_path = peer_directory.join("ledger.bean");
     std::fs::write(&peer_path, &truth.text).unwrap();
     let mut peer =
-        LedgerService::boot(peer_path, foreign_provider(&truth).public_key_hex()).unwrap();
+        LedgerService::boot(peer_path, foreign_provider(&truth).public_key_hexadecimal()).unwrap();
     let entry = make_supply_entry(&hand);
     let parsed = validate_supply_entry(&entry).expect("intake");
-    verify_remote_signature(&parsed, true, MESH_ID).expect("signed by the node");
+    verify_remote_signature(&parsed, true, MESH_IDENTIFIER).expect("signed by the node");
     let staged = peer.stage_remote_directive(parsed);
     drop(peer);
-    std::fs::remove_dir_all(dir).ok();
-    std::fs::remove_dir_all(peer_dir).ok();
+    std::fs::remove_dir_all(directory).ok();
+    std::fs::remove_dir_all(peer_directory).ok();
     assert!(
         staged.is_ok(),
         "hand line {} ({}) refused by a peer: {:?}",
-        short(&hand_id),
+        short(&hand_identifier),
         envelope_summary(&hand),
         staged
             .err()
@@ -2943,11 +2992,11 @@ fn a1_0926_signed_open_block(
     let directive = parse_file(&format!("{body}\n"))
         .expect("open parses")
         .remove(0);
-    let id = compute_content_id(&directive);
+    let identifier = compute_content_identifier(&directive);
     let lamport = lamport.to_string();
     let signature = provider
         .sign(&SignableMessage {
-            content_id: &id,
+            content_identifier: &identifier,
             is_transaction: false,
             parents: "",
             lamport: &lamport,
@@ -2955,7 +3004,7 @@ fn a1_0926_signed_open_block(
         .expect("signing enabled");
     format!(
         "{body}\n  {KEY_AUTHOR}: \"{}\"\n  {KEY_LAMPORT}: \"{lamport}\"\n  {KEY_SIGNATURE}: \"{signature}\"",
-        provider.public_key_hex()
+        provider.public_key_hexadecimal()
     )
 }
 
@@ -3007,24 +3056,24 @@ fn a1_0926_every_operator_serves_exactly_what_a_fresh_peer_adopts() {
 fn a1_0926_oracle_7_detects_a_served_record_no_fresh_peer_adopts() {
     let truth = generate_fixture(24);
     let mut snapshot = {
-        let dir = fresh_dir("oracle7");
-        let path = dir.join("ledger.bean");
+        let directory = fresh_directory("oracle7");
+        let path = directory.join("ledger.bean");
         std::fs::write(&path, &truth.text).unwrap();
-        let svc = LedgerService::boot(path, truth.author.clone()).unwrap();
-        let snapshot = snapshot_of(&svc);
-        drop(svc);
-        std::fs::remove_dir_all(dir).ok();
+        let service = LedgerService::boot(path, truth.author.clone()).unwrap();
+        let snapshot = snapshot_of(&service);
+        drop(service);
+        std::fs::remove_dir_all(directory).ok();
         snapshot
     };
     assert!(audit(&snapshot, &truth, &Effect::default(), Checks::EXACT).is_empty());
     let open = snapshot
         .served
         .iter()
-        .find(|(_, d)| matches!(d, Directive::Open(open) if open.account == "Expenses:Food"))
-        .map(|(id, _)| id.clone())
+        .find(|(_, directive)| matches!(directive, Directive::Open(open) if open.account == "Expenses:Food"))
+        .map(|(identifier, _)| identifier.clone())
         .unwrap();
     snapshot.served.remove(&open);
-    snapshot.quarantined_ids.insert(open.clone());
+    snapshot.quarantined_identifiers.insert(open.clone());
     let effect = Effect {
         touched: vec![],
         deleted: vec![open],
@@ -3053,13 +3102,13 @@ fn a1_0926_oracle_7_detects_a_served_record_no_fresh_peer_adopts() {
 fn a1_0926_oracle_7_detects_an_over_quarantine() {
     let truth = generate_fixture(25);
     let mut snapshot = {
-        let dir = fresh_dir("oracle7");
-        let path = dir.join("ledger.bean");
+        let directory = fresh_directory("oracle7");
+        let path = directory.join("ledger.bean");
         std::fs::write(&path, &truth.text).unwrap();
-        let svc = LedgerService::boot(path, truth.author.clone()).unwrap();
-        let snapshot = snapshot_of(&svc);
-        drop(svc);
-        std::fs::remove_dir_all(dir).ok();
+        let service = LedgerService::boot(path, truth.author.clone()).unwrap();
+        let snapshot = snapshot_of(&service);
+        drop(service);
+        std::fs::remove_dir_all(directory).ok();
         snapshot
     };
     // A transaction nothing names: holding it strands nothing else.
@@ -3067,12 +3116,14 @@ fn a1_0926_oracle_7_detects_an_over_quarantine() {
     let victim = snapshot
         .served
         .iter()
-        .find(|(id, d)| matches!(d, Directive::Transaction(_)) && !named.contains(*id))
-        .map(|(id, _)| id.clone())
+        .find(|(identifier, directive)| {
+            matches!(directive, Directive::Transaction(_)) && !named.contains(*identifier)
+        })
+        .map(|(identifier, _)| identifier.clone())
         .unwrap();
     snapshot.served.remove(&victim);
     snapshot.journal.remove(&victim);
-    snapshot.quarantined_ids.insert(victim.clone());
+    snapshot.quarantined_identifiers.insert(victim.clone());
     snapshot.quarantined_count += 1;
     // The T84 helper's bound admits it (0 refused + 1 node-written transaction).
     assert_refused_with_descendants(&snapshot, &truth, 0, "over-quarantine");
@@ -3099,14 +3150,14 @@ fn a1_0926_op_ai_an_open_dated_after_its_transactions_holds_exactly_what_it_does
     );
     let first = report.first.expect("ran");
     assert!(
-        !first.quarantined_ids.is_empty(),
+        !first.quarantined_identifiers.is_empty(),
         "the moved open is held, with what it no longer admits"
     );
     assert!(
         first
             .served
             .values()
-            .all(|d| !matches!(d, Directive::Open(open) if open.account == "Expenses:Food")),
+            .all(|directive| !matches!(directive, Directive::Open(open) if open.account == "Expenses:Food")),
         "the moved open is not served"
     );
 }
@@ -3120,9 +3171,13 @@ fn a1_0926_op_aj_a_deleted_open_typed_back_by_hand_frees_its_transactions() {
     let report = assert_holds(Operator::DeleteOpenPlusHandOpen, 74, 0, Checks::EXACT);
     let first = report.first.expect("ran");
     assert_eq!(first.quarantined_count, 0, "nothing is held");
-    for (id, entry) in &truth.entries {
+    for (identifier, entry) in &truth.entries {
         if entry.kind == DirectiveKind::Transaction {
-            assert!(first.served.contains_key(id), "{} is served", short(id));
+            assert!(
+                first.served.contains_key(identifier),
+                "{} is served",
+                short(identifier)
+            );
         }
     }
 }
@@ -3131,7 +3186,7 @@ fn a1_0926_op_aj_a_deleted_open_typed_back_by_hand_frees_its_transactions() {
 /// 0926): re-adopted under the same id, it and everything naming it are
 /// served, a fresh replica adopts all of it, and the reboot is a fixed point.
 #[test]
-fn a1_0926_op_ak_a_stripped_envelope_is_re_adopted_under_the_same_id() {
+fn a1_0926_op_ak_a_stripped_envelope_is_re_adopted_under_the_same_identifier() {
     let truth = generate_fixture(75);
     for position in 0..3 {
         let report = assert_holds(
@@ -3171,15 +3226,15 @@ fn a1_0926_op_ak_a_stripped_envelope_is_re_adopted_under_the_same_id() {
 #[test]
 fn a1_0926_1_a_restart_with_nothing_edited_serves_what_the_running_node_served() {
     let truth = generate_fixture(61);
-    let dir = fresh_dir("a1-0926-1");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a1-0926-1");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, &truth.text).unwrap();
-    let mut svc = run_pipeline(&path, &truth.provider).unwrap();
-    let mut dates: Vec<NaiveDate> = snapshot_of(&svc)
+    let mut service = run_pipeline(&path, &truth.provider).unwrap();
+    let mut dates: Vec<NaiveDate> = snapshot_of(&service)
         .served
         .values()
-        .filter_map(|d| match d {
-            Directive::Transaction(txn) => Some(txn.date),
+        .filter_map(|directive| match directive {
+            Directive::Transaction(transaction) => Some(transaction.date),
             _ => None,
         })
         .collect();
@@ -3190,17 +3245,18 @@ fn a1_0926_1_a_restart_with_nothing_edited_serves_what_the_running_node_served()
     let block = a1_0926_signed_open_block(
         &peer,
         &format!("{date} open Assets:Cash EUR"),
-        svc.lamport_clock() + 1,
+        service.lamport_clock() + 1,
     );
     let open = parse_file(&format!("{block}\n")).unwrap().remove(0);
-    let allowlist = PeerAllowlist::parse(&[truth.author.clone(), peer.public_key_hex()]).unwrap();
-    offer_to(&mut svc, &open, &allowlist).expect("an open is data on the wire (M-09)");
-    svc.persist_or_reload().unwrap();
-    let running = snapshot_of(&svc);
-    drop(svc);
+    let allowlist =
+        PeerAllowlist::parse(&[truth.author.clone(), peer.public_key_hexadecimal()]).unwrap();
+    offer_to(&mut service, &open, &allowlist).expect("an open is data on the wire (M-09)");
+    service.persist_or_reload().unwrap();
+    let running = snapshot_of(&service);
+    drop(service);
     let (restarted, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
     let restarted = snapshot_of(&restarted);
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     let failures = fixed_point(&running, &restarted);
     assert!(
         failures.is_empty(),
@@ -3235,14 +3291,14 @@ fn a1_0926_2_a_ceiling_refused_hand_line_leaves_nothing_served_over_it() {
         .iter()
         .copied()
         .find(|parent| {
-            let parent_id = truth_id_of(&truth, &blocks[*parent]).unwrap();
+            let parent_identifier = truth_identifier_of(&truth, &blocks[*parent]).unwrap();
             signed.iter().any(|child| {
                 envelope_value(&blocks[*child], KEY_PARENTS)
-                    .is_some_and(|parents| parents.contains(&parent_id))
+                    .is_some_and(|parents| parents.contains(&parent_identifier))
             })
         })
         .expect("the fixture is a chain");
-    let parent_id = truth_id_of(&truth, &blocks[parent]).unwrap();
+    let parent_identifier = truth_identifier_of(&truth, &blocks[parent]).unwrap();
     blocks[parent] = strip_envelope(&blocks[parent]);
     let peer = foreign_provider(&truth);
     blocks.push(a1_0926_signed_open_block(
@@ -3251,14 +3307,14 @@ fn a1_0926_2_a_ceiling_refused_hand_line_leaves_nothing_served_over_it() {
         LAMPORT_CEILING - 4,
     ));
     blocks.push("2023-12-31 open Assets:Earlier".to_owned());
-    let dir = fresh_dir("a1-0926-2");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a1-0926-2");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, join_blocks(&blocks)).unwrap();
     let effect = Effect {
-        touched: vec![parent_id],
+        touched: vec![parent_identifier],
         deleted: vec![],
     };
-    let extra = vec![peer.public_key_hex()];
+    let extra = vec![peer.public_key_hexadecimal()];
     let mut failures = Vec::new();
     let first = snapshot_of(&run_pipeline(&path, &truth.provider).unwrap());
     failures.extend(
@@ -3271,7 +3327,7 @@ fn a1_0926_2_a_ceiling_refused_hand_line_leaves_nothing_served_over_it() {
     );
     let second = snapshot_of(&run_pipeline(&path, &truth.provider).unwrap());
     failures.extend(fixed_point(&first, &second));
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     assert!(failures.is_empty(), "{}", failures.join("\n  "));
 }
 
@@ -3288,12 +3344,12 @@ fn a1_0926_2_a_ceiling_refused_hand_line_leaves_nothing_served_over_it() {
 fn a1_0926_3_the_add_the_missing_open_remedy_frees_what_a_late_open_held() {
     let truth = generate_fixture(63);
     let mutation = mutate(&truth, Operator::EditOpenDateAfterItsTransactions, 0).unwrap();
-    let dir = fresh_dir("a1-0926-3");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a1-0926-3");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, &mutation.text).unwrap();
-    let (svc, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
-    let held_before = svc.quarantined_count();
-    drop(svc);
+    let (service, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
+    let held_before = service.quarantined_count();
+    drop(service);
     assert!(
         held_before > 1 && logged.contains("add the missing open"),
         "premise: the moved open holds transactions, and the WARN names the remedy"
@@ -3303,17 +3359,17 @@ fn a1_0926_3_the_add_the_missing_open_remedy_frees_what_a_late_open_held() {
     let mut text = std::fs::read_to_string(&path).unwrap();
     text.push_str("\n2024-01-01 open Expenses:Food\n");
     std::fs::write(&path, text).unwrap();
-    let (svc, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
-    let after = snapshot_of(&svc);
-    drop(svc);
-    std::fs::remove_dir_all(dir).ok();
+    let (service, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
+    let after = snapshot_of(&service);
+    drop(service);
+    std::fs::remove_dir_all(directory).ok();
     let still_held: Vec<&str> = truth
         .entries
         .iter()
-        .filter(|(id, entry)| {
-            entry.kind == DirectiveKind::Transaction && !after.served.contains_key(*id)
+        .filter(|(identifier, entry)| {
+            entry.kind == DirectiveKind::Transaction && !after.served.contains_key(*identifier)
         })
-        .map(|(id, _)| short(id))
+        .map(|(identifier, _)| short(identifier))
         .collect();
     assert!(
         still_held.is_empty(),
@@ -3338,60 +3394,68 @@ fn a1_0926_3_the_add_the_missing_open_remedy_frees_what_a_late_open_held() {
 #[test]
 fn a1_0926_a_held_child_returns_when_a_peer_re_supplies_its_parent() {
     let truth = generate_fixture(76);
-    let (dir, path, child) = a1_envelope_edited_parent_with_a_child(&truth);
-    let mut svc = run_pipeline(&path, &truth.provider).unwrap();
+    let (directory, path, child) = a1_envelope_edited_parent_with_a_child(&truth);
+    let mut service = run_pipeline(&path, &truth.provider).unwrap();
     assert!(
-        svc.quarantined_ids().contains(&child.as_str()),
+        service.quarantined_identifiers().contains(&child.as_str()),
         "premise: held"
     );
     let allowlist = PeerAllowlist::parse(std::slice::from_ref(&truth.author)).unwrap();
     let missing: Vec<(String, Directive)> = truth
         .entries
         .iter()
-        .filter(|(id, _)| svc.get_directive(id).is_none())
-        .map(|(id, entry)| (id.clone(), validate_supply_entry(entry).unwrap()))
+        .filter(|(identifier, _)| service.get_directive(identifier).is_none())
+        .map(|(identifier, entry)| (identifier.clone(), validate_supply_entry(entry).unwrap()))
         .collect();
-    let refused = stage_in_rounds(&mut svc, missing, &allowlist);
+    let refused = stage_in_rounds(&mut service, missing, &allowlist);
     assert!(
         refused.is_empty(),
         "the node refuses the mesh's copies: {refused:?}"
     );
-    svc.persist_or_reload().unwrap();
+    service.persist_or_reload().unwrap();
     assert_eq!(
-        svc.quarantined_count(),
+        service.quarantined_count(),
         0,
         "nothing is held once the parent is back"
     );
-    let highest = svc
-        .all_directive_ids()
+    let highest = service
+        .all_directive_identifiers()
         .iter()
-        .filter_map(|id| svc.get_directive(id).and_then(Directive::lamport_clock))
+        .filter_map(|identifier| {
+            service
+                .get_directive(identifier)
+                .and_then(Directive::lamport_clock)
+        })
         .max()
         .unwrap();
     assert!(
-        svc.lamport_clock() > highest,
+        service.lamport_clock() > highest,
         "the clock is above everything held"
     );
-    let write = svc
+    let write = service
         .append_transaction_signing(
-            random_transaction(&mut Rng::new(76), ymd(2024, 2, 2), 99),
+            random_transaction(&mut RandomGenerator::new(76), ymd(2024, 2, 2), 99),
             sign_kind(&truth.provider, true),
         )
         .unwrap();
-    let running = snapshot_of(&svc);
-    drop(svc);
+    let running = snapshot_of(&service);
+    drop(service);
     let restarted = snapshot_of(&run_pipeline(&path, &truth.provider).unwrap());
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     assert_eq!(fixed_point(&running, &restarted), Vec::<String>::new());
-    assert!(restarted.served.contains_key(&write.txid));
-    let peer_dir = fresh_dir("a1-0926-resupply-peer");
-    let peer_path = peer_dir.join("ledger.bean");
+    assert!(restarted.served.contains_key(&write.transaction_identifier));
+    let peer_directory = fresh_directory("a1-0926-resupply-peer");
+    let peer_path = peer_directory.join("ledger.bean");
     std::fs::write(&peer_path, &truth.text).unwrap();
     let mut peer =
-        LedgerService::boot(peer_path, foreign_provider(&truth).public_key_hex()).unwrap();
-    let staged = offer_to(&mut peer, &restarted.served[&write.txid], &allowlist);
+        LedgerService::boot(peer_path, foreign_provider(&truth).public_key_hexadecimal()).unwrap();
+    let staged = offer_to(
+        &mut peer,
+        &restarted.served[&write.transaction_identifier],
+        &allowlist,
+    );
     drop(peer);
-    std::fs::remove_dir_all(peer_dir).ok();
+    std::fs::remove_dir_all(peer_directory).ok();
     assert_eq!(
         staged,
         Ok(()),
@@ -3403,33 +3467,37 @@ fn a1_0926_a_held_child_returns_when_a_peer_re_supplies_its_parent() {
 
 /// The truth of the node-written file at `path`, as [`generate_fixture`]
 /// derives it (A3, 0927).
-fn a3_0927_truth_of(path: &Path, provider: &Arc<PeerKeySignatureProvider>, dir: PathBuf) -> Truth {
-    let author = provider.public_key_hex();
+fn a3_0927_truth_of(
+    path: &Path,
+    provider: &Arc<PeerKeySignatureProvider>,
+    directory: PathBuf,
+) -> Truth {
+    let author = provider.public_key_hexadecimal();
     let text = std::fs::read_to_string(path).unwrap();
-    let svc = LedgerService::boot(path.to_path_buf(), author.clone()).unwrap();
+    let service = LedgerService::boot(path.to_path_buf(), author.clone()).unwrap();
     assert_eq!(
-        svc.unsigned_operator_input_count(),
+        service.unsigned_operator_input_count(),
         0,
         "fixture is canonical"
     );
-    assert_eq!(svc.quarantined_count(), 0, "fixture is clean");
+    assert_eq!(service.quarantined_count(), 0, "fixture is clean");
     let mut entries = BTreeMap::new();
-    let mut ids_by_signature = BTreeMap::new();
-    for id in svc.all_directive_ids() {
-        let entry = make_supply_entry(svc.get_directive(&id).unwrap());
+    let mut identifiers_by_signature = BTreeMap::new();
+    for identifier in service.all_directive_identifiers() {
+        let entry = make_supply_entry(service.get_directive(&identifier).unwrap());
         let signature = entry.envelope.get(KEY_SIGNATURE).unwrap().clone();
-        ids_by_signature.insert(signature, id.clone());
-        entries.insert(id, entry);
+        identifiers_by_signature.insert(signature, identifier.clone());
+        entries.insert(identifier, entry);
     }
-    let balances = balances_of(&svc);
+    let balances = balances_of(&service);
     Truth {
         text,
         author,
         provider: Arc::clone(provider),
         entries,
-        ids_by_signature,
+        identifiers_by_signature,
         balances,
-        _dir: dir,
+        _directory: directory,
     }
 }
 
@@ -3438,42 +3506,44 @@ fn a3_0927_truth_of(path: &Path, provider: &Arc<PeerKeySignatureProvider>, dir: 
 /// before it (A3, 0927). Returns the truth and the chain's ids in order.
 fn a3_0927_chain_fixture(seed: u64, extra: usize) -> (Truth, Vec<String>) {
     let base = generate_fixture(seed);
-    let dir = fresh_dir("a3-0927-chain");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a3-0927-chain");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, &base.text).unwrap();
-    let mut svc = run_pipeline(&path, &base.provider).unwrap();
-    let mut rng = Rng::new(seed ^ 0xa3a3);
+    let mut service = run_pipeline(&path, &base.provider).unwrap();
+    let mut random_generator = RandomGenerator::new(seed ^ 0xa3a3);
     let mut chain: Vec<String> = Vec::new();
     for index in 0..extra {
-        let outcome = svc
+        let outcome = service
             .append_transaction_signing(
-                random_transaction(&mut rng, ymd(2024, 1, 29), 100 + index),
+                random_transaction(&mut random_generator, ymd(2024, 1, 29), 100 + index),
                 sign_kind(&base.provider, true),
             )
             .unwrap();
         if let Some(previous) = chain.last() {
-            let Some(Directive::Transaction(txn)) = svc.get_directive(&outcome.txid) else {
+            let Some(Directive::Transaction(transaction)) =
+                service.get_directive(&outcome.transaction_identifier)
+            else {
                 unreachable!()
             };
             assert_eq!(
-                txn.parent_ids(),
+                transaction.parent_identifiers(),
                 vec![previous.as_str()],
                 "premise: a linear chain"
             );
         }
-        chain.push(outcome.txid);
+        chain.push(outcome.transaction_identifier);
     }
-    svc.compact().unwrap();
-    drop(svc);
-    (a3_0927_truth_of(&path, &base.provider, dir), chain)
+    service.compact().unwrap();
+    drop(service);
+    (a3_0927_truth_of(&path, &base.provider, directory), chain)
 }
 
 /// The index of the block of `truth` whose record is `id`.
-fn a3_0927_block_of(truth: &Truth, blocks: &[String], id: &str) -> usize {
+fn a3_0927_block_of(truth: &Truth, blocks: &[String], identifier: &str) -> usize {
     blocks
         .iter()
-        .position(|block| truth_id_of(truth, block).as_deref() == Some(id))
-        .unwrap_or_else(|| panic!("no block for {}", short(id)))
+        .position(|block| truth_identifier_of(truth, block).as_deref() == Some(identifier))
+        .unwrap_or_else(|| panic!("no block for {}", short(identifier)))
 }
 
 /// `block` without its `openledger-lamport` and `openledger-signature` lines:
@@ -3507,7 +3577,7 @@ fn a3_0927_the_rule_holds_an_alternating_chain_one_round_per_record() {
     let mut blocks = split_blocks(&truth.text);
     let indices: Vec<usize> = chain
         .iter()
-        .map(|id| a3_0927_block_of(&truth, &blocks, id))
+        .map(|identifier| a3_0927_block_of(&truth, &blocks, identifier))
         .collect();
     for (position, index) in indices.iter().enumerate() {
         if position % 2 == 1 {
@@ -3515,23 +3585,23 @@ fn a3_0927_the_rule_holds_an_alternating_chain_one_round_per_record() {
         }
     }
     blocks.remove(indices[0]);
-    let dir = fresh_dir("a3-0927-alternating");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a3-0927-alternating");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, join_blocks(&blocks)).unwrap();
     let effect = Effect {
         touched: chain.iter().skip(1).step_by(2).cloned().collect(),
         deleted: vec![chain[0].clone()],
     };
-    let (svc, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
-    let first = snapshot_of(&svc);
-    drop(svc);
+    let (service, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
+    let first = snapshot_of(&service);
+    drop(service);
     let second = snapshot_of(&run_pipeline(&path, &truth.provider).unwrap());
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     let mut failures: Vec<String> = audit(&first, &truth, &effect, Checks::ALL);
     failures.extend(fixed_point(&first, &second));
-    for id in &chain {
-        if first.served.contains_key(id) {
-            failures.push(format!("chain record {} is served", short(id)));
+    for identifier in &chain {
+        if first.served.contains_key(identifier) {
+            failures.push(format!("chain record {} is served", short(identifier)));
         }
     }
     assert!(
@@ -3555,11 +3625,11 @@ fn a3_0927_signed_transaction_block(
     let directive = parse_file(&format!("{body}\n"))
         .expect("the body parses")
         .remove(0);
-    let id = compute_content_id(&directive);
+    let identifier = compute_content_identifier(&directive);
     let lamport = lamport.to_string();
     let signature = provider
         .sign(&SignableMessage {
-            content_id: &id,
+            content_identifier: &identifier,
             is_transaction: true,
             parents,
             lamport: &lamport,
@@ -3568,7 +3638,7 @@ fn a3_0927_signed_transaction_block(
     set_lines(body, |lines| {
         lines.insert(
             1,
-            format!("  {KEY_AUTHOR}: \"{}\"", provider.public_key_hex()),
+            format!("  {KEY_AUTHOR}: \"{}\"", provider.public_key_hexadecimal()),
         );
         lines.insert(2, format!("  {KEY_LAMPORT}: \"{lamport}\""));
         lines.insert(3, format!("  {KEY_PARENTS}: \"{parents}\""));
@@ -3579,8 +3649,8 @@ fn a3_0927_signed_transaction_block(
 const A3_0927_HELD_BODY: &str = "2024-01-30 * \"Held\" \"child of the flood\"\n  Expenses:Food  2.00 USD\n  Assets:Cash  -2.00 USD";
 const A3_0927_GRANDCHILD_BODY: &str = "2024-01-30 * \"Grandchild\" \"child of the held record\"\n  Expenses:Food  3.00 USD\n  Assets:Cash  -3.00 USD";
 
-fn a3_0927_id_of(body: &str) -> String {
-    compute_content_id(&parse_file(&format!("{body}\n")).unwrap().remove(0))
+fn a3_0927_identifier_of(body: &str) -> String {
+    compute_content_identifier(&parse_file(&format!("{body}\n")).unwrap().remove(0))
 }
 
 /// X2 `c1b`'s shape (L-131) on a node-written file: a record over the legacy
@@ -3598,13 +3668,13 @@ fn a3_0927_retyped_closure_member(truth: &Truth, top: &str) -> (Vec<String>, Str
         .unwrap();
     let mut flood =
         String::from("2024-01-30 * \"Flood\" \"a pre-limits record\"\n  Expenses:Food  1.00 USD\n");
-    for key in 0..=ledger::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY {
+    for key in 0..=ledger::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY {
         flood.push_str(&format!("    k{key}: \"v\"\n"));
     }
     flood.push_str("  Assets:Cash  -1.00 USD");
-    let flood_id = a3_0927_id_of(&flood);
-    let held = a3_0927_id_of(A3_0927_HELD_BODY);
-    let grandchild = a3_0927_id_of(A3_0927_GRANDCHILD_BODY);
+    let flood_identifier = a3_0927_identifier_of(&flood);
+    let held = a3_0927_identifier_of(A3_0927_HELD_BODY);
+    let grandchild = a3_0927_identifier_of(A3_0927_GRANDCHILD_BODY);
     blocks.push(a3_0927_signed_transaction_block(
         &truth.provider,
         &flood,
@@ -3614,7 +3684,7 @@ fn a3_0927_retyped_closure_member(truth: &Truth, top: &str) -> (Vec<String>, Str
     blocks.push(a3_0927_signed_transaction_block(
         &truth.provider,
         A3_0927_HELD_BODY,
-        &flood_id,
+        &flood_identifier,
         lamport + 2,
     ));
     blocks.push(a3_0927_signed_transaction_block(
@@ -3667,14 +3737,14 @@ fn a3_0927_1_a_block_retyped_beside_a_record_the_rule_or_the_pass_holds_is_adopt
             });
         }
         blocks.push(typed.clone());
-        let dir = fresh_dir("a3-0927-1");
-        let path = dir.join("ledger.bean");
+        let directory = fresh_directory("a3-0927-1");
+        let path = directory.join("ledger.bean");
         std::fs::write(&path, join_blocks(&blocks)).unwrap();
-        let svc = run_pipeline(&path, &truth.provider).unwrap();
-        let served = svc.get_directive(&chain[1]).is_some();
-        drop(svc);
+        let service = run_pipeline(&path, &truth.provider).unwrap();
+        let served = service.get_directive(&chain[1]).is_some();
+        drop(service);
         let after = std::fs::read_to_string(&path).unwrap();
-        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(directory).ok();
         if !served {
             failures.push(format!(
                 "held by {held_by}: the retyped record {} is not served; the typed block is {} \
@@ -3707,12 +3777,12 @@ fn a3_0927_1_a_block_retyped_beside_a_record_the_rule_or_the_pass_holds_is_adopt
 fn a3_0927_2_a_retyped_closure_member_serves_the_same_set_at_the_next_boot() {
     let (truth, chain) = a3_0927_chain_fixture(94, 1);
     let (blocks, held, grandchild) = a3_0927_retyped_closure_member(&truth, &chain[0]);
-    let dir = fresh_dir("a3-0927-2");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a3-0927-2");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, join_blocks(&blocks)).unwrap();
     let first = snapshot_of(&run_pipeline(&path, &truth.provider).unwrap());
     let second = snapshot_of(&run_pipeline(&path, &truth.provider).unwrap());
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     assert!(
         first.served.contains_key(&held),
         "premise: the typed copy of H is served (T92 / L-131)"
@@ -3744,25 +3814,29 @@ fn a3_0927_a_retyped_copy_refused_at_finalisation_leaves_the_record_held_and_on_
         LAMPORT_CEILING - 4,
     ));
     blocks.push("2023-12-31 open Assets:Earlier".to_owned());
-    let dir = fresh_dir("a3-0927-l131-ceiling");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a3-0927-l131-ceiling");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, join_blocks(&blocks)).unwrap();
-    let (svc, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
-    let first = snapshot_of(&svc);
-    drop(svc);
+    let (service, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
+    let first = snapshot_of(&service);
+    drop(service);
     let second = snapshot_of(&run_pipeline(&path, &truth.provider).unwrap());
     let after = std::fs::read_to_string(&path).unwrap();
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     assert!(
         logged.contains("cannot stamp it without passing the Lamport ceiling"),
         "premise: the typed copy is refused at finalisation"
     );
-    for id in [&held, &grandchild] {
-        assert!(!first.served.contains_key(id), "{} is served", short(id));
+    for identifier in [&held, &grandchild] {
         assert!(
-            first.quarantined_ids.contains(id),
+            !first.served.contains_key(identifier),
+            "{} is served",
+            short(identifier)
+        );
+        assert!(
+            first.quarantined_identifiers.contains(identifier),
             "{} is not held",
-            short(id)
+            short(identifier)
         );
     }
     assert!(
@@ -3799,14 +3873,14 @@ fn a3_0927_3_a_retyped_copy_refused_at_finalisation_is_kept_as_written() {
         LAMPORT_CEILING - 4,
     ));
     blocks.push("2023-12-31 open Assets:Earlier".to_owned());
-    let dir = fresh_dir("a3-0927-3");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a3-0927-3");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, join_blocks(&blocks)).unwrap();
-    let (svc, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
-    drop(svc);
+    let (service, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
+    drop(service);
     let after = std::fs::read_to_string(&path).unwrap();
-    std::fs::remove_dir_all(dir).ok();
-    let held = a3_0927_id_of(A3_0927_HELD_BODY);
+    std::fs::remove_dir_all(directory).ok();
+    let held = a3_0927_identifier_of(A3_0927_HELD_BODY);
     assert!(
         logged
             .lines()
@@ -3818,7 +3892,7 @@ fn a3_0927_3_a_retyped_copy_refused_at_finalisation_is_kept_as_written() {
     assert!(
         split_blocks(&after)
             .iter()
-            .any(|block| !block.contains("openledger-") && a3_0927_id_of(block) == held),
+            .any(|block| !block.contains("openledger-") && a3_0927_identifier_of(block) == held),
         "the typed block the WARN says is kept in the file is gone"
     );
 }
@@ -3848,7 +3922,7 @@ fn a3_0927_hand_open_then_the_original_returns(account: &str) -> Vec<String> {
         .iter()
         .position(|block| block.starts_with(&format!("2024-01-01 open {account}")))
         .expect("the fixture opens the account");
-    let original = truth_id_of(&truth, &blocks[index]).unwrap();
+    let original = truth_identifier_of(&truth, &blocks[index]).unwrap();
     let lamport: u64 = envelope_value(&blocks[index], KEY_LAMPORT)
         .unwrap()
         .parse()
@@ -3860,8 +3934,8 @@ fn a3_0927_hand_open_then_the_original_returns(account: &str) -> Vec<String> {
             }
         }
     });
-    let dir = fresh_dir("a3-0927-42");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a3-0927-42");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, join_blocks(&blocks)).unwrap();
     let effect = Effect {
         touched: vec![original.clone()],
@@ -3869,23 +3943,23 @@ fn a3_0927_hand_open_then_the_original_returns(account: &str) -> Vec<String> {
     };
     let held = snapshot_of(&run_pipeline(&path, &truth.provider).unwrap());
     assert!(
-        held.quarantined_ids.contains(&original) && held.quarantined_count > 1,
+        held.quarantined_identifiers.contains(&original) && held.quarantined_count > 1,
         "premise: the edited open is held, and transactions with it"
     );
     let mut text = std::fs::read_to_string(&path).unwrap();
     text.push_str(&format!("\n2024-01-02 open {account}\n"));
     std::fs::write(&path, text).unwrap();
-    let mut svc = run_pipeline(&path, &truth.provider).unwrap();
-    let remedied = snapshot_of(&svc);
+    let mut service = run_pipeline(&path, &truth.provider).unwrap();
+    let remedied = snapshot_of(&service);
     let mut failures: Vec<String> = audit(&remedied, &truth, &effect, Checks::ALL)
         .into_iter()
         .map(|failure| format!("after the remedy: {failure}"))
         .collect();
     let still_held: Vec<String> = remedied
-        .quarantined_ids
+        .quarantined_identifiers
         .iter()
-        .filter(|id| **id != original)
-        .map(|id| short(id).to_owned())
+        .filter(|identifier| **identifier != original)
+        .map(|identifier| short(identifier).to_owned())
         .collect();
     if !still_held.is_empty() {
         failures.push(format!("after the remedy still held: {still_held:?}"));
@@ -3895,16 +3969,16 @@ fn a3_0927_hand_open_then_the_original_returns(account: &str) -> Vec<String> {
     }
     let allowlist = PeerAllowlist::parse(std::slice::from_ref(&truth.author)).unwrap();
     let returned = validate_supply_entry(&truth.entries[&original]).unwrap();
-    if let Err(error) = offer_to(&mut svc, &returned, &allowlist) {
+    if let Err(error) = offer_to(&mut service, &returned, &allowlist) {
         failures.push(format!(
             "the original open is refused on its return: {error}"
         ));
     }
-    svc.persist_or_reload().unwrap();
-    let running = snapshot_of(&svc);
-    drop(svc);
+    service.persist_or_reload().unwrap();
+    let running = snapshot_of(&service);
+    drop(service);
     let restarted = snapshot_of(&run_pipeline(&path, &truth.provider).unwrap());
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(directory).ok();
     failures.extend(
         audit(&restarted, &truth, &Effect::default(), Checks::ALL)
             .into_iter()
@@ -3963,7 +4037,7 @@ fn a3_0927_4_the_rule_reaches_its_fixpoint_without_a_round_per_record() {
     let mut blocks = split_blocks(&truth.text);
     let indices: Vec<usize> = chain
         .iter()
-        .map(|id| a3_0927_block_of(&truth, &blocks, id))
+        .map(|identifier| a3_0927_block_of(&truth, &blocks, identifier))
         .collect();
     for (position, index) in indices.iter().enumerate() {
         if position % 2 == 1 {
@@ -3971,16 +4045,16 @@ fn a3_0927_4_the_rule_reaches_its_fixpoint_without_a_round_per_record() {
         }
     }
     blocks.remove(indices[0]);
-    let dir = fresh_dir("a3-0927-4");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("a3-0927-4");
+    let path = directory.join("ledger.bean");
     std::fs::write(&path, join_blocks(&blocks)).unwrap();
-    let (svc, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
+    let (service, logged) = capture_warnings(|| run_pipeline(&path, &truth.provider).unwrap());
     let served_from_chain = chain
         .iter()
-        .filter(|id| svc.get_directive(id).is_some())
+        .filter(|identifier| service.get_directive(identifier).is_some())
         .count();
-    drop(svc);
-    std::fs::remove_dir_all(dir).ok();
+    drop(service);
+    std::fs::remove_dir_all(directory).ok();
     assert_eq!(served_from_chain, 0, "premise: the whole chain is held");
     let rounds = logged
         .matches("ledger records QUARANTINED because no peer could adopt them")
@@ -4008,8 +4082,8 @@ fn a3_0927_4_the_rule_reaches_its_fixpoint_without_a_round_per_record() {
 #[test]
 fn x1_0927_the_missing_open_retyped_beside_its_edited_envelope_opens_the_account_at_boot() {
     let truth = generate_fixture(0x0927_0001);
-    let dir = fresh_dir("x1-0927-1");
-    let path = dir.join("ledger.bean");
+    let directory = fresh_directory("x1-0927-1");
+    let path = directory.join("ledger.bean");
     let mut blocks = split_blocks(&truth.text);
     let food = blocks
         .iter()
@@ -4024,21 +4098,21 @@ fn x1_0927_the_missing_open_retyped_beside_its_edited_envelope_opens_the_account
     });
     blocks.push("2024-01-01 open Expenses:Food".to_owned());
     std::fs::write(&path, join_blocks(&blocks)).unwrap();
-    let svc = run_pipeline(&path, &truth.provider).expect("boot");
+    let service = run_pipeline(&path, &truth.provider).expect("boot");
     assert!(
-        svc.accounts().is_open("Expenses:Food"),
+        service.accounts().is_open("Expenses:Food"),
         "X1-1: the typed open is adopted at boot (held: {:?})",
-        svc.quarantined_ids()
+        service.quarantined_identifiers()
     );
-    let snapshot = snapshot_of(&svc);
-    drop(svc);
-    let svc = run_pipeline(&path, &truth.provider).expect("restart");
+    let snapshot = snapshot_of(&service);
+    drop(service);
+    let service = run_pipeline(&path, &truth.provider).expect("restart");
     assert!(
-        svc.accounts().is_open("Expenses:Food"),
+        service.accounts().is_open("Expenses:Food"),
         "and after a restart"
     );
     assert!(
-        fixed_point(&snapshot, &snapshot_of(&svc)).is_empty(),
+        fixed_point(&snapshot, &snapshot_of(&service)).is_empty(),
         "a fixed point"
     );
 }

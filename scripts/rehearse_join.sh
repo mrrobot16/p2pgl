@@ -62,7 +62,7 @@ for vm in "$vm_a" "$vm_b"; do
   limactl start --name="$vm" --tty=false --timeout=20m --network=vzNAT "template://$template" \
     > "$PWD/target/rehearsal/$vm.log" 2>&1 || fail "$vm did not start (see target/rehearsal/$vm.log)"
 done
-ip_of() { in_vm "$1" ip -4 -o addr show dev lima0 | awk '{ split($4, a, "/"); print a[1] }'; }
+ip_of() { in_vm "$1" ip -4 -o addr show dev lima0 | awk '{ split($4, parts, "/"); print parts[1] }'; }
 ip_a=$(ip_of "$vm_a") ip_b=$(ip_of "$vm_b")
 [[ -n "$ip_a" && -n "$ip_b" && "$ip_a" != "$ip_b" ]] || fail "the VMs have no addresses of their own on the shared network"
 in_vm "$vm_a" sudo sh -c "echo '$ip_b b.ledger.test' >> /etc/hosts"
@@ -102,7 +102,7 @@ check "B listens on its own port" grep -q 'UDP port: 443[0-9]' <(printf '%s\n' "
 root=/var/lib/openledger/caddy/data/caddy/pki/authorities/local/root.crt
 api() {  # vm domain key query: the answer, from inside that VM through its Caddy
   local body
-  body=$(jq -cn --arg q "$4" '{ query: $q }')
+  body=$(jq -cn --arg query "$4" '{ query: $query }')
   in_vm "$1" sudo curl -sS --max-time 10 --cacert "$root" --resolve "$2:443:127.0.0.1" \
     -H 'Content-Type: application/json' -H "X-Api-Key: $3" -d "$body" "https://$2/ledgers/acme/graphql"
 }
@@ -127,7 +127,7 @@ txn() {  # date narration
   printf 'mutation { appendTransaction(input: { date: "%s", narration: "%s", postings: [{ account: "Assets:Bank", amount: { number: "10", currency: "USD" } }, { account: "Income:Sales" }] }) { txid } }' "$1" "$2"
 }
 check "Ana's key, issued on A, works on B (the access list replicated)" \
-  sh -c "for i in \$(seq 90); do limactl shell '$vm_b' sudo curl -sS --max-time 10 --cacert '$root' --resolve b.ledger.test:443:127.0.0.1 -H 'Content-Type: application/json' -H 'X-Api-Key: $ana' -d '{\"query\":\"{ verify { ok } }\"}' https://b.ledger.test/ledgers/acme/graphql 2>/dev/null | grep -q '\"ok\":true' && exit 0; sleep 2; done; exit 1"
+  sh -c "for attempt in \$(seq 90); do limactl shell '$vm_b' sudo curl -sS --max-time 10 --cacert '$root' --resolve b.ledger.test:443:127.0.0.1 -H 'Content-Type: application/json' -H 'X-Api-Key: $ana' -d '{\"query\":\"{ verify { ok } }\"}' https://b.ledger.test/ledgers/acme/graphql 2>/dev/null | grep -q '\"ok\":true' && exit 0; sleep 2; done; exit 1"
 check "Ana writes on A" grep -q txid <(A "$(txn 2026-01-02 'written on A')")
 check "it reaches B" arrives B "written on A"
 check "Ana writes on B" grep -q txid <(B "$(txn 2026-01-03 'written on B')")

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::protocol::{
-    is_content_id, SupplyEntry, WireMessage, MAX_HAVE_HEADS, MAX_SUPPLY_ENTRIES,
+    is_content_identifier, SupplyEntry, WireMessage, MAXIMUM_HAVE_HEADS, MAXIMUM_SUPPLY_ENTRIES,
     SUPPLY_FRAME_BUDGET_BYTES,
 };
 
@@ -16,7 +16,7 @@ use crate::protocol::{
 ///
 /// Covers the CBOR map keys, the kind tag, and the length prefixes around each
 /// string; generous so the estimate stays an over-approximation of the encoded
-/// size, which is what keeps the frame under `MAX_MESSAGE_SIZE`.
+/// size, which is what keeps the frame under `MAXIMUM_MESSAGE_SIZE`.
 const SUPPLY_ENTRY_OVERHEAD_BYTES: usize = 128;
 
 /// Compute which IDs the remote has that we don't (the `want` set).
@@ -26,35 +26,37 @@ const SUPPLY_ENTRY_OVERHEAD_BYTES: usize = 128;
 ///
 /// The remote lists arrive already **form-checked**: T49 made the advert reader
 /// (`gl-node`'s `read_have_heads_advert`) refuse a page carrying anything that
-/// is not a `protocol::is_content_id` — the rule `openledger-parents` has had
+/// is not a `protocol::is_content_identifier` — the rule `openledger-parents` has had
 /// since L-29 (M-26, L-53). The check is deliberately there and NOT repeated
 /// here: this function would have to *filter*, and a filter would let a
 /// malformed advert produce a successful-looking exchange in which the two
 /// nodes silently disagree about what was offered. One refusal, at the point
 /// where the bytes are first retained, is the stronger property.
 pub fn compute_want(
-    local_txids: &HashSet<String>,
-    local_directive_ids: &HashSet<String>,
-    remote_head_txids: &[String],
-    remote_directive_ids: &[String],
+    local_transaction_identifiers: &HashSet<String>,
+    local_directive_identifiers: &HashSet<String>,
+    remote_head_transaction_identifiers: &[String],
+    remote_directive_identifiers: &[String],
 ) -> Vec<String> {
     // L-21: every head txid is also a directive id, so a missing head is
-    // advertised in both `remote_head_txids` and `remote_directive_ids` and would
+    // advertised in both `remote_head_transaction_identifiers` and `remote_directive_identifiers` and would
     // be wanted twice; a list that repeats an id doubles up the same way. Dedup
     // the output — preserving first-occurrence order — so each missing id is
     // requested (and later served + re-validated by the peer) exactly once.
     let mut want = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
-    for txid in remote_head_txids {
-        if !local_txids.contains(txid) && seen.insert(txid.clone()) {
-            want.push(txid.clone());
+    for transaction_identifier in remote_head_transaction_identifiers {
+        if !local_transaction_identifiers.contains(transaction_identifier)
+            && seen.insert(transaction_identifier.clone())
+        {
+            want.push(transaction_identifier.clone());
         }
     }
 
-    for id in remote_directive_ids {
-        if !local_directive_ids.contains(id) && seen.insert(id.clone()) {
-            want.push(id.clone());
+    for identifier in remote_directive_identifiers {
+        if !local_directive_identifiers.contains(identifier) && seen.insert(identifier.clone()) {
+            want.push(identifier.clone());
         }
     }
 
@@ -68,7 +70,7 @@ pub fn compute_want(
 ///
 /// The node used to build both `HashSet<String>` arguments of
 /// [`compute_want`] for every head exchange — `head_txids()` and
-/// `all_directive_ids()`, the latter an O(N) `String` clone of the whole DAG,
+/// `all_directive_identifiers()`, the latter an O(N) `String` clone of the whole DAG,
 /// under the ledger read lock, per peer per tick. What the diff actually needs
 /// is membership, which the ledger answers in O(1) without allocating
 /// (`LedgerService::contains_directive`).
@@ -81,23 +83,26 @@ pub fn compute_want(
 /// every remote id, head or not, is checked against the DAG. The result is
 /// [`compute_want`]'s output minus exactly those locally present ids — same
 /// order, same first-occurrence dedup (L-21) — which
-/// `want_by_membership_is_the_old_want_minus_present_ids` pins.
+/// `want_by_membership_is_the_old_want_minus_present_identifiers` pins.
 ///
 /// The dedup set borrows the remote ids rather than cloning them; only the
 /// ids actually wanted are cloned, once, into the result.
 pub fn compute_want_by_membership<F>(
     is_local: F,
-    remote_head_txids: &[String],
-    remote_directive_ids: &[String],
+    remote_head_transaction_identifiers: &[String],
+    remote_directive_identifiers: &[String],
 ) -> Vec<String>
 where
     F: Fn(&str) -> bool,
 {
     let mut want = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
-    for id in remote_head_txids.iter().chain(remote_directive_ids) {
-        if seen.insert(id.as_str()) && !is_local(id) {
-            want.push(id.clone());
+    for identifier in remote_head_transaction_identifiers
+        .iter()
+        .chain(remote_directive_identifiers)
+    {
+        if seen.insert(identifier.as_str()) && !is_local(identifier) {
+            want.push(identifier.clone());
         }
     }
     want
@@ -130,23 +135,23 @@ where
             continue;
         }
         let mut stack: Vec<(String, bool)> = vec![(root.clone(), false)];
-        while let Some((id, expanded)) = stack.pop() {
-            if placed.contains(&id) {
+        while let Some((identifier, expanded)) = stack.pop() {
+            if placed.contains(&identifier) {
                 continue;
             }
             if expanded {
-                open.remove(&id);
-                placed.insert(id.clone());
-                ordered.push(id);
+                open.remove(&identifier);
+                placed.insert(identifier.clone());
+                ordered.push(identifier);
                 continue;
             }
-            if !open.insert(id.clone()) {
+            if !open.insert(identifier.clone()) {
                 // Already on the path: a cycle in the hints. Placed when the
                 // outer visit finishes.
                 continue;
             }
-            stack.push((id.clone(), true));
-            for parent in missing_parents_of(&id).into_iter().rev() {
+            stack.push((identifier.clone(), true));
+            for parent in missing_parents_of(&identifier).into_iter().rev() {
                 if wanted.contains(&parent) && !placed.contains(&parent) && !open.contains(&parent)
                 {
                     stack.push((parent, false));
@@ -162,12 +167,12 @@ where
 /// This advertises our DAG frontier to the remote peer so they can
 /// determine what they're missing.
 pub fn make_have_heads(
-    local_head_txids: &HashSet<String>,
-    local_directive_ids: &HashSet<String>,
+    local_head_transaction_identifiers: &HashSet<String>,
+    local_directive_identifiers: &HashSet<String>,
 ) -> WireMessage {
-    let mut heads: Vec<String> = local_head_txids.iter().cloned().collect();
+    let mut heads: Vec<String> = local_head_transaction_identifiers.iter().cloned().collect();
     heads.sort();
-    let mut directives: Vec<String> = local_directive_ids.iter().cloned().collect();
+    let mut directives: Vec<String> = local_directive_identifiers.iter().cloned().collect();
     directives.sort();
 
     WireMessage::have_heads(heads, directives)
@@ -176,30 +181,30 @@ pub fn make_have_heads(
 /// Split our local frontier into `have_heads` pages the receiver will accept (H-02).
 ///
 /// `make_have_heads` advertises every id in one frame, which a conforming peer
-/// rejects outright once the ledger passes `MAX_HAVE_HEADS` directives — every
+/// rejects outright once the ledger passes `MAXIMUM_HAVE_HEADS` directives — every
 /// head exchange then fails and the mesh stops syncing. Each returned page
-/// carries at most `MAX_HAVE_HEADS` head txids and at most `MAX_HAVE_HEADS`
+/// carries at most `MAXIMUM_HAVE_HEADS` head txids and at most `MAXIMUM_HAVE_HEADS`
 /// directive ids; every page but the last has `more: true`.
 ///
 /// Always returns at least one page, so an empty ledger still advertises.
 pub fn paginate_have_heads(
-    local_head_txids: &HashSet<String>,
-    local_directive_ids: &HashSet<String>,
+    local_head_transaction_identifiers: &HashSet<String>,
+    local_directive_identifiers: &HashSet<String>,
 ) -> Vec<WireMessage> {
-    let mut heads: Vec<String> = local_head_txids.iter().cloned().collect();
+    let mut heads: Vec<String> = local_head_transaction_identifiers.iter().cloned().collect();
     heads.sort();
-    let mut directives: Vec<String> = local_directive_ids.iter().cloned().collect();
+    let mut directives: Vec<String> = local_directive_identifiers.iter().cloned().collect();
     directives.sort();
 
     let page_count = heads
         .len()
-        .div_ceil(MAX_HAVE_HEADS)
-        .max(directives.len().div_ceil(MAX_HAVE_HEADS))
+        .div_ceil(MAXIMUM_HAVE_HEADS)
+        .max(directives.len().div_ceil(MAXIMUM_HAVE_HEADS))
         .max(1);
 
     (0..page_count)
         .map(|index| {
-            let start = index * MAX_HAVE_HEADS;
+            let start = index * MAXIMUM_HAVE_HEADS;
             WireMessage::have_heads_page(
                 page_slice(&heads, start),
                 page_slice(&directives, start),
@@ -213,7 +218,7 @@ pub fn paginate_have_heads(
 /// R-19, T69).
 ///
 /// `directive_ids` is the ledger's shared sorted snapshot
-/// (`LedgerService::sorted_directive_ids`), taken with an `Arc` clone — O(1)
+/// (`LedgerService::sorted_directive_identifiers`), taken with an `Arc` clone — O(1)
 /// under the read lock on a ledger at rest — instead of cloning every id into
 /// a `HashSet` and then again into a `Vec` to sort it. The pages are produced
 /// lazily, so at most one page of ids is copied out at a time rather than the
@@ -225,19 +230,23 @@ pub fn paginate_have_heads(
 /// must be sorted ascending and duplicate-free — the old function's own sort of
 /// a set, which the ledger's snapshot and a sorted `head_txids()` both are.
 pub fn paginate_have_heads_sorted(
-    head_txids: Vec<String>,
-    directive_ids: std::sync::Arc<[String]>,
+    head_transaction_identifiers: Vec<String>,
+    directive_identifiers: std::sync::Arc<[String]>,
 ) -> HaveHeadsPages {
-    debug_assert!(head_txids.windows(2).all(|pair| pair[0] < pair[1]));
-    debug_assert!(directive_ids.windows(2).all(|pair| pair[0] < pair[1]));
-    let page_count = head_txids
+    debug_assert!(head_transaction_identifiers
+        .windows(2)
+        .all(|pair| pair[0] < pair[1]));
+    debug_assert!(directive_identifiers
+        .windows(2)
+        .all(|pair| pair[0] < pair[1]));
+    let page_count = head_transaction_identifiers
         .len()
-        .div_ceil(MAX_HAVE_HEADS)
-        .max(directive_ids.len().div_ceil(MAX_HAVE_HEADS))
+        .div_ceil(MAXIMUM_HAVE_HEADS)
+        .max(directive_identifiers.len().div_ceil(MAXIMUM_HAVE_HEADS))
         .max(1);
     HaveHeadsPages {
-        head_txids,
-        directive_ids,
+        head_transaction_identifiers,
+        directive_identifiers,
         page_count,
         next: 0,
     }
@@ -246,8 +255,8 @@ pub fn paginate_have_heads_sorted(
 /// The lazy advert [`paginate_have_heads_sorted`] returns.
 #[derive(Debug, Clone)]
 pub struct HaveHeadsPages {
-    head_txids: Vec<String>,
-    directive_ids: std::sync::Arc<[String]>,
+    head_transaction_identifiers: Vec<String>,
+    directive_identifiers: std::sync::Arc<[String]>,
     page_count: usize,
     next: usize,
 }
@@ -261,10 +270,10 @@ impl Iterator for HaveHeadsPages {
         }
         let index = self.next;
         self.next += 1;
-        let start = index * MAX_HAVE_HEADS;
+        let start = index * MAXIMUM_HAVE_HEADS;
         Some(WireMessage::have_heads_page(
-            page_slice(&self.head_txids, start),
-            page_slice(&self.directive_ids, start),
+            page_slice(&self.head_transaction_identifiers, start),
+            page_slice(&self.directive_identifiers, start),
             index + 1 < self.page_count,
         ))
     }
@@ -277,12 +286,12 @@ impl Iterator for HaveHeadsPages {
 
 impl ExactSizeIterator for HaveHeadsPages {}
 
-/// One `MAX_HAVE_HEADS`-sized window of `ids` starting at `start` (empty past the end).
-fn page_slice(ids: &[String], start: usize) -> Vec<String> {
-    if start >= ids.len() {
+/// One `MAXIMUM_HAVE_HEADS`-sized window of `ids` starting at `start` (empty past the end).
+fn page_slice(identifiers: &[String], start: usize) -> Vec<String> {
+    if start >= identifiers.len() {
         return Vec::new();
     }
-    ids[start..(start + MAX_HAVE_HEADS).min(ids.len())].to_vec()
+    identifiers[start..(start + MAXIMUM_HAVE_HEADS).min(identifiers.len())].to_vec()
 }
 
 /// Estimated encoded size of one supply entry (H-02). An over-approximation.
@@ -302,7 +311,7 @@ pub fn estimated_entry_bytes(entry: &SupplyEntry) -> usize {
         .economic_bean
         .len()
         .saturating_add(envelope)
-        .saturating_add(entry.id.len())
+        .saturating_add(entry.identifier.len())
         .saturating_add(SUPPLY_ENTRY_OVERHEAD_BYTES)
 }
 
@@ -419,8 +428,8 @@ pub fn resident_weight(directive: &ledger::model::Directive) -> usize {
     use ledger::model::Directive;
     let size = std::mem::size_of::<Directive>();
     let body = match directive {
-        Directive::Transaction(txn) => {
-            let postings: usize = txn
+        Directive::Transaction(transaction) => {
+            let postings: usize = transaction
                 .postings
                 .iter()
                 .map(|posting| {
@@ -435,21 +444,21 @@ pub fn resident_weight(directive: &ledger::model::Directive) -> usize {
                             .and_then(|cost| cost.amount.as_ref())
                             .map_or(0, |amount| string_weight(&amount.currency))
                         + posting.price.as_ref().map_or(0, |price| match price {
-                            ledger::model::PriceSpec::Unit(amount)
-                            | ledger::model::PriceSpec::Total(amount) => {
+                            ledger::model::PriceSpecification::Unit(amount)
+                            | ledger::model::PriceSpecification::Total(amount) => {
                                 string_weight(&amount.currency)
                             }
                         })
                         + metadata_weight(&posting.metadata)
                 })
                 .sum();
-            vec_weight::<ledger::model::Posting>(txn.postings.capacity())
+            vec_weight::<ledger::model::Posting>(transaction.postings.capacity())
                 + postings
-                + txn.payee.as_ref().map_or(0, string_weight)
-                + txn.narration.as_ref().map_or(0, string_weight)
-                + strings_weight(&txn.tags)
-                + strings_weight(&txn.links)
-                + metadata_weight(&txn.metadata)
+                + transaction.payee.as_ref().map_or(0, string_weight)
+                + transaction.narration.as_ref().map_or(0, string_weight)
+                + strings_weight(&transaction.tags)
+                + strings_weight(&transaction.links)
+                + metadata_weight(&transaction.metadata)
         }
         Directive::Open(open) => {
             string_weight(&open.account)
@@ -551,7 +560,7 @@ fn metadata_weight(metadata: &ledger::model::Metadata) -> usize {
 ///
 /// The single statement of the prefix rule that [`truncate_supply`] and
 /// [`build_supply`] share, so the two cannot drift: entries are admitted in
-/// order until either `MAX_SUPPLY_ENTRIES` or `SUPPLY_FRAME_BUDGET_BYTES` would
+/// order until either `MAXIMUM_SUPPLY_ENTRIES` or `SUPPLY_FRAME_BUDGET_BYTES` would
 /// be exceeded, and the FIRST entry that does not fit closes the reply. A later,
 /// smaller entry is deliberately not admitted past it — the reply must stay a
 /// prefix of what was offered, because that is what the requester's re-`Want`
@@ -575,7 +584,7 @@ impl SupplyBudget {
     /// producing the next entry, so an entry that could never be admitted is
     /// never serialized (L-33) — and once any entry has been refused.
     pub fn is_open(&self) -> bool {
-        !self.closed && self.kept.len() < MAX_SUPPLY_ENTRIES
+        !self.closed && self.kept.len() < MAXIMUM_SUPPLY_ENTRIES
     }
 
     /// Offer the next entry in order; returns whether it was admitted.
@@ -604,8 +613,8 @@ impl SupplyBudget {
 /// Trim a supply batch to a prefix the receiver will accept (H-02).
 ///
 /// Answering a `Want` with everything it asked for violates both receive-side
-/// caps: `MAX_SUPPLY_ENTRIES` (a 1024-id `Want` cannot be answered in one
-/// `Supply`) and `MAX_MESSAGE_SIZE` (~17 max-size entries overflow the frame).
+/// caps: `MAXIMUM_SUPPLY_ENTRIES` (a 1024-id `Want` cannot be answered in one
+/// `Supply`) and `MAXIMUM_MESSAGE_SIZE` (~17 max-size entries overflow the frame).
 /// Entries past either bound are dropped; the requester re-`Want`s whatever it
 /// did not receive, so truncation costs a round trip rather than correctness.
 ///
@@ -631,7 +640,7 @@ pub fn truncate_supply(entries: Vec<SupplyEntry>) -> WireMessage {
 /// ~64 MiB of allocation at the file-size cap) under the ledger read lock, of
 /// which at most 256 entries / 15 MiB could ever be sent. Budgeting WHILE
 /// collecting bounds the work by what the reply can carry: at most
-/// `MAX_SUPPLY_ENTRIES` entries are produced, and past the byte budget exactly
+/// `MAXIMUM_SUPPLY_ENTRIES` entries are produced, and past the byte budget exactly
 /// one more — the entry whose size is what reveals that the budget is spent.
 ///
 /// The reply is BYTE-IDENTICAL to the old collect-then-truncate one: same
@@ -641,22 +650,22 @@ pub fn truncate_supply(entries: Vec<SupplyEntry>) -> WireMessage {
 /// non-empty prefix of what it still lacks and this node holds, so its
 /// remaining set strictly shrinks. An entry too large to be framed at all is
 /// still answered with the (possibly empty) prefix before it, exactly as
-/// before; that coupling is unreachable while `MAX_ECONOMIC_BEAN_LENGTH` is far
+/// before; that coupling is unreachable while `MAXIMUM_ECONOMIC_BEAN_LENGTH` is far
 /// below the frame budget, and T60 documents it.
-pub fn build_supply<F>(ids: &[String], mut produce: F) -> WireMessage
+pub fn build_supply<F>(identifiers: &[String], mut produce: F) -> WireMessage
 where
     F: FnMut(&str) -> Option<SupplyEntry>,
 {
     let mut seen: HashSet<&str> = HashSet::new();
     let mut budget = SupplyBudget::new();
-    for id in ids {
+    for identifier in identifiers {
         if !budget.is_open() {
             break;
         }
-        if !seen.insert(id.as_str()) {
+        if !seen.insert(identifier.as_str()) {
             continue;
         }
-        let Some(entry) = produce(id) else {
+        let Some(entry) = produce(identifier) else {
             continue;
         };
         if !budget.offer(entry) {
@@ -750,7 +759,7 @@ impl RefusalCache {
     }
 
     /// Cached (peer, id) pairs, fresh or not yet swept.
-    pub fn len(&self) -> usize {
+    pub fn length(&self) -> usize {
         self.order.len()
     }
 
@@ -775,14 +784,14 @@ impl RefusalCache {
     /// An already-cached pair is left alone rather than refreshed: every re-
     /// refusal inside the TTL would otherwise extend it indefinitely, and the
     /// TTL is the self-healing guarantee.
-    pub fn record(&mut self, peer: &str, id: &str, now: Instant) -> bool {
+    pub fn record(&mut self, peer: &str, identifier: &str, now: Instant) -> bool {
         self.evict_expired(now);
-        if !is_content_id(id) {
+        if !is_content_identifier(identifier) {
             return false;
         }
         let held_for_peer = match self.by_peer.get(peer) {
-            Some(ids) if ids.contains_key(id) => return true,
-            Some(ids) => ids.len(),
+            Some(identifiers) if identifiers.contains_key(identifier) => return true,
+            Some(identifiers) => identifiers.len(),
             None => 0,
         };
         if held_for_peer >= self.per_peer {
@@ -796,16 +805,17 @@ impl RefusalCache {
         self.by_peer
             .entry(peer.to_owned())
             .or_default()
-            .insert(id.to_owned(), now);
-        self.order.push_back((peer.to_owned(), id.to_owned(), now));
+            .insert(identifier.to_owned(), now);
+        self.order
+            .push_back((peer.to_owned(), identifier.to_owned(), now));
         true
     }
 
     /// Whether `id` from `peer` was permanently refused within the TTL.
-    pub fn is_refused(&self, peer: &str, id: &str, now: Instant) -> bool {
+    pub fn is_refused(&self, peer: &str, identifier: &str, now: Instant) -> bool {
         self.by_peer
             .get(peer)
-            .and_then(|ids| ids.get(id))
+            .and_then(|identifiers| identifiers.get(identifier))
             .is_some_and(|refused_at| self.is_fresh(*refused_at, now))
     }
 
@@ -818,9 +828,9 @@ impl RefusalCache {
             return 0;
         };
         let before = want.len();
-        want.retain(|id| {
+        want.retain(|identifier| {
             !refused
-                .get(id.as_str())
+                .get(identifier.as_str())
                 .is_some_and(|refused_at| self.is_fresh(*refused_at, now))
         });
         before - want.len()
@@ -843,12 +853,12 @@ impl RefusalCache {
 
     /// Remove the oldest record from both structures; false when empty.
     fn pop_oldest(&mut self) -> bool {
-        let Some((peer, id, _)) = self.order.pop_front() else {
+        let Some((peer, identifier, _)) = self.order.pop_front() else {
             return false;
         };
-        if let Some(ids) = self.by_peer.get_mut(&peer) {
-            ids.remove(&id);
-            if ids.is_empty() {
+        if let Some(identifiers) = self.by_peer.get_mut(&peer) {
+            identifiers.remove(&identifier);
+            if identifiers.is_empty() {
                 self.by_peer.remove(&peer);
             }
         }
@@ -871,40 +881,45 @@ mod tests {
     /// the Want, and terminates on a cycle in the hints.
     #[test]
     fn l95_ancestors_come_first_stably_and_cycles_terminate() {
-        let ids = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let identifiers = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
         // A chain c3 → c2 → c1 (each names the previous), asked in reverse,
         // with an unrelated `x` and a parent `gone` that is not wanted.
-        let parents = |id: &str| -> Vec<String> {
-            match id {
+        let parents = |identifier: &str| -> Vec<String> {
+            match identifier {
                 "c3" => vec!["c2".to_owned()],
                 "c2" => vec!["c1".to_owned(), "gone".to_owned()],
                 _ => Vec::new(),
             }
         };
-        let mut want = ids(&["x", "c3", "c2", "c1"]);
+        let mut want = identifiers(&["x", "c3", "c2", "c1"]);
         super::order_want_ancestors_first(&mut want, parents);
-        assert_eq!(want, ids(&["x", "c1", "c2", "c3"]));
+        assert_eq!(want, identifiers(&["x", "c1", "c2", "c3"]));
 
-        let mut want = ids(&["b", "a"]);
+        let mut want = identifiers(&["b", "a"]);
         super::order_want_ancestors_first(&mut want, |_| Vec::new());
-        assert_eq!(want, ids(&["b", "a"]), "stable with nothing known");
+        assert_eq!(want, identifiers(&["b", "a"]), "stable with nothing known");
 
         // A hostile cycle a ↔ b: every id placed once, and it returns.
-        let mut want = ids(&["a", "b", "c"]);
-        super::order_want_ancestors_first(&mut want, |id| match id {
+        let mut want = identifiers(&["a", "b", "c"]);
+        super::order_want_ancestors_first(&mut want, |identifier| match identifier {
             "a" => vec!["b".to_owned()],
             "b" => vec!["a".to_owned()],
             _ => Vec::new(),
         });
         let mut sorted = want.clone();
         sorted.sort();
-        assert_eq!(sorted, ids(&["a", "b", "c"]));
+        assert_eq!(sorted, identifiers(&["a", "b", "c"]));
 
         // A long chain does not recurse.
-        let n = 50_000;
-        let mut want: Vec<String> = (0..n).rev().map(|i| format!("c{i}")).collect();
-        super::order_want_ancestors_first(&mut want, |id| {
-            let index: usize = id[1..].parse().unwrap();
+        let count = 50_000;
+        let mut want: Vec<String> = (0..count).rev().map(|index| format!("c{index}")).collect();
+        super::order_want_ancestors_first(&mut want, |identifier| {
+            let index: usize = identifier[1..].parse().unwrap();
             if index == 0 {
                 Vec::new()
             } else {
@@ -916,20 +931,20 @@ mod tests {
     }
 
     use super::*;
-    use crate::protocol::{DirectiveKind, MAX_MESSAGE_SIZE};
+    use crate::protocol::{DirectiveKind, MAXIMUM_MESSAGE_SIZE};
     use std::collections::BTreeMap;
 
     fn set(items: &[&str]) -> HashSet<String> {
-        items.iter().map(|s| s.to_string()).collect()
+        items.iter().map(|text| text.to_string()).collect()
     }
 
     /// `count` distinct 64-hex ids, the shape real content ids have.
-    fn hex_ids(count: usize) -> HashSet<String> {
+    fn hexadecimal_identifiers(count: usize) -> HashSet<String> {
         (0..count).map(|index| format!("{index:064x}")).collect()
     }
 
-    fn sorted(ids: &HashSet<String>) -> Vec<String> {
-        let mut sorted: Vec<String> = ids.iter().cloned().collect();
+    fn sorted(identifiers: &HashSet<String>) -> Vec<String> {
+        let mut sorted: Vec<String> = identifiers.iter().cloned().collect();
         sorted.sort();
         sorted
     }
@@ -937,11 +952,11 @@ mod tests {
     fn as_page(message: &WireMessage) -> (&[String], &[String], bool) {
         match message {
             WireMessage::HaveHeads {
-                head_txids,
-                directive_ids,
+                head_transaction_identifiers,
+                directive_identifiers,
                 more,
                 ..
-            } => (head_txids, directive_ids, *more),
+            } => (head_transaction_identifiers, directive_identifiers, *more),
             other => panic!("expected HaveHeads, got {other:?}"),
         }
     }
@@ -956,7 +971,7 @@ mod tests {
     /// Assert a frame is one the receive path accepts (H-02).
     fn assert_frameable(message: &WireMessage) {
         let wire = message.to_wire().expect("frame must encode");
-        assert!(wire.len() <= 4 + MAX_MESSAGE_SIZE as usize);
+        assert!(wire.len() <= 4 + MAXIMUM_MESSAGE_SIZE as usize);
         WireMessage::decode_checked(&wire[4..]).expect("frame must decode");
     }
 
@@ -997,12 +1012,12 @@ mod tests {
     }
 
     #[test]
-    fn test_compute_want_includes_directive_ids() {
-        let local_txids = set(&["tx1"]);
-        let local_dir = set(&["dir1"]);
+    fn test_compute_want_includes_directive_identifiers() {
+        let local_transaction_identifiers = set(&["tx1"]);
+        let local_directory = set(&["dir1"]);
         let want = compute_want(
-            &local_txids,
-            &local_dir,
+            &local_transaction_identifiers,
+            &local_directory,
             &["tx1".to_owned()],
             &["dir1".to_owned(), "dir2".to_owned()],
         );
@@ -1038,10 +1053,13 @@ mod tests {
     #[test]
     fn test_make_have_heads_sorted() {
         let heads = set(&["zzz", "aaa", "mmm"]);
-        let msg = make_have_heads(&heads, &HashSet::new());
-        match msg {
-            WireMessage::HaveHeads { head_txids, .. } => {
-                assert_eq!(head_txids, vec!["aaa", "mmm", "zzz"]);
+        let message = make_have_heads(&heads, &HashSet::new());
+        match message {
+            WireMessage::HaveHeads {
+                head_transaction_identifiers,
+                ..
+            } => {
+                assert_eq!(head_transaction_identifiers, vec!["aaa", "mmm", "zzz"]);
             }
             _ => panic!("Expected HaveHeads"),
         }
@@ -1061,9 +1079,9 @@ mod tests {
     }
 
     #[test]
-    fn test_paginate_have_heads_single_id() {
-        let ids = hex_ids(1);
-        let pages = paginate_have_heads(&ids, &ids);
+    fn test_paginate_have_heads_single_identifier() {
+        let identifiers = hexadecimal_identifiers(1);
+        let pages = paginate_have_heads(&identifiers, &identifiers);
         assert_eq!(pages.len(), 1);
         let (heads, directives, more) = as_page(&pages[0]);
         assert_eq!(heads.len(), 1);
@@ -1073,34 +1091,34 @@ mod tests {
 
     #[test]
     fn test_paginate_have_heads_exactly_at_cap() {
-        let ids = hex_ids(MAX_HAVE_HEADS);
-        let pages = paginate_have_heads(&ids, &ids);
+        let identifiers = hexadecimal_identifiers(MAXIMUM_HAVE_HEADS);
+        let pages = paginate_have_heads(&identifiers, &identifiers);
         assert_eq!(pages.len(), 1, "a full page must not spill into a second");
         let (heads, directives, more) = as_page(&pages[0]);
-        assert_eq!(heads.len(), MAX_HAVE_HEADS);
-        assert_eq!(directives.len(), MAX_HAVE_HEADS);
+        assert_eq!(heads.len(), MAXIMUM_HAVE_HEADS);
+        assert_eq!(directives.len(), MAXIMUM_HAVE_HEADS);
         assert!(!more);
         assert_frameable(&pages[0]);
     }
 
     #[test]
     fn test_paginate_have_heads_one_past_cap() {
-        let ids = hex_ids(MAX_HAVE_HEADS + 1);
-        let pages = paginate_have_heads(&ids, &ids);
+        let identifiers = hexadecimal_identifiers(MAXIMUM_HAVE_HEADS + 1);
+        let pages = paginate_have_heads(&identifiers, &identifiers);
         assert_eq!(pages.len(), 2);
-        assert_eq!(as_page(&pages[0]).0.len(), MAX_HAVE_HEADS);
+        assert_eq!(as_page(&pages[0]).0.len(), MAXIMUM_HAVE_HEADS);
         assert!(as_page(&pages[0]).2, "non-final page sets more");
         assert_eq!(as_page(&pages[1]).0.len(), 1);
         assert!(!as_page(&pages[1]).2, "final page clears more");
     }
 
     #[test]
-    fn test_paginate_have_heads_ten_thousand_ids() {
-        let ids = hex_ids(10_000);
-        let pages = paginate_have_heads(&ids, &ids);
+    fn test_paginate_have_heads_ten_thousand_identifiers() {
+        let identifiers = hexadecimal_identifiers(10_000);
+        let pages = paginate_have_heads(&identifiers, &identifiers);
         assert_eq!(pages.len(), 3);
         let sizes: Vec<usize> = pages.iter().map(|page| as_page(page).0.len()).collect();
-        assert_eq!(sizes, vec![MAX_HAVE_HEADS, MAX_HAVE_HEADS, 1808]);
+        assert_eq!(sizes, vec![MAXIMUM_HAVE_HEADS, MAXIMUM_HAVE_HEADS, 1808]);
         let flags: Vec<bool> = pages.iter().map(|page| as_page(page).2).collect();
         assert_eq!(flags, vec![true, true, false]);
         for page in &pages {
@@ -1110,8 +1128,8 @@ mod tests {
 
     #[test]
     fn test_paginate_have_heads_preserves_content_in_order() {
-        let heads = hex_ids(5_000);
-        let directives = hex_ids(9_000);
+        let heads = hexadecimal_identifiers(5_000);
+        let directives = hexadecimal_identifiers(9_000);
         let pages = paginate_have_heads(&heads, &directives);
 
         let mut head_union: Vec<String> = Vec::new();
@@ -1128,8 +1146,8 @@ mod tests {
     #[test]
     fn test_paginate_have_heads_uneven_list_lengths() {
         // Directives outnumber heads by two pages; the short list simply runs dry.
-        let heads = hex_ids(10);
-        let directives = hex_ids(MAX_HAVE_HEADS * 2 + 5);
+        let heads = hexadecimal_identifiers(10);
+        let directives = hexadecimal_identifiers(MAXIMUM_HAVE_HEADS * 2 + 5);
         let pages = paginate_have_heads(&heads, &directives);
         assert_eq!(pages.len(), 3);
         assert_eq!(as_page(&pages[0]).0.len(), 10);
@@ -1142,7 +1160,7 @@ mod tests {
 
     fn supply_entry(index: usize, bean_bytes: usize) -> SupplyEntry {
         SupplyEntry {
-            id: format!("{index:064x}"),
+            identifier: format!("{index:064x}"),
             kind: DirectiveKind::Open,
             economic_bean: "x".repeat(bean_bytes),
             envelope: BTreeMap::from([("openledger-author".to_owned(), "peer-1".to_owned())]),
@@ -1159,13 +1177,13 @@ mod tests {
 
     #[test]
     fn test_truncate_supply_enforces_entry_cap() {
-        let entries: Vec<SupplyEntry> = (0..MAX_SUPPLY_ENTRIES * 4)
+        let entries: Vec<SupplyEntry> = (0..MAXIMUM_SUPPLY_ENTRIES * 4)
             .map(|index| supply_entry(index, 32))
             .collect();
         let message = truncate_supply(entries.clone());
         let kept = as_entries(&message);
-        assert_eq!(kept.len(), MAX_SUPPLY_ENTRIES);
-        assert_eq!(kept, &entries[..MAX_SUPPLY_ENTRIES], "keeps a prefix");
+        assert_eq!(kept.len(), MAXIMUM_SUPPLY_ENTRIES);
+        assert_eq!(kept, &entries[..MAXIMUM_SUPPLY_ENTRIES], "keeps a prefix");
         assert_frameable(&message);
     }
 
@@ -1183,10 +1201,10 @@ mod tests {
             kept.len()
         );
         assert!(!kept.is_empty(), "1 MiB entries fit individually");
-        assert!(kept.len() <= MAX_SUPPLY_ENTRIES);
+        assert!(kept.len() <= MAXIMUM_SUPPLY_ENTRIES);
         let wire = message.to_wire().expect("truncated frame must encode");
         assert!(
-            wire.len() <= 4 + MAX_MESSAGE_SIZE as usize,
+            wire.len() <= 4 + MAXIMUM_MESSAGE_SIZE as usize,
             "frame is {} bytes",
             wire.len()
         );
@@ -1203,13 +1221,13 @@ mod tests {
     // ── L-33: budget while collecting ────────────────────────────────────
 
     /// `count` content ids in order, the shape a `Want` carries.
-    fn want_ids(count: usize) -> Vec<String> {
+    fn want_identifiers(count: usize) -> Vec<String> {
         (0..count).map(|index| format!("{index:064x}")).collect()
     }
 
-    /// Index encoded in a `want_ids` id.
-    fn index_of(id: &str) -> usize {
-        usize::from_str_radix(id, 16).expect("hex id")
+    /// Index encoded in a `want_identifiers` id.
+    fn index_of(identifier: &str) -> usize {
+        usize::from_str_radix(identifier, 16).expect("hex id")
     }
 
     /// L-33 (bytes): a full 1,024-id `Want` whose every match is a 1 MiB entry
@@ -1217,12 +1235,12 @@ mod tests {
     /// revealed the budget was spent — not all 1,024.
     #[test]
     fn test_build_supply_stops_producing_at_the_byte_budget() {
-        let ids = want_ids(crate::protocol::MAX_WANT_IDS);
+        let identifiers = want_identifiers(crate::protocol::MAXIMUM_WANT_IDENTIFIERS);
         let mut produced = 0usize;
         let mut produced_bytes = 0usize;
-        let message = build_supply(&ids, |id| {
+        let message = build_supply(&identifiers, |identifier| {
             produced += 1;
-            let entry = supply_entry(index_of(id), 1024 * 1024);
+            let entry = supply_entry(index_of(identifier), 1024 * 1024);
             produced_bytes += estimated_entry_bytes(&entry);
             Some(entry)
         });
@@ -1235,7 +1253,7 @@ mod tests {
             produced,
             kept + 1,
             "exactly one entry past the budget may be produced; the other {} must not be",
-            ids.len() - kept - 1
+            identifiers.len() - kept - 1
         );
         assert!(
             produced_bytes
@@ -1246,19 +1264,19 @@ mod tests {
     }
 
     /// L-33 (count): a 1,024-id `Want` of small entries produces exactly
-    /// `MAX_SUPPLY_ENTRIES` — the entry cap is checked BEFORE producing, so not
+    /// `MAXIMUM_SUPPLY_ENTRIES` — the entry cap is checked BEFORE producing, so not
     /// even one extra is serialized.
     #[test]
     fn test_build_supply_stops_producing_at_the_entry_cap() {
-        let ids = want_ids(crate::protocol::MAX_WANT_IDS);
+        let identifiers = want_identifiers(crate::protocol::MAXIMUM_WANT_IDENTIFIERS);
         let mut produced = 0usize;
-        let message = build_supply(&ids, |id| {
+        let message = build_supply(&identifiers, |identifier| {
             produced += 1;
-            Some(supply_entry(index_of(id), 32))
+            Some(supply_entry(index_of(identifier), 32))
         });
-        assert_eq!(as_entries(&message).len(), MAX_SUPPLY_ENTRIES);
+        assert_eq!(as_entries(&message).len(), MAXIMUM_SUPPLY_ENTRIES);
         assert_eq!(
-            produced, MAX_SUPPLY_ENTRIES,
+            produced, MAXIMUM_SUPPLY_ENTRIES,
             "nothing past the cap is produced"
         );
     }
@@ -1276,28 +1294,33 @@ mod tests {
             _ => 4 * 1024,
         };
         let holds = |index: usize| index % 5 != 2;
-        let mut ids = want_ids(700);
-        ids.extend(want_ids(40)); // repeats of the first 40
-        let lookup = |id: &str| {
-            let index = index_of(id);
+        let mut identifiers = want_identifiers(700);
+        identifiers.extend(want_identifiers(40)); // repeats of the first 40
+        let lookup = |identifier: &str| {
+            let index = index_of(identifier);
             holds(index).then(|| supply_entry(index, size_of(index)))
         };
 
         let mut seen = HashSet::new();
-        let old: Vec<SupplyEntry> = ids
+        let old: Vec<SupplyEntry> = identifiers
             .iter()
-            .filter(|id| seen.insert(id.as_str()))
-            .filter_map(|id| lookup(id))
+            .filter(|identifier| seen.insert(identifier.as_str()))
+            .filter_map(|identifier| lookup(identifier))
             .collect();
-        assert_eq!(build_supply(&ids, lookup), truncate_supply(old));
+        assert_eq!(build_supply(&identifiers, lookup), truncate_supply(old));
 
         // An entry too large to frame, FIRST: both answer with an empty Supply
         // (pinned behaviour; see `build_supply`'s docs and T60).
-        let oversized = |id: &str| Some(supply_entry(index_of(id), SUPPLY_FRAME_BUDGET_BYTES + 1));
-        assert!(as_entries(&build_supply(&want_ids(3), oversized)).is_empty());
+        let oversized = |identifier: &str| {
+            Some(supply_entry(
+                index_of(identifier),
+                SUPPLY_FRAME_BUDGET_BYTES + 1,
+            ))
+        };
+        assert!(as_entries(&build_supply(&want_identifiers(3), oversized)).is_empty());
         // ...and in the MIDDLE: both answer with the prefix before it.
-        let middle = |id: &str| {
-            let index = index_of(id);
+        let middle = |identifier: &str| {
+            let index = index_of(identifier);
             let bytes = if index == 2 {
                 SUPPLY_FRAME_BUDGET_BYTES + 1
             } else {
@@ -1305,9 +1328,9 @@ mod tests {
             };
             Some(supply_entry(index, bytes))
         };
-        let served: Vec<usize> = as_entries(&build_supply(&want_ids(5), middle))
+        let served: Vec<usize> = as_entries(&build_supply(&want_identifiers(5), middle))
             .iter()
-            .map(|entry| index_of(&entry.id))
+            .map(|entry| index_of(&entry.identifier))
             .collect();
         assert_eq!(served, vec![0, 1]);
     }
@@ -1316,8 +1339,8 @@ mod tests {
     /// not served always makes progress and finishes, under both caps at once.
     #[test]
     fn test_build_supply_rewant_loop_converges() {
-        let lookup = |id: &str| {
-            let index = index_of(id);
+        let lookup = |identifier: &str| {
+            let index = index_of(identifier);
             // Every 100th id is not held: the loop must end, not spin on it.
             (index % 100 != 99).then(|| {
                 supply_entry(
@@ -1330,7 +1353,7 @@ mod tests {
                 )
             })
         };
-        let mut remaining = want_ids(crate::protocol::MAX_WANT_IDS);
+        let mut remaining = want_identifiers(crate::protocol::MAXIMUM_WANT_IDENTIFIERS);
         let mut received: HashSet<String> = HashSet::new();
         let mut rounds = 0;
         loop {
@@ -1338,24 +1361,28 @@ mod tests {
             assert!(rounds < 1_000, "the re-Want loop must terminate");
             let message = build_supply(&remaining, lookup);
             assert_frameable(&message);
-            let served: HashSet<&str> =
-                as_entries(&message).iter().map(|e| e.id.as_str()).collect();
+            let served: HashSet<&str> = as_entries(&message)
+                .iter()
+                .map(|entry| entry.identifier.as_str())
+                .collect();
             let next: Vec<String> = remaining
                 .iter()
-                .filter(|id| !served.contains(id.as_str()))
+                .filter(|identifier| !served.contains(identifier.as_str()))
                 .cloned()
                 .collect();
-            received.extend(served.iter().map(|id| (*id).to_owned()));
+            received.extend(served.iter().map(|identifier| (*identifier).to_owned()));
             if next.len() == remaining.len() {
                 break;
             }
             remaining = next;
         }
-        let expected = (0..crate::protocol::MAX_WANT_IDS)
-            .filter(|i| i % 100 != 99)
+        let expected = (0..crate::protocol::MAXIMUM_WANT_IDENTIFIERS)
+            .filter(|index| index % 100 != 99)
             .count();
         assert_eq!(received.len(), expected, "every held id arrives");
-        assert!(remaining.iter().all(|id| index_of(id) % 100 == 99));
+        assert!(remaining
+            .iter()
+            .all(|identifier| index_of(identifier) % 100 == 99));
     }
 
     // ── L-34: refusal cache ──────────────────────────────────────────────
@@ -1403,7 +1430,7 @@ mod tests {
         cache.record("peer-a", &cid(1), start);
         // Re-refused just before expiry: must NOT extend the TTL.
         assert!(cache.record("peer-a", &cid(1), start + ttl - Duration::from_secs(1)));
-        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.length(), 1);
         assert!(!cache.is_refused("peer-a", &cid(1), start + ttl));
     }
 
@@ -1415,26 +1442,26 @@ mod tests {
         for index in 0..6 {
             cache.record("peer-a", &cid(index), now);
         }
-        assert_eq!(cache.len(), 5);
+        assert_eq!(cache.length(), 5);
         assert!(!cache.is_refused("peer-a", &cid(5), now));
         // ...global capacity evicts the OLDEST, whoever it belonged to.
         for index in 0..5 {
             cache.record("peer-b", &cid(index), now);
         }
-        assert_eq!(cache.len(), 8);
+        assert_eq!(cache.length(), 8);
         assert!(!cache.is_refused("peer-a", &cid(0), now), "oldest evicted");
         assert!(cache.is_refused("peer-a", &cid(2), now));
         assert!(cache.is_refused("peer-b", &cid(4), now));
         // Anything but a content id is never recorded (peer-chosen length).
         assert!(!cache.record("peer-c", &"z".repeat(4096), now));
         assert!(!cache.record("peer-c", &format!("{:064X}", 0xabcdusize), now));
-        assert_eq!(cache.len(), 8);
+        assert_eq!(cache.length(), 8);
     }
 
     // ─── L-35 / R-19 (T69): the lookup/sorted-slice variants ─────────────
 
-    fn sorted_arc(ids: &HashSet<String>) -> std::sync::Arc<[String]> {
-        sorted(ids).into()
+    fn sorted_arc(identifiers: &HashSet<String>) -> std::sync::Arc<[String]> {
+        sorted(identifiers).into()
     }
 
     /// The advert is byte-identical: every page the lazy, sorted-slice
@@ -1450,13 +1477,13 @@ mod tests {
             (0, 0),
             (1, 1),
             (0, 7),
-            (3, MAX_HAVE_HEADS),
-            (2, MAX_HAVE_HEADS + 1),
-            (MAX_HAVE_HEADS + 5, 10),
-            (17, 3 * MAX_HAVE_HEADS + 123),
+            (3, MAXIMUM_HAVE_HEADS),
+            (2, MAXIMUM_HAVE_HEADS + 1),
+            (MAXIMUM_HAVE_HEADS + 5, 10),
+            (17, 3 * MAXIMUM_HAVE_HEADS + 123),
         ];
         for (head_count, directive_count) in shapes {
-            let directives = hex_ids(directive_count);
+            let directives = hexadecimal_identifiers(directive_count);
             // Heads come from a disjoint range so a shape can have more heads
             // than directives; pagination treats the two lists independently.
             let heads: HashSet<String> = (0..head_count)
@@ -1489,8 +1516,8 @@ mod tests {
     /// Bug-catch: check remote heads against the local HEADS again (the old
     /// rule) and `interior` reappears in the Want.
     #[test]
-    fn want_by_membership_is_the_old_want_minus_present_ids() {
-        let local_all = hex_ids(50);
+    fn want_by_membership_is_the_old_want_minus_present_identifiers() {
+        let local_all = hexadecimal_identifiers(50);
         let local_heads: HashSet<String> = sorted(&local_all).into_iter().rev().take(3).collect();
         let interior = sorted(&local_all)[10].clone();
         assert!(!local_heads.contains(&interior));
@@ -1504,17 +1531,21 @@ mod tests {
             interior.clone(),
             missing[0].clone(),
         ];
-        let mut remote_ids: Vec<String> = sorted(&local_all).into_iter().step_by(5).collect();
-        remote_ids.extend(missing.iter().cloned());
-        remote_ids.push(missing[3].clone());
+        let mut remote_identifiers: Vec<String> =
+            sorted(&local_all).into_iter().step_by(5).collect();
+        remote_identifiers.extend(missing.iter().cloned());
+        remote_identifiers.push(missing[3].clone());
 
-        let old = compute_want(&local_heads, &local_all, &remote_heads, &remote_ids);
-        let new =
-            compute_want_by_membership(|id| local_all.contains(id), &remote_heads, &remote_ids);
+        let old = compute_want(&local_heads, &local_all, &remote_heads, &remote_identifiers);
+        let new = compute_want_by_membership(
+            |identifier| local_all.contains(identifier),
+            &remote_heads,
+            &remote_identifiers,
+        );
 
         let expected: Vec<String> = old
             .iter()
-            .filter(|id| !local_all.contains(*id))
+            .filter(|identifier| !local_all.contains(*identifier))
             .cloned()
             .collect();
         assert_eq!(
@@ -1535,8 +1566,12 @@ mod tests {
         // directive), the two are identical.
         let honest_heads = vec![missing[0].clone(), sorted(&local_heads)[1].clone()];
         assert_eq!(
-            compute_want_by_membership(|id| local_all.contains(id), &honest_heads, &remote_ids),
-            compute_want(&local_heads, &local_all, &honest_heads, &remote_ids)
+            compute_want_by_membership(
+                |identifier| local_all.contains(identifier),
+                &honest_heads,
+                &remote_identifiers
+            ),
+            compute_want(&local_heads, &local_all, &honest_heads, &remote_identifiers)
         );
     }
 

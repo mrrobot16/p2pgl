@@ -33,7 +33,7 @@ pub struct HealthState {
     pub peer_registry: p2p::node::PeerRegistry,
     /// True when strangers can reach the node (L-09): a non-loopback bind, or a
     /// proxy in front (`tls.mode: "terminated"`, `trustedProxies`) —
-    /// `NodeConfig::is_public`.
+    /// `NodeConfiguration::is_public`.
     ///
     /// Keyed on the **config**, not on the client address, deliberately: behind
     /// the TLS terminator `tls.mode: "terminated"` assumes, the peer address is
@@ -46,7 +46,7 @@ pub struct HealthState {
     pub public_bind: bool,
     /// The API-key state, so a public bind can still serve full detail to an
     /// authenticated operator (L-09).
-    pub auth: crate::auth::AuthState,
+    pub authentication: crate::auth::AuthenticationState,
 }
 
 /// Handler for `GET /health`.
@@ -54,7 +54,7 @@ pub struct HealthState {
 /// Exempt from auth even when `auth.enabled` (§2.9) — it must answer `200` to an
 /// unauthenticated prober, which is all the Docker `HEALTHCHECK` and
 /// [`probe_local_health`] read. What it answers *with* depends on whether
-/// the node is public (L-09, `NodeConfig::is_public`):
+/// the node is public (L-09, `NodeConfiguration::is_public`):
 ///
 /// * **not public** (a loopback bind with no proxy in front) — full detail,
 ///   unauthenticated. This matches the loopback-trust precedent already in the
@@ -77,7 +77,8 @@ pub async fn health_handler(
 ) -> impl IntoResponse {
     // Any valid key — the operator's or a person's, any role — sees the detail
     // (002-users-and-roles): a read key already sees more through the reports.
-    let detailed = !state.public_bind || state.auth.authenticate(&headers).await.is_some();
+    let detailed =
+        !state.public_bind || state.authentication.authenticate(&headers).await.is_some();
     if !detailed {
         return (
             StatusCode::OK,
@@ -90,10 +91,10 @@ pub async fn health_handler(
         );
     }
 
-    let svc = state.ledger.read().await;
+    let service = state.ledger.read().await;
     let response = HealthResponse {
         status: "ok".to_owned(),
-        heads: Some(svc.head_count() as u64),
+        heads: Some(service.head_count() as u64),
         peers: Some(state.peer_registry.count() as u64),
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
     };
@@ -110,12 +111,12 @@ pub fn probe_local_health(bind_address: &str, port: u16) -> Result<(), String> {
         other => other,
     };
     let address = format!("{host}:{port}");
-    let socket_addr = address
+    let socket_address = address
         .to_socket_addrs()
         .map_err(|error| format!("invalid health probe address {address}: {error}"))?
         .next()
         .ok_or_else(|| format!("health probe address {address} did not resolve"))?;
-    let mut stream = TcpStream::connect_timeout(&socket_addr, Duration::from_secs(3))
+    let mut stream = TcpStream::connect_timeout(&socket_address, Duration::from_secs(3))
         .map_err(|error| format!("health probe connect {address}: {error}"))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -155,8 +156,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_health_returns_ok() {
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, "").unwrap();
 
         let service =
@@ -165,7 +166,7 @@ mod tests {
             ledger: Arc::new(RwLock::new(service)),
             peer_registry: p2p::node::PeerRegistry::new(),
             public_bind: false,
-            auth: crate::auth::AuthState {
+            authentication: crate::auth::AuthenticationState {
                 enabled: false,
                 api_key: String::new(),
                 access: None,
@@ -198,9 +199,9 @@ mod tests {
     // ── L-09: detail is disclosed by bind, and by key on a public bind ───
 
     /// A `/health` router over a one-directive ledger, with the L-09 knobs.
-    fn health_app(public_bind: bool, api_key: &str) -> (tempfile::TempDir, Router) {
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+    fn health_application(public_bind: bool, api_key: &str) -> (tempfile::TempDir, Router) {
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, "2024-01-01 open Assets:Cash USD\n").unwrap();
         let service =
             ledger::service::LedgerService::boot(&bean_path, "test-node".to_owned()).unwrap();
@@ -208,7 +209,7 @@ mod tests {
             ledger: Arc::new(RwLock::new(service)),
             peer_registry: p2p::node::PeerRegistry::new(),
             public_bind,
-            auth: crate::auth::AuthState {
+            authentication: crate::auth::AuthenticationState {
                 enabled: !api_key.is_empty(),
                 api_key: api_key.to_owned(),
                 access: None,
@@ -217,7 +218,7 @@ mod tests {
         let router = Router::new()
             .route("/health", get(health_handler))
             .with_state(state);
-        (dir, router)
+        (directory, router)
     }
 
     async fn health_body(router: Router, api_key: Option<&str>) -> serde_json::Value {
@@ -241,7 +242,7 @@ mod tests {
         // the port — the build to look up advisories for, plus mesh size and
         // write activity. On a public bind an unauthenticated caller gets the
         // liveness answer and nothing else.
-        let (_dir, router) = health_app(true, "a-real-api-key-at-least-16-bytes");
+        let (_directory, router) = health_application(true, "a-real-api-key-at-least-16-bytes");
         let body = health_body(router, None).await;
 
         assert_eq!(body["status"], "ok");
@@ -261,18 +262,20 @@ mod tests {
         // The operator is not locked out of their own node: the same key that
         // opens `/graphql` opens the detail here, through the same check.
         let key = "a-real-api-key-at-least-16-bytes";
-        let (_dir, router) = health_app(true, key);
+        let (_directory, router) = health_application(true, key);
         let body = health_body(router, Some(key)).await;
 
         assert_eq!(body["status"], "ok");
         assert_eq!(body["heads"], 0); // one `open`, no transactions
         assert_eq!(body["peers"], 0);
-        assert!(body["version"].as_str().is_some_and(|v| !v.is_empty()));
+        assert!(body["version"]
+            .as_str()
+            .is_some_and(|version| !version.is_empty()));
     }
 
     #[tokio::test]
     async fn test_public_bind_with_wrong_key_is_minimal() {
-        let (_dir, router) = health_app(true, "a-real-api-key-at-least-16-bytes");
+        let (_directory, router) = health_application(true, "a-real-api-key-at-least-16-bytes");
         let body = health_body(router, Some("not-the-key")).await;
         assert_eq!(
             body.as_object().unwrap().keys().collect::<Vec<_>>(),
@@ -285,13 +288,15 @@ mod tests {
         // The loopback-trust precedent this codebase already follows for
         // GraphiQL and for `auth.enabled`: a node reachable only from the host
         // stays fully informative to `curl localhost:3000/health`.
-        let (_dir, router) = health_app(false, "");
+        let (_directory, router) = health_application(false, "");
         let body = health_body(router, None).await;
 
         assert_eq!(body["status"], "ok");
         assert_eq!(body["heads"], 0);
         assert_eq!(body["peers"], 0);
-        assert!(body["version"].as_str().is_some_and(|v| !v.is_empty()));
+        assert!(body["version"]
+            .as_str()
+            .is_some_and(|version| !version.is_empty()));
     }
 
     #[test]

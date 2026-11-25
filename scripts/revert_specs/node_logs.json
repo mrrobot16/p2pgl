@@ -85,8 +85,8 @@
   },
   "NL-R8-the-uri-not-its-path": {
     "file": "crates/gl-node/src/request_log.rs",
-    "old": "        path: escaped(path, MAX_PATH_BYTES),",
-    "new": "        path: escaped(&request.uri().to_string(), MAX_PATH_BYTES),",
+    "old": "        path: escaped(path, MAXIMUM_PATH_BYTES),",
+    "new": "        path: escaped(&request.uri().to_string(), MAXIMUM_PATH_BYTES),",
     "runs": [
       [
         "-p",
@@ -275,7 +275,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "a_passing_health_check_logs_at_info"
+        "a_passing_health_check_logs_at_information"
       ]
     ]
   },
@@ -358,8 +358,8 @@
   },
   "NL-R24-node-schema-logs-no-fields": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "        .limit_complexity(NODE_MAX_COMPLEXITY)\n        .extension(crate::request_log::LogFields);",
-    "new": "        .limit_complexity(NODE_MAX_COMPLEXITY);",
+    "old": "        .limit_complexity(NODE_MAXIMUM_COMPLEXITY)\n        .extension(crate::request_log::LogFields);",
+    "new": "        .limit_complexity(NODE_MAXIMUM_COMPLEXITY);",
     "runs": [
       [
         "-p",
@@ -386,8 +386,8 @@
   },
   "NL-R26-fields-uncapped": {
     "file": "crates/gl-node/src/request_log.rs",
-    "old": "                    if fields.names.len() < MAX_FIELDS {",
-    "new": "                    if true || fields.names.len() < MAX_FIELDS {",
+    "old": "                    if fields.names.len() < MAXIMUM_FIELDS {",
+    "new": "                    if true || fields.names.len() < MAXIMUM_FIELDS {",
     "runs": [
       [
         "-p",
@@ -400,7 +400,7 @@
   },
   "NL-R27-fields-take-unlimited-room": {
     "file": "crates/gl-node/src/request_log.rs",
-    "old": "    let room = MAX_LINE_BYTES\n        .saturating_sub(PREFIX_BYTES + before.len() + \" fields= \".len() + after.len());",
+    "old": "    let room = MAXIMUM_LINE_BYTES\n        .saturating_sub(PREFIX_BYTES + before.len() + \" fields= \".len() + after.len());",
     "new": "    let room = usize::MAX;",
     "runs": [
       [

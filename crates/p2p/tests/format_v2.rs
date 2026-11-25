@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use chrono::NaiveDate;
-use ledger::hash::{compute_content_id, RecordFormat, FORMAT_KEY, FORMAT_V2};
+use ledger::hash::{compute_content_identifier, RecordFormat, FORMAT_KEY, FORMAT_V2};
 use ledger::model::{Amount, Directive, Flag};
 use ledger::service::{
     DirectiveSigner, DirectiveVerifier, LedgerService, PostingInput, TransactionInput,
@@ -33,13 +33,13 @@ const MESH: &str = "format-v2-tests";
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn scratch(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let directory = std::env::temp_dir().join(format!(
         "ol-format-v2-{label}-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     ));
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    dir.join("ledger.bean")
+    std::fs::create_dir_all(&directory).expect("scratch dir");
+    directory.join("ledger.bean")
 }
 
 fn key(seed: u8) -> Arc<PeerKeySignatureProvider> {
@@ -53,7 +53,7 @@ fn key(seed: u8) -> Arc<PeerKeySignatureProvider> {
 fn signer(key: &Arc<PeerKeySignatureProvider>) -> DirectiveSigner {
     let key = Arc::clone(key);
     Arc::new(
-        move |content_id: &str,
+        move |content_identifier: &str,
               is_transaction: bool,
               parents: &str,
               lamport: &str,
@@ -61,7 +61,7 @@ fn signer(key: &Arc<PeerKeySignatureProvider>) -> DirectiveSigner {
             key.sign_in(
                 signature_version(format),
                 &SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction,
                     parents,
                     lamport,
@@ -74,7 +74,7 @@ fn signer(key: &Arc<PeerKeySignatureProvider>) -> DirectiveSigner {
 /// The verifier gl-node installs: the wire's check, in the record's format.
 fn verifier() -> DirectiveVerifier {
     Arc::new(
-        move |content_id: &str,
+        move |content_identifier: &str,
               is_transaction: bool,
               parents: &str,
               lamport: &str,
@@ -84,7 +84,7 @@ fn verifier() -> DirectiveVerifier {
             security::signing::verify_signature_in(
                 signature_version(format),
                 &SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction,
                     parents,
                     lamport,
@@ -105,7 +105,8 @@ fn node_at(
     key: &Arc<PeerKeySignatureProvider>,
     format: RecordFormat,
 ) -> LedgerService {
-    let mut node = LedgerService::boot_emitting(path, key.public_key_hex(), format).expect("boot");
+    let mut node =
+        LedgerService::boot_emitting(path, key.public_key_hexadecimal(), format).expect("boot");
     node.set_signer(signer(key));
     node.set_verifier(verifier());
     node.finalize_operator_input();
@@ -124,11 +125,11 @@ fn api_sign(
     is_transaction: bool,
 ) -> impl FnOnce(&str, &str, &str) -> Option<String> {
     let key = Arc::clone(key);
-    move |content_id, parents, lamport| {
+    move |content_identifier, parents, lamport| {
         key.sign_in(
             signature_version(format),
             &SignableMessage {
-                content_id,
+                content_identifier,
                 is_transaction,
                 parents,
                 lamport,
@@ -181,7 +182,7 @@ fn append(
     let format = node.emit_format();
     node.append_transaction_signing(transfer(narration, amount), api_sign(key, format, true))
         .expect("append")
-        .txid
+        .transaction_identifier
 }
 
 /// Everything `from` serves, offered to `to` through the wire's validators,
@@ -193,7 +194,7 @@ fn deliver(from: &LedgerService, to: &mut LedgerService) -> usize {
         let before = staged;
         for directive in &served {
             let entry = make_supply_entry(directive);
-            if to.contains_directive(&entry.id) {
+            if to.contains_directive(&entry.identifier) {
                 continue;
             }
             let arrived = validate_supply_entry(&entry).expect("a served record validates");
@@ -208,8 +209,8 @@ fn deliver(from: &LedgerService, to: &mut LedgerService) -> usize {
     }
 }
 
-fn author_of(node: &LedgerService, id: &str) -> Option<String> {
-    node.get_directive(id)?
+fn author_of(node: &LedgerService, identifier: &str) -> Option<String> {
+    node.get_directive(identifier)?
         .metadata()
         .get("openledger-author")
         .cloned()
@@ -231,14 +232,14 @@ fn cash(node: &LedgerService) -> String {
 /// before the envelope, or verify v4 as v3, and a v2 record does not cross.
 #[test]
 fn a_v2_record_carries_the_marker_and_crosses_to_a_v1_node() {
-    let (a, b) = (key(1), key(2));
-    let mut v2 = node_at(&scratch("cross-a"), &a, RecordFormat::V2);
-    let mut v1 = node_at(&scratch("cross-b"), &b, RecordFormat::V1);
+    let (key_a, key_b) = (key(1), key(2));
+    let mut v2 = node_at(&scratch("cross-a"), &key_a, RecordFormat::V2);
+    let mut v1 = node_at(&scratch("cross-b"), &key_b, RecordFormat::V1);
     for account in ["Assets:Cash", "Equity:Opening"] {
-        open(&mut v2, &a, account);
+        open(&mut v2, &key_a, account);
     }
-    let id = append(&mut v2, &a, "v2 write", 5);
-    let record = v2.get_directive(&id).expect("held").clone();
+    let identifier = append(&mut v2, &key_a, "v2 write", 5);
+    let record = v2.get_directive(&identifier).expect("held").clone();
     assert!(
         v2.dag()
             .directives()
@@ -246,9 +247,9 @@ fn a_v2_record_carries_the_marker_and_crosses_to_a_v1_node() {
             .all(|directive| RecordFormat::of(directive) == RecordFormat::V2),
         "the API's opens and the transaction are all v2"
     );
-    assert_eq!(compute_content_id(&record), id);
+    assert_eq!(compute_content_identifier(&record), identifier);
     assert_eq!(deliver(&v2, &mut v1), 3, "both opens and the transaction");
-    assert!(v1.contains_directive(&id));
+    assert!(v1.contains_directive(&identifier));
     assert_eq!(cash(&v1), "5");
 
     let mut stripped = make_supply_entry(&record);
@@ -271,68 +272,73 @@ fn a_v2_record_carries_the_marker_and_crosses_to_a_v1_node() {
 #[test]
 fn squatting_is_effective_at_v1_and_ineffective_at_v2() {
     for format in [RecordFormat::V1, RecordFormat::V2] {
-        let (h, m, v) = (key(10), key(11), key(12));
-        let mut honest = node_at(&scratch("squat-h"), &h, format);
-        let mut victim = node_at(&scratch("squat-v"), &v, format);
+        let (key_h, key_m, key_v) = (key(10), key(11), key(12));
+        let mut honest = node_at(&scratch("squat-h"), &key_h, format);
+        let mut victim = node_at(&scratch("squat-v"), &key_v, format);
         for account in ["Assets:Cash", "Equity:Opening"] {
-            open(&mut honest, &h, account);
+            open(&mut honest, &key_h, account);
         }
         deliver(&honest, &mut victim);
-        let id = append(&mut honest, &h, "H's deposit", 7);
-        let original = honest.get_directive(&id).expect("held").clone();
+        let identifier = append(&mut honest, &key_h, "H's deposit", 7);
+        let original = honest.get_directive(&identifier).expect("held").clone();
 
         // M's copy: H's body, M's envelope, M's signature.
-        let Directive::Transaction(mut txn) = original.clone() else {
+        let Directive::Transaction(mut transaction) = original.clone() else {
             unreachable!()
         };
-        txn.metadata
-            .insert("openledger-author".to_owned(), m.public_key_hex());
-        txn.metadata
+        transaction.metadata.insert(
+            "openledger-author".to_owned(),
+            key_m.public_key_hexadecimal(),
+        );
+        transaction
+            .metadata
             .insert("openledger-lamport".to_owned(), "900".to_owned());
-        txn.metadata.remove("openledger-signature");
-        let parents = txn
+        transaction.metadata.remove("openledger-signature");
+        let parents = transaction
             .metadata
             .get("openledger-parents")
             .cloned()
             .unwrap_or_default();
-        let squat_id = compute_content_id(&Directive::Transaction(txn.clone()));
-        let signature = m
+        let squat_identifier =
+            compute_content_identifier(&Directive::Transaction(transaction.clone()));
+        let signature = key_m
             .sign_in(
                 signature_version(format),
                 &SignableMessage {
-                    content_id: &squat_id,
+                    content_identifier: &squat_identifier,
                     is_transaction: true,
                     parents: &parents,
                     lamport: "900",
                 },
             )
             .expect("signed");
-        txn.metadata
+        transaction
+            .metadata
             .insert("openledger-signature".to_owned(), signature);
-        let squat = Directive::Transaction(txn);
+        let squat = Directive::Transaction(transaction);
         let arrived = validate_supply_entry(&make_supply_entry(&squat)).expect("valid");
         verify_remote_signature(&arrived, true, MESH).expect("M's own signature");
         victim.stage_remote_directive(arrived).expect("staged");
         deliver(&honest, &mut victim);
 
-        let held_author = author_of(&victim, &id);
+        let held_author = author_of(&victim, &identifier);
         match format {
             RecordFormat::V1 => {
-                assert_eq!(squat_id, id, "v1: one body, one id");
+                assert_eq!(squat_identifier, identifier, "v1: one body, one id");
                 assert_eq!(
                     held_author,
-                    Some(m.public_key_hex()),
+                    Some(key_m.public_key_hexadecimal()),
                     "v1: V holds M's envelope under H's record's id — the squat works"
                 );
             }
             RecordFormat::V2 => {
-                assert_ne!(squat_id, id, "v2: M's copy is M's record");
+                assert_ne!(squat_identifier, identifier, "v2: M's copy is M's record");
                 assert_eq!(
                     held_author,
-                    Some(h.public_key_hex()),
+                    Some(key_h.public_key_hexadecimal()),
                     "v2: H's record reaches V under H's id, authored by H"
                 );
-                assert!(victim.contains_directive(&squat_id));
+                assert!(victim.contains_directive(&squat_identifier));
             }
         }
     }
@@ -348,32 +354,32 @@ fn squatting_is_effective_at_v1_and_ineffective_at_v2() {
 /// the record's, and the v1 history is quarantined.
 #[test]
 fn a_node_that_flips_to_v2_still_verifies_its_v1_history() {
-    let a = key(20);
+    let key_a = key(20);
     let path = scratch("flip");
-    let mut node = node_at(&path, &a, RecordFormat::V1);
+    let mut node = node_at(&path, &key_a, RecordFormat::V1);
     for account in ["Assets:Cash", "Equity:Opening"] {
-        open(&mut node, &a, account);
+        open(&mut node, &key_a, account);
     }
-    let old = append(&mut node, &a, "before the flip", 3);
+    let old = append(&mut node, &key_a, "before the flip", 3);
     node.compact().expect("compact");
     drop(node);
 
-    let mut node = node_at(&path, &a, RecordFormat::V2);
+    let mut node = node_at(&path, &key_a, RecordFormat::V2);
     assert!(
-        node.quarantined_ids().is_empty(),
+        node.quarantined_identifiers().is_empty(),
         "v1 history stays served: {:?}",
-        node.quarantined_ids()
+        node.quarantined_identifiers()
     );
     assert!(node.contains_directive(&old));
-    let new = append(&mut node, &a, "after the flip", 4);
+    let new = append(&mut node, &key_a, "after the flip", 4);
     assert_eq!(
         RecordFormat::of(node.get_directive(&new).expect("held")),
         RecordFormat::V2
     );
     node.compact().expect("compact");
     drop(node);
-    let node = node_at(&path, &a, RecordFormat::V2);
-    assert!(node.quarantined_ids().is_empty());
+    let node = node_at(&path, &key_a, RecordFormat::V2);
+    assert!(node.quarantined_identifiers().is_empty());
     assert_eq!(cash(&node), "7");
 }
 
@@ -385,35 +391,38 @@ fn a_node_that_flips_to_v2_still_verifies_its_v1_history() {
 /// without its envelope on boot, and the two never converge.
 #[test]
 fn a_mixed_epoch_mesh_converges_and_survives_a_restart() {
-    let (a, b) = (key(30), key(31));
+    let (key_a, key_b) = (key(30), key(31));
     let (path_a, path_b) = (scratch("mixed-a"), scratch("mixed-b"));
-    let mut v2 = node_at(&path_a, &a, RecordFormat::V2);
-    let mut v1 = node_at(&path_b, &b, RecordFormat::V1);
+    let mut v2 = node_at(&path_a, &key_a, RecordFormat::V2);
+    let mut v1 = node_at(&path_b, &key_b, RecordFormat::V1);
     for account in ["Assets:Cash", "Equity:Opening"] {
-        open(&mut v2, &a, account);
+        open(&mut v2, &key_a, account);
     }
     deliver(&v2, &mut v1);
-    append(&mut v2, &a, "v2's", 5);
-    append(&mut v1, &b, "v1's", 6);
+    append(&mut v2, &key_a, "v2's", 5);
+    append(&mut v1, &key_b, "v1's", 6);
     for _ in 0..2 {
         deliver(&v2, &mut v1);
         deliver(&v1, &mut v2);
     }
-    let ids = |node: &LedgerService| {
-        let mut ids: Vec<String> = node.all_directive_ids().into_iter().collect();
-        ids.sort();
-        ids
+    let identifiers = |node: &LedgerService| {
+        let mut identifiers: Vec<String> = node.all_directive_identifiers().into_iter().collect();
+        identifiers.sort();
+        identifiers
     };
-    assert_eq!(ids(&v2), ids(&v1));
+    assert_eq!(identifiers(&v2), identifiers(&v1));
     assert_eq!((cash(&v2), cash(&v1)), ("11".to_owned(), "11".to_owned()));
     v2.compact().expect("compact");
     v1.compact().expect("compact");
-    let before = ids(&v2);
+    let before = identifiers(&v2);
     drop((v2, v1));
-    let v2 = node_at(&path_a, &a, RecordFormat::V2);
-    let v1 = node_at(&path_b, &b, RecordFormat::V1);
-    assert_eq!((ids(&v2), ids(&v1)), (before.clone(), before));
-    assert!(v2.quarantined_ids().is_empty() && v1.quarantined_ids().is_empty());
+    let v2 = node_at(&path_a, &key_a, RecordFormat::V2);
+    let v1 = node_at(&path_b, &key_b, RecordFormat::V1);
+    assert_eq!(
+        (identifiers(&v2), identifiers(&v1)),
+        (before.clone(), before)
+    );
+    assert!(v2.quarantined_identifiers().is_empty() && v1.quarantined_identifiers().is_empty());
 }
 
 /// A typed line keeps v1 identity on a node writing v2. A v1 record of this
@@ -427,23 +436,23 @@ fn a_mixed_epoch_mesh_converges_and_survives_a_restart() {
 /// Bug-catch: stamp operator input with the node's format and the
 /// re-adopted record is a new v2 id.
 #[test]
-fn a_repaired_line_keeps_its_id_on_a_v2_node() {
-    let a = key(40);
+fn a_repaired_line_keeps_its_identifier_on_a_v2_node() {
+    let key_a = key(40);
     let path = scratch("epoch");
-    let mut node = node_at(&path, &a, RecordFormat::V1);
+    let mut node = node_at(&path, &key_a, RecordFormat::V1);
     for account in ["Assets:Cash", "Equity:Opening"] {
-        open(&mut node, &a, account);
+        open(&mut node, &key_a, account);
     }
-    let original = append(&mut node, &a, "the deposit", 9);
+    let original = append(&mut node, &key_a, "the deposit", 9);
     node.compact().expect("compact");
     drop(node);
     let text = std::fs::read_to_string(&path).expect("read");
     let edited = text.replacen("openledger-lamport: \"3\"", "openledger-lamport: \"4\"", 1);
     assert_ne!(edited, text, "premise: the deposit's lamport is 3");
     std::fs::write(&path, &edited).expect("write");
-    let node = node_at(&path, &a, RecordFormat::V2);
+    let node = node_at(&path, &key_a, RecordFormat::V2);
     assert!(
-        node.quarantined_ids().contains(&original.as_str()),
+        node.quarantined_identifiers().contains(&original.as_str()),
         "premise: the edited record is held (H-20)"
     );
     drop(node);
@@ -464,11 +473,11 @@ fn a_repaired_line_keeps_its_id_on_a_v2_node() {
         repaired.push('\n');
     }
     std::fs::write(&path, repaired).expect("write");
-    let node = node_at(&path, &a, RecordFormat::V2);
+    let node = node_at(&path, &key_a, RecordFormat::V2);
     assert!(
         node.contains_directive(&original),
         "re-adopted under its own id: {:?}",
-        node.quarantined_ids()
+        node.quarantined_identifiers()
     );
     assert_eq!(
         RecordFormat::of(node.get_directive(&original).expect("held")),
@@ -482,13 +491,13 @@ fn a_repaired_line_keeps_its_id_on_a_v2_node() {
 /// that is neither.
 #[test]
 fn a_marker_other_than_2_or_without_an_author_is_refused() {
-    let a = key(50);
-    let mut node = node_at(&scratch("marker"), &a, RecordFormat::V2);
+    let key_a = key(50);
+    let mut node = node_at(&scratch("marker"), &key_a, RecordFormat::V2);
     for account in ["Assets:Cash", "Equity:Opening"] {
-        open(&mut node, &a, account);
+        open(&mut node, &key_a, account);
     }
-    let id = append(&mut node, &a, "marked", 2);
-    let record = node.get_directive(&id).expect("held");
+    let identifier = append(&mut node, &key_a, "marked", 2);
+    let record = node.get_directive(&identifier).expect("held");
     let mut wrong = make_supply_entry(record);
     wrong.envelope.insert(FORMAT_KEY.to_owned(), "3".to_owned());
     assert!(matches!(
@@ -506,19 +515,19 @@ fn a_marker_other_than_2_or_without_an_author_is_refused() {
     // The file path holds the same rule: a marker edited to "3" is held at
     // boot, kept in the file, not served.
     let path = scratch("marker-file");
-    let mut node = node_at(&path, &a, RecordFormat::V2);
+    let mut node = node_at(&path, &key_a, RecordFormat::V2);
     for account in ["Assets:Cash", "Equity:Opening"] {
-        open(&mut node, &a, account);
+        open(&mut node, &key_a, account);
     }
-    let id = append(&mut node, &a, "to be edited", 2);
+    let identifier = append(&mut node, &key_a, "to be edited", 2);
     node.compact().expect("compact");
     drop(node);
     let text = std::fs::read_to_string(&path).expect("read");
     let edited = text.replace("openledger-format: \"2\"", "openledger-format: \"3\"");
     assert_ne!(edited, text);
     std::fs::write(&path, edited).expect("write");
-    let node = node_at(&path, &a, RecordFormat::V2);
-    assert!(!node.contains_directive(&id));
+    let node = node_at(&path, &key_a, RecordFormat::V2);
+    assert!(!node.contains_directive(&identifier));
     assert_eq!(
         node.directive_count(),
         0,
@@ -535,9 +544,9 @@ fn a_marker_other_than_2_or_without_an_author_is_refused() {
 /// restart and cross the wire.
 #[test]
 fn typed_lines_are_v1_unless_they_spell_the_marker() {
-    let a = key(60);
+    let key_a = key(60);
     let path = scratch("typed");
-    let author = a.public_key_hex();
+    let author = key_a.public_key_hexadecimal();
     std::fs::write(
         &path,
         format!(
@@ -546,7 +555,7 @@ fn typed_lines_are_v1_unless_they_spell_the_marker() {
         ),
     )
     .expect("write");
-    let node = node_at(&path, &a, RecordFormat::V2);
+    let node = node_at(&path, &key_a, RecordFormat::V2);
     let formats: Vec<(String, RecordFormat)> = node
         .dag()
         .directives()
@@ -584,15 +593,15 @@ fn an_unsigned_node_holds_a_record_whose_marker_is_not_2() {
 }
 
 /// Every ordering of `0..n`.
-fn permutations(n: usize) -> Vec<Vec<usize>> {
-    if n == 0 {
+fn permutations(count: usize) -> Vec<Vec<usize>> {
+    if count == 0 {
         return vec![Vec::new()];
     }
     let mut all = Vec::new();
-    for shorter in permutations(n - 1) {
+    for shorter in permutations(count - 1) {
         for slot in 0..=shorter.len() {
             let mut order = shorter.clone();
-            order.insert(slot, n - 1);
+            order.insert(slot, count - 1);
             all.push(order);
         }
     }
@@ -610,16 +619,16 @@ fn permutations(n: usize) -> Vec<Vec<usize>> {
 /// order.
 #[test]
 fn a_mixed_epoch_set_converges_in_every_arrival_order() {
-    let (a, b) = (key(80), key(81));
-    let mut writer_a = node_at(&scratch("perm-a"), &a, RecordFormat::V2);
-    let mut writer_b = node_at(&scratch("perm-b"), &b, RecordFormat::V1);
+    let (key_a, key_b) = (key(80), key(81));
+    let mut writer_a = node_at(&scratch("perm-a"), &key_a, RecordFormat::V2);
+    let mut writer_b = node_at(&scratch("perm-b"), &key_b, RecordFormat::V1);
     for account in ["Assets:Cash", "Equity:Opening"] {
-        open(&mut writer_a, &a, account);
+        open(&mut writer_a, &key_a, account);
     }
     deliver(&writer_a, &mut writer_b);
-    append(&mut writer_a, &a, "shared body", 4);
-    append(&mut writer_b, &b, "shared body", 4);
-    append(&mut writer_b, &b, "b alone", 6);
+    append(&mut writer_a, &key_a, "shared body", 4);
+    append(&mut writer_b, &key_b, "shared body", 4);
+    append(&mut writer_b, &key_b, "b alone", 6);
     deliver(&writer_b, &mut writer_a);
     let records: Vec<Directive> = writer_a.dag().directives().into_iter().cloned().collect();
     assert_eq!(
@@ -644,13 +653,14 @@ fn a_mixed_epoch_set_converges_in_every_arrival_order() {
             assert!(pending.len() < before, "order {order:?} stalled");
         }
         replica.compact().expect("compact");
-        let mut ids: Vec<String> = replica.all_directive_ids().into_iter().collect();
-        ids.sort();
+        let mut identifiers: Vec<String> =
+            replica.all_directive_identifiers().into_iter().collect();
+        identifiers.sort();
         let bytes = std::fs::read_to_string(&path).expect("read");
         match &outcome {
-            None => outcome = Some((ids, bytes)),
-            Some((first_ids, first_bytes)) => {
-                assert_eq!(&ids, first_ids, "order {order:?}");
+            None => outcome = Some((identifiers, bytes)),
+            Some((first_identifiers, first_bytes)) => {
+                assert_eq!(&identifiers, first_identifiers, "order {order:?}");
                 assert_eq!(&bytes, first_bytes, "order {order:?}");
             }
         }
@@ -667,17 +677,23 @@ fn a_mixed_epoch_set_converges_in_every_arrival_order() {
 /// the same body is the same record (T33's `already_existed`).
 #[test]
 fn a_same_author_retry_still_dedupes_within_v2() {
-    let a = key(70);
-    let mut node = node_at(&scratch("retry"), &a, RecordFormat::V2);
+    let key_a = key(70);
+    let mut node = node_at(&scratch("retry"), &key_a, RecordFormat::V2);
     for account in ["Assets:Cash", "Equity:Opening"] {
-        open(&mut node, &a, account);
+        open(&mut node, &key_a, account);
     }
     let first = node
-        .append_transaction_signing(transfer("retry", 1), api_sign(&a, RecordFormat::V2, true))
+        .append_transaction_signing(
+            transfer("retry", 1),
+            api_sign(&key_a, RecordFormat::V2, true),
+        )
         .expect("first");
     let second = node
-        .append_transaction_signing(transfer("retry", 1), api_sign(&a, RecordFormat::V2, true))
+        .append_transaction_signing(
+            transfer("retry", 1),
+            api_sign(&key_a, RecordFormat::V2, true),
+        )
         .expect("second");
     assert!(!first.already_existed && second.already_existed);
-    assert_eq!(first.txid, second.txid);
+    assert_eq!(first.transaction_identifier, second.transaction_identifier);
 }

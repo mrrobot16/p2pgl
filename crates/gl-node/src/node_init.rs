@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::config::NodeConfig;
+use crate::config::NodeConfiguration;
 
 /// The usage line for `gl-node init`.
 pub const USAGE: &str = "Usage:
@@ -29,30 +29,32 @@ pub const USAGE: &str = "Usage:
 
 /// `gl-node init`'s arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InitArgs {
+pub struct InitializeArguments {
     pub domain: String,
-    pub data_dir: String,
+    pub data_directory: String,
     pub output: Option<String>,
 }
 
 /// Parse the arguments after `gl-node init`.
-pub fn parse(args: &[String]) -> Result<InitArgs, String> {
+pub fn parse(arguments: &[String]) -> Result<InitializeArguments, String> {
     let mut options = std::collections::BTreeMap::new();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
             "--domain" | "--data-dir" | "--output" => {
-                let value = rest.next().ok_or_else(|| format!("{arg} needs a value"))?;
-                if options.insert(arg.as_str(), value.clone()).is_some() {
-                    return Err(format!("{arg} given twice"));
+                let value = rest
+                    .next()
+                    .ok_or_else(|| format!("{argument} needs a value"))?;
+                if options.insert(argument.as_str(), value.clone()).is_some() {
+                    return Err(format!("{argument} given twice"));
                 }
             }
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    Ok(InitArgs {
+    Ok(InitializeArguments {
         domain: options.remove("--domain").ok_or("--domain is required")?,
-        data_dir: options
+        data_directory: options
             .remove("--data-dir")
             .unwrap_or_else(|| "/data".to_owned()),
         output: options.remove("--output"),
@@ -85,10 +87,10 @@ pub fn check_domain(domain: &str) -> Result<String, String> {
     Ok(domain)
 }
 
-/// The config for `domain`, its files under `data_dir`.
-pub fn node_config(domain: &str, data_dir: &str) -> Result<Value, String> {
+/// The config for `domain`, its files under `data_directory`.
+pub fn node_configuration(domain: &str, data_directory: &str) -> Result<Value, String> {
     let domain = check_domain(domain)?;
-    let data = data_dir.trim_end_matches('/');
+    let data = data_directory.trim_end_matches('/');
     Ok(json!({
         "ledgerPath": format!("{data}/ledger.bean"),
         "ledgersDir": format!("{data}/ledgers"),
@@ -107,10 +109,11 @@ pub fn node_config(domain: &str, data_dir: &str) -> Result<Value, String> {
 /// Write `config` to a new file at `path` (0600; an existing file is never
 /// replaced), then check it loads as the node will load it, with a key from
 /// the environment; a config that does not is removed again.
-pub fn write_config(path: &Path, config: &Value) -> Result<(), String> {
+pub fn write_configuration(path: &Path, configuration: &Value) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
     // Serialized first: once the file exists, every early return leaves it.
-    let text = serde_json::to_string_pretty(config).map_err(|error| error.to_string())? + "\n";
+    let text =
+        serde_json::to_string_pretty(configuration).map_err(|error| error.to_string())? + "\n";
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -138,7 +141,7 @@ pub fn write_config(path: &Path, config: &Value) -> Result<(), String> {
         // GL_NODE_API_KEY.
         let key =
             hex::encode(zeroize::Zeroizing::new(iroh::SecretKey::generate().to_bytes()).as_slice());
-        NodeConfig::load_from_path_with_env_api_key(path, Some(key))
+        NodeConfiguration::load_from_path_with_environment_api_key(path, Some(key))
             .map(|_| ())
             .map_err(|error| format!("the config does not load: {error}"))
     });
@@ -149,26 +152,26 @@ pub fn write_config(path: &Path, config: &Value) -> Result<(), String> {
 }
 
 /// `gl-node init …`: write the config, say where, exit.
-pub fn run(args: &[String]) -> ! {
-    let init = match parse(args) {
-        Ok(init) => init,
+pub fn run(arguments: &[String]) -> ! {
+    let initialize = match parse(arguments) {
+        Ok(initialize) => initialize,
         Err(error) => {
             eprintln!("init: {error}\n{USAGE}");
             std::process::exit(2);
         }
     };
-    let output = PathBuf::from(init.output.clone().unwrap_or_else(|| {
+    let output = PathBuf::from(initialize.output.clone().unwrap_or_else(|| {
         std::env::var("GL_NODE_CONFIG").unwrap_or_else(|_| "gl-node.config.json".to_owned())
     }));
-    let written =
-        node_config(&init.domain, &init.data_dir).and_then(|config| write_config(&output, &config));
+    let written = node_configuration(&initialize.domain, &initialize.data_directory)
+        .and_then(|configuration| write_configuration(&output, &configuration));
     match written {
         Ok(()) => {
             println!(
                 "Wrote {}: the node for https://{} behind a proxy on this host.\n\
                  Start it with GL_NODE_API_KEY set to its operator key (not in the file).",
                 output.display(),
-                init.domain.to_ascii_lowercase()
+                initialize.domain.to_ascii_lowercase()
             );
             std::process::exit(0);
         }
@@ -183,12 +186,12 @@ pub fn run(args: &[String]) -> ! {
 mod tests {
     use super::*;
 
-    fn args(text: &str) -> Vec<String> {
+    fn arguments(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
     }
 
     /// Under the working directory, where a node's paths must resolve.
-    fn temp_dir_here() -> tempfile::TempDir {
+    fn temporary_directory_here() -> tempfile::TempDir {
         tempfile::Builder::new()
             .prefix(".test-init-")
             .tempdir_in(".")
@@ -203,18 +206,18 @@ mod tests {
     /// Bug-catch: trust every proxy (or none) and the rate limit keys on the
     /// wrong client; bind `0.0.0.0` and the API answers past the proxy.
     #[test]
-    fn init_writes_a_public_node_behind_its_proxy() {
+    fn initialize_writes_a_public_node_behind_its_proxy() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = temp_dir_here();
-        let data = dir.path().to_string_lossy().into_owned();
-        let path = dir.path().join("gl-node.config.json");
-        let config = node_config("Ledger.Example.com", &data).expect("a config");
-        write_config(&path, &config).expect("written");
+        let directory = temporary_directory_here();
+        let data = directory.path().to_string_lossy().into_owned();
+        let path = directory.path().join("gl-node.config.json");
+        let configuration = node_configuration("Ledger.Example.com", &data).expect("a config");
+        write_configuration(&path, &configuration).expect("written");
         assert_eq!(
             std::fs::metadata(&path).expect("file").permissions().mode() & 0o777,
             0o600
         );
-        let loaded = NodeConfig::load_from_path_with_env_api_key(
+        let loaded = NodeConfiguration::load_from_path_with_environment_api_key(
             &path,
             Some("unit-test-api-key-0123456789abcd".to_owned()),
         )
@@ -226,13 +229,13 @@ mod tests {
         assert!(loaded
             .trusted_proxy_set()
             .contains(&"127.0.0.1".parse::<std::net::IpAddr>().expect("ip")));
-        assert!(loaded.auth.enabled && !loaded.graphiql_enabled());
+        assert!(loaded.authentication.enabled && !loaded.graphiql_enabled());
         let text = std::fs::read_to_string(&path).expect("text");
         assert!(
             text.contains(r#""apiKey": """#),
             "no key in the file: {text}"
         );
-        assert_eq!(loaded.ledgers_dir, format!("{data}/ledgers"));
+        assert_eq!(loaded.ledgers_directory, format!("{data}/ledgers"));
     }
 
     /// 005 step 2: `init` never replaces a config — a second run, or a file
@@ -241,12 +244,12 @@ mod tests {
     /// Bug-catch: open the file for writing without `create_new` and a re-run
     /// of the installer overwrites the operator's edits.
     #[test]
-    fn init_never_replaces_a_config() {
-        let dir = temp_dir_here();
-        let path = dir.path().join("gl-node.config.json");
+    fn initialize_never_replaces_a_configuration() {
+        let directory = temporary_directory_here();
+        let path = directory.path().join("gl-node.config.json");
         std::fs::write(&path, "{ \"the operator's\": true }\n").expect("existing");
-        let config = node_config("ledger.example.com", "/data").expect("a config");
-        let refused = write_config(&path, &config).expect_err("refused");
+        let configuration = node_configuration("ledger.example.com", "/data").expect("a config");
+        let refused = write_configuration(&path, &configuration).expect_err("refused");
         assert!(refused.contains("never replaces"), "{refused}");
         assert_eq!(
             std::fs::read_to_string(&path).expect("text"),
@@ -261,12 +264,13 @@ mod tests {
     /// Bug-catch: keep the file when the check fails and every re-run is
     /// refused for a config the node never boots with.
     #[test]
-    fn init_leaves_no_config_that_does_not_load() {
-        let dir = temp_dir_here();
-        let path = dir.path().join("gl-node.config.json");
-        let config = node_config("ledger.example.com", "/not-under-the-working-directory")
-            .expect("a config");
-        let refused = write_config(&path, &config).expect_err("refused");
+    fn initialize_leaves_no_configuration_that_does_not_load() {
+        let directory = temporary_directory_here();
+        let path = directory.path().join("gl-node.config.json");
+        let configuration =
+            node_configuration("ledger.example.com", "/not-under-the-working-directory")
+                .expect("a config");
+        let refused = write_configuration(&path, &configuration).expect_err("refused");
         assert!(refused.contains("does not load"), "{refused}");
         assert!(!path.exists(), "nothing left behind");
     }
@@ -277,7 +281,7 @@ mod tests {
     /// Bug-catch: take `https://ledger.example.com` as given and every request
     /// is refused by the Host guard.
     #[test]
-    fn init_takes_a_domain_name_only() {
+    fn initialize_takes_a_domain_name_only() {
         assert_eq!(
             check_domain("Books.Example.COM").as_deref(),
             Ok("books.example.com")
@@ -298,10 +302,10 @@ mod tests {
             assert!(check_domain(refused).is_err(), "{refused:?}");
         }
         assert_eq!(
-            parse(&args("--domain ledger.example.com")),
-            Ok(InitArgs {
+            parse(&arguments("--domain ledger.example.com")),
+            Ok(InitializeArguments {
                 domain: "ledger.example.com".into(),
-                data_dir: "/data".into(),
+                data_directory: "/data".into(),
                 output: None,
             })
         );
@@ -311,7 +315,7 @@ mod tests {
             "--domain a.b --domain c.d",
             "--domain a.b --force",
         ] {
-            assert!(parse(&args(refused)).is_err(), "{refused:?}");
+            assert!(parse(&arguments(refused)).is_err(), "{refused:?}");
         }
     }
 }

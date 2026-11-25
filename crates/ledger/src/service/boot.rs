@@ -15,7 +15,7 @@ impl LedgerService {
     /// # Canonical ∪ journal (T44)
     ///
     /// Since T44 a mutation on a ledger past
-    /// [`COMPACTION_MIN_CANONICAL_BYTES`] becomes an append to
+    /// [`COMPACTION_MINIMUM_CANONICAL_BYTES`] becomes an append to
     /// `<ledger>.bean.journal` rather than a rewrite of the `.bean`, so the
     /// durable state is the **union** of the two files. Boot reads both,
     /// concatenates the journal's records after the canonical text, and runs
@@ -50,8 +50,16 @@ impl LedgerService {
     /// lamport and parents, inserted — and its signature is added by
     /// [`Self::finalize_operator_input`] once the node key is installed. A
     /// refusal is quarantined. See [`Self::unsigned_operator_input`].
-    pub fn boot(file_path: impl Into<PathBuf>, author_id: String) -> Result<Self, ServiceError> {
-        Self::boot_with(file_path, author_id, BootMode::Fresh, RecordFormat::V1)
+    pub fn boot(
+        file_path: impl Into<PathBuf>,
+        author_identifier: String,
+    ) -> Result<Self, ServiceError> {
+        Self::boot_with(
+            file_path,
+            author_identifier,
+            BootMode::Fresh,
+            RecordFormat::V1,
+        )
     }
 
     /// [`Self::boot`], writing records in `format` (Format v2, Facets A + B).
@@ -64,10 +72,10 @@ impl LedgerService {
     /// whatever `format` says.
     pub fn boot_emitting(
         file_path: impl Into<PathBuf>,
-        author_id: String,
+        author_identifier: String,
         format: RecordFormat,
     ) -> Result<Self, ServiceError> {
-        Self::boot_with(file_path, author_id, BootMode::Fresh, format)
+        Self::boot_with(file_path, author_identifier, BootMode::Fresh, format)
     }
 
     /// The format of the records this node writes.
@@ -80,7 +88,7 @@ impl LedgerService {
     /// means (H-15). See [`BootMode`].
     pub(super) fn boot_with(
         file_path: impl Into<PathBuf>,
-        author_id: String,
+        author_identifier: String,
         mode: BootMode,
         emit_format: RecordFormat,
     ) -> Result<Self, ServiceError> {
@@ -121,12 +129,13 @@ impl LedgerService {
 
         // Sort by canonical order for correct AccountState building.
         let mut sorted: Vec<&Directive> = directives.iter().collect();
-        sorted.sort_by(|a, b| {
-            a.date()
-                .cmp(&b.date())
-                .then_with(|| a.type_priority().cmp(&b.type_priority()))
+        sorted.sort_by(|first, second| {
+            first
+                .date()
+                .cmp(&second.date())
+                .then_with(|| first.type_priority().cmp(&second.type_priority()))
         });
-        let cycle_blocked = Self::cycle_blocked_ids(&sorted, &file_path);
+        let cycle_blocked = Self::cycle_blocked_identifiers(&sorted, &file_path);
         let BootLoad {
             accounts,
             dag,
@@ -136,9 +145,19 @@ impl LedgerService {
             unverified_history,
             content_rule_refused,
             duplicate_copies,
-        } = Self::load_history(&sorted, &cycle_blocked, salvaged, &author_id, &file_path);
-        let lamport_clock =
-            Self::resume_boot_clock(&mut lamport_high, &unparsable, &author_id, &file_path);
+        } = Self::load_history(
+            &sorted,
+            &cycle_blocked,
+            salvaged,
+            &author_identifier,
+            &file_path,
+        );
+        let lamport_clock = Self::resume_boot_clock(
+            &mut lamport_high,
+            &unparsable,
+            &author_identifier,
+            &file_path,
+        );
         // T72 / H-19, judged on the content since T83 (L-94): the lamport gap
         // is no longer judged here, on the history as loaded, but by
         // `verify_own_history`, over the history the node will serve — after
@@ -155,7 +174,7 @@ impl LedgerService {
             accounts,
             read_model,
             lamport_clock,
-            author_id,
+            author_identifier,
             file_path,
             leading_comments,
             // H-08: empty for every well-formed file; non-empty means the file
@@ -191,7 +210,7 @@ impl LedgerService {
             alternative_copies: BTreeMap::new(),
             typed_copies: BTreeMap::new(),
             quarantined_typed: BTreeMap::new(),
-            reconcile_batch_ids: HashSet::new(),
+            reconcile_batch_identifiers: HashSet::new(),
             unsigned_operator_input: Vec::new(),
             operator_input_with_file_author: BTreeSet::new(),
             operator_input_as_written: BTreeMap::new(),
@@ -207,7 +226,7 @@ impl LedgerService {
             canonical_over_cap: false,
             canonical_journal_bytes: scan.file_bytes,
             // Everything just loaded came off disk, so nothing is uncommitted.
-            pending_ids: Vec::new(),
+            pending_identifiers: Vec::new(),
             // M-46: filled by the operator-input adoption below, not staged.
             adopted_from_file: HashSet::new(),
             // A torn tail must not be appended after: the scanner would read
@@ -225,8 +244,8 @@ impl LedgerService {
             )),
             commit_gate: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             commit_observer: None,
-            directive_id_snapshot: std::sync::Mutex::new(None),
-            served_id_snapshot: std::sync::Mutex::new(None),
+            directive_identifier_snapshot: std::sync::Mutex::new(None),
+            served_identifier_snapshot: std::sync::Mutex::new(None),
             withheld_snapshot: std::sync::Mutex::new(None),
             staged_frontier: std::sync::Mutex::new(None),
             join_trust: false,
@@ -387,7 +406,7 @@ impl LedgerService {
     /// The commit journal beside the ledger, with its torn-tail and
     /// permission warnings (T44, M-35, M-43, L-58).
     fn read_boot_journal(journal_path: &Path) -> Result<crate::journal::JournalScan, ServiceError> {
-        // M-35: the journal is read under the full `MAX_LEDGER_FILE_BYTES`, not
+        // M-35: the journal is read under the full `MAXIMUM_LEDGER_FILE_BYTES`, not
         // under what the canonical file leaves of it. T44 invariant 5 —
         // canonical ∪ journal fits the cap — is enforced where the bytes are
         // produced: the append path projects `canonical + journal + record`
@@ -400,7 +419,7 @@ impl LedgerService {
         // `.bean` already contains in full. Reading it costs one dedup pass
         // through the G-Set; the compaction that follows rewrites nothing
         // larger than it would have anyway.
-        let journal_budget = MAX_LEDGER_FILE_BYTES;
+        let journal_budget = MAXIMUM_LEDGER_FILE_BYTES;
         let scan = crate::journal::read_journal(journal_path, journal_budget)?;
         if scan.torn_tail_bytes > 0 {
             // M-43: say only what the bytes show. "The node crashed mid-append"
@@ -465,7 +484,7 @@ impl LedgerService {
         // every rewrite ([`Self::compaction_text`]).
         let mut unparsable: Vec<UnparsableBlock> = Vec::new();
         // T81 / M-52: content ids of text-held blocks refused only for an
-        // amount past the cap — see `amount_cap_refused_block_ids`.
+        // amount past the cap — see `amount_cap_refused_block_identifiers`.
         let mut amount_cap_refused: BTreeSet<String> = BTreeSet::new();
         // T103 / M-73: each such block's line and ids, named once boot knows
         // whether anything it holds still descends from it.
@@ -500,9 +519,10 @@ impl LedgerService {
                         // name it as a parent can be found below. Its WARN
                         // waits for them (T103 / M-73,
                         // `warn_amount_cap_block`).
-                        if let Some(ids) = amount_cap_refused_block_ids(&block.text) {
-                            amount_cap_refused.extend(ids.iter().cloned());
-                            amount_cap_blocks.push((block.line, ids));
+                        if let Some(identifiers) = amount_cap_refused_block_identifiers(&block.text)
+                        {
+                            amount_cap_refused.extend(identifiers.iter().cloned());
+                            amount_cap_blocks.push((block.line, identifiers));
                             continue;
                         }
                         warn!(
@@ -551,7 +571,7 @@ impl LedgerService {
                 continue;
             }
             warn!(
-                id = %compute_content_id(directive),
+                id = %compute_content_identifier(directive),
                 keys = %stray.join(", "),
                 file = %file_path.display(),
                 "dropped openledger-* metadata keys that are not part of the envelope from a \
@@ -563,7 +583,7 @@ impl LedgerService {
 
     /// The transactions on, or descending from, an `openledger-parents` cycle,
     /// named in a warning (L-17).
-    fn cycle_blocked_ids(sorted: &[&Directive], file_path: &Path) -> BTreeSet<String> {
+    fn cycle_blocked_identifiers(sorted: &[&Directive], file_path: &Path) -> BTreeSet<String> {
         // L-17: refuse a hand-planted parent cycle *before* the load rather than
         // aborting in the middle of it. The DAG's I8 check catches such a pair
         // on the second insert and boot used to propagate that error, so a file
@@ -596,7 +616,7 @@ impl LedgerService {
         sorted: &[&Directive],
         cycle_blocked: &BTreeSet<String>,
         salvaged: bool,
-        author_id: &str,
+        author_identifier: &str,
         file_path: &Path,
     ) -> BootLoad {
         let mut load = BootLoad::new();
@@ -608,10 +628,15 @@ impl LedgerService {
             match Self::judge_history_directive(directive, cycle_blocked, salvaged, file_path) {
                 HistoryVerdict::OperatorInput => load.operator_input.push((*directive).clone()),
                 HistoryVerdict::Hold {
-                    content_id,
+                    content_identifier,
                     seeds_closure,
-                } => load.hold(directive, content_id, seeds_closure, author_id),
-                HistoryVerdict::Load => load.insert(directive, author_id, file_path),
+                } => load.hold(
+                    directive,
+                    content_identifier,
+                    seeds_closure,
+                    author_identifier,
+                ),
+                HistoryVerdict::Load => load.insert(directive, author_identifier, file_path),
             }
         }
         load
@@ -649,9 +674,9 @@ impl LedgerService {
         // not to load — and it is what keeps the record on disk when the
         // startup compaction rewrites the file from the DAG.
         if !cycle_blocked.is_empty() && matches!(directive, Directive::Transaction(_)) {
-            let content_id = compute_content_id(directive);
-            if cycle_blocked.contains(&content_id) {
-                return HistoryVerdict::hold(content_id);
+            let content_identifier = compute_content_identifier(directive);
+            if cycle_blocked.contains(&content_identifier) {
+                return HistoryVerdict::hold(content_identifier);
             }
         }
 
@@ -670,7 +695,7 @@ impl LedgerService {
             return HistoryVerdict::OperatorInput;
         }
 
-        // T41: `MAX_PARENTS` applied at the FILE ingress, tolerantly.
+        // T41: `MAXIMUM_PARENTS` applied at the FILE ingress, tolerantly.
         //
         // The cap was enforced on the wire only, so a crafted or
         // hand-edited `.bean` could name unboundedly many parents on one
@@ -723,16 +748,16 @@ impl LedgerService {
         // record's envelope, not its content, and keep H-08's
         // record-only quarantine.)
         if let Err(error) = enforce_resource_limits_for(directive, ResourceRule::History) {
-            let content_id = compute_content_id(directive);
+            let content_identifier = compute_content_identifier(directive);
             warn!(
                 %error,
-                id = %content_id,
+                id = %content_identifier,
                 file = %file_path.display(),
                 "quarantining a ledger-file directive over a limit every peer holds history \
                  to — kept in the file, kept out of the DAG, and with it every record that \
                  descends from it (named below) (M-51, H-08)"
             );
-            return HistoryVerdict::hold_with_descendants(content_id);
+            return HistoryVerdict::hold_with_descendants(content_identifier);
         }
         // T85 / L-101, decision (19): the wire's body cap is a content rule
         // every peer holds history to as well — `validate_supply_entry`
@@ -742,22 +767,22 @@ impl LedgerService {
         // M-51's shape: counted here, refused everywhere, and everything
         // written on top of it stranded on every fresh replica.
         if let Err(error) = enforce_economic_bean_limit(directive) {
-            let content_id = compute_content_id(directive);
+            let content_identifier = compute_content_identifier(directive);
             warn!(
                 %error,
-                id = %content_id,
+                id = %content_identifier,
                 file = %file_path.display(),
                 "quarantining a ledger-file directive whose body is over the wire's size cap, \
                  which every peer refuses — kept in the file, kept out of the DAG, and with it \
                  every record that descends from it (named below) (L-101, H-08)"
             );
-            return HistoryVerdict::hold_with_descendants(content_id);
+            return HistoryVerdict::hold_with_descendants(content_identifier);
         }
         if let Err(error) = validate_parent_fan_in(directive)
             .and_then(|()| validate_file_envelope_form(directive))
             // H-17 (T65, T76): the amount cap as a directive-level
             // quarantine arm too, so a transaction amount past
-            // `MAX_AMOUNT_MAGNITUDE` stays out of the DAG even if the
+            // `MAXIMUM_AMOUNT_MAGNITUDE` stays out of the DAG even if the
             // parser's own check is ever loosened. `balance` and `price`
             // amounts are not capped (never summed).
             .and_then(|()| {
@@ -768,16 +793,16 @@ impl LedgerService {
                 })
             })
         {
-            let content_id = compute_content_id(directive);
+            let content_identifier = compute_content_identifier(directive);
             warn!(
                 %error,
-                id = %content_id,
+                id = %content_identifier,
                 file = %file_path.display(),
                 "quarantining a ledger-file directive that the wire path would refuse — \
                  kept in the file, kept out of the DAG; the rest of the file still loads \
                  (H-08, M-20)"
             );
-            return HistoryVerdict::hold(content_id);
+            return HistoryVerdict::hold(content_identifier);
         }
 
         // H-20 door (b): a transaction that reached this loop through the
@@ -790,18 +815,18 @@ impl LedgerService {
         // and a node-written record always balances, so a healthy boot
         // pays nothing here.
         if salvaged {
-            if let Directive::Transaction(txn) = directive {
-                if let Some(reason) = Self::transaction_fails_i1(txn) {
-                    let content_id = compute_content_id(directive);
+            if let Directive::Transaction(transaction) = directive {
+                if let Some(reason) = Self::transaction_fails_i1(transaction) {
+                    let content_identifier = compute_content_identifier(directive);
                     warn!(
                         reason = %reason,
-                        id = %content_id,
+                        id = %content_identifier,
                         file = %file_path.display(),
                         "quarantining a salvaged ledger-file transaction that does not \
                          balance — a fragment of a split block, not a record; kept in \
                          the file, kept out of the DAG (H-20, H-08)"
                     );
-                    return HistoryVerdict::hold(content_id);
+                    return HistoryVerdict::hold(content_identifier);
                 }
             }
         }
@@ -814,17 +839,17 @@ impl LedgerService {
     fn resume_boot_clock(
         lamport_high: &mut BootLamportHigh,
         unparsable: &[UnparsableBlock],
-        author_id: &str,
+        author_identifier: &str,
         file_path: &Path,
     ) -> u64 {
         // T78: an envelope naming this node inside a block boot could not
         // parse is a pair this node signed; see `BootLamportHigh`.
         for block in unparsable {
-            lamport_high.note_text_if_own(&block.text, author_id);
+            lamport_high.note_text_if_own(&block.text, author_identifier);
         }
-        let max_lamport = lamport_high.value;
-        let lamport_clock = if max_lamport > 0 {
-            max_lamport.saturating_add(1)
+        let maximum_lamport = lamport_high.value;
+        let lamport_clock = if maximum_lamport > 0 {
+            maximum_lamport.saturating_add(1)
         } else {
             0
         };
@@ -860,7 +885,7 @@ impl LedgerService {
                  round (H-07, H-12). Removing an author whose directives are already in the \
                  history has a second consequence: {BOOTSTRAP_JOIN_REMEDY}"
             );
-        } else if LAMPORT_CEILING - lamport_clock <= MAX_LAMPORT_ADVANCE {
+        } else if LAMPORT_CEILING - lamport_clock <= MAXIMUM_LAMPORT_ADVANCE {
             // T63: the ratchet bounds one step at 2^32, so a clock this close
             // to the ceiling is one ordinary-looking peer directive away from
             // the state above. Honest clocks are nowhere near here; say so
@@ -868,7 +893,7 @@ impl LedgerService {
             warn!(
                 lamport_clock,
                 ceiling = LAMPORT_CEILING,
-                max_advance = MAX_LAMPORT_ADVANCE,
+                max_advance = MAXIMUM_LAMPORT_ADVANCE,
                 author = suspect,
                 file = %file_path.display(),
                 "ledger clock is within one adoption step (2^32) of the Lamport ceiling; no \
@@ -935,10 +960,10 @@ impl LedgerService {
         // tries them (`choose_servable_copies`). T90 chose here, once, before
         // any of those steps had spoken, and judged "its parents resolve"
         // against a DAG that still held what the closure was about to take.
-        for (content_id, copy) in duplicate_copies {
-            if self.dag.get(&content_id) != Some(&copy) {
+        for (content_identifier, copy) in duplicate_copies {
+            if self.dag.get(&content_identifier) != Some(&copy) {
                 self.alternative_copies
-                    .entry(content_id)
+                    .entry(content_identifier)
                     .or_default()
                     .push(copy);
             }
@@ -968,8 +993,8 @@ impl LedgerService {
         // T103 / M-73, decision (68a): each block refused for its amount is
         // named with what this node still holds because of it — and, once
         // nothing is, as a copy to delete when its restatement is served.
-        for (line, ids) in amount_cap_blocks {
-            self.warn_amount_cap_block(*line, ids);
+        for (line, identifiers) in amount_cap_blocks {
+            self.warn_amount_cap_block(*line, identifiers);
         }
 
         // L-64 (T78): a process start says so when the canonical form will not
@@ -986,7 +1011,7 @@ impl LedgerService {
     }
 
     /// Warn when the canonical form of this ledger — what every compaction
-    /// writes — is larger than [`MAX_LEDGER_FILE_BYTES`] (L-64, T78).
+    /// writes — is larger than [`MAXIMUM_LEDGER_FILE_BYTES`] (L-64, T78).
     ///
     /// The file on disk can be under the cap while its canonical spelling is
     /// not: operator input gains an envelope (author, lamport, parents,
@@ -994,7 +1019,7 @@ impl LedgerService {
     /// `;comment` gains a space, one-space indentation becomes two. Such a
     /// ledger boots and serves, but `persist_atomically` refuses every
     /// compaction, so a write that needs one fails (and the startup compaction
-    /// in `gl-node` logs it). Measured with [`Self::compaction_text_len`], one
+    /// in `gl-node` logs it). Measured with [`Self::compaction_text_length`], one
     /// per-directive serialization pass per process start (or per
     /// finalisation of boot's operator input): no sort, no clone of the
     /// ledger, no 64 MiB string. Returns the canonical length when it is over
@@ -1007,8 +1032,8 @@ impl LedgerService {
     /// [`Self::canonical_over_cap`] (T82 / L-80), warning when `warn` and it
     /// is over. Returns the canonical length when it is over.
     pub(super) fn measure_canonical_over_cap(&mut self, warn: bool) -> Option<u64> {
-        let canonical = self.compaction_text_len();
-        self.canonical_over_cap = canonical > MAX_LEDGER_FILE_BYTES;
+        let canonical = self.compaction_text_length();
+        self.canonical_over_cap = canonical > MAXIMUM_LEDGER_FILE_BYTES;
         if !self.canonical_over_cap || !warn {
             return self.canonical_over_cap.then_some(canonical);
         }
@@ -1016,8 +1041,8 @@ impl LedgerService {
             canonical_bytes = canonical,
             file_bytes = self.canonical_bytes,
             journal_bytes = self.canonical_journal_bytes,
-            max = MAX_LEDGER_FILE_BYTES,
-            over_by = canonical - MAX_LEDGER_FILE_BYTES,
+            max = MAXIMUM_LEDGER_FILE_BYTES,
+            over_by = canonical - MAXIMUM_LEDGER_FILE_BYTES,
             file = %self.file_path.display(),
             "the canonical form of this ledger is larger than the ledger file cap, although the \
              file on disk is not: every compaction would refuse to write it, and every write \
@@ -1081,10 +1106,10 @@ impl LedgerService {
     /// next boot while the mesh keeps the original.
     pub(super) fn quarantine_keeping_envelope(
         quarantine: &mut BTreeMap<String, Directive>,
-        content_id: String,
+        content_identifier: String,
         directive: Directive,
     ) {
-        match quarantine.entry(content_id) {
+        match quarantine.entry(content_identifier) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(directive);
             }
@@ -1100,26 +1125,26 @@ impl LedgerService {
     /// an elided posting — which is what a hand line naming it as a parent
     /// spells (T92 / L-128). The file's own id when the body does not resolve
     /// (the adoption refuses it anyway) or is not a transaction.
-    pub(super) fn stored_content_id(directive: &Directive) -> String {
-        let Directive::Transaction(txn) = directive else {
-            return compute_content_id(directive);
+    pub(super) fn stored_content_identifier(directive: &Directive) -> String {
+        let Directive::Transaction(transaction) = directive else {
+            return compute_content_identifier(directive);
         };
         let mut permissive = AccountState::new();
-        for posting in &txn.postings {
+        for posting in &transaction.postings {
             let open = Open {
-                date: txn.date,
+                date: transaction.date,
                 account: posting.account.clone(),
                 currencies: Vec::new(),
                 metadata: BTreeMap::new(),
             };
             permissive.record_open(&open, &posting.account);
         }
-        match validate_transaction(txn, &permissive) {
-            Ok(validated) => compute_content_id(&Directive::Transaction(Transaction {
+        match validate_transaction(transaction, &permissive) {
+            Ok(validated) => compute_content_identifier(&Directive::Transaction(Transaction {
                 postings: validated.postings,
-                ..txn.clone()
+                ..transaction.clone()
             })),
-            Err(_) => compute_content_id(directive),
+            Err(_) => compute_content_identifier(directive),
         }
     }
 
@@ -1133,18 +1158,18 @@ impl LedgerService {
     /// answer here is the answer `append_transaction` and the wire would give
     /// for the same postings. Boot applies no lifecycle policy (M-09), so this
     /// is deliberately not the service's real account state.
-    pub(super) fn transaction_fails_i1(txn: &Transaction) -> Option<String> {
+    pub(super) fn transaction_fails_i1(transaction: &Transaction) -> Option<String> {
         let mut permissive = AccountState::new();
-        for posting in &txn.postings {
+        for posting in &transaction.postings {
             let open = Open {
-                date: txn.date,
+                date: transaction.date,
                 account: posting.account.clone(),
                 currencies: Vec::new(),
                 metadata: BTreeMap::new(),
             };
             permissive.record_open(&open, &posting.account);
         }
-        validate_transaction(txn, &permissive)
+        validate_transaction(transaction, &permissive)
             .err()
             .map(|error| error.to_string())
     }
@@ -1178,16 +1203,16 @@ impl LedgerService {
         let operator_input = hand_parented_last(operator_input);
         let mut tally = AdoptionTally::default();
         for directive in operator_input {
-            let content_id = compute_content_id(&directive);
+            let content_identifier = compute_content_identifier(&directive);
             // T99 / L-143, decision (59): a line typed beside a record the
             // DAG holds as history is parked, not dropped — the history copy
             // may yet be held (the served-set rule, the signature pass), and
             // then this copy is adopted in its place, as the in-place strip
             // remedy would be.
-            let stored_id = Self::stored_content_id(&directive);
-            let held_as = [&content_id, &stored_id]
+            let stored_identifier = Self::stored_content_identifier(&directive);
+            let held_as = [&content_identifier, &stored_identifier]
                 .into_iter()
-                .find(|id| self.dag.get(id.as_str()).is_some())
+                .find(|identifier| self.dag.get(identifier.as_str()).is_some())
                 .cloned();
             if let Some(existing) = held_as {
                 if self
@@ -1200,7 +1225,7 @@ impl LedgerService {
                 tally.duplicates += 1;
                 continue;
             }
-            self.adopt_one_operator_input(directive, content_id, &mut tally);
+            self.adopt_one_operator_input(directive, content_identifier, &mut tally);
         }
         if !self.unsigned_operator_input.is_empty() {
             // The file holds these raw; the rewrite is what canonicalises them.
@@ -1208,7 +1233,7 @@ impl LedgerService {
             info!(
                 adopted = self.unsigned_operator_input.len(),
                 duplicates = tally.duplicates,
-                author = %self.author_id,
+                author = %self.author_identifier,
                 file = %self.file_path.display(),
                 "ledger file holds directives with no openledger envelope; adopted as OPERATOR \
                  INPUT — this node's author, lamport and parents stamped — and signed once the \
@@ -1221,7 +1246,7 @@ impl LedgerService {
                 entries = %tally
                     .rejections
                     .iter()
-                    .map(|(id, reason)| format!("{id}: {reason}"))
+                    .map(|(identifier, reason)| format!("{identifier}: {reason}"))
                     .collect::<Vec<_>>()
                     .join(" | "),
                 file = %self.file_path.display(),
@@ -1237,7 +1262,7 @@ impl LedgerService {
     pub(super) fn adopt_one_operator_input(
         &mut self,
         directive: Directive,
-        content_id: String,
+        content_identifier: String,
         tally: &mut AdoptionTally,
     ) -> bool {
         // Kept as the file spelled it, for the quarantine on refusal.
@@ -1246,21 +1271,26 @@ impl LedgerService {
         // `finalize_operator_input` must not write this node's id over
         // it — see `operator_input_with_file_author`.
         let file_author = directive_author(&directive).map(str::to_owned);
-        match self.adopt_file_directive(directive, content_id.clone(), tally, AdoptionPath::Boot) {
-            FileAdoption::Inserted(stored_id) => {
+        match self.adopt_file_directive(
+            directive,
+            content_identifier.clone(),
+            tally,
+            AdoptionPath::Boot,
+        ) {
+            FileAdoption::Inserted(stored_identifier) => {
                 if file_author.is_some() {
                     self.operator_input_with_file_author
-                        .insert(stored_id.clone());
+                        .insert(stored_identifier.clone());
                 }
                 // T79 / H-22: a later step may still refuse this entry.
                 self.operator_input_as_written
-                    .insert(stored_id.clone(), (content_id, as_written));
-                self.unsigned_operator_input.push(stored_id);
+                    .insert(stored_identifier.clone(), (content_identifier, as_written));
+                self.unsigned_operator_input.push(stored_identifier);
                 true
             }
             FileAdoption::Duplicate => false,
             FileAdoption::Refused => {
-                self.hold_operator_input_as_written(content_id, as_written);
+                self.hold_operator_input_as_written(content_identifier, as_written);
                 false
             }
         }
@@ -1278,16 +1308,16 @@ impl LedgerService {
     pub(super) fn adopt_typed_copies_of_held_records(&mut self, held: &BTreeSet<String>) -> usize {
         let mut tally = AdoptionTally::default();
         let mut adopted: Vec<String> = Vec::new();
-        for content_id in held {
-            if self.dag.get(content_id).is_some() {
+        for content_identifier in held {
+            if self.dag.get(content_identifier).is_some() {
                 continue;
             }
-            let Some(typed) = self.typed_copies.remove(content_id) else {
+            let Some(typed) = self.typed_copies.remove(content_identifier) else {
                 continue;
             };
-            let file_id = compute_content_id(&typed);
-            if self.adopt_one_operator_input(typed, file_id, &mut tally) {
-                adopted.push(content_id.clone());
+            let file_identifier = compute_content_identifier(&typed);
+            if self.adopt_one_operator_input(typed, file_identifier, &mut tally) {
+                adopted.push(content_identifier.clone());
             }
         }
         if !adopted.is_empty() {
@@ -1304,7 +1334,7 @@ impl LedgerService {
                 entries = %tally
                     .rejections
                     .iter()
-                    .map(|(id, reason)| format!("{id}: {reason}"))
+                    .map(|(identifier, reason)| format!("{identifier}: {reason}"))
                     .collect::<Vec<_>>()
                     .join(" | "),
                 file = %self.file_path.display(),
@@ -1319,12 +1349,16 @@ impl LedgerService {
     /// is kept too, so the compaction writes both and "kept in the file as
     /// written" is true. Before T99 [`Self::quarantine_keeping_envelope`] kept
     /// only the enveloped copy (L-76) and the operator's block was dropped.
-    pub(super) fn hold_operator_input_as_written(&mut self, file_id: String, written: Directive) {
-        match self.quarantined.get(&file_id) {
+    pub(super) fn hold_operator_input_as_written(
+        &mut self,
+        file_identifier: String,
+        written: Directive,
+    ) {
+        match self.quarantined.get(&file_identifier) {
             Some(held) if !Self::is_operator_input(held) => {
-                self.quarantined_typed.insert(file_id, written);
+                self.quarantined_typed.insert(file_identifier, written);
             }
-            _ => Self::quarantine_keeping_envelope(&mut self.quarantined, file_id, written),
+            _ => Self::quarantine_keeping_envelope(&mut self.quarantined, file_identifier, written),
         }
     }
 
@@ -1334,9 +1368,9 @@ impl LedgerService {
     /// `docs/audits/RESIDUALS.md`), so a retyped block that leaves the file is
     /// not a silent change.
     pub(super) fn drop_typed_copies_as_duplicates(&mut self) {
-        for content_id in std::mem::take(&mut self.typed_copies).into_keys() {
+        for content_identifier in std::mem::take(&mut self.typed_copies).into_keys() {
             info!(
-                id = %content_id,
+                id = %content_identifier,
                 file = %self.file_path.display(),
                 "a block typed into the ledger file repeats a record this node already holds \
                  and serves; it is the same record, so the next compaction writes the record \
@@ -1349,7 +1383,7 @@ impl LedgerService {
     /// final envelope: this node's author id and, when a signer is installed,
     /// its signature (H-13).
     ///
-    /// Call it after [`Self::set_author_id`] and [`Self::set_signer`] and
+    /// Call it after [`Self::set_author_identifier`] and [`Self::set_signer`] and
     /// before the first compaction — `gl-node` does exactly that, and
     /// [`Self::prepare`] does it for any compaction a library caller reaches
     /// first. Idempotent and cheap: the set is drained, so a second call does
@@ -1392,25 +1426,25 @@ impl LedgerService {
         let foreign: BTreeSet<String> = self
             .operator_input_with_file_author
             .iter()
-            .filter(|content_id| {
+            .filter(|content_identifier| {
                 self.dag
-                    .get(content_id.as_str())
+                    .get(content_identifier.as_str())
                     .and_then(directive_author)
-                    .is_some_and(|author| author != self.author_id)
+                    .is_some_and(|author| author != self.author_identifier)
             })
             .cloned()
             .collect();
         if !foreign.is_empty() {
-            for content_id in &foreign {
+            for content_identifier in &foreign {
                 let author = self
                     .dag
-                    .get(content_id)
+                    .get(content_identifier)
                     .and_then(directive_author)
                     .unwrap_or_default()
                     .to_owned();
                 warn!(
-                    id = %content_id,
-                    this_node = %self.author_id,
+                    id = %content_identifier,
+                    this_node = %self.author_identifier,
                     file = %self.file_path.display(),
                     "quarantining a ledger-file entry, kept in the file as written: {}",
                     Self::foreign_operator_input_reason(&author)
@@ -1432,12 +1466,14 @@ impl LedgerService {
         let mut pending_opens: HashSet<String> = self
             .unsigned_operator_input
             .iter()
-            .filter(|id| matches!(self.dag.get(id.as_str()), Some(Directive::Open(_))))
+            .filter(|identifier| {
+                matches!(self.dag.get(identifier.as_str()), Some(Directive::Open(_)))
+            })
             .cloned()
             .collect();
         let mut already_open: BTreeSet<String> = BTreeSet::new();
-        for content_id in self.unsigned_operator_input.clone() {
-            let Some(Directive::Open(open)) = self.dag.get(&content_id) else {
+        for content_identifier in self.unsigned_operator_input.clone() {
+            let Some(Directive::Open(open)) = self.dag.get(&content_identifier) else {
                 continue;
             };
             if self
@@ -1445,16 +1481,16 @@ impl LedgerService {
                 .is_open_excluding(&open.account, &pending_opens)
             {
                 warn!(
-                    id = %content_id,
+                    id = %content_identifier,
                     file = %self.file_path.display(),
                     "quarantining a ledger-file entry, kept in the file as written: {} (L-77)",
                     ServiceError::AccountAlreadyOpen {
                         account: open.account.clone(),
                     }
                 );
-                already_open.insert(content_id);
+                already_open.insert(content_identifier);
             } else {
-                pending_opens.remove(&content_id);
+                pending_opens.remove(&content_identifier);
             }
         }
         if !already_open.is_empty() {
@@ -1475,12 +1511,12 @@ impl LedgerService {
         let pending: Vec<String> = self.unsigned_operator_input.clone();
         let mut unstampable: BTreeSet<String> = BTreeSet::new();
         let mut restamped: Vec<Directive> = Vec::new();
-        for content_id in &pending {
+        for content_identifier in &pending {
             let lamport = match self.next_stamp() {
                 Ok(lamport) => lamport,
                 Err(error @ ServiceError::SignatureVerdict { .. }) => {
                     warn!(
-                        id = %content_id,
+                        id = %content_identifier,
                         %error,
                         file = %self.file_path.display(),
                         "quarantining operator input, kept in the file as written: every \
@@ -1488,22 +1524,22 @@ impl LedgerService {
                          that is likely wrong — it is adopted at the first boot under the right \
                          p2p.meshId and key (L-114, H-08)"
                     );
-                    unstampable.insert(content_id.clone());
+                    unstampable.insert(content_identifier.clone());
                     continue;
                 }
                 Err(error) => {
                     warn!(
-                        id = %content_id,
+                        id = %content_identifier,
                         %error,
                         file = %self.file_path.display(),
                         "quarantining operator input, kept in the file as written: this node's \
                          clock cannot stamp it without passing the Lamport ceiling (H-12, H-08)"
                     );
-                    unstampable.insert(content_id.clone());
+                    unstampable.insert(content_identifier.clone());
                     continue;
                 }
             };
-            if let Some(directive) = self.dag.get_mut(content_id) {
+            if let Some(directive) = self.dag.get_mut(content_identifier) {
                 directive_metadata_mut(directive)
                     .insert(ENVELOPE_KEY_LAMPORT.to_owned(), lamport.to_string());
                 self.lamport_clock = lamport;
@@ -1520,12 +1556,12 @@ impl LedgerService {
             // hand parent) is no longer servable.
             self.quarantine_unservable_history();
         }
-        let ids = std::mem::take(&mut self.unsigned_operator_input);
+        let identifiers = std::mem::take(&mut self.unsigned_operator_input);
         // T99 / L-145: a typed copy of a closure member leaves the closure
         // once it is finalised — not at adoption, when a refusal above could
         // still hold it and leave the id out of the closure until a restart.
-        for content_id in &ids {
-            self.refused_history_closure.remove(content_id);
+        for content_identifier in &identifiers {
+            self.refused_history_closure.remove(content_identifier);
         }
         // Every file-spelled author left names this node (the rest were
         // refused above), so the stamp below writes the id it already has.
@@ -1534,7 +1570,7 @@ impl LedgerService {
         // this node's signed records, and a later quarantine treats them as
         // history.
         self.operator_input_as_written.clear();
-        let author_id = self.author_id.clone();
+        let author_identifier = self.author_identifier.clone();
         let signer = self.signer.clone();
         let mut finalized = 0usize;
         let mut signed = 0usize;
@@ -1542,23 +1578,27 @@ impl LedgerService {
         // placeholder and all; re-indexed below so `journal` serves what
         // `transaction` serves.
         let mut reindex: Vec<Directive> = Vec::new();
-        for content_id in &ids {
-            let Some(directive) = self.dag.get_mut(content_id) else {
+        for content_identifier in &identifiers {
+            let Some(directive) = self.dag.get_mut(content_identifier) else {
                 continue;
             };
             let is_transaction = matches!(directive, Directive::Transaction(_));
             let format = RecordFormat::of(directive);
             let metadata = directive_metadata_mut(directive);
-            metadata.insert(ENVELOPE_KEY_AUTHOR.to_owned(), author_id.clone());
+            metadata.insert(ENVELOPE_KEY_AUTHOR.to_owned(), author_identifier.clone());
             finalized += 1;
             if !metadata.contains_key(ENVELOPE_KEY_SIGNATURE) {
                 if let Some(signer) = signer.as_ref() {
                     let (parents, lamport) = Self::envelope_parents_and_lamport(metadata);
                     let (parents, lamport) = (parents.to_owned(), lamport.to_owned());
-                    if let Some(signature_hex) =
-                        signer(content_id, is_transaction, &parents, &lamport, format)
-                    {
-                        metadata.insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hex);
+                    if let Some(signature_hexadecimal) = signer(
+                        content_identifier,
+                        is_transaction,
+                        &parents,
+                        &lamport,
+                        format,
+                    ) {
+                        metadata.insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hexadecimal);
                         signed += 1;
                     }
                 }
@@ -1567,9 +1607,9 @@ impl LedgerService {
             // H-20: what this node just signed is checked like everything
             // else — a signer and a verifier bound to different mesh ids
             // would otherwise sign records every peer refuses.
-            self.unverified_history.insert(content_id.clone());
+            self.unverified_history.insert(content_identifier.clone());
             // T92 / L-114: but it is not evidence that the history verifies.
-            self.signed_by_finalize.insert(content_id.clone());
+            self.signed_by_finalize.insert(content_identifier.clone());
         }
         for directive in &reindex {
             self.read_model.reindex_directive(directive);
@@ -1582,7 +1622,7 @@ impl LedgerService {
             finalized,
             signed,
             signer_installed = signer.is_some(),
-            author = %author_id,
+            author = %author_identifier,
             "operator input adopted at boot now carries this node's identity (H-13)"
         );
         self.verify_history_pass();
@@ -1610,7 +1650,7 @@ enum HistoryVerdict {
     /// when the refusal is a content rule every peer holds history to, so
     /// what descends from the record is held with it (T81 / M-51).
     Hold {
-        content_id: String,
+        content_identifier: String,
         seeds_closure: bool,
     },
     /// Every check passed: insert it into the DAG.
@@ -1619,17 +1659,17 @@ enum HistoryVerdict {
 
 impl HistoryVerdict {
     /// A refusal of the record alone.
-    fn hold(content_id: String) -> Self {
+    fn hold(content_identifier: String) -> Self {
         Self::Hold {
-            content_id,
+            content_identifier,
             seeds_closure: false,
         }
     }
 
     /// A refusal under a content rule: the record and what descends from it.
-    fn hold_with_descendants(content_id: String) -> Self {
+    fn hold_with_descendants(content_identifier: String) -> Self {
         Self::Hold {
-            content_id,
+            content_identifier,
             seeds_closure: true,
         }
     }
@@ -1684,13 +1724,13 @@ impl BootLoad {
     fn hold(
         &mut self,
         directive: &Directive,
-        content_id: String,
+        content_identifier: String,
         seeds_closure: bool,
-        author_id: &str,
+        author_identifier: &str,
     ) {
-        self.lamport_high.note_if_own(directive, author_id);
+        self.lamport_high.note_if_own(directive, author_identifier);
         if seeds_closure {
-            self.content_rule_refused.insert(content_id.clone());
+            self.content_rule_refused.insert(content_identifier.clone());
         }
         // L-76: `entry().or_insert`, preferring the enveloped spelling. A
         // plain `insert` let a later envelope-less copy of the same id replace
@@ -1699,13 +1739,13 @@ impl BootLoad {
         // kept the original.
         LedgerService::quarantine_keeping_envelope(
             &mut self.quarantined,
-            content_id,
+            content_identifier,
             directive.clone(),
         );
     }
 
     /// Insert `directive`, which every check admitted, into the DAG.
-    fn insert(&mut self, directive: &Directive, author_id: &str, file_path: &Path) {
+    fn insert(&mut self, directive: &Directive, author_identifier: &str, file_path: &Path) {
         // L-17: a DAG refusal must never abort the load. The cycle pre-scan
         // and `require_parents: false` between them rule out `CycleDetected`
         // and `MissingParent`, but L-14 added a third refusal this arm really
@@ -1719,35 +1759,37 @@ impl BootLoad {
         let insert_result = match self.dag.insert(directive.clone(), false) {
             Ok(result) => result,
             Err(error) => {
-                let content_id = compute_content_id(directive);
+                let content_identifier = compute_content_identifier(directive);
                 warn!(
                     %error,
-                    id = %content_id,
+                    id = %content_identifier,
                     file = %file_path.display(),
                     "quarantining a directive the DAG refused at boot — kept in the file, \
                      kept out of the DAG; the rest of the file still loads (H-08)"
                 );
-                self.hold(directive, content_id, false, author_id);
+                self.hold(directive, content_identifier, false, author_identifier);
                 return;
             }
         };
         match insert_result {
-            InsertResult::Inserted { content_id } => {
-                self.lamport_high.note(directive, author_id);
-                self.accounts.record_lifecycle(directive, &content_id);
+            InsertResult::Inserted { content_identifier } => {
+                self.lamport_high.note(directive, author_identifier);
+                self.accounts
+                    .record_lifecycle(directive, &content_identifier);
                 // H-20: loaded on the strength of its form; its signature is
                 // checked by `verify_own_history` once the node has the means.
                 // Everything on this path carries an author (H-13 parks the
                 // rest as operator input).
-                self.unverified_history.insert(content_id);
+                self.unverified_history.insert(content_identifier);
             }
             // A duplicate body is the same directive: its event is already
             // recorded, under the same content id. Its ENVELOPE is not in the
             // DAG, so its lamport counts only if it is this node's own pair
             // (T63; see `BootLamportHigh`).
-            InsertResult::Duplicate { content_id } => {
-                self.lamport_high.note_if_own(directive, author_id);
-                self.duplicate_copies.push((content_id, directive.clone()));
+            InsertResult::Duplicate { content_identifier } => {
+                self.lamport_high.note_if_own(directive, author_identifier);
+                self.duplicate_copies
+                    .push((content_identifier, directive.clone()));
             }
         }
     }

@@ -1,7 +1,7 @@
 {
   "LH-R1-hold-skips-the-clock": {
     "file": "crates/ledger/src/service/boot.rs",
-    "old": "        self.lamport_high.note_if_own(directive, author_id);\n        if seeds_closure {",
+    "old": "        self.lamport_high.note_if_own(directive, author_identifier);\n        if seeds_closure {",
     "new": "        if seeds_closure {",
     "runs": [
       [
@@ -69,8 +69,8 @@
   },
   "LH-R3-resource-limit-record-only": {
     "file": "crates/ledger/src/service/boot.rs",
-    "old": "(M-51, H-08)\"\n            );\n            return HistoryVerdict::hold_with_descendants(content_id);",
-    "new": "(M-51, H-08)\"\n            );\n            return HistoryVerdict::hold(content_id);",
+    "old": "(M-51, H-08)\"\n            );\n            return HistoryVerdict::hold_with_descendants(content_identifier);",
+    "new": "(M-51, H-08)\"\n            );\n            return HistoryVerdict::hold(content_identifier);",
     "runs": [
       [
         "-p",
@@ -103,8 +103,8 @@
   },
   "LH-R4-body-cap-record-only": {
     "file": "crates/ledger/src/service/boot.rs",
-    "old": "(L-101, H-08)\"\n            );\n            return HistoryVerdict::hold_with_descendants(content_id);",
-    "new": "(L-101, H-08)\"\n            );\n            return HistoryVerdict::hold(content_id);",
+    "old": "(L-101, H-08)\"\n            );\n            return HistoryVerdict::hold_with_descendants(content_identifier);",
+    "new": "(L-101, H-08)\"\n            );\n            return HistoryVerdict::hold(content_identifier);",
     "runs": [
       [
         "-p",
@@ -171,8 +171,8 @@
   },
   "LH-R7-dag-refusal-not-held": {
     "file": "crates/ledger/src/service/boot.rs",
-    "old": "                self.hold(directive, content_id, false, author_id);\n                return;",
-    "new": "                let _ = content_id;\n                return;",
+    "old": "                self.hold(directive, content_identifier, false, author_identifier);\n                return;",
+    "new": "                let _ = content_identifier;\n                return;",
     "runs": [
       [
         "-p",
@@ -205,8 +205,8 @@
   },
   "LH-R8-hold-not-quarantined": {
     "file": "crates/ledger/src/service/boot.rs",
-    "old": "        LedgerService::quarantine_keeping_envelope(\n            &mut self.quarantined,\n            content_id,\n            directive.clone(),\n        );",
-    "new": "        let _ = content_id;",
+    "old": "        LedgerService::quarantine_keeping_envelope(\n            &mut self.quarantined,\n            content_identifier,\n            directive.clone(),\n        );",
+    "new": "        let _ = content_identifier;",
     "runs": [
       [
         "-p",

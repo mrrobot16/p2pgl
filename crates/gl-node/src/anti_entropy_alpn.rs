@@ -12,7 +12,7 @@ use iroh::endpoint::{
     Connection, ConnectionError, ReadError, ReadExactError, RecvStream, SendStream,
 };
 use iroh::protocol::{AcceptError, ProtocolHandler};
-use iroh::EndpointId;
+use iroh::EndpointId as EndpointIdentifier;
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
@@ -20,7 +20,7 @@ use crate::connection_limiter::{
     AntiEntropyLimits, ConnectionLimiter, FrameReservation, RefusalSource,
 };
 use crate::graphql::broadcast::TransactionBroadcast;
-use crate::graphql::query::txn_to_graphql;
+use crate::graphql::query::transaction_to_graphql;
 use crate::graphql::types::Transaction as GraphqlTransaction;
 use crate::graphql::SharedLedger;
 use crate::peer_connections::{AcquireError, PeerConnectionCache, Reuse};
@@ -32,8 +32,8 @@ use p2p::anti_entropy::RecordEstimate;
 use p2p::gossip::make_supply_entry;
 use p2p::orphan_buffer::{OrphanBuffer, OrphanInsert};
 use p2p::protocol::{
-    is_content_id, WireMessage, CONTENT_ID_LEN, MAX_HAVE_HEADS, MAX_MESSAGE_SIZE,
-    MAX_SUPPLY_ENTRIES,
+    is_content_identifier, WireMessage, CONTENT_IDENTIFIER_LENGTH, MAXIMUM_HAVE_HEADS,
+    MAXIMUM_MESSAGE_SIZE, MAXIMUM_SUPPLY_ENTRIES,
 };
 use p2p::union_merge::{
     validate_supply_entry, verify_author_allowlisted, verify_remote_signature, MergeError,
@@ -48,36 +48,36 @@ use p2p::union_merge::{
 ///
 /// Counted per distinct id since T41 — see [`read_have_heads_advert`] for why
 /// counting repeats instead made the cap answer the wrong question.
-const MAX_ACCUMULATED_HAVE_HEADS: usize = 1_048_576;
+const MAXIMUM_ACCUMULATED_HAVE_HEADS: usize = 1_048_576;
 
 /// Default cap on the PAGES one peer's advert may span (H-10, M-26).
 ///
 /// Derived, not chosen. `paginate_have_heads` fills every page but the last, so
-/// advertising the `MAX_ACCUMULATED_HAVE_HEADS` ids the count cap already allows
-/// takes exactly `MAX_ACCUMULATED_HAVE_HEADS / MAX_HAVE_HEADS` pages. Doubling
+/// advertising the `MAXIMUM_ACCUMULATED_HAVE_HEADS` ids the count cap already allows
+/// takes exactly `MAXIMUM_ACCUMULATED_HAVE_HEADS / MAXIMUM_HAVE_HEADS` pages. Doubling
 /// that is headroom for a sender that pages less tightly than ours does; ours
 /// never needs it, because it pages the longer list and lets the shorter run dry.
 ///
 /// This is the bound T41 removed without meaning to. Counting DISTINCT ids made
-/// `MAX_ACCUMULATED_HAVE_HEADS` mean what its rustdoc says — but it was also the
+/// `MAXIMUM_ACCUMULATED_HAVE_HEADS` mean what its rustdoc says — but it was also the
 /// only thing that ended the `more: true` loop, and a page that repeats ids, or
 /// carries none at all, advances a distinct-id count by zero. Pages are the
 /// right quantity to count precisely because a peer cannot make one free: every
 /// page is a frame it had to send, whatever is in it.
-const MAX_ADVERT_PAGES: usize = 2 * MAX_ACCUMULATED_HAVE_HEADS.div_ceil(MAX_HAVE_HEADS);
+const MAXIMUM_ADVERT_PAGES: usize = 2 * MAXIMUM_ACCUMULATED_HAVE_HEADS.div_ceil(MAXIMUM_HAVE_HEADS);
 
 /// Default cap on the bytes of DISTINCT advertised id text one exchange retains
 /// (M-26).
 ///
-/// `MAX_ACCUMULATED_HAVE_HEADS` bounds a COUNT, and until T49 nothing anywhere
+/// `MAXIMUM_ACCUMULATED_HAVE_HEADS` bounds a COUNT, and until T49 nothing anywhere
 /// bounded an advertised id's LENGTH — so a million 255-byte ids put ~1.7 GB
 /// live behind that count, and pages of a single ~1 MiB "id" (comfortably under
 /// `NON_SUPPLY_FRAME_CAP`) cost ~2 MiB resident each while barely moving it. The
 /// anti-entropy loop runs one exchange per allowlisted peer, so whatever one
 /// peer can pin, N peers pin N times.
 ///
-/// Sized off the form rule rather than guessed: [`check_advert_ids`] refuses
-/// anything but a 64-lowercase-hex content id, so `MAX_ACCUMULATED_HAVE_HEADS`
+/// Sized off the form rule rather than guessed: [`check_advert_identifiers`] refuses
+/// anything but a 64-lowercase-hex content id, so `MAXIMUM_ACCUMULATED_HAVE_HEADS`
 /// ids is exactly 64 MiB of id text. Charged once per distinct id across BOTH
 /// lists, which makes it strictly tighter than the per-list count cap it backs
 /// up — deliberately, because heads are a subset of directive ids (L-21), so an
@@ -91,7 +91,8 @@ const MAX_ADVERT_PAGES: usize = 2 * MAX_ACCUMULATED_HAVE_HEADS.div_ceil(MAX_HAVE
 /// (T45) may well do. Live cost is a small multiple of it: `absorb_page` keeps
 /// each id in both the accumulator and the dedup set, and `compute_want` clones
 /// again.
-const MAX_ADVERT_ID_BYTES: usize = MAX_ACCUMULATED_HAVE_HEADS * CONTENT_ID_LEN;
+const MAXIMUM_ADVERT_IDENTIFIER_BYTES: usize =
+    MAXIMUM_ACCUMULATED_HAVE_HEADS * CONTENT_IDENTIFIER_LENGTH;
 
 /// Byte cap for any inbound frame that is not a `Supply` (M-16).
 ///
@@ -149,7 +150,7 @@ pub const SUPPLY_HEADROOM_BACKOFF: Duration = Duration::from_secs(60);
 /// Keys are allowlisted peers (the only ones whose `Supply` is ever applied),
 /// so this is never reached by an honest configuration; it exists so that the
 /// maps are bounded by construction rather than by the allowlist's size.
-const SUPPLY_BACKOFF_MAX_PEERS: usize = 4_096;
+const SUPPLY_BACKOFF_MAXIMUM_PEERS: usize = 4_096;
 
 /// Upper bound on ratchet-deferred ids remembered per peer (T72 / L-69).
 ///
@@ -157,7 +158,7 @@ const SUPPLY_BACKOFF_MAX_PEERS: usize = 4_096;
 /// peer; at one 64-hex id plus a `u64` each this is ~400 KiB per peer at the
 /// cap, and past it a peer's further refusals are simply re-fetched as before
 /// (bounded degradation, no eviction of what is already known).
-const RATCHET_DEFERRED_MAX_IDS_PER_PEER: usize = 4_096;
+const RATCHET_DEFERRED_MAXIMUM_IDENTIFIERS_PER_PEER: usize = 4_096;
 
 /// One "rejected remote directive" warn line per peer per this interval
 /// (T72 / L-69) — the M-40 rule (`ConnectionLimiter::should_log_refusal`)
@@ -197,7 +198,7 @@ const STAGE_REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10);
 ///   function of `(remote lamport, local clock)`: refused iff `remote − local
 ///   ≥ MAX_LAMPORT_ADVANCE`, and the local clock only rises. So the verdict
 ///   for an id this peer served cannot change until the clock reaches
-///   `remote − MAX_LAMPORT_ADVANCE + 1`, and until then re-Wanting it buys
+///   `remote − MAXIMUM_LAMPORT_ADVANCE + 1`, and until then re-Wanting it buys
 ///   nothing but the fetch, parse, verify and validate it cost the first time
 ///   (the audit measured 32 × 1 MiB manufactured refusals at 2.73 s per tick
 ///   plus 30 MiB of transfer, per hostile peer, indefinitely). Each refused id
@@ -212,12 +213,14 @@ const STAGE_REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10);
 ///   refusals as fast as it can serve them.
 #[derive(Clone, Debug, Default)]
 pub struct SupplyBackoff {
-    until: Arc<std::sync::Mutex<std::collections::HashMap<EndpointId, std::time::Instant>>>,
+    until: Arc<std::sync::Mutex<std::collections::HashMap<EndpointIdentifier, std::time::Instant>>>,
     /// L-69: per peer, id → the local clock at which the ratchet verdict can
-    /// change (`remote − MAX_LAMPORT_ADVANCE + 1`).
-    ratcheted: Arc<std::sync::Mutex<std::collections::HashMap<EndpointId, RatchetDeferred>>>,
+    /// change (`remote − MAXIMUM_LAMPORT_ADVANCE + 1`).
+    ratcheted:
+        Arc<std::sync::Mutex<std::collections::HashMap<EndpointIdentifier, RatchetDeferred>>>,
     /// L-69: per peer, the stage-refusal warn throttle.
-    refusal_log: Arc<std::sync::Mutex<std::collections::HashMap<EndpointId, StageRefusalLog>>>,
+    refusal_log:
+        Arc<std::sync::Mutex<std::collections::HashMap<EndpointIdentifier, StageRefusalLog>>>,
 }
 
 /// Per-peer state behind [`SupplyBackoff::defer_ratcheted`].
@@ -232,33 +235,40 @@ struct StageRefusalLog {
 
 impl SupplyBackoff {
     /// Whether `peer`'s `Supply` is currently deferred.
-    pub fn is_active(&self, peer: EndpointId, now: std::time::Instant) -> bool {
+    pub fn is_active(&self, peer: EndpointIdentifier, now: std::time::Instant) -> bool {
         self.lock().get(&peer).is_some_and(|until| *until > now)
     }
 
     /// Remember that `peer`'s copy of `id` was refused by the adoption ratchet
     /// against `remote_lamport` (T72 / L-69): it is not worth re-Wanting until
-    /// the local clock reaches `remote_lamport − MAX_LAMPORT_ADVANCE + 1`.
+    /// the local clock reaches `remote_lamport − MAXIMUM_LAMPORT_ADVANCE + 1`.
     ///
     /// Exact by construction: adoption refuses iff `remote − local ≥
     /// MAX_LAMPORT_ADVANCE` (`ledger::service::check_lamport_advance`), so the
     /// first clock at which it can succeed is that threshold. Bounded per peer
-    /// by [`RATCHET_DEFERRED_MAX_IDS_PER_PEER`] and across peers by
-    /// [`SUPPLY_BACKOFF_MAX_PEERS`]; at either cap nothing is recorded, which
+    /// by [`RATCHET_DEFERRED_MAXIMUM_IDENTIFIERS_PER_PEER`] and across peers by
+    /// [`SUPPLY_BACKOFF_MAXIMUM_PEERS`]; at either cap nothing is recorded, which
     /// only costs the re-fetch this exists to avoid.
-    pub fn defer_ratcheted(&self, peer: EndpointId, id: String, remote_lamport: u64) {
+    pub fn defer_ratcheted(
+        &self,
+        peer: EndpointIdentifier,
+        identifier: String,
+        remote_lamport: u64,
+    ) {
         let acceptable_at = remote_lamport
-            .saturating_sub(ledger::service::MAX_LAMPORT_ADVANCE)
+            .saturating_sub(ledger::service::MAXIMUM_LAMPORT_ADVANCE)
             .saturating_add(1);
         let mut peers = self.lock_ratcheted();
-        if peers.len() >= SUPPLY_BACKOFF_MAX_PEERS && !peers.contains_key(&peer) {
+        if peers.len() >= SUPPLY_BACKOFF_MAXIMUM_PEERS && !peers.contains_key(&peer) {
             return;
         }
         let deferred = peers.entry(peer).or_default();
-        if deferred.len() >= RATCHET_DEFERRED_MAX_IDS_PER_PEER && !deferred.contains_key(&id) {
+        if deferred.len() >= RATCHET_DEFERRED_MAXIMUM_IDENTIFIERS_PER_PEER
+            && !deferred.contains_key(&identifier)
+        {
             return;
         }
-        deferred.insert(id, acceptable_at);
+        deferred.insert(identifier, acceptable_at);
     }
 
     /// Drop from `want` every id whose ratchet refusal from `peer` cannot yet
@@ -267,7 +277,7 @@ impl SupplyBackoff {
     /// becomes Wantable on the first tick at which it is adoptable.
     pub fn retain_not_ratcheted(
         &self,
-        peer: EndpointId,
+        peer: EndpointIdentifier,
         want: &mut Vec<String>,
         local_clock: u64,
     ) -> usize {
@@ -281,13 +291,13 @@ impl SupplyBackoff {
             return 0;
         }
         let before = want.len();
-        want.retain(|id| !deferred.contains_key(id));
+        want.retain(|identifier| !deferred.contains_key(identifier));
         before - want.len()
     }
 
     /// How many ids `peer`'s ratchet short-circuit currently holds (tests).
     #[cfg(test)]
-    fn ratcheted_count(&self, peer: EndpointId) -> usize {
+    fn ratcheted_count(&self, peer: EndpointIdentifier) -> usize {
         self.lock_ratcheted()
             .get(&peer)
             .map_or(0, |deferred| deferred.len())
@@ -298,14 +308,14 @@ impl SupplyBackoff {
     /// one. One line per peer per [`STAGE_REFUSAL_LOG_INTERVAL`].
     pub fn should_log_stage_refusal(
         &self,
-        peer: EndpointId,
+        peer: EndpointIdentifier,
         now: std::time::Instant,
     ) -> Option<u64> {
         let mut logs = self
             .refusal_log
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if logs.len() >= SUPPLY_BACKOFF_MAX_PEERS && !logs.contains_key(&peer) {
+        if logs.len() >= SUPPLY_BACKOFF_MAXIMUM_PEERS && !logs.contains_key(&peer) {
             // Unreachable with any real allowlist; an unthrottled peer at the
             // cap is one line per refusal, which is what M-40 accepted before.
             return Some(0);
@@ -327,7 +337,8 @@ impl SupplyBackoff {
 
     fn lock_ratcheted(
         &self,
-    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<EndpointId, RatchetDeferred>> {
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<EndpointIdentifier, RatchetDeferred>>
+    {
         self.ratcheted
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -336,10 +347,10 @@ impl SupplyBackoff {
     /// Defer `peer`'s `Supply` for `backoff` from `now` — the handler's
     /// [`AntiEntropyTimeouts::supply_backoff`], [`SUPPLY_HEADROOM_BACKOFF`] by
     /// default (T71: configurable, so the map records a deadline, not a rule).
-    fn arm(&self, peer: EndpointId, now: std::time::Instant, backoff: Duration) {
+    fn arm(&self, peer: EndpointIdentifier, now: std::time::Instant, backoff: Duration) {
         let mut until = self.lock();
         until.retain(|_, expires| *expires > now);
-        if until.len() >= SUPPLY_BACKOFF_MAX_PEERS && !until.contains_key(&peer) {
+        if until.len() >= SUPPLY_BACKOFF_MAXIMUM_PEERS && !until.contains_key(&peer) {
             // Unreachable with any real allowlist; refuse to grow rather than
             // evict, since a missed backoff costs one deferred batch.
             return;
@@ -349,7 +360,8 @@ impl SupplyBackoff {
 
     fn lock(
         &self,
-    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<EndpointId, std::time::Instant>> {
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<EndpointIdentifier, std::time::Instant>>
+    {
         self.until
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -430,14 +442,14 @@ pub struct AntiEntropyTimeouts {
     /// One value for both sides, so "the client mirrors the server" (M-28) holds
     /// in both directions; `p2p.antiEntropySessionSeconds` sets it (R-7).
     pub session: Duration,
-    /// Pages one peer's `HaveHeads` advert may span — see [`MAX_ADVERT_PAGES`].
-    pub max_advert_pages: usize,
+    /// Pages one peer's `HaveHeads` advert may span — see [`MAXIMUM_ADVERT_PAGES`].
+    pub maximum_advert_pages: usize,
     /// Distinct advertised id bytes one exchange may retain — see
-    /// [`MAX_ADVERT_ID_BYTES`].
-    pub max_advert_id_bytes: usize,
+    /// [`MAXIMUM_ADVERT_IDENTIFIER_BYTES`].
+    pub maximum_advert_identifier_bytes: usize,
     /// Frames one outbound session may read or write (M-28).
     ///
-    /// The client-side mirror of the server's `max_requests_per_connection`,
+    /// The client-side mirror of the server's `maximum_requests_per_connection`,
     /// taken from it below so the two cannot drift, and a backstop rather than a
     /// tight limit for the same reason T24 gives. The client had NO such bound,
     /// which is what let a peer advertising a million ids drive 4,096 `Want`
@@ -447,7 +459,7 @@ pub struct AntiEntropyTimeouts {
     ///
     /// An honest full catch-up at the accumulation cap spends ~8,700 frames: 256
     /// advert pages each way, then one `Want` and one `Supply` per 256-id chunk.
-    pub max_session_frames: usize,
+    pub maximum_session_frames: usize,
     /// How long a peer's `Supply` stays deferred after one of its batches did
     /// not fit under the ledger's size cap (M-39) — see
     /// [`SUPPLY_HEADROOM_BACKOFF`] for the default's reasoning. A field rather
@@ -463,11 +475,11 @@ impl Default for AntiEntropyTimeouts {
             io: Duration::from_secs(30),
             open_stream: Duration::from_secs(10),
             session: Duration::from_secs(300),
-            max_advert_pages: MAX_ADVERT_PAGES,
-            max_advert_id_bytes: MAX_ADVERT_ID_BYTES,
+            maximum_advert_pages: MAXIMUM_ADVERT_PAGES,
+            maximum_advert_identifier_bytes: MAXIMUM_ADVERT_IDENTIFIER_BYTES,
             // Read off the server-side limit rather than restated, so "mirrors
             // the server's budget" stays true by construction (M-28).
-            max_session_frames: AntiEntropyLimits::default().max_requests_per_connection,
+            maximum_session_frames: AntiEntropyLimits::default().maximum_requests_per_connection,
             supply_backoff: SUPPLY_HEADROOM_BACKOFF,
         }
     }
@@ -492,19 +504,19 @@ struct SessionBudget {
     /// Per-frame cap; every timeout handed out is `min(io, time left)`.
     io: Duration,
     /// Advert page cap, carried so the advert reader needs one argument (M-26).
-    max_advert_pages: usize,
+    maximum_advert_pages: usize,
     /// Advert id-byte cap, likewise (M-26).
-    max_advert_id_bytes: usize,
+    maximum_advert_identifier_bytes: usize,
 }
 
 impl SessionBudget {
     fn new(timeouts: &AntiEntropyTimeouts) -> Self {
         Self {
             deadline: tokio::time::Instant::now() + timeouts.session,
-            frames_left: timeouts.max_session_frames,
+            frames_left: timeouts.maximum_session_frames,
             io: timeouts.io,
-            max_advert_pages: timeouts.max_advert_pages,
-            max_advert_id_bytes: timeouts.max_advert_id_bytes,
+            maximum_advert_pages: timeouts.maximum_advert_pages,
+            maximum_advert_identifier_bytes: timeouts.maximum_advert_identifier_bytes,
         }
     }
 
@@ -560,13 +572,13 @@ pub struct AntiEntropyHandler {
     /// comes from: a verifier reconstructs the signed message with this string,
     /// so it must be the same value the local signer was built with, and
     /// nothing on this path may re-derive it from the gossip topic.
-    pub mesh_id: String,
+    pub mesh_identifier: String,
     /// Per-operation connect and I/O timeouts (M-06).
     pub timeouts: AntiEntropyTimeouts,
     /// Inbound connection + per-connection request limits (M-16, T24).
     ///
     /// `limits` and `limiter` are built from the same [`AntiEntropyLimits`] at
-    /// construction; the loop reads `limits.max_requests_per_connection` while
+    /// construction; the loop reads `limits.maximum_requests_per_connection` while
     /// `accept` enforces the connection caps through the shared `limiter`.
     pub limits: AntiEntropyLimits,
     /// Shared connection admission control (M-16); clones share one budget.
@@ -584,7 +596,7 @@ pub struct AntiEntropyHandler {
     /// The peer this node joins from (`p2p.joinFrom`, H-19): what it delivers
     /// is staged as [`ledger::service::RemoteSource::JoinPeer`], adopted past
     /// the adoption ratchet while the ledger's join window is open.
-    pub join_peer: Option<EndpointId>,
+    pub join_peer: Option<EndpointIdentifier>,
     /// The encoding this node dials and gossips in (`format.wire2`, Format
     /// v2 Facet C). Inbound connections are served in whichever encoding their
     /// ALPN names; this decides only what this node asks for.
@@ -666,7 +678,7 @@ impl ProtocolHandler for AntiEntropyHandler {
 async fn serve_anti_entropy(
     handler: &AntiEntropyHandler,
     connection: Connection,
-    remote: EndpointId,
+    remote: EndpointIdentifier,
 ) -> Result<(), String> {
     // Format v2, Facet C: an inbound connection is served in the encoding its
     // ALPN names (the router routes only the two this node registers).
@@ -697,7 +709,7 @@ async fn serve_anti_entropy(
     // sends AND the ones we send back — not just the ones it sends. Counting
     // only inbound frames left the read path disproportionate: a bare
     // `HaveHeads` advert is about thirty bytes and draws back our ENTIRE id
-    // list, one page per `MAX_HAVE_HEADS` ids, and cost exactly one unit of
+    // list, one page per `MAXIMUM_HAVE_HEADS` ids, and cost exactly one unit of
     // budget however many pages that was. On a million-directive ledger that is
     // ~245 pages (tens of MB) per thirty-byte request, repeatable 100,000 times
     // over one connection. Charging per frame written makes the reply's cost
@@ -762,39 +774,40 @@ async fn serve_anti_entropy(
         let Some(accept_wait) = session.clamped_io() else {
             break session_deadline_between_streams(remote, streams_served);
         };
-        let (mut send, mut recv) = match tokio::time::timeout(accept_wait, connection.accept_bi())
-            .await
-        {
-            Ok(Ok(streams)) => streams,
-            Ok(Err(error)) => {
-                if streams_served == 0 {
-                    return Err(error.to_string());
+        let (mut send, mut receive) =
+            match tokio::time::timeout(accept_wait, connection.accept_bi()).await {
+                Ok(Ok(streams)) => streams,
+                Ok(Err(error)) => {
+                    if streams_served == 0 {
+                        return Err(error.to_string());
+                    }
+                    // The peer served its operations and then closed the
+                    // connection. That is an ordinary end of session, not a
+                    // failure, and there is nothing left to close.
+                    return Ok(());
                 }
-                // The peer served its operations and then closed the
-                // connection. That is an ordinary end of session, not a
-                // failure, and there is nothing left to close.
-                return Ok(());
-            }
-            Err(_elapsed) if session.expired() => {
-                break session_deadline_between_streams(remote, streams_served);
-            }
-            Err(_elapsed) => {
-                if streams_served == 0 {
-                    // Close explicitly so the peer learns why rather than
-                    // waiting out its own idle timeout, and so the limiter slot
-                    // is released against a connection that is actually gone.
-                    connection.close(3u32.into(), b"accept-bi-timeout");
-                    return Err("anti-entropy peer opened no stream before the timeout".to_owned());
+                Err(_elapsed) if session.expired() => {
+                    break session_deadline_between_streams(remote, streams_served);
                 }
-                // A connection that DID serve work and then went idle is a
-                // pooled connection its peer has finished with (T42). The same
-                // timeout still fires and still closes it — only the verdict
-                // differs, because reporting an error for every reused
-                // connection's ordinary expiry would bury the T41 case above in
-                // routine noise.
-                break (3u32, b"accept-bi-timeout".as_slice());
-            }
-        };
+                Err(_elapsed) => {
+                    if streams_served == 0 {
+                        // Close explicitly so the peer learns why rather than
+                        // waiting out its own idle timeout, and so the limiter slot
+                        // is released against a connection that is actually gone.
+                        connection.close(3u32.into(), b"accept-bi-timeout");
+                        return Err(
+                            "anti-entropy peer opened no stream before the timeout".to_owned()
+                        );
+                    }
+                    // A connection that DID serve work and then went idle is a
+                    // pooled connection its peer has finished with (T42). The same
+                    // timeout still fires and still closes it — only the verdict
+                    // differs, because reporting an error for every reused
+                    // connection's ordinary expiry would bury the T41 case above in
+                    // routine noise.
+                    break (3u32, b"accept-bi-timeout".as_slice());
+                }
+            };
         streams_served += 1;
         // The stream itself costs one budget unit (T42 review). Frames are
         // charged inside the loop below, but a stream that carries NO frame
@@ -810,10 +823,10 @@ async fn serve_anti_entropy(
         // stream, after which the peer may open another.
         let mut ended: Option<(u32, &[u8])> = None;
         'frames: loop {
-            if requests_handled >= handler.limits.max_requests_per_connection {
+            if requests_handled >= handler.limits.maximum_requests_per_connection {
                 warn!(
                     peer = %remote,
-                    limit = handler.limits.max_requests_per_connection,
+                    limit = handler.limits.maximum_requests_per_connection,
                     "anti-entropy request budget exhausted; closing connection"
                 );
                 ended = Some((4u32, b"request-budget-exhausted".as_slice()));
@@ -840,7 +853,7 @@ async fn serve_anti_entropy(
             // handling below, and is why only the read is wrapped.
             let read = tokio::time::timeout_at(
                 session.deadline,
-                read_message_in(codec, &mut recv, frame_timeout, &mut reservation),
+                read_message_in(codec, &mut receive, frame_timeout, &mut reservation),
             )
             .await;
             let message = match read {
@@ -881,12 +894,12 @@ async fn serve_anti_entropy(
                         }
                     }
                 }
-                WireMessage::Want { ids, .. } => {
+                WireMessage::Want { identifiers, .. } => {
                     // One Supply per Want, trimmed to what the requester can
                     // decode (H-02); it re-Wants any tail we could not fit.
                     // Already 1:1, so the L-01 charge below is the same unit the
                     // read already took. Trimmed WHILE collecting (L-33).
-                    let reply = collect_supply(&handler.ledger, &ids).await;
+                    let reply = collect_supply(&handler.ledger, &identifiers).await;
                     requests_handled = requests_handled.saturating_add(1);
                     if !write_within_session(&mut send, codec, &reply, &session).await? {
                         ended = Some(session_deadline_mid_stream(handler, remote, streams_served));
@@ -946,7 +959,7 @@ async fn serve_anti_entropy(
 /// lives until the deadline and is closed here between operations — and the
 /// peer's pool simply redials on its next use (T42). Nothing to warn about.
 fn session_deadline_between_streams(
-    remote: EndpointId,
+    remote: EndpointIdentifier,
     streams_served: usize,
 ) -> (u32, &'static [u8]) {
     debug!(
@@ -964,10 +977,10 @@ fn session_deadline_between_streams(
 /// honest operation is seconds long and meets the deadline mid-stream only by
 /// the bad luck of straddling it, while a peer holding a stream open frame by
 /// frame always does. Bounded twice: the fields are fixed-size, and one line per
-/// connection at most, so its rate is at most `max_total_connections / session`.
+/// connection at most, so its rate is at most `maximum_total_connections / session`.
 fn session_deadline_mid_stream(
     handler: &AntiEntropyHandler,
-    remote: EndpointId,
+    remote: EndpointIdentifier,
     streams_served: usize,
 ) -> (u32, &'static [u8]) {
     warn!(
@@ -1010,7 +1023,7 @@ async fn write_within_session(
 struct PeerSession {
     connection: Connection,
     send: SendStream,
-    recv: RecvStream,
+    receive: RecvStream,
 }
 
 /// Why an outbound session could not be started (T42).
@@ -1034,7 +1047,7 @@ impl From<AcquireError> for SessionOpenError {
     }
 }
 
-/// Take a connection to `addr` from the per-peer cache (dialling if needed) and
+/// Take a connection to `address` from the per-peer cache (dialling if needed) and
 /// open this operation's bi-stream on it (T42).
 ///
 /// The ONE re-dial an operation gets lives here, and only here: if opening the
@@ -1054,14 +1067,14 @@ impl From<AcquireError> for SessionOpenError {
 async fn open_peer_session(
     endpoint: &iroh::Endpoint,
     handler: &AntiEntropyHandler,
-    addr: iroh::EndpointAddr,
+    address: iroh::EndpointAddr,
 ) -> Result<PeerSession, SessionOpenError> {
-    let peer = addr.id;
+    let peer = address.id;
     let acquired = handler
         .connections
         .acquire(
             endpoint,
-            addr.clone(),
+            address.clone(),
             &handler.allowlist,
             handler.timeouts.connect,
             Reuse::IfLive,
@@ -1070,11 +1083,11 @@ async fn open_peer_session(
         .await?;
     let open_error = match open_bi_bounded(&acquired.connection, handler.timeouts.open_stream).await
     {
-        Ok((send, recv)) => {
+        Ok((send, receive)) => {
             return Ok(PeerSession {
                 connection: acquired.connection,
                 send,
-                recv,
+                receive,
             })
         }
         Err(error) => error,
@@ -1092,7 +1105,7 @@ async fn open_peer_session(
         .connections
         .acquire(
             endpoint,
-            addr,
+            address,
             &handler.allowlist,
             handler.timeouts.connect,
             Reuse::Never,
@@ -1100,10 +1113,10 @@ async fn open_peer_session(
         )
         .await?;
     match open_bi_bounded(&fresh.connection, handler.timeouts.open_stream).await {
-        Ok((send, recv)) => Ok(PeerSession {
+        Ok((send, receive)) => Ok(PeerSession {
             connection: fresh.connection,
             send,
-            recv,
+            receive,
         }),
         Err(error) => {
             handler.connections.invalidate(peer, &fresh.connection);
@@ -1147,19 +1160,19 @@ async fn open_bi_bounded(
 pub async fn fetch_want(
     endpoint: &iroh::Endpoint,
     peer: impl Into<iroh::EndpointAddr>,
-    ids: Vec<String>,
+    identifiers: Vec<String>,
     handler: &AntiEntropyHandler,
 ) {
-    let peer_addr = peer.into();
-    let peer = peer_addr.id;
-    if ids.is_empty() || !handler.allowlist.admits(peer) {
+    let peer_address = peer.into();
+    let peer = peer_address.id;
+    if identifiers.is_empty() || !handler.allowlist.admits(peer) {
         return;
     }
     // H-10/M-28: the session's clock and frame budget start HERE, before the
     // dial, so establishing the connection is spent out of the exchange's own
     // time rather than being free.
     let mut budget = SessionBudget::new(&handler.timeouts);
-    let session = match open_peer_session(endpoint, handler, peer_addr).await {
+    let session = match open_peer_session(endpoint, handler, peer_address).await {
         Ok(session) => session,
         Err(SessionOpenError::Dial(error)) => {
             warn!(peer = %peer, error = %log_error(&error), "anti-entropy connect failed");
@@ -1177,10 +1190,17 @@ pub async fn fetch_want(
     let PeerSession {
         connection,
         mut send,
-        mut recv,
+        mut receive,
     } = session;
-    if let Err(error) =
-        run_want_session(&mut send, &mut recv, ids, handler, peer, &mut budget).await
+    if let Err(error) = run_want_session(
+        &mut send,
+        &mut receive,
+        identifiers,
+        handler,
+        peer,
+        &mut budget,
+    )
+    .await
     {
         // The connection may be the reason this failed; either way the next
         // operation must not inherit it (T42). This drops only the cache's
@@ -1196,14 +1216,14 @@ pub async fn exchange_with_peer(
     peer: impl Into<iroh::EndpointAddr>,
     handler: &AntiEntropyHandler,
 ) {
-    let peer_addr = peer.into();
-    let peer = peer_addr.id;
+    let peer_address = peer.into();
+    let peer = peer_address.id;
     if !handler.allowlist.admits(peer) {
         return;
     }
     // H-10/M-28: see `fetch_want` — the budget covers the dial too.
     let mut budget = SessionBudget::new(&handler.timeouts);
-    let session = match open_peer_session(endpoint, handler, peer_addr).await {
+    let session = match open_peer_session(endpoint, handler, peer_address).await {
         Ok(session) => session,
         Err(SessionOpenError::Dial(error)) => {
             debug!(peer = %peer, %error, "anti-entropy exchange connect failed");
@@ -1221,9 +1241,10 @@ pub async fn exchange_with_peer(
     let PeerSession {
         connection,
         mut send,
-        mut recv,
+        mut receive,
     } = session;
-    if let Err(error) = run_head_exchange(&mut send, &mut recv, handler, peer, &mut budget).await {
+    if let Err(error) = run_head_exchange(&mut send, &mut receive, handler, peer, &mut budget).await
+    {
         handler.connections.invalidate(peer, &connection);
         warn!(peer = %peer, error = %log_error(&error), "anti-entropy head exchange failed");
     }
@@ -1231,14 +1252,14 @@ pub async fn exchange_with_peer(
 
 async fn run_want_session(
     send: &mut SendStream,
-    recv: &mut RecvStream,
-    ids: Vec<String>,
+    receive: &mut RecvStream,
+    identifiers: Vec<String>,
     handler: &AntiEntropyHandler,
-    remote: EndpointId,
+    remote: EndpointIdentifier,
     budget: &mut SessionBudget,
 ) -> Result<(), String> {
-    for chunk in ids.chunks(MAX_SUPPLY_ENTRIES) {
-        fetch_want_chunk(send, recv, chunk, handler, remote, budget).await?;
+    for chunk in identifiers.chunks(MAXIMUM_SUPPLY_ENTRIES) {
+        fetch_want_chunk(send, receive, chunk, handler, remote, budget).await?;
     }
     // Finishing our half is what tells the server this operation is over, so it
     // can move on to the next stream on this connection (T42) instead of
@@ -1249,17 +1270,17 @@ async fn run_want_session(
 
 async fn run_head_exchange(
     send: &mut SendStream,
-    recv: &mut RecvStream,
+    receive: &mut RecvStream,
     handler: &AntiEntropyHandler,
-    remote: EndpointId,
+    remote: EndpointIdentifier,
     budget: &mut SessionBudget,
 ) -> Result<(), String> {
     for page in local_have_heads_pages(&handler.ledger).await {
         let io = budget.charge_frame()?;
         write_message_in(handler.wire_codec, send, &page, io).await?;
     }
-    let (head_txids, directive_ids) =
-        read_have_heads_advert(recv, handler.wire_codec, remote, budget).await?;
+    let (head_transaction_identifiers, directive_identifiers) =
+        read_have_heads_advert(receive, handler.wire_codec, remote, budget).await?;
     // M-39: a peer backed off at the size cap is not asked for anything; the
     // advert above still ran, so it still learns our heads.
     if handler
@@ -1270,21 +1291,21 @@ async fn run_head_exchange(
         let _ = send.finish();
         return Ok(());
     }
-    // L-35 / R-19: membership, not two cloned sets. `all_directive_ids()`
+    // L-35 / R-19: membership, not two cloned sets. `all_directive_identifiers()`
     // cloned every id in the DAG into a fresh `HashSet` here, per peer per
     // tick, under the read lock; `contains_directive` is an O(1) lookup. And
     // a remote head is now checked against the whole DAG rather than our
     // heads alone (the T59 note), so a head we hold as an interior directive
     // is no longer re-wanted.
     let (mut want, local_clock) = {
-        let svc = handler.ledger.read().await;
+        let service = handler.ledger.read().await;
         (
             p2p::anti_entropy::compute_want_by_membership(
-                |id| svc.contains_directive(id),
-                &head_txids,
-                &directive_ids,
+                |identifier| service.contains_directive(identifier),
+                &head_transaction_identifiers,
+                &directive_identifiers,
             ),
-            svc.lamport_clock(),
+            service.lamport_clock(),
         )
     };
     // L-34: `compute_want` only diffs, so a directive this peer serves that we
@@ -1316,17 +1337,17 @@ async fn run_head_exchange(
     let peer = remote.to_string();
     let named = handler.orphan_buffer.read().await.parents_named_by(&peer);
     let held: std::collections::HashSet<String> = {
-        let svc = handler.ledger.read().await;
+        let ledger_service = handler.ledger.read().await;
         named
             .into_iter()
-            .filter(|parent| svc.contains_directive(parent))
+            .filter(|parent| ledger_service.contains_directive(parent))
             .collect()
     };
     let (doomed, already_buffered) = handler.orphan_buffer.read().await.filter_want_for(
         &peer,
         &mut want,
         std::time::Instant::now(),
-        |id| held.contains(id),
+        |held_identifier| held.contains(held_identifier),
     );
     if doomed > 0 {
         debug!(peer = %remote, doomed, "not re-wanting directives that can only wait on one this peer served and was refused for good");
@@ -1351,8 +1372,8 @@ async fn run_head_exchange(
         &remote.to_string(),
         &mut want,
     );
-    for chunk in want.chunks(MAX_SUPPLY_ENTRIES) {
-        fetch_want_chunk(send, recv, chunk, handler, remote, budget).await?;
+    for chunk in want.chunks(MAXIMUM_SUPPLY_ENTRIES) {
+        fetch_want_chunk(send, receive, chunk, handler, remote, budget).await?;
     }
     // See `run_want_session`: the FIN is what releases the server's stream.
     let _ = send.finish();
@@ -1364,8 +1385,8 @@ async fn run_head_exchange(
 /// the same records could name each record's child as its parent and turn this
 /// Want child-first.
 fn order_want_for_peer(buffer: &OrphanBuffer, peer: &str, want: &mut Vec<String>) {
-    p2p::anti_entropy::order_want_ancestors_first(want, |id| {
-        buffer.known_missing_parents_from(peer, id)
+    p2p::anti_entropy::order_want_ancestors_first(want, |identifier| {
+        buffer.known_missing_parents_from(peer, identifier)
     });
 }
 
@@ -1376,7 +1397,7 @@ fn order_want_for_peer(buffer: &OrphanBuffer, peer: &str, want: &mut Vec<String>
 /// it again.
 async fn close_join_window_if_joined(
     handler: &AntiEntropyHandler,
-    remote: EndpointId,
+    remote: EndpointIdentifier,
     want: &[String],
 ) {
     if handler.join_peer != Some(remote)
@@ -1400,15 +1421,15 @@ async fn close_join_window_if_joined(
 /// `compute_want` does downstream (L-21).
 ///
 /// Returns the bytes of id text this page ADDED, which is what
-/// [`read_have_heads_advert`] charges against `max_advert_id_bytes` (M-26). A
+/// [`read_have_heads_advert`] charges against `maximum_advert_identifier_bytes` (M-26). A
 /// repeat costs nothing because it retains nothing — the same reasoning that
 /// makes the distinct-id cap correct, applied to bytes.
 fn absorb_page(into: &mut Vec<String>, seen: &mut HashSet<String>, page: Vec<String>) -> usize {
     let mut retained = 0usize;
-    for id in page {
-        if seen.insert(id.clone()) {
-            retained = retained.saturating_add(id.len());
-            into.push(id);
+    for identifier in page {
+        if seen.insert(identifier.clone()) {
+            retained = retained.saturating_add(identifier.len());
+            into.push(identifier);
         }
     }
     retained
@@ -1417,10 +1438,10 @@ fn absorb_page(into: &mut Vec<String>, seen: &mut HashSet<String>, page: Vec<Str
 /// Refuse an advert page carrying anything that is not a content id (M-26, L-53).
 ///
 /// Every id a peer can legitimately advertise is a SHA-256 content id:
-/// `ledger::hash::compute_content_id` returns 64 lowercase hex characters, and
-/// nothing else ever reaches `head_txids()` or `all_directive_ids()`. So this is
+/// `ledger::hash::compute_content_identifier` returns 64 lowercase hex characters, and
+/// nothing else ever reaches `head_txids()` or `all_directive_identifiers()`. So this is
 /// the rule `openledger-parents` has had since L-29, applied to the other place
-/// a peer hands us ids — and it is also what turns `max_advert_id_bytes` from a
+/// a peer hands us ids — and it is also what turns `maximum_advert_identifier_bytes` from a
 /// guess into arithmetic.
 ///
 /// Refuses the whole advert rather than filtering the offending ids. A peer that
@@ -1431,10 +1452,13 @@ fn absorb_page(into: &mut Vec<String>, seen: &mut HashSet<String>, page: Vec<Str
 /// The offending id is NOT logged — only its length. It is attacker-chosen and
 /// may be most of a megabyte; the same reasoning as `protocol`'s decode-error
 /// elision.
-fn check_advert_ids(remote: EndpointId, ids: &[String]) -> Result<(), String> {
-    match ids.iter().find(|id| !is_content_id(id)) {
+fn check_advert_identifiers(
+    remote: EndpointIdentifier,
+    identifiers: &[String],
+) -> Result<(), String> {
+    match identifiers.iter().find(|identifier| !is_content_identifier(identifier)) {
         Some(malformed) => Err(format!(
-            "peer {remote} advertised a malformed id: {} bytes (expected {CONTENT_ID_LEN} lowercase hex)",
+            "peer {remote} advertised a malformed id: {} bytes (expected {CONTENT_IDENTIFIER_LENGTH} lowercase hex)",
             malformed.len()
         )),
         None => Ok(()),
@@ -1446,7 +1470,7 @@ fn check_advert_ids(remote: EndpointId, ids: &[String]) -> Result<(), String> {
 /// Returns the accumulated head txids and directive ids, **deduplicated**
 /// across pages, preserving first-occurrence order.
 ///
-/// T41: accumulation used to be a plain `extend`, so `MAX_ACCUMULATED_HAVE_HEADS`
+/// T41: accumulation used to be a plain `extend`, so `MAXIMUM_ACCUMULATED_HAVE_HEADS`
 /// counted duplicates. That made the cap answer the wrong question in both
 /// directions. A peer could replay one page — even one id — indefinitely and be
 /// cut off at a million *repeats* rather than a million distinct ids, so the cap
@@ -1469,17 +1493,17 @@ fn check_advert_ids(remote: EndpointId, ids: &[String]) -> Result<(), String> {
 ///
 /// The loop now carries four bounds, three of which a repeated page cannot
 /// dodge because none of them is a function of the ids it carries: the session
-/// deadline and frame budget ([`SessionBudget`]) and `max_advert_pages`. The
-/// fourth, `max_advert_id_bytes`, together with the 64-hex form check, bounds
+/// deadline and frame budget ([`SessionBudget`]) and `maximum_advert_pages`. The
+/// fourth, `maximum_advert_identifier_bytes`, together with the 64-hex form check, bounds
 /// what the ids themselves can cost (M-26, L-53).
 async fn read_have_heads_advert(
-    recv: &mut RecvStream,
+    receive: &mut RecvStream,
     codec: p2p::protocol::WireCodec,
-    remote: EndpointId,
+    remote: EndpointIdentifier,
     budget: &mut SessionBudget,
 ) -> Result<(Vec<String>, Vec<String>), String> {
-    let mut head_txids: Vec<String> = Vec::new();
-    let mut directive_ids: Vec<String> = Vec::new();
+    let mut head_transaction_identifiers: Vec<String> = Vec::new();
+    let mut directive_identifiers: Vec<String> = Vec::new();
     let mut seen_heads: HashSet<String> = HashSet::new();
     let mut seen_directives: HashSet<String> = HashSet::new();
     let mut pages: usize = 0;
@@ -1487,13 +1511,18 @@ async fn read_have_heads_advert(
     loop {
         let io_timeout = budget.charge_frame()?;
         let WireMessage::HaveHeads {
-            head_txids: page_heads,
-            directive_ids: page_directives,
+            head_transaction_identifiers: page_heads,
+            directive_identifiers: page_directives,
             more,
             ..
-        } = read_message_in(codec, recv, io_timeout, &mut FrameReservation::unmetered())
-            .await
-            .map_err(|error| error.to_string())?
+        } = read_message_in(
+            codec,
+            receive,
+            io_timeout,
+            &mut FrameReservation::unmetered(),
+        )
+        .await
+        .map_err(|error| error.to_string())?
         else {
             return Err("expected HaveHeads from peer".to_owned());
         };
@@ -1501,36 +1530,40 @@ async fn read_have_heads_advert(
         // empty page costs exactly as much as a full one. This is the bound
         // that a peer sending nothing cannot avoid paying.
         pages += 1;
-        if pages > budget.max_advert_pages {
+        if pages > budget.maximum_advert_pages {
             return Err(format!(
                 "peer {remote} sent more than {} HaveHeads pages in one advert",
-                budget.max_advert_pages
+                budget.maximum_advert_pages
             ));
         }
-        check_advert_ids(remote, &page_heads)?;
-        check_advert_ids(remote, &page_directives)?;
+        check_advert_identifiers(remote, &page_heads)?;
+        check_advert_identifiers(remote, &page_directives)?;
         retained_bytes = retained_bytes
-            .saturating_add(absorb_page(&mut head_txids, &mut seen_heads, page_heads))
             .saturating_add(absorb_page(
-                &mut directive_ids,
+                &mut head_transaction_identifiers,
+                &mut seen_heads,
+                page_heads,
+            ))
+            .saturating_add(absorb_page(
+                &mut directive_identifiers,
                 &mut seen_directives,
                 page_directives,
             ));
-        if retained_bytes > budget.max_advert_id_bytes {
+        if retained_bytes > budget.maximum_advert_identifier_bytes {
             return Err(format!(
                 "peer {remote} advertised more than {} bytes of distinct ids",
-                budget.max_advert_id_bytes
+                budget.maximum_advert_identifier_bytes
             ));
         }
-        if head_txids.len() > MAX_ACCUMULATED_HAVE_HEADS
-            || directive_ids.len() > MAX_ACCUMULATED_HAVE_HEADS
+        if head_transaction_identifiers.len() > MAXIMUM_ACCUMULATED_HAVE_HEADS
+            || directive_identifiers.len() > MAXIMUM_ACCUMULATED_HAVE_HEADS
         {
             return Err(format!(
-                "peer {remote} advertised more than {MAX_ACCUMULATED_HAVE_HEADS} distinct ids"
+                "peer {remote} advertised more than {MAXIMUM_ACCUMULATED_HAVE_HEADS} distinct ids"
             ));
         }
         if !more {
-            return Ok((head_txids, directive_ids));
+            return Ok((head_transaction_identifiers, directive_identifiers));
         }
     }
 }
@@ -1544,10 +1577,10 @@ async fn read_have_heads_advert(
 /// it forever.
 async fn fetch_want_chunk(
     send: &mut SendStream,
-    recv: &mut RecvStream,
+    receive: &mut RecvStream,
     chunk: &[String],
     handler: &AntiEntropyHandler,
-    remote: EndpointId,
+    remote: EndpointIdentifier,
     budget: &mut SessionBudget,
 ) -> Result<(), String> {
     let mut remaining: Vec<String> = chunk.to_vec();
@@ -1576,7 +1609,7 @@ async fn fetch_want_chunk(
         let io_timeout = budget.charge_frame()?;
         let entries = match read_message_in(
             handler.wire_codec,
-            recv,
+            receive,
             io_timeout,
             &mut FrameReservation::unmetered(),
         )
@@ -1603,10 +1636,13 @@ async fn fetch_want_chunk(
                 "dropped Supply entries this node did not Want"
             );
         }
-        let served: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        let served: HashSet<&str> = entries
+            .iter()
+            .map(|entry| entry.identifier.as_str())
+            .collect();
         let next: Vec<String> = remaining
             .iter()
-            .filter(|id| !served.contains(id.as_str()))
+            .filter(|identifier| !served.contains(identifier.as_str()))
             .cloned()
             .collect();
         let stalled = next.len() == remaining.len();
@@ -1638,21 +1674,24 @@ async fn fetch_want_chunk(
 /// one at a time as they are written, so at most one page of ids is copied
 /// out at once.
 async fn local_have_heads_pages(ledger: &SharedLedger) -> p2p::anti_entropy::HaveHeadsPages {
-    let (heads, directive_ids) = {
-        let svc = ledger.read().await;
+    let (heads, directive_identifiers) = {
+        let service = ledger.read().await;
         // T93 / L-116: what this node serves — not a line adopted from the
         // `.bean` whose rewrite has not succeeded yet.
-        (svc.served_head_txids(), svc.served_sorted_directive_ids())
+        (
+            service.served_head_transaction_identifiers(),
+            service.served_sorted_directive_identifiers(),
+        )
     };
     let mut heads: Vec<String> = heads.into_iter().collect();
     heads.sort_unstable();
-    p2p::anti_entropy::paginate_have_heads_sorted(heads, directive_ids)
+    p2p::anti_entropy::paginate_have_heads_sorted(heads, directive_identifiers)
 }
 
 /// Answer one `Want` from the local ledger: the `Supply` frame to send back.
-async fn collect_supply(ledger: &SharedLedger, ids: &[String]) -> WireMessage {
-    let svc = ledger.read().await;
-    supply_for_want(&svc, ids, make_supply_entry)
+async fn collect_supply(ledger: &SharedLedger, identifiers: &[String]) -> WireMessage {
+    let service = ledger.read().await;
+    supply_for_want(&service, identifiers, make_supply_entry)
 }
 
 /// [`collect_supply`]'s body, with the serializer injected so tests can count
@@ -1673,15 +1712,17 @@ async fn collect_supply(ledger: &SharedLedger, ids: &[String]) -> WireMessage {
 /// making progress: every round serves a non-empty prefix of what it still
 /// lacks and we hold, until nothing we hold is left.
 fn supply_for_want<F>(
-    svc: &ledger::service::LedgerService,
-    ids: &[String],
+    service: &ledger::service::LedgerService,
+    identifiers: &[String],
     mut serialize: F,
 ) -> WireMessage
 where
     F: FnMut(&ledger::model::Directive) -> p2p::protocol::SupplyEntry,
 {
     // T93 / L-116: `served_directive`, not `get_directive`.
-    p2p::anti_entropy::build_supply(ids, |id| svc.served_directive(id).map(&mut serialize))
+    p2p::anti_entropy::build_supply(identifiers, |identifier| {
+        service.served_directive(identifier).map(&mut serialize)
+    })
 }
 
 /// Tally of what `apply_supply_entries` did with one `Supply` batch (M-14).
@@ -1689,11 +1730,11 @@ where
 /// Every entry lands in exactly one bucket, so the fields partition the batch.
 /// Longest rendering of a peer-derived error on the intake/drain path (M-41).
 ///
-/// One number with `p2p::protocol::MAX_DECODE_ERROR_CHARS`: the `MergeError`s
+/// One number with `p2p::protocol::MAXIMUM_DECODE_ERROR_CHARS`: the `MergeError`s
 /// that reach `warn!` here wrap text the peer wrote — an id, a key, a parse
 /// message — and since T66 every one is formatted through [`log_error`], so a
 /// 16 MiB frame cannot become a 16 MiB log line whichever arm refuses it.
-const MAX_LOG_ERROR_CHARS: usize = p2p::protocol::MAX_DECODE_ERROR_CHARS;
+const MAXIMUM_LOG_ERROR_CHARS: usize = p2p::protocol::MAXIMUM_DECODE_ERROR_CHARS;
 
 /// Render `error` for a `warn!` field, bounded (M-41).
 ///
@@ -1701,7 +1742,7 @@ const MAX_LOG_ERROR_CHARS: usize = p2p::protocol::MAX_DECODE_ERROR_CHARS;
 /// parse error was measured at 55 MB on one line (H-18). The bound is applied
 /// as the value is FORMATTED, so nothing downstream holds the full rendering.
 fn log_error(error: &impl std::fmt::Display) -> String {
-    p2p::protocol::bounded_display(error, MAX_LOG_ERROR_CHARS)
+    p2p::protocol::bounded_display(error, MAXIMUM_LOG_ERROR_CHARS)
 }
 
 /// Where a `Supply` batch came from, which decides whether its refusals may be
@@ -1738,7 +1779,7 @@ fn retain_wanted_entries(
     let before = entries.len();
     let kept: Vec<_> = entries
         .into_iter()
-        .filter(|entry| wanted.contains(entry.id.as_str()))
+        .filter(|entry| wanted.contains(entry.identifier.as_str()))
         .collect();
     let dropped = before - kept.len();
     (kept, dropped)
@@ -1782,7 +1823,7 @@ pub(crate) struct SupplyOutcome {
 /// chunks, i.e. ~5 journal records instead of one; the pushed path also
 /// charges the same weight to the connection limiter's byte budget (see
 /// [`apply_supply_entries_from`]).
-const PHASE_ONE_WEIGHT_BUDGET: usize = p2p::protocol::MAX_MESSAGE_SIZE as usize;
+const PHASE_ONE_WEIGHT_BUDGET: usize = p2p::protocol::MAXIMUM_MESSAGE_SIZE as usize;
 
 /// The most parsed weight phase 1 holds on one connection beyond what the
 /// connection limiter's byte budget covers (T88 / M-62, decision (26)): 1 MiB.
@@ -1804,7 +1845,7 @@ thread_local! {
     /// The most parsed weight phase 1 held uncharged on this thread since the
     /// last reset (T88 tests; the unit tests drive phase 1 on a current-thread
     /// runtime, so a thread-local is exact and isolated from other tests).
-    static PHASE_ONE_MAX_UNCHARGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PHASE_ONE_MAXIMUM_UNCHARGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What phase 1 holds for phase 2: validated directives in arrival order, each
@@ -1866,7 +1907,7 @@ enum ChunkVerdict {
 async fn apply_supply_entries(
     handler: &AntiEntropyHandler,
     entries: Vec<p2p::protocol::SupplyEntry>,
-    remote: EndpointId,
+    remote: EndpointIdentifier,
 ) -> SupplyOutcome {
     apply_supply_entries_from(
         handler,
@@ -1900,7 +1941,7 @@ async fn apply_supply_entries(
 async fn apply_supply_entries_from(
     handler: &AntiEntropyHandler,
     entries: Vec<p2p::protocol::SupplyEntry>,
-    remote: EndpointId,
+    remote: EndpointIdentifier,
     origin: SupplyOrigin,
     weight: &mut FrameReservation,
 ) -> SupplyOutcome {
@@ -1971,7 +2012,7 @@ async fn apply_supply_entries_from(
             .ledger
             .read()
             .await
-            .get_directive(&entry.id)
+            .get_directive(&entry.identifier)
             .is_some()
         {
             outcome.skipped_present += 1;
@@ -1983,22 +2024,24 @@ async fn apply_supply_entries_from(
                 // H-18/M-41: bounded — this is the line that was 55 MB.
                 warn!(error = %log_error(&error), peer = %remote, "invalid ALPN supply entry");
                 outcome.rejected += 1;
-                note_intake_refusal(&mut intake_refused, &entry.id, &error);
+                note_intake_refusal(&mut intake_refused, &entry.identifier, &error);
                 continue;
             }
         };
         if let Err(error) = verify_author_allowlisted(&directive, &handler.allowlist) {
             warn!(error = %log_error(&error), peer = %remote, "rejected ALPN supply: author not allowlisted");
             outcome.rejected += 1;
-            note_intake_refusal(&mut intake_refused, &entry.id, &error);
+            note_intake_refusal(&mut intake_refused, &entry.identifier, &error);
             continue;
         }
-        if let Err(error) =
-            verify_remote_signature(&directive, handler.signing_enabled, &handler.mesh_id)
-        {
+        if let Err(error) = verify_remote_signature(
+            &directive,
+            handler.signing_enabled,
+            &handler.mesh_identifier,
+        ) {
             warn!(error = %log_error(&error), peer = %remote, "rejected ALPN supply: signature");
             outcome.rejected += 1;
-            note_intake_refusal(&mut intake_refused, &entry.id, &error);
+            note_intake_refusal(&mut intake_refused, &entry.identifier, &error);
             continue;
         }
         drop(entry);
@@ -2070,9 +2113,10 @@ async fn apply_supply_entries_from(
         // visible to a later child's checks in phase 2.
         chunk.push(directive, bytes, resident);
         #[cfg(test)]
-        PHASE_ONE_MAX_UNCHARGED.with(|max| {
-            max.set(
-                max.get()
+        PHASE_ONE_MAXIMUM_UNCHARGED.with(|maximum| {
+            maximum.set(
+                maximum
+                    .get()
                     .max((base + chunk.weight).saturating_sub(weight.held())),
             );
         });
@@ -2104,20 +2148,20 @@ async fn apply_supply_entries_from(
     // T72 / L-69: a ratchet verdict survives a rolled-back batch — the reload
     // can only lower the clock, and the verdict is monotone in it — so it is
     // recorded whether or not the batch was durable.
-    for (id, remote_lamport) in ratcheted {
+    for (identifier, remote_lamport) in ratcheted {
         handler
             .supply_backoff
-            .defer_ratcheted(remote, id, remote_lamport);
+            .defer_ratcheted(remote, identifier, remote_lamport);
     }
     if !intake_refused.is_empty() || !stage_refused.is_empty() {
         let now = std::time::Instant::now();
         let mut buffer = handler.orphan_buffer.write().await;
         let refusals = buffer.refusals_mut();
-        for id in &intake_refused {
-            refusals.record(&from_peer, id, now);
+        for identifier in &intake_refused {
+            refusals.record(&from_peer, identifier, now);
         }
-        for (peer, id) in &stage_refused {
-            refusals.record(peer, id, now);
+        for (peer, identifier) in &stage_refused {
+            refusals.record(peer, identifier, now);
         }
     }
 
@@ -2170,14 +2214,14 @@ async fn apply_supply_entries_from(
 async fn stage_and_commit_batch(
     handler: &AntiEntropyHandler,
     chunk: PhaseOneChunk,
-    remote: EndpointId,
+    remote: EndpointIdentifier,
     outcome: &mut SupplyOutcome,
     stage_refused: &mut Vec<(String, String)>,
     ratcheted: &mut Vec<(String, u64)>,
 ) -> ChunkVerdict {
     let from_peer = remote.to_string();
     let permit = crate::ledger_commit::acquire_write_permit(&handler.ledger).await;
-    let mut svc = handler.ledger.write().await;
+    let mut service = handler.ledger.write().await;
     // M-39: will the chunk fit? Asked under the permit, so no other writer can
     // move the answer between here and the prepare. A chunk that cannot fit is
     // KNOWN to fail the prepare's cap projection; staging it anyway is what
@@ -2185,10 +2229,10 @@ async fn stage_and_commit_batch(
     // exact record, not a per-entry wire estimate.
     // T100 / M-74: the headroom of the commit the chunk will take — a pending
     // rewrite included (see `LedgerService::write_headroom`).
-    let headroom = svc.write_headroom();
+    let headroom = service.write_headroom();
     let estimated_bytes = chunk.record.record_bytes();
     if estimated_bytes > headroom {
-        drop(svc);
+        drop(service);
         drop(permit);
         let backoff = handler.timeouts.supply_backoff;
         handler
@@ -2220,30 +2264,30 @@ async fn stage_and_commit_batch(
     for (directive, bytes) in chunk.directives {
         // Re-check dedup authoritatively under the write lock: an id may have
         // arrived earlier in this same batch, or via a drained orphan.
-        let content_id = ledger::service::LedgerService::content_id(&directive);
-        if svc.get_directive(&content_id).is_some() {
+        let content_identifier = ledger::service::LedgerService::content_identifier(&directive);
+        if service.get_directive(&content_identifier).is_some() {
             outcome.duplicate += 1;
             continue;
         }
-        let missing_parents = svc.missing_parent_ids(&directive);
+        let missing_parents = service.missing_parent_identifiers(&directive);
         if !missing_parents.is_empty() {
             let mut buffer = handler.orphan_buffer.write().await;
             match buffer.insert(
-                content_id.clone(),
+                content_identifier.clone(),
                 directive,
                 missing_parents,
                 Some(from_peer.clone()),
             ) {
                 OrphanInsert::Buffered => {
-                    debug!(content_id = %content_id, "buffered ALPN directive with missing parents");
+                    debug!(content_id = %content_identifier, "buffered ALPN directive with missing parents");
                 }
                 // L-20: at a full buffer this used to be reported as a
                 // capacity refusal. It is ordinary redelivery.
                 OrphanInsert::Duplicate => {
-                    debug!(content_id = %content_id, "ALPN directive already in the orphan buffer");
+                    debug!(content_id = %content_identifier, "ALPN directive already in the orphan buffer");
                 }
                 OrphanInsert::BudgetExhausted => {
-                    warn!(content_id = %content_id, "orphan buffer full or per-peer quota exceeded");
+                    warn!(content_id = %content_identifier, "orphan buffer full or per-peer quota exceeded");
                 }
             }
             outcome.buffered += 1;
@@ -2257,16 +2301,20 @@ async fn stage_and_commit_batch(
         } else {
             ledger::service::RemoteSource::Peer
         };
-        match svc.stage_remote_directive_from(directive.clone(), source) {
-            Ok(Some(content_id)) => {
-                info!(content_id = %content_id, peer = %remote, "merged remote directive from ALPN");
+        match service.stage_remote_directive_from(directive.clone(), source) {
+            Ok(Some(content_identifier)) => {
+                info!(content_id = %content_identifier, peer = %remote, "merged remote directive from ALPN");
                 outcome.merged += 1;
                 inserted_any = true;
                 staged.add(bytes);
-                if let ledger::model::Directive::Transaction(ref txn) = directive {
+                if let ledger::model::Directive::Transaction(ref transaction_record) = directive {
                     // M-45: the id is in hand; converting must not re-hash.
                     // T77 / L-70: announced after the commit, not here.
-                    announce.push(txn_to_graphql(txn, content_id, true));
+                    announce.push(transaction_to_graphql(
+                        transaction_record,
+                        content_identifier,
+                        true,
+                    ));
                 }
             }
             Ok(None) => {
@@ -2284,19 +2332,19 @@ async fn stage_and_commit_batch(
                     Some(account) => {
                         let mut buffer = handler.orphan_buffer.write().await;
                         match buffer.insert_awaiting_accounts(
-                            content_id.clone(),
+                            content_identifier.clone(),
                             directive,
                             vec![account.clone()],
                             Some(from_peer.clone()),
                         ) {
                             OrphanInsert::Buffered => {
-                                debug!(content_id = %content_id, %account, "buffered ALPN directive awaiting an open");
+                                debug!(content_id = %content_identifier, %account, "buffered ALPN directive awaiting an open");
                             }
                             OrphanInsert::Duplicate => {
-                                debug!(content_id = %content_id, %account, "ALPN directive already in the orphan buffer");
+                                debug!(content_id = %content_identifier, %account, "ALPN directive already in the orphan buffer");
                             }
                             OrphanInsert::BudgetExhausted => {
-                                warn!(content_id = %content_id, "orphan buffer full or per-peer quota exceeded");
+                                warn!(content_id = %content_identifier, "orphan buffer full or per-peer quota exceeded");
                             }
                         }
                         outcome.buffered += 1;
@@ -2305,7 +2353,7 @@ async fn stage_and_commit_batch(
                         handler,
                         remote,
                         &from_peer,
-                        &content_id,
+                        &content_identifier,
                         &error,
                         outcome,
                         &mut refused_here,
@@ -2317,7 +2365,7 @@ async fn stage_and_commit_batch(
     }
 
     if !inserted_any {
-        drop(svc);
+        drop(service);
         stage_refused.append(&mut refused_here);
         return ChunkVerdict::Durable;
     }
@@ -2331,10 +2379,10 @@ async fn stage_and_commit_batch(
     let join_peer = handler.join_peer.map(|peer| peer.to_string());
     let drained = drain_orphans(
         &handler.orphan_buffer,
-        &mut svc,
+        &mut service,
         handler.signing_enabled,
         &handler.allowlist,
-        &handler.mesh_id,
+        &handler.mesh_identifier,
         join_peer.as_deref(),
         &mut budget,
     )
@@ -2348,7 +2396,7 @@ async fn stage_and_commit_batch(
             .ratcheted
             .into_iter()
             .filter(|(peer, _, _)| *peer == from_peer)
-            .map(|(_, id, remote_lamport)| (id, remote_lamport)),
+            .map(|(_, identifier, remote_lamport)| (identifier, remote_lamport)),
     );
     announce.extend(drained.announce);
     if drained.deferred > 0 {
@@ -2378,13 +2426,13 @@ async fn stage_and_commit_batch(
     // M-39: a failed prepare drops the write lock before its reload, so
     // the rollback no longer queues every reader behind a ledger boot.
     let prepared =
-        crate::ledger_commit::prepare_or_recover(&handler.ledger, svc, false, permit).await;
+        crate::ledger_commit::prepare_or_recover(&handler.ledger, service, false, permit).await;
     let failure = match prepared {
         // H-11: the permit is handed to the commit, so a dropped
         // exchange future cannot release the single-writer slot while
         // the batch is still being written.
-        Ok((svc, pending, permit)) => {
-            drop(svc);
+        Ok((service, pending, permit)) => {
+            drop(service);
             crate::ledger_commit::commit_pending(&handler.ledger, pending, permit)
                 .await
                 .err()
@@ -2442,9 +2490,9 @@ enum CommitStage {
 #[allow(clippy::too_many_arguments)]
 fn note_stage_refusal(
     handler: &AntiEntropyHandler,
-    remote: EndpointId,
+    remote: EndpointIdentifier,
     from_peer: &str,
-    content_id: &str,
+    content_identifier: &str,
     error: &ServiceError,
     outcome: &mut SupplyOutcome,
     refused_here: &mut Vec<(String, String)>,
@@ -2465,10 +2513,10 @@ fn note_stage_refusal(
     }
     outcome.rejected += 1;
     if let ServiceError::LamportAdvance { remote, .. } = error {
-        ratcheted.push((content_id.to_owned(), *remote));
+        ratcheted.push((content_identifier.to_owned(), *remote));
     }
     if stage_refusal_is_permanent(error) {
-        refused_here.push((from_peer.to_owned(), content_id.to_owned()));
+        refused_here.push((from_peer.to_owned(), content_identifier.to_owned()));
     }
 }
 
@@ -2478,7 +2526,7 @@ fn note_stage_refusal(
 struct DrainContext<'a> {
     signing_enabled: bool,
     allowlist: &'a PeerAllowlist,
-    mesh_id: &'a str,
+    mesh_identifier: &'a str,
     /// H-19: the join peer, as an orphan entry's `from_peer` spells it.
     join_peer: Option<&'a str>,
 }
@@ -2501,9 +2549,9 @@ impl DrainBudget {
 }
 
 /// Record an intake refusal of `id` if it was a permanent one (L-34).
-fn note_intake_refusal(refused: &mut Vec<String>, id: &str, error: &MergeError) {
+fn note_intake_refusal(refused: &mut Vec<String>, identifier: &str, error: &MergeError) {
     if intake_refusal_is_permanent(error) {
-        refused.push(id.to_owned());
+        refused.push(identifier.to_owned());
     }
 }
 
@@ -2682,15 +2730,17 @@ fn restage_freed_entry(
         warn!(error = %log_error(&error), "rejected resolved orphan: author");
         return refused_if_permanent(intake_refusal_is_permanent(&error));
     }
-    if let Err(error) =
-        verify_remote_signature(&entry.directive, context.signing_enabled, context.mesh_id)
-    {
+    if let Err(error) = verify_remote_signature(
+        &entry.directive,
+        context.signing_enabled,
+        context.mesh_identifier,
+    ) {
         warn!(error = %log_error(&error), "rejected resolved orphan: signature");
         return refused_if_permanent(intake_refusal_is_permanent(&error));
     }
     let bytes = RecordEstimate::directive_bytes(&entry.directive);
     if !budget.admits(bytes) {
-        debug!(content_id = %entry.id, bytes, "resolved orphan deferred: no room under the size cap");
+        debug!(content_id = %entry.identifier, bytes, "resolved orphan deferred: no room under the size cap");
         return Restaged::Deferred;
     }
     // H-19: a freed entry the join peer delivered is still the join peer's.
@@ -2700,14 +2750,14 @@ fn restage_freed_entry(
         ledger::service::RemoteSource::Peer
     };
     match service.stage_remote_directive_from(entry.directive.clone(), source) {
-        Ok(Some(content_id)) => {
-            info!(content_id = %content_id, "resolved orphan directive");
+        Ok(Some(content_identifier)) => {
+            info!(content_id = %content_identifier, "resolved orphan directive");
             budget.staged.add(bytes);
             let announce = match entry.directive {
                 // M-45: the id is in hand; converting must not re-hash.
-                ledger::model::Directive::Transaction(ref txn) => {
-                    Some(Box::new(txn_to_graphql(txn, content_id, true)))
-                }
+                ledger::model::Directive::Transaction(ref transaction) => Some(Box::new(
+                    transaction_to_graphql(transaction, content_identifier, true),
+                )),
                 _ => None,
             };
             Restaged::Staged { announce }
@@ -2724,7 +2774,7 @@ fn restage_freed_entry(
                 return refused_if_permanent(stage_refusal_is_permanent(&error));
             };
             match buffer.insert_awaiting_accounts(
-                entry.id.clone(),
+                entry.identifier.clone(),
                 entry.directive,
                 vec![account.clone()],
                 entry.from_peer,
@@ -2733,11 +2783,11 @@ fn restage_freed_entry(
                 // `Duplicate` here would mean a concurrent re-buffer of the same
                 // id; either way it is resident and waiting on `account`.
                 outcome if outcome.accepted() => {
-                    debug!(content_id = %entry.id, %account, "re-buffered orphan awaiting an open");
+                    debug!(content_id = %entry.identifier, %account, "re-buffered orphan awaiting an open");
                     Restaged::Rebuffered { account }
                 }
                 _ => {
-                    warn!(content_id = %entry.id, "orphan buffer full; dropped re-buffered entry");
+                    warn!(content_id = %entry.identifier, "orphan buffer full; dropped re-buffered entry");
                     Restaged::Dropped
                 }
             }
@@ -2789,18 +2839,18 @@ pub async fn drain_orphans(
     service: &mut ledger::service::LedgerService,
     signing_enabled: bool,
     allowlist: &PeerAllowlist,
-    mesh_id: &str,
+    mesh_identifier: &str,
     join_peer: Option<&str>,
     budget: &mut DrainBudget,
 ) -> DrainOutcome {
     let context = DrainContext {
         signing_enabled,
         allowlist,
-        mesh_id,
+        mesh_identifier,
         join_peer,
     };
     // L-35 / R-19: parent presence is asked of the DAG directly. The cloned
-    // `all_directive_ids()` set this used to keep in step with its own stages
+    // `all_directive_identifiers()` set this used to keep in step with its own stages
     // was an O(N) copy per drain; `contains_directive` is exact under the
     // write lock held here, since a staged directive is in the DAG the moment
     // it is staged.
@@ -2811,16 +2861,17 @@ pub async fn drain_orphans(
     while resolved_any {
         resolved_any = false;
 
-        for parent_id in buffer.wanted_parent_ids() {
-            if !service.contains_directive(&parent_id) {
+        for parent_identifier in buffer.wanted_parent_identifiers() {
+            if !service.contains_directive(&parent_identifier) {
                 continue;
             }
-            for entry in buffer.parent_arrived(&parent_id) {
-                let entry_id = entry.id.clone();
+            for entry in buffer.parent_arrived(&parent_identifier) {
+                let entry_identifier = entry.identifier.clone();
                 let from_peer = entry.from_peer.clone();
                 let outcome = restage_freed_entry(&mut buffer, service, &context, entry, budget);
-                note_drain_refusal(&outcome, from_peer, &entry_id, &mut drained);
-                resolved_any |= made_progress(outcome, entry_id, &mut attempted, &mut drained);
+                note_drain_refusal(&outcome, from_peer, &entry_identifier, &mut drained);
+                resolved_any |=
+                    made_progress(outcome, entry_identifier, &mut attempted, &mut drained);
             }
         }
 
@@ -2831,11 +2882,12 @@ pub async fn drain_orphans(
                 continue;
             }
             for entry in buffer.account_opened(&account) {
-                let entry_id = entry.id.clone();
+                let entry_identifier = entry.identifier.clone();
                 let from_peer = entry.from_peer.clone();
                 let outcome = restage_freed_entry(&mut buffer, service, &context, entry, budget);
-                note_drain_refusal(&outcome, from_peer, &entry_id, &mut drained);
-                resolved_any |= made_progress(outcome, entry_id, &mut attempted, &mut drained);
+                note_drain_refusal(&outcome, from_peer, &entry_identifier, &mut drained);
+                resolved_any |=
+                    made_progress(outcome, entry_identifier, &mut attempted, &mut drained);
             }
         }
     }
@@ -2861,15 +2913,17 @@ pub struct DrainOutcome {
 fn note_drain_refusal(
     outcome: &Restaged,
     from_peer: Option<String>,
-    entry_id: &str,
+    entry_identifier: &str,
     refused: &mut DrainOutcome,
 ) {
     match (outcome, from_peer) {
-        (Restaged::Refused, Some(peer)) => refused.permanent.push((peer, entry_id.to_owned())),
+        (Restaged::Refused, Some(peer)) => {
+            refused.permanent.push((peer, entry_identifier.to_owned()))
+        }
         (Restaged::Ratcheted { remote_lamport }, Some(peer)) => {
             refused
                 .ratcheted
-                .push((peer, entry_id.to_owned(), *remote_lamport));
+                .push((peer, entry_identifier.to_owned(), *remote_lamport));
         }
         _ => {}
     }
@@ -2880,7 +2934,7 @@ fn note_drain_refusal(
 /// counts a deferral.
 fn made_progress(
     outcome: Restaged,
-    entry_id: String,
+    entry_identifier: String,
     attempted: &mut HashSet<(String, String)>,
     drained: &mut DrainOutcome,
 ) -> bool {
@@ -2894,7 +2948,7 @@ fn made_progress(
         // A new (entry, blocking account) pair means the release uncovered a
         // different unmet dependency — worth one more pass. A pair already seen
         // means the entry is going in circles, and does not.
-        Restaged::Rebuffered { account } => attempted.insert((entry_id, account)),
+        Restaged::Rebuffered { account } => attempted.insert((entry_identifier, account)),
         Restaged::Deferred => {
             drained.deferred += 1;
             false
@@ -2943,14 +2997,14 @@ async fn write_message_in(
 /// exceeds it). A frame over the cap whose peek is too short to hold the
 /// discriminator is rejectable — it cannot be a well-formed `Supply`.
 #[cfg(test)]
-fn frame_is_rejectable(len: usize, peek: &[u8]) -> bool {
-    frame_is_rejectable_in(p2p::protocol::WireCodec::V1, len, peek)
+fn frame_is_rejectable(length: usize, peek: &[u8]) -> bool {
+    frame_is_rejectable_in(p2p::protocol::WireCodec::V1, length, peek)
 }
 
 /// [`frame_is_rejectable`] for the encoding `codec` names: a wire-v2 `Supply`
 /// opens with the one-entry map header and its `"supply"` key.
-fn frame_is_rejectable_in(codec: p2p::protocol::WireCodec, len: usize, peek: &[u8]) -> bool {
-    if len <= NON_SUPPLY_FRAME_CAP {
+fn frame_is_rejectable_in(codec: p2p::protocol::WireCodec, length: usize, peek: &[u8]) -> bool {
+    if length <= NON_SUPPLY_FRAME_CAP {
         return false;
     }
     // The offset rule (map header at peek[0], tag entry after it) is stated once,
@@ -3038,7 +3092,7 @@ fn truncated_mid_frame(error: FrameError) -> FrameError {
     }
 }
 
-/// "Read exactly `buf.len()` bytes" abstraction (M-16, L-19).
+/// "Read exactly `buffer.len()` bytes" abstraction (M-16, L-19).
 ///
 /// Lets `read_frame`'s framing logic be exercised by an in-memory reader in
 /// tests while production reads from an iroh [`RecvStream`] via its inherent
@@ -3048,13 +3102,13 @@ fn truncated_mid_frame(error: FrameError) -> FrameError {
 trait ExactReader {
     fn read_exact_bytes(
         &mut self,
-        buf: &mut [u8],
+        buffer: &mut [u8],
     ) -> impl std::future::Future<Output = Result<(), FrameError>>;
 }
 
 impl ExactReader for RecvStream {
-    async fn read_exact_bytes(&mut self, buf: &mut [u8]) -> Result<(), FrameError> {
-        self.read_exact(buf).await.map_err(classify_read_error)
+    async fn read_exact_bytes(&mut self, buffer: &mut [u8]) -> Result<(), FrameError> {
+        self.read_exact(buffer).await.map_err(classify_read_error)
     }
 }
 
@@ -3065,21 +3119,21 @@ impl ExactReader for RecvStream {
 /// see there for why the client side is not charged to the inbound budget.
 #[cfg(test)]
 async fn read_message(
-    recv: &mut RecvStream,
+    receive: &mut RecvStream,
     io_timeout: Duration,
     reservation: &mut FrameReservation,
 ) -> Result<WireMessage, FrameError> {
-    read_frame(recv, io_timeout, reservation).await
+    read_frame(receive, io_timeout, reservation).await
 }
 
 /// [`read_message`] in `codec`.
 async fn read_message_in(
     codec: p2p::protocol::WireCodec,
-    recv: &mut RecvStream,
+    receive: &mut RecvStream,
     io_timeout: Duration,
     reservation: &mut FrameReservation,
 ) -> Result<WireMessage, FrameError> {
-    read_frame_in(codec, recv, io_timeout, reservation).await
+    read_frame_in(codec, receive, io_timeout, reservation).await
 }
 
 /// Read one length-prefixed CBOR frame, applying the M-16 oversized-frame gate
@@ -3090,7 +3144,7 @@ async fn read_message_in(
 ///
 /// The M-16 residual this used to carry — a frame that *does* open with the
 /// `Supply` discriminator but then claims millions of fake entries, which serde
-/// `Content`-buffers in full before `MAX_SUPPLY_ENTRIES` can reject it — is
+/// `Content`-buffers in full before `MAXIMUM_SUPPLY_ENTRIES` can reject it — is
 /// closed by T43. `decode_checked` now runs a bounded CBOR header scan
 /// (`p2p::cbor_scan`) over any `Supply`-discriminator frame and refuses an
 /// `entries` array header claiming more than the cap **before** handing the
@@ -3099,21 +3153,27 @@ async fn read_message_in(
 /// code.
 #[cfg(test)]
 async fn read_frame<R>(
-    recv: &mut R,
+    receive: &mut R,
     io_timeout: Duration,
     reservation: &mut FrameReservation,
 ) -> Result<WireMessage, FrameError>
 where
     R: ExactReader,
 {
-    read_frame_in(p2p::protocol::WireCodec::V1, recv, io_timeout, reservation).await
+    read_frame_in(
+        p2p::protocol::WireCodec::V1,
+        receive,
+        io_timeout,
+        reservation,
+    )
+    .await
 }
 
 /// [`read_frame`] in `codec`: the same gates, with the peek and the decode of
 /// the encoding the connection speaks (Format v2, Facet C).
 async fn read_frame_in<R>(
     codec: p2p::protocol::WireCodec,
-    recv: &mut R,
+    receive: &mut R,
     io_timeout: Duration,
     reservation: &mut FrameReservation,
 ) -> Result<WireMessage, FrameError>
@@ -3125,16 +3185,16 @@ where
     //    is propagated as-is for `serve_anti_entropy` to break on (M-06). An Eof
     //    anywhere BELOW this point is a half-delivered frame and is reported as
     //    the truncation it is.
-    let mut len_buf = [0u8; 4];
-    match tokio::time::timeout(io_timeout, recv.read_exact_bytes(&mut len_buf)).await {
+    let mut length_buffer = [0u8; 4];
+    match tokio::time::timeout(io_timeout, receive.read_exact_bytes(&mut length_buffer)).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => return Err(error),
         Err(_elapsed) => return Err(FrameError::Timeout),
     }
-    let len = u32::from_be_bytes(len_buf) as usize;
-    if len > MAX_MESSAGE_SIZE as usize {
+    let length = u32::from_be_bytes(length_buffer) as usize;
+    if length > MAXIMUM_MESSAGE_SIZE as usize {
         return Err(FrameError::Protocol(format!(
-            "anti-entropy frame too large: {len}"
+            "anti-entropy frame too large: {length}"
         )));
     }
 
@@ -3143,18 +3203,18 @@ where
     //    byte + the "type" entry: if it is not the `Supply` discriminator,
     //    reject now — WITHOUT reading or allocating the remaining `len` bytes.
     //    This tears down a ~670 MiB `Want`/`HaveHeads` vector after ~13 bytes.
-    let peek_len = codec.supply_peek_len();
+    let peek_length = codec.supply_peek_length();
     let mut body: Vec<u8> = Vec::new();
-    if len > NON_SUPPLY_FRAME_CAP {
-        let mut peek = vec![0u8; peek_len];
-        match tokio::time::timeout(io_timeout, recv.read_exact_bytes(&mut peek)).await {
+    if length > NON_SUPPLY_FRAME_CAP {
+        let mut peek = vec![0u8; peek_length];
+        match tokio::time::timeout(io_timeout, receive.read_exact_bytes(&mut peek)).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => return Err(truncated_mid_frame(error)),
             Err(_elapsed) => return Err(FrameError::Timeout),
         }
-        if frame_is_rejectable_in(codec, len, &peek) {
+        if frame_is_rejectable_in(codec, length, &peek) {
             return Err(FrameError::Protocol(format!(
-                "oversized non-supply frame: {len} bytes"
+                "oversized non-supply frame: {length} bytes"
             )));
         }
         // Claims to be `Supply`: carry the peeked bytes forward as the body head.
@@ -3173,22 +3233,22 @@ where
     //    within 2× of the bytes received plus one chunk. A grow the budget
     //    cannot cover tears the frame down at once — never waits for budget,
     //    which would be H-10's wedge — and `reservation`'s owner releases it.
-    while body.len() < len {
-        let want = (len - body.len()).min(READ_CHUNK);
+    while body.len() < length {
+        let want = (length - body.len()).min(READ_CHUNK);
         let filled = body.len() + want;
         if filled > body.capacity() {
-            let capacity = body.capacity().saturating_mul(2).clamp(filled, len);
+            let capacity = body.capacity().saturating_mul(2).clamp(filled, length);
             if !reservation.grow_to(capacity) {
                 return Err(FrameError::Protocol(format!(
                     "anti-entropy frame refused: in-flight frame byte budget exhausted \
-                     ({len}-byte frame)"
+                     ({length}-byte frame)"
                 )));
             }
             body.reserve_exact(capacity - body.len());
         }
         let start = body.len();
         body.resize(filled, 0);
-        match tokio::time::timeout(io_timeout, recv.read_exact_bytes(&mut body[start..])).await {
+        match tokio::time::timeout(io_timeout, receive.read_exact_bytes(&mut body[start..])).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => return Err(truncated_mid_frame(error)),
             Err(_elapsed) => return Err(FrameError::Timeout),
@@ -3272,9 +3332,9 @@ pub(crate) mod tests {
             .expect("bind direct-only Iroh endpoint")
     }
 
-    /// Wait until `endpoint` has an IPv4 socket [`loopback_addr`] can name.
+    /// Wait until `endpoint` has an IPv4 socket [`loopback_address`] can name.
     ///
-    /// It used to wait for `Endpoint::addr` to advertise an IP, and every test
+    /// It used to wait for `Endpoint::address` to advertise an IP, and every test
     /// dialled that advertisement — which names the machine's interface
     /// addresses (Wi-Fi, VPN), never loopback. A test therefore dialled over
     /// the LAN interface: a network change mid-run (a DHCP renewal, Wi-Fi power
@@ -3301,7 +3361,7 @@ pub(crate) mod tests {
     /// Where a test dials `endpoint`: its own IPv4 socket, on loopback, so a
     /// test never depends on the machine's network (see
     /// [`wait_until_dialable`]).
-    pub(crate) fn loopback_addr(endpoint: &Endpoint) -> iroh::EndpointAddr {
+    pub(crate) fn loopback_address(endpoint: &Endpoint) -> iroh::EndpointAddr {
         let port = endpoint
             .bound_sockets()
             .into_iter()
@@ -3380,7 +3440,7 @@ pub(crate) mod tests {
             orphan_buffer: Arc::new(RwLock::new(OrphanBuffer::new())),
             allowlist,
             signing_enabled: false,
-            mesh_id: String::new(),
+            mesh_identifier: String::new(),
             timeouts,
             limits,
             limiter: ConnectionLimiter::new(limits),
@@ -3398,23 +3458,23 @@ pub(crate) mod tests {
     /// the gate fires WITHOUT the (absent) body ever being present to read.
     struct SliceReader<'a> {
         data: &'a [u8],
-        pos: usize,
+        position: usize,
     }
 
     impl ExactReader for SliceReader<'_> {
-        async fn read_exact_bytes(&mut self, buf: &mut [u8]) -> Result<(), FrameError> {
-            let end = self.pos + buf.len();
+        async fn read_exact_bytes(&mut self, buffer: &mut [u8]) -> Result<(), FrameError> {
+            let end = self.position + buffer.len();
             if end > self.data.len() {
                 return Err(FrameError::Eof);
             }
-            buf.copy_from_slice(&self.data[self.pos..end]);
-            self.pos = end;
+            buffer.copy_from_slice(&self.data[self.position..end]);
+            self.position = end;
             Ok(())
         }
     }
 
     fn slice_reader(data: &[u8]) -> SliceReader<'_> {
-        SliceReader { data, pos: 0 }
+        SliceReader { data, position: 0 }
     }
 
     /// B: the pure oversized-frame decision. Within the cap nothing is
@@ -3449,8 +3509,8 @@ pub(crate) mod tests {
         // Frame a Want-shaped CBOR head with a length prefix claiming a ~2 MiB
         // body (> NON_SUPPLY_FRAME_CAP). The body itself is never provided.
         let want_head = WireMessage::want(vec!["x".to_owned()]).to_cbor().unwrap();
-        let claimed_len = (NON_SUPPLY_FRAME_CAP + 1_000_000) as u32;
-        let mut framed = claimed_len.to_be_bytes().to_vec();
+        let claimed_length = (NON_SUPPLY_FRAME_CAP + 1_000_000) as u32;
+        let mut framed = claimed_length.to_be_bytes().to_vec();
         framed.extend_from_slice(&want_head);
 
         let mut reader = slice_reader(&framed);
@@ -3468,13 +3528,13 @@ pub(crate) mod tests {
     }
 
     /// B: a genuine `Supply` larger than the non-supply cap (but within
-    /// `MAX_MESSAGE_SIZE` and `MAX_SUPPLY_ENTRIES`) is accepted — no false
+    /// `MAXIMUM_MESSAGE_SIZE` and `MAXIMUM_SUPPLY_ENTRIES`) is accepted — no false
     /// rejection — exercising the peek-carry-forward + chunked body read.
     #[tokio::test]
     async fn read_frame_accepts_genuine_large_supply() {
         let entries: Vec<p2p::protocol::SupplyEntry> = (0..12)
             .map(|index| p2p::protocol::SupplyEntry {
-                id: format!("{index:064x}"),
+                identifier: format!("{index:064x}"),
                 kind: p2p::protocol::DirectiveKind::Open,
                 economic_bean: "x".repeat(120 * 1024),
                 envelope: std::collections::BTreeMap::new(),
@@ -3482,13 +3542,13 @@ pub(crate) mod tests {
             .collect();
         let message = WireMessage::supply(entries);
         let wire = message.to_wire().expect("frame large supply");
-        let body_len = wire.len() - 4;
+        let body_length = wire.len() - 4;
         assert!(
-            body_len > NON_SUPPLY_FRAME_CAP,
-            "test frame must exceed the non-supply cap: {body_len}"
+            body_length > NON_SUPPLY_FRAME_CAP,
+            "test frame must exceed the non-supply cap: {body_length}"
         );
         assert!(
-            body_len <= MAX_MESSAGE_SIZE as usize,
+            body_length <= MAXIMUM_MESSAGE_SIZE as usize,
             "and stay within 16 MiB"
         );
 
@@ -3512,8 +3572,8 @@ pub(crate) mod tests {
         let want_head = WireMessage::want(vec!["x".to_owned()])
             .to_cbor_in(codec)
             .unwrap();
-        let claimed_len = (NON_SUPPLY_FRAME_CAP + 1_000_000) as u32;
-        let mut framed = claimed_len.to_be_bytes().to_vec();
+        let claimed_length = (NON_SUPPLY_FRAME_CAP + 1_000_000) as u32;
+        let mut framed = claimed_length.to_be_bytes().to_vec();
         framed.extend_from_slice(&want_head);
         let error = read_frame_in(
             codec,
@@ -3530,7 +3590,7 @@ pub(crate) mod tests {
 
         let entries: Vec<p2p::protocol::SupplyEntry> = (0..12)
             .map(|index| p2p::protocol::SupplyEntry {
-                id: format!("{index:064x}"),
+                identifier: format!("{index:064x}"),
                 kind: p2p::protocol::DirectiveKind::Open,
                 economic_bean: "x".repeat(120 * 1024),
                 envelope: std::collections::BTreeMap::new(),
@@ -3593,29 +3653,41 @@ pub(crate) mod tests {
         let endpoint_one = bind_direct_endpoint().await;
         let endpoint_two = bind_direct_endpoint().await;
 
-        let id_zero = endpoint_zero.id();
-        let id_one = endpoint_one.id();
-        let id_two = endpoint_two.id();
+        let identifier_zero = endpoint_zero.id();
+        let identifier_one = endpoint_one.id();
+        let identifier_two = endpoint_two.id();
 
-        let allow_zero = PeerAllowlist::parse(&[id_one.to_string(), id_two.to_string()])
-            .expect("allowlist zero");
-        let allow_one = PeerAllowlist::parse(&[id_zero.to_string(), id_two.to_string()])
-            .expect("allowlist one");
-        let allow_two = PeerAllowlist::parse(&[id_zero.to_string(), id_one.to_string()])
-            .expect("allowlist two");
+        let allow_zero =
+            PeerAllowlist::parse(&[identifier_one.to_string(), identifier_two.to_string()])
+                .expect("allowlist zero");
+        let allow_one =
+            PeerAllowlist::parse(&[identifier_zero.to_string(), identifier_two.to_string()])
+                .expect("allowlist one");
+        let allow_two =
+            PeerAllowlist::parse(&[identifier_zero.to_string(), identifier_one.to_string()])
+                .expect("allowlist two");
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_zero: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("zero.bean"), id_zero.to_string())
-                .expect("boot ledger zero"),
+            LedgerService::boot(
+                temporary_directory.path().join("zero.bean"),
+                identifier_zero.to_string(),
+            )
+            .expect("boot ledger zero"),
         ));
         let ledger_one: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("one.bean"), id_one.to_string())
-                .expect("boot ledger one"),
+            LedgerService::boot(
+                temporary_directory.path().join("one.bean"),
+                identifier_one.to_string(),
+            )
+            .expect("boot ledger one"),
         ));
         let ledger_two: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("two.bean"), id_two.to_string())
-                .expect("boot ledger two"),
+            LedgerService::boot(
+                temporary_directory.path().join("two.bean"),
+                identifier_two.to_string(),
+            )
+            .expect("boot ledger two"),
         ));
 
         {
@@ -3665,13 +3737,13 @@ pub(crate) mod tests {
         wait_until_dialable(&endpoint_one).await;
         wait_until_dialable(&endpoint_two).await;
 
-        let addr_zero = loopback_addr(&endpoint_zero);
-        let addr_one = loopback_addr(&endpoint_one);
+        let address_zero = loopback_address(&endpoint_zero);
+        let address_one = loopback_address(&endpoint_one);
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
-            exchange_with_peer(&endpoint_one, addr_zero.clone(), &handler_one).await;
-            exchange_with_peer(&endpoint_two, addr_one.clone(), &handler_two).await;
+            exchange_with_peer(&endpoint_one, address_zero.clone(), &handler_one).await;
+            exchange_with_peer(&endpoint_two, address_one.clone(), &handler_two).await;
             let count_one = ledger_one.read().await.directive_count();
             let count_two = ledger_two.read().await.directive_count();
             if count_one == source_count && count_two == source_count {
@@ -3679,7 +3751,7 @@ pub(crate) mod tests {
             }
             if tokio::time::Instant::now() > deadline {
                 let probe = endpoint_one
-                    .connect(addr_zero.clone(), p2p::protocol::ANTI_ENTROPY_ALPN)
+                    .connect(address_zero.clone(), p2p::protocol::ANTI_ENTROPY_ALPN)
                     .await;
                 let _ = router_zero.shutdown().await;
                 let _ = router_one.shutdown().await;
@@ -3726,22 +3798,32 @@ pub(crate) mod tests {
         let endpoint_source = bind_direct_endpoint().await;
         let endpoint_sink = bind_direct_endpoint().await;
 
-        let id_source = endpoint_source.id();
-        let id_sink = endpoint_sink.id();
+        let identifier_source = endpoint_source.id();
+        let identifier_sink = endpoint_sink.id();
 
-        let allow_source = PeerAllowlist::parse(&[id_sink.to_string()]).expect("allowlist source");
-        let allow_sink = PeerAllowlist::parse(&[id_source.to_string()]).expect("allowlist sink");
+        let allow_source =
+            PeerAllowlist::parse(&[identifier_sink.to_string()]).expect("allowlist source");
+        let allow_sink =
+            PeerAllowlist::parse(&[identifier_source.to_string()]).expect("allowlist sink");
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let source_path = temp_dir.path().join("source.bean");
-        write_open_directive_ledger(&source_path, directive_count, &id_source.to_string());
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let source_path = temporary_directory.path().join("source.bean");
+        write_open_directive_ledger(
+            &source_path,
+            directive_count,
+            &identifier_source.to_string(),
+        );
 
         let ledger_source: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(source_path, id_source.to_string()).expect("boot source ledger"),
+            LedgerService::boot(source_path, identifier_source.to_string())
+                .expect("boot source ledger"),
         ));
         let ledger_sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("sink.bean"), id_sink.to_string())
-                .expect("boot sink ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("sink.bean"),
+                identifier_sink.to_string(),
+            )
+            .expect("boot sink ledger"),
         ));
 
         let source_count = ledger_source.read().await.directive_count();
@@ -3761,11 +3843,11 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_source).await;
         wait_until_dialable(&endpoint_sink).await;
-        let addr_source = loopback_addr(&endpoint_source);
+        let address_source = loopback_address(&endpoint_source);
 
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            exchange_with_peer(&endpoint_sink, addr_source.clone(), &handler_sink).await;
+            exchange_with_peer(&endpoint_sink, address_source.clone(), &handler_sink).await;
             let count = ledger_sink.read().await.directive_count();
             if count == source_count {
                 break;
@@ -3790,7 +3872,7 @@ pub(crate) mod tests {
         run_catchup_beyond_caps(1_500, Duration::from_secs(180)).await;
     }
 
-    /// H-02: 4_300 directives additionally crosses `MAX_HAVE_HEADS` (4_096), so
+    /// H-02: 4_300 directives additionally crosses `MAXIMUM_HAVE_HEADS` (4_096), so
     /// the head advert itself has to paginate.
     ///
     /// Formerly `#[ignore]`d: the receiving side re-serialized and fsynced the
@@ -3863,20 +3945,23 @@ pub(crate) mod tests {
         let endpoint_client = bind_direct_endpoint().await;
         let endpoint_tarpit = bind_direct_endpoint().await;
 
-        let id_client = endpoint_client.id();
-        let id_tarpit = endpoint_tarpit.id();
+        let identifier_client = endpoint_client.id();
+        let identifier_tarpit = endpoint_tarpit.id();
 
         let router_tarpit = Router::builder(endpoint_tarpit.clone())
             .accept(p2p::protocol::ANTI_ENTROPY_ALPN, TarpitHandler)
             .spawn();
 
         let allow_client =
-            PeerAllowlist::parse(&[id_tarpit.to_string()]).expect("allowlist client");
+            PeerAllowlist::parse(&[identifier_tarpit.to_string()]).expect("allowlist client");
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("client.bean"), id_client.to_string())
-                .expect("boot client ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("client.bean"),
+                identifier_client.to_string(),
+            )
+            .expect("boot client ledger"),
         ));
 
         let handler_client =
@@ -3884,13 +3969,13 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_client).await;
         wait_until_dialable(&endpoint_tarpit).await;
-        let addr_tarpit = loopback_addr(&endpoint_tarpit);
+        let address_tarpit = loopback_address(&endpoint_tarpit);
 
         // 4×io is a generous bound: the exchange should return at ~io (500 ms)
         // once the read against the silent peer times out.
         let outcome = tokio::time::timeout(
             Duration::from_millis(2_000),
-            exchange_with_peer(&endpoint_client, addr_tarpit, &handler_client),
+            exchange_with_peer(&endpoint_client, address_tarpit, &handler_client),
         )
         .await;
 
@@ -3914,25 +3999,26 @@ pub(crate) mod tests {
         let endpoint_source = bind_direct_endpoint().await;
         let endpoint_tarpit = bind_direct_endpoint().await;
 
-        let id_client = endpoint_client.id();
-        let id_source = endpoint_source.id();
-        let id_tarpit = endpoint_tarpit.id();
+        let identifier_client = endpoint_client.id();
+        let identifier_source = endpoint_source.id();
+        let identifier_tarpit = endpoint_tarpit.id();
 
         // Seed the healthy source with independent `open`s (no parent chain), so
         // one exchange round transfers and applies the whole set with no orphan
         // buffering — the single-tick convergence here is deterministic, unlike a
         // transaction that depends on its parents arriving first.
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let source_path = temp_dir.path().join("source.bean");
-        write_open_directive_ledger(&source_path, 5, &id_source.to_string());
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let source_path = temporary_directory.path().join("source.bean");
+        write_open_directive_ledger(&source_path, 5, &identifier_source.to_string());
         let ledger_source: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(source_path, id_source.to_string()).expect("boot source ledger"),
+            LedgerService::boot(source_path, identifier_source.to_string())
+                .expect("boot source ledger"),
         ));
         let source_count = ledger_source.read().await.directive_count();
         assert_eq!(source_count, 5, "seed: five independent opens");
 
         let allow_source =
-            PeerAllowlist::parse(&[id_client.to_string()]).expect("allowlist source");
+            PeerAllowlist::parse(&[identifier_client.to_string()]).expect("allowlist source");
         let handler_source = make_handler(ledger_source.clone(), allow_source);
         let router_source = Router::builder(endpoint_source.clone())
             .accept(p2p::protocol::ANTI_ENTROPY_ALPN, handler_source.clone())
@@ -3942,11 +4028,15 @@ pub(crate) mod tests {
             .accept(p2p::protocol::ANTI_ENTROPY_ALPN, TarpitHandler)
             .spawn();
 
-        let allow_client = PeerAllowlist::parse(&[id_source.to_string(), id_tarpit.to_string()])
-            .expect("allowlist client");
+        let allow_client =
+            PeerAllowlist::parse(&[identifier_source.to_string(), identifier_tarpit.to_string()])
+                .expect("allowlist client");
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("client.bean"), id_client.to_string())
-                .expect("boot client ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("client.bean"),
+                identifier_client.to_string(),
+            )
+            .expect("boot client ledger"),
         ));
         let handler_client =
             make_handler_with_timeouts(ledger_client.clone(), allow_client, short_timeouts());
@@ -3955,8 +4045,8 @@ pub(crate) mod tests {
         wait_until_dialable(&endpoint_source).await;
         wait_until_dialable(&endpoint_tarpit).await;
 
-        let addr_source = loopback_addr(&endpoint_source);
-        let addr_tarpit = loopback_addr(&endpoint_tarpit);
+        let address_source = loopback_address(&endpoint_source);
+        let address_tarpit = loopback_address(&endpoint_tarpit);
 
         // Each tick runs BOTH peers' exchanges concurrently, exactly as
         // `spawn_anti_entropy_loop` now does: spawn into a JoinSet and drain
@@ -3966,17 +4056,17 @@ pub(crate) mod tests {
         // loop), a single drain would exceed its bound and the client would
         // never converge.
         let run_concurrent_tick = || {
-            let addr_source = addr_source.clone();
-            let addr_tarpit = addr_tarpit.clone();
+            let address_source = address_source.clone();
+            let address_tarpit = address_tarpit.clone();
             let endpoint_client = endpoint_client.clone();
             let handler_client = handler_client.clone();
             async move {
                 let mut set = tokio::task::JoinSet::new();
-                for addr in [addr_source, addr_tarpit] {
+                for address in [address_source, address_tarpit] {
                     let endpoint = endpoint_client.clone();
                     let handler = handler_client.clone();
                     set.spawn(async move {
-                        exchange_with_peer(&endpoint, addr, &handler).await;
+                        exchange_with_peer(&endpoint, address, &handler).await;
                     });
                 }
                 while set.join_next().await.is_some() {}
@@ -4026,24 +4116,30 @@ pub(crate) mod tests {
         let endpoint_client = bind_direct_endpoint().await;
         let endpoint_source = bind_direct_endpoint().await;
 
-        let id_client = endpoint_client.id();
-        let id_source = endpoint_source.id();
+        let identifier_client = endpoint_client.id();
+        let identifier_source = endpoint_source.id();
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_source: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("source.bean"), id_source.to_string())
-                .expect("boot source ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("source.bean"),
+                identifier_source.to_string(),
+            )
+            .expect("boot source ledger"),
         ));
         let source_count = seed_funding_ledger(&ledger_source).await;
 
         let allow_source =
-            PeerAllowlist::parse(&[id_client.to_string()]).expect("allowlist source");
+            PeerAllowlist::parse(&[identifier_client.to_string()]).expect("allowlist source");
         let allow_client =
-            PeerAllowlist::parse(&[id_source.to_string()]).expect("allowlist client");
+            PeerAllowlist::parse(&[identifier_source.to_string()]).expect("allowlist client");
 
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("client.bean"), id_client.to_string())
-                .expect("boot client ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("client.bean"),
+                identifier_client.to_string(),
+            )
+            .expect("boot client ledger"),
         ));
 
         let handler_source =
@@ -4057,11 +4153,11 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_client).await;
         wait_until_dialable(&endpoint_source).await;
-        let addr_source = loopback_addr(&endpoint_source);
+        let address_source = loopback_address(&endpoint_source);
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
-            exchange_with_peer(&endpoint_client, addr_source.clone(), &handler_client).await;
+            exchange_with_peer(&endpoint_client, address_source.clone(), &handler_client).await;
             if ledger_client.read().await.directive_count() == source_count {
                 break;
             }
@@ -4077,23 +4173,31 @@ pub(crate) mod tests {
 
     /// L-21: a `Want` listing the same id N times yields exactly ONE `SupplyEntry`.
     #[tokio::test]
-    async fn collect_supply_dedups_repeated_ids() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+    async fn collect_supply_dedups_repeated_identifiers() {
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("led.bean"), "author".to_owned())
-                .expect("boot ledger"),
-        ));
-        let id = {
-            let mut svc = ledger.write().await;
-            svc.open_account(
-                "Assets:Cash".to_owned(),
-                NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date"),
-                vec!["USD".to_owned()],
+            LedgerService::boot(
+                temporary_directory.path().join("led.bean"),
+                "author".to_owned(),
             )
-            .expect("open account")
+            .expect("boot ledger"),
+        ));
+        let identifier = {
+            let mut service = ledger.write().await;
+            service
+                .open_account(
+                    "Assets:Cash".to_owned(),
+                    NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date"),
+                    vec!["USD".to_owned()],
+                )
+                .expect("open account")
         };
 
-        let reply = collect_supply(&ledger, &[id.clone(), id.clone(), id.clone()]).await;
+        let reply = collect_supply(
+            &ledger,
+            &[identifier.clone(), identifier.clone(), identifier.clone()],
+        )
+        .await;
         let WireMessage::Supply { entries, .. } = reply else {
             panic!("a Want is answered with a Supply");
         };
@@ -4102,26 +4206,30 @@ pub(crate) mod tests {
             1,
             "one directive → one entry, however many copies the Want listed"
         );
-        assert_eq!(entries[0].id, id);
+        assert_eq!(entries[0].identifier, identifier);
     }
 
     /// M-14: an entry whose id is already in the DAG is skipped BEFORE
     /// `validate_supply_entry`, even when its body would fail validation.
     #[tokio::test]
-    async fn apply_supply_entries_skips_present_id_without_validating() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+    async fn apply_supply_entries_skips_present_identifier_without_validating() {
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("led.bean"), "author".to_owned())
-                .expect("boot ledger"),
-        ));
-        let present_id = {
-            let mut svc = ledger.write().await;
-            svc.open_account(
-                "Assets:Cash".to_owned(),
-                NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date"),
-                vec!["USD".to_owned()],
+            LedgerService::boot(
+                temporary_directory.path().join("led.bean"),
+                "author".to_owned(),
             )
-            .expect("open account")
+            .expect("boot ledger"),
+        ));
+        let present_identifier = {
+            let mut service = ledger.write().await;
+            service
+                .open_account(
+                    "Assets:Cash".to_owned(),
+                    NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date"),
+                    vec!["USD".to_owned()],
+                )
+                .expect("open account")
         };
         assert_eq!(ledger.read().await.directive_count(), 1);
 
@@ -4130,7 +4238,7 @@ pub(crate) mod tests {
         // (skipped_present); without it, it reaches validate and is counted
         // rejected instead.
         let entry = p2p::protocol::SupplyEntry {
-            id: present_id.clone(),
+            identifier: present_identifier.clone(),
             kind: p2p::protocol::DirectiveKind::Open,
             economic_bean: "this is not valid beancount".to_owned(),
             envelope: std::collections::BTreeMap::new(),
@@ -4154,9 +4262,9 @@ pub(crate) mod tests {
         );
 
         // Ledger unchanged: still exactly D.
-        let svc = ledger.read().await;
-        assert_eq!(svc.directive_count(), 1);
-        assert!(svc.get_directive(&present_id).is_some());
+        let service = ledger.read().await;
+        assert_eq!(service.directive_count(), 1);
+        assert!(service.get_directive(&present_identifier).is_some());
     }
 
     /// M-14 does not over-skip: a genuinely new, valid entry still merges.
@@ -4165,25 +4273,35 @@ pub(crate) mod tests {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         // A source ledger authored by `author`: its `open` is stamped with
         // `openledger-author` = an allowlisted id, so the served entry passes
         // `verify_author_allowlisted`.
-        let mut source = LedgerService::boot(temp_dir.path().join("src.bean"), author.to_string())
-            .expect("boot source");
-        let open_id = source
+        let mut source = LedgerService::boot(
+            temporary_directory.path().join("src.bean"),
+            author.to_string(),
+        )
+        .expect("boot source");
+        let open_identifier = source
             .open_account(
                 "Assets:Cash".to_owned(),
                 NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date"),
                 vec!["USD".to_owned()],
             )
             .expect("open account");
-        let entry = make_supply_entry(source.get_directive(&open_id).expect("directive present"));
+        let entry = make_supply_entry(
+            source
+                .get_directive(&open_identifier)
+                .expect("directive present"),
+        );
 
         // A sink ledger that has never seen this id.
         let sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("sink.bean"), "sink".to_owned())
-                .expect("boot sink"),
+            LedgerService::boot(
+                temporary_directory.path().join("sink.bean"),
+                "sink".to_owned(),
+            )
+            .expect("boot sink"),
         ));
         let handler = make_handler(sink.clone(), allow);
         let remote = iroh::SecretKey::generate().public();
@@ -4202,14 +4320,14 @@ pub(crate) mod tests {
 
     /// `count` opens authored by `author`, served as Supply entries.
     fn remote_open_entries(
-        dir: &std::path::Path,
+        directory: &std::path::Path,
         author: &str,
         count: usize,
     ) -> Vec<p2p::protocol::SupplyEntry> {
-        let mut source =
-            LedgerService::boot(dir.join("m39-source.bean"), author.to_owned()).expect("boot");
+        let mut source = LedgerService::boot(directory.join("m39-source.bean"), author.to_owned())
+            .expect("boot");
         let day = NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date");
-        let ids: Vec<String> = (0..count)
+        let identifiers: Vec<String> = (0..count)
             .map(|index| {
                 source
                     .open_account_staged(
@@ -4222,7 +4340,10 @@ pub(crate) mod tests {
             })
             .collect();
         source.compact().expect("source commit");
-        ids.iter().map(|id| entry_for(&source, id)).collect()
+        identifiers
+            .iter()
+            .map(|identifier| entry_for(&source, identifier))
+            .collect()
     }
 
     /// M-39 KEY TEST: near the size cap, one 256-entry Supply batch never
@@ -4241,16 +4362,16 @@ pub(crate) mod tests {
     async fn m39_a_batch_that_cannot_fit_is_deferred_without_staging_or_a_reload() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let mut entries = remote_open_entries(temp_dir.path(), &author.to_string(), 256);
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let mut entries = remote_open_entries(temporary_directory.path(), &author.to_string(), 256);
         // One entry that fails intake, so a re-validation is observable.
         let mut invalid = entries[0].clone();
         invalid.economic_bean = "2024-01-01 open\n".to_owned();
-        invalid.id = format!("{:064x}", 0xbad);
+        invalid.identifier = format!("{:064x}", 0xbad);
         entries.push(invalid);
 
         let ledger = crate::ledger_commit::near_cap::near_cap_ledger(
-            &temp_dir.path().join("m39.bean"),
+            &temporary_directory.path().join("m39.bean"),
             16 * 1024,
         );
         let handler = make_handler(Arc::clone(&ledger), allow);
@@ -4319,11 +4440,14 @@ pub(crate) mod tests {
     async fn m39_a_batch_that_fits_is_applied_and_arms_no_backoff() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let entries = remote_open_entries(temp_dir.path(), &author.to_string(), 8);
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let entries = remote_open_entries(temporary_directory.path(), &author.to_string(), 8);
         let sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("sink.bean"), "sink".to_owned())
-                .expect("boot sink"),
+            LedgerService::boot(
+                temporary_directory.path().join("sink.bean"),
+                "sink".to_owned(),
+            )
+            .expect("boot sink"),
         ));
         let handler = make_handler(sink.clone(), allow);
         let remote = iroh::SecretKey::generate().public();
@@ -4344,10 +4468,12 @@ pub(crate) mod tests {
     async fn t71_a_deferred_batch_backs_off_for_the_configured_duration() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let entries = remote_open_entries(temp_dir.path(), &author.to_string(), 8);
-        let ledger =
-            crate::ledger_commit::near_cap::near_cap_ledger(&temp_dir.path().join("t71.bean"), 64);
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let entries = remote_open_entries(temporary_directory.path(), &author.to_string(), 8);
+        let ledger = crate::ledger_commit::near_cap::near_cap_ledger(
+            &temporary_directory.path().join("t71.bean"),
+            64,
+        );
         let configured = Duration::from_secs(5);
         let handler = make_handler_with_timeouts(
             Arc::clone(&ledger),
@@ -4388,16 +4514,16 @@ pub(crate) mod tests {
     /// few times. Panics if no dial succeeds. A short per-attempt timeout is
     /// wrong here: cancelling a dial that merely needs a little longer and
     /// retrying never lets one complete.
-    async fn connect_retry(endpoint: &Endpoint, addr: iroh::EndpointAddr) -> Connection {
+    async fn connect_retry(endpoint: &Endpoint, address: iroh::EndpointAddr) -> Connection {
         let mut last_error = String::new();
         for _ in 0..3 {
             match tokio::time::timeout(
                 Duration::from_secs(10),
-                endpoint.connect(addr.clone(), p2p::protocol::ANTI_ENTROPY_ALPN),
+                endpoint.connect(address.clone(), p2p::protocol::ANTI_ENTROPY_ALPN),
             )
             .await
             {
-                Ok(Ok(conn)) => return conn,
+                Ok(Ok(connection)) => return connection,
                 Ok(Err(error)) => last_error = error.to_string(),
                 Err(_elapsed) => last_error = "connect timed out".to_owned(),
             }
@@ -4412,10 +4538,10 @@ pub(crate) mod tests {
     /// looping on the next read.
     async fn open_and_hold(
         endpoint: &Endpoint,
-        addr: iroh::EndpointAddr,
+        address: iroh::EndpointAddr,
     ) -> (Connection, SendStream, RecvStream) {
-        let conn = connect_retry(endpoint, addr).await;
-        let (mut send, recv) = conn.open_bi().await.expect("open_bi");
+        let connection = connect_retry(endpoint, address).await;
+        let (mut send, receive) = connection.open_bi().await.expect("open_bi");
         write_message(
             &mut send,
             &WireMessage::have_heads_page(vec!["tx".to_owned()], vec![], true),
@@ -4423,21 +4549,21 @@ pub(crate) mod tests {
         )
         .await
         .expect("write have_heads page");
-        (conn, send, recv)
+        (connection, send, receive)
     }
 
-    /// One refusal probe against `addr`. Returns `Some(true)` when the peer is
+    /// One refusal probe against `address`. Returns `Some(true)` when the peer is
     /// refused (the handler closed it or the exchange never completes),
     /// `Some(false)` when it is admitted (a `HaveHeads` reply comes back), and
     /// `None` when the dial timed out transiently (inconclusive — retry).
-    async fn probe_refused(endpoint: &Endpoint, addr: iroh::EndpointAddr) -> Option<bool> {
-        let conn = match tokio::time::timeout(
+    async fn probe_refused(endpoint: &Endpoint, address: iroh::EndpointAddr) -> Option<bool> {
+        let connection = match tokio::time::timeout(
             Duration::from_secs(10),
-            endpoint.connect(addr, p2p::protocol::ANTI_ENTROPY_ALPN),
+            endpoint.connect(address, p2p::protocol::ANTI_ENTROPY_ALPN),
         )
         .await
         {
-            Ok(Ok(conn)) => conn,
+            Ok(Ok(connection)) => connection,
             // A dial that errors (closed/reset) is a refusal; one that times out
             // is a transient stall we cannot conclude from.
             Ok(Err(_)) => return Some(true),
@@ -4446,7 +4572,7 @@ pub(crate) mod tests {
         // Admitted sessions answer a final `HaveHeads` with the server's advert;
         // a refused connection is closed, so open_bi / write / read fails.
         let exchanged = async {
-            let (mut send, mut recv) = conn.open_bi().await.ok()?;
+            let (mut send, mut receive) = connection.open_bi().await.ok()?;
             write_message(
                 &mut send,
                 &WireMessage::have_heads(vec!["tx".to_owned()], vec![]),
@@ -4455,7 +4581,7 @@ pub(crate) mod tests {
             .await
             .ok()?;
             read_message(
-                &mut recv,
+                &mut receive,
                 Duration::from_secs(2),
                 &mut FrameReservation::unmetered(),
             )
@@ -4473,9 +4599,9 @@ pub(crate) mod tests {
     struct ServePair {
         router: Router,
         client: Endpoint,
-        addr: iroh::EndpointAddr,
+        address: iroh::EndpointAddr,
         handler: AntiEntropyHandler,
-        _dir: tempfile::TempDir,
+        _directory: tempfile::TempDir,
     }
 
     async fn serve_pair(timeouts: AntiEntropyTimeouts, limits: AntiEntropyLimits) -> ServePair {
@@ -4483,10 +4609,10 @@ pub(crate) mod tests {
         let client = bind_direct_endpoint().await;
         let allow_server =
             PeerAllowlist::parse(&[client.id().to_string()]).expect("allowlist server");
-        let dir = tempfile::tempdir().expect("temp dir");
+        let directory = tempfile::tempdir().expect("temp dir");
         let ledger_server: SharedLedger = Arc::new(RwLock::new(
             LedgerService::boot(
-                dir.path().join("server.bean"),
+                directory.path().join("server.bean"),
                 endpoint_server.id().to_string(),
             )
             .expect("boot server ledger"),
@@ -4500,9 +4626,9 @@ pub(crate) mod tests {
         ServePair {
             router,
             client,
-            addr: loopback_addr(&endpoint_server),
+            address: loopback_address(&endpoint_server),
             handler,
-            _dir: dir,
+            _directory: directory,
         }
     }
 
@@ -4526,14 +4652,14 @@ pub(crate) mod tests {
         let _serialized = NET_TEST_LOCK.lock().await;
         let timeouts = short_session();
         let limits = AntiEntropyLimits {
-            max_connections_per_peer: 1,
+            maximum_connections_per_peer: 1,
             ..AntiEntropyLimits::default()
         };
         let pair = serve_pair(timeouts, limits).await;
 
-        let conn = connect_retry(&pair.client, pair.addr.clone()).await;
+        let connection = connect_retry(&pair.client, pair.address.clone()).await;
         let started = tokio::time::Instant::now();
-        let (mut send, _recv) = conn.open_bi().await.expect("open_bi");
+        let (mut send, _receive) = connection.open_bi().await.expect("open_bi");
         let announce = WireMessage::announce("a".repeat(64), p2p::protocol::DirectiveKind::Open);
         let writer = async {
             // Up to 6 s of announces — three times the session — then stop;
@@ -4550,7 +4676,7 @@ pub(crate) mod tests {
             }
         };
         let ((), reason) = tokio::join!(writer, async {
-            tokio::time::timeout(Duration::from_secs(20), conn.closed()).await
+            tokio::time::timeout(Duration::from_secs(20), connection.closed()).await
         });
         let elapsed = started.elapsed();
         let reason = reason.expect("the server must end a never-silent session");
@@ -4566,14 +4692,14 @@ pub(crate) mod tests {
             elapsed < timeouts.session + CLOSE_DRAIN + Duration::from_secs(4),
             "the close must come at session + CLOSE_DRAIN, not later ({elapsed:?})"
         );
-        drop(conn);
+        drop(connection);
 
         // The slot is back: with a per-peer cap of 1, a fresh session from the
         // same peer completes an advert exchange.
         let mut admitted = false;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while tokio::time::Instant::now() < deadline {
-            if let Some(refused) = probe_refused(&pair.client, pair.addr.clone()).await {
+            if let Some(refused) = probe_refused(&pair.client, pair.address.clone()).await {
                 admitted = !refused;
                 if admitted {
                     break;
@@ -4600,18 +4726,18 @@ pub(crate) mod tests {
         let timeouts = short_session();
         let pair = serve_pair(timeouts, AntiEntropyLimits::default()).await;
 
-        let conn = connect_retry(&pair.client, pair.addr.clone()).await;
+        let connection = connect_retry(&pair.client, pair.address.clone()).await;
         let started = tokio::time::Instant::now();
-        let (mut send, _recv) = conn.open_bi().await.expect("open_bi");
-        let frame_len: u32 = 1_000_000;
+        let (mut send, _receive) = connection.open_bi().await.expect("open_bi");
+        let frame_length: u32 = 1_000_000;
         let writer = async {
-            if send.write_all(&frame_len.to_be_bytes()).await.is_err() {
+            if send.write_all(&frame_length.to_be_bytes()).await.is_err() {
                 return;
             }
             let chunk = vec![0u8; READ_CHUNK];
             let mut sent = 0usize;
-            while sent < frame_len as usize {
-                let take = (frame_len as usize - sent).min(chunk.len());
+            while sent < frame_length as usize {
+                let take = (frame_length as usize - sent).min(chunk.len());
                 if send.write_all(&chunk[..take]).await.is_err() {
                     return;
                 }
@@ -4620,7 +4746,7 @@ pub(crate) mod tests {
             }
         };
         let ((), reason) = tokio::join!(writer, async {
-            tokio::time::timeout(Duration::from_secs(20), conn.closed()).await
+            tokio::time::timeout(Duration::from_secs(20), connection.closed()).await
         });
         let elapsed = started.elapsed();
         let _ = pair.router.shutdown().await;
@@ -4658,8 +4784,8 @@ pub(crate) mod tests {
         // server (it waits for a stream), so no close within the window means
         // admitted; the client then closes it itself.
         async fn dial_verdict(pair: &ServePair) -> bool {
-            let conn = connect_retry(&pair.client, pair.addr.clone()).await;
-            match tokio::time::timeout(Duration::from_millis(400), conn.closed()).await {
+            let connection = connect_retry(&pair.client, pair.address.clone()).await;
+            match tokio::time::timeout(Duration::from_millis(400), connection.closed()).await {
                 Ok(reason) => {
                     assert!(
                         format!("{reason}").contains("accept-rate-limit"),
@@ -4668,7 +4794,7 @@ pub(crate) mod tests {
                     true
                 }
                 Err(_still_open) => {
-                    conn.close(0u32.into(), b"done");
+                    connection.close(0u32.into(), b"done");
                     false
                 }
             }
@@ -4752,17 +4878,17 @@ pub(crate) mod tests {
 
     // ─── T41: advert accumulation counts DISTINCT ids ──────────────────────
 
-    /// The cap `read_have_heads_advert` applies is `MAX_ACCUMULATED_HAVE_HEADS`
+    /// The cap `read_have_heads_advert` applies is `MAXIMUM_ACCUMULATED_HAVE_HEADS`
     /// DISTINCT ids, not a million repeats of one. Pure, no network: the
     /// accumulation step is the whole behaviour under test.
     #[test]
-    fn advert_accumulation_counts_distinct_ids_and_keeps_first_occurrence_order() {
+    fn advert_accumulation_counts_distinct_identifiers_and_keeps_first_occurrence_order() {
         let mut accumulated: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
 
         // A peer replaying one page 10,000 times advertises ONE id, not 10,000.
         // T49: and retains bytes only the FIRST time, which is what makes
-        // `max_advert_id_bytes` a bound on live memory rather than on traffic.
+        // `maximum_advert_identifier_bytes` a bound on live memory rather than on traffic.
         let mut retained = 0usize;
         for _ in 0..10_000 {
             retained += absorb_page(
@@ -4832,7 +4958,7 @@ pub(crate) mod tests {
 
     impl ProtocolHandler for EmptyPageFloodHandler {
         async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-            let Ok((mut send, _recv)) = connection.accept_bi().await else {
+            let Ok((mut send, _receive)) = connection.accept_bi().await else {
                 return Ok(());
             };
             let page = WireMessage::have_heads_page(Vec::new(), Vec::new(), true);
@@ -4863,11 +4989,12 @@ pub(crate) mod tests {
 
     impl ProtocolHandler for BloatedAdvertHandler {
         async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-            let Ok((mut send, mut recv)) = connection.accept_bi().await else {
+            let Ok((mut send, mut receive)) = connection.accept_bi().await else {
                 return Ok(());
             };
-            let ids: Vec<String> = (0..2_048).map(|index| format!("{index:0255x}")).collect();
-            let page = WireMessage::have_heads_page(ids, Vec::new(), false);
+            let identifiers: Vec<String> =
+                (0..2_048).map(|index| format!("{index:0255x}")).collect();
+            let page = WireMessage::have_heads_page(identifiers, Vec::new(), false);
             if write_message(&mut send, &page, Duration::from_secs(5))
                 .await
                 .is_err()
@@ -4877,7 +5004,7 @@ pub(crate) mod tests {
             // The client's own advert arrives first; anything AFTER it that is a
             // `Want` means the client acted on the 255-byte ids.
             while let Ok(message) = read_message(
-                &mut recv,
+                &mut receive,
                 Duration::from_secs(2),
                 &mut FrameReservation::unmetered(),
             )
@@ -4896,14 +5023,14 @@ pub(crate) mod tests {
     ///
     /// Pure; the shapes are the ones M-26 and L-53 name.
     #[test]
-    fn advert_ids_must_be_content_ids() {
-        // `check_advert_ids` only needs an id to name in the message; no
+    fn advert_identifiers_must_be_content_identifiers() {
+        // `check_advert_identifiers` only needs an id to name in the message; no
         // endpoint is bound, so this stays a pure test.
         let remote = iroh::SecretKey::generate().public();
 
         let good: Vec<String> = (0..4).map(|index| format!("{index:064x}")).collect();
-        assert!(check_advert_ids(remote, &good).is_ok());
-        assert!(check_advert_ids(remote, &[]).is_ok());
+        assert!(check_advert_identifiers(remote, &good).is_ok());
+        assert!(check_advert_identifiers(remote, &[]).is_ok());
 
         // The M-26 shapes: 255-byte ids, and a ~1 MiB single "id".
         for bad in [
@@ -4919,7 +5046,7 @@ pub(crate) mod tests {
             format!("{:063x}z", 0),
             format!("{:062x}é", 0),
         ] {
-            let error = check_advert_ids(remote, std::slice::from_ref(&bad))
+            let error = check_advert_identifiers(remote, std::slice::from_ref(&bad))
                 .expect_err("a non-content-id must be refused");
             assert!(
                 error.contains(&bad.len().to_string()),
@@ -4934,13 +5061,13 @@ pub(crate) mod tests {
         // One bad id anywhere poisons the page — it is not filtered out.
         let mut mixed = good.clone();
         mixed.push("0".repeat(255));
-        assert!(check_advert_ids(remote, &mixed).is_err());
+        assert!(check_advert_identifiers(remote, &mixed).is_err());
     }
 
     /// H-10 / M-26: an empty-page flood must abort the exchange rather than
     /// loop, and it must do so on TIME even with every count bound disabled.
     ///
-    /// `max_advert_pages` and `max_session_frames` are set to `usize::MAX` on
+    /// `maximum_advert_pages` and `maximum_session_frames` are set to `usize::MAX` on
     /// purpose: this test is about the session DEADLINE, which is the bound that
     /// holds no matter what shape a peer's frames take. The page cap gets its
     /// own test below.
@@ -4950,18 +5077,22 @@ pub(crate) mod tests {
 
         let endpoint_client = bind_direct_endpoint().await;
         let endpoint_flood = bind_direct_endpoint().await;
-        let id_client = endpoint_client.id();
-        let id_flood = endpoint_flood.id();
+        let identifier_client = endpoint_client.id();
+        let identifier_flood = endpoint_flood.id();
 
         let router_flood = Router::builder(endpoint_flood.clone())
             .accept(p2p::protocol::ANTI_ENTROPY_ALPN, EmptyPageFloodHandler)
             .spawn();
 
-        let allow_client = PeerAllowlist::parse(&[id_flood.to_string()]).expect("allowlist client");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let allow_client =
+            PeerAllowlist::parse(&[identifier_flood.to_string()]).expect("allowlist client");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("client.bean"), id_client.to_string())
-                .expect("boot client ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("client.bean"),
+                identifier_client.to_string(),
+            )
+            .expect("boot client ledger"),
         ));
         let handler_client = make_handler_with_timeouts(
             ledger_client,
@@ -4971,20 +5102,20 @@ pub(crate) mod tests {
                 io: Duration::from_secs(5),
                 session: Duration::from_secs(2),
                 // Every COUNT bound off, so only the clock can end this.
-                max_advert_pages: usize::MAX,
-                max_session_frames: usize::MAX,
+                maximum_advert_pages: usize::MAX,
+                maximum_session_frames: usize::MAX,
                 ..AntiEntropyTimeouts::default()
             },
         );
 
         wait_until_dialable(&endpoint_client).await;
         wait_until_dialable(&endpoint_flood).await;
-        let addr_flood = loopback_addr(&endpoint_flood);
+        let address_flood = loopback_address(&endpoint_flood);
 
         let started = tokio::time::Instant::now();
         let outcome = tokio::time::timeout(
             Duration::from_secs(20),
-            exchange_with_peer(&endpoint_client, addr_flood, &handler_client),
+            exchange_with_peer(&endpoint_client, address_flood, &handler_client),
         )
         .await;
         let elapsed = started.elapsed();
@@ -5005,25 +5136,29 @@ pub(crate) mod tests {
     /// M-26: the page counter ends the same flood long before the deadline.
     ///
     /// The deadline is set to a minute here, so a return in seconds can only
-    /// come from `max_advert_pages`.
+    /// come from `maximum_advert_pages`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn empty_page_flood_is_ended_by_the_page_cap() {
         let _serialized = NET_TEST_LOCK.lock().await;
 
         let endpoint_client = bind_direct_endpoint().await;
         let endpoint_flood = bind_direct_endpoint().await;
-        let id_client = endpoint_client.id();
-        let id_flood = endpoint_flood.id();
+        let identifier_client = endpoint_client.id();
+        let identifier_flood = endpoint_flood.id();
 
         let router_flood = Router::builder(endpoint_flood.clone())
             .accept(p2p::protocol::ANTI_ENTROPY_ALPN, EmptyPageFloodHandler)
             .spawn();
 
-        let allow_client = PeerAllowlist::parse(&[id_flood.to_string()]).expect("allowlist client");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let allow_client =
+            PeerAllowlist::parse(&[identifier_flood.to_string()]).expect("allowlist client");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("client.bean"), id_client.to_string())
-                .expect("boot client ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("client.bean"),
+                identifier_client.to_string(),
+            )
+            .expect("boot client ledger"),
         ));
         let handler_client = make_handler_with_timeouts(
             ledger_client,
@@ -5032,19 +5167,19 @@ pub(crate) mod tests {
                 connect: Duration::from_secs(5),
                 io: Duration::from_secs(5),
                 session: Duration::from_secs(60),
-                max_advert_pages: 8,
+                maximum_advert_pages: 8,
                 ..AntiEntropyTimeouts::default()
             },
         );
 
         wait_until_dialable(&endpoint_client).await;
         wait_until_dialable(&endpoint_flood).await;
-        let addr_flood = loopback_addr(&endpoint_flood);
+        let address_flood = loopback_address(&endpoint_flood);
 
         let started = tokio::time::Instant::now();
         let outcome = tokio::time::timeout(
             Duration::from_secs(30),
-            exchange_with_peer(&endpoint_client, addr_flood, &handler_client),
+            exchange_with_peer(&endpoint_client, address_flood, &handler_client),
         )
         .await;
         let elapsed = started.elapsed();
@@ -5066,13 +5201,13 @@ pub(crate) mod tests {
     /// statement: nothing is retained *and* nothing is requested. A client that
     /// accepted the advert would immediately `Want` all 2,048 of them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn oversized_advert_ids_are_refused_and_never_wanted() {
+    async fn oversized_advert_identifiers_are_refused_and_never_wanted() {
         let _serialized = NET_TEST_LOCK.lock().await;
 
         let endpoint_client = bind_direct_endpoint().await;
         let endpoint_liar = bind_direct_endpoint().await;
-        let id_client = endpoint_client.id();
-        let id_liar = endpoint_liar.id();
+        let identifier_client = endpoint_client.id();
+        let identifier_liar = endpoint_liar.id();
 
         let wants_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let router_liar = Router::builder(endpoint_liar.clone())
@@ -5084,22 +5219,26 @@ pub(crate) mod tests {
             )
             .spawn();
 
-        let allow_client = PeerAllowlist::parse(&[id_liar.to_string()]).expect("allowlist client");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let allow_client =
+            PeerAllowlist::parse(&[identifier_liar.to_string()]).expect("allowlist client");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("client.bean"), id_client.to_string())
-                .expect("boot client ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("client.bean"),
+                identifier_client.to_string(),
+            )
+            .expect("boot client ledger"),
         ));
         let handler_client =
             make_handler_with_timeouts(ledger_client.clone(), allow_client, short_timeouts());
 
         wait_until_dialable(&endpoint_client).await;
         wait_until_dialable(&endpoint_liar).await;
-        let addr_liar = loopback_addr(&endpoint_liar);
+        let address_liar = loopback_address(&endpoint_liar);
 
         let outcome = tokio::time::timeout(
             Duration::from_secs(20),
-            exchange_with_peer(&endpoint_client, addr_liar, &handler_client),
+            exchange_with_peer(&endpoint_client, address_liar, &handler_client),
         )
         .await;
 
@@ -5126,7 +5265,7 @@ pub(crate) mod tests {
     /// A/B against the same source: a client whose id-byte budget is four ids
     /// wide refuses a twenty-directive advert and pulls nothing; the same sink,
     /// with the default budget, converges. Without the A half, a byte budget
-    /// sized off `CONTENT_ID_LEN` would be untestable and could silently become
+    /// sized off `CONTENT_IDENTIFIER_LENGTH` would be untestable and could silently become
     /// unreachable.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn advert_byte_budget_refuses_before_the_count_cap_would() {
@@ -5134,19 +5273,21 @@ pub(crate) mod tests {
 
         let endpoint_source = bind_direct_endpoint().await;
         let endpoint_sink = bind_direct_endpoint().await;
-        let id_source = endpoint_source.id();
-        let id_sink = endpoint_sink.id();
+        let identifier_source = endpoint_source.id();
+        let identifier_sink = endpoint_sink.id();
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let source_path = temp_dir.path().join("source.bean");
-        write_open_directive_ledger(&source_path, 20, &id_source.to_string());
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let source_path = temporary_directory.path().join("source.bean");
+        write_open_directive_ledger(&source_path, 20, &identifier_source.to_string());
         let ledger_source: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(source_path, id_source.to_string()).expect("boot source ledger"),
+            LedgerService::boot(source_path, identifier_source.to_string())
+                .expect("boot source ledger"),
         ));
         let source_count = ledger_source.read().await.directive_count();
         assert_eq!(source_count, 20);
 
-        let allow_source = PeerAllowlist::parse(&[id_sink.to_string()]).expect("allowlist source");
+        let allow_source =
+            PeerAllowlist::parse(&[identifier_sink.to_string()]).expect("allowlist source");
         let router_source = Router::builder(endpoint_source.clone())
             .accept(
                 p2p::protocol::ANTI_ENTROPY_ALPN,
@@ -5154,26 +5295,30 @@ pub(crate) mod tests {
             )
             .spawn();
 
-        let allow_sink = PeerAllowlist::parse(&[id_source.to_string()]).expect("allowlist sink");
+        let allow_sink =
+            PeerAllowlist::parse(&[identifier_source.to_string()]).expect("allowlist sink");
         let ledger_sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("sink.bean"), id_sink.to_string())
-                .expect("boot sink ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("sink.bean"),
+                identifier_sink.to_string(),
+            )
+            .expect("boot sink ledger"),
         ));
 
         wait_until_dialable(&endpoint_source).await;
         wait_until_dialable(&endpoint_sink).await;
-        let addr_source = loopback_addr(&endpoint_source);
+        let address_source = loopback_address(&endpoint_source);
 
         // A: four ids' worth of budget against a twenty-id advert.
         let starved = make_handler_with_timeouts(
             ledger_sink.clone(),
             allow_sink.clone(),
             AntiEntropyTimeouts {
-                max_advert_id_bytes: 4 * CONTENT_ID_LEN,
+                maximum_advert_identifier_bytes: 4 * CONTENT_IDENTIFIER_LENGTH,
                 ..short_timeouts()
             },
         );
-        exchange_with_peer(&endpoint_sink, addr_source.clone(), &starved).await;
+        exchange_with_peer(&endpoint_sink, address_source.clone(), &starved).await;
         assert_eq!(
             ledger_sink.read().await.directive_count(),
             0,
@@ -5185,7 +5330,7 @@ pub(crate) mod tests {
         let healthy = make_handler_with_timeouts(ledger_sink.clone(), allow_sink, short_timeouts());
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
-            exchange_with_peer(&endpoint_sink, addr_source.clone(), &healthy).await;
+            exchange_with_peer(&endpoint_sink, address_source.clone(), &healthy).await;
             if ledger_sink.read().await.directive_count() == source_count {
                 break;
             }
@@ -5223,8 +5368,8 @@ pub(crate) mod tests {
             .await
             .expect("bind a peer that grants no bidi stream credit");
 
-        let id_client = endpoint_client.id();
-        let id_stingy = endpoint_stingy.id();
+        let identifier_client = endpoint_client.id();
+        let identifier_stingy = endpoint_stingy.id();
 
         // A handler is still registered so the ALPN is accepted and the
         // connection is established — the refusal is purely stream credit.
@@ -5233,11 +5378,14 @@ pub(crate) mod tests {
             .spawn();
 
         let allow_client =
-            PeerAllowlist::parse(&[id_stingy.to_string()]).expect("allowlist client");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+            PeerAllowlist::parse(&[identifier_stingy.to_string()]).expect("allowlist client");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("client.bean"), id_client.to_string())
-                .expect("boot client ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("client.bean"),
+                identifier_client.to_string(),
+            )
+            .expect("boot client ledger"),
         ));
         let handler_client = make_handler_with_timeouts(
             ledger_client,
@@ -5252,11 +5400,11 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_client).await;
         wait_until_dialable(&endpoint_stingy).await;
-        let addr_stingy = loopback_addr(&endpoint_stingy);
+        let address_stingy = loopback_address(&endpoint_stingy);
 
         let outcome = tokio::time::timeout(
             Duration::from_secs(20),
-            exchange_with_peer(&endpoint_client, addr_stingy, &handler_client),
+            exchange_with_peer(&endpoint_client, address_stingy, &handler_client),
         )
         .await;
 
@@ -5287,23 +5435,26 @@ pub(crate) mod tests {
         let endpoint_server = bind_direct_endpoint().await;
         let endpoint_client = bind_direct_endpoint().await;
 
-        let id_server = endpoint_server.id();
-        let id_client = endpoint_client.id();
+        let identifier_server = endpoint_server.id();
+        let identifier_client = endpoint_client.id();
         let allow_server =
-            PeerAllowlist::parse(&[id_client.to_string()]).expect("allowlist server");
+            PeerAllowlist::parse(&[identifier_client.to_string()]).expect("allowlist server");
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_server: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("server.bean"), id_server.to_string())
-                .expect("boot server ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("server.bean"),
+                identifier_server.to_string(),
+            )
+            .expect("boot server ledger"),
         ));
 
         // One slot per peer, so the parked session is provably the thing
         // occupying it; a short I/O timeout so the test does not wait 30s.
         let limits = AntiEntropyLimits {
-            max_total_connections: 256,
-            max_connections_per_peer: 1,
-            max_requests_per_connection: 100_000,
+            maximum_total_connections: 256,
+            maximum_connections_per_peer: 1,
+            maximum_requests_per_connection: 100_000,
             ..AntiEntropyLimits::default()
         };
         let timeouts = AntiEntropyTimeouts {
@@ -5318,10 +5469,10 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_server).await;
         wait_until_dialable(&endpoint_client).await;
-        let addr_server = loopback_addr(&endpoint_server);
+        let address_server = loopback_address(&endpoint_server);
 
         // Connect and open nothing at all.
-        let silent = connect_retry(&endpoint_client, addr_server.clone()).await;
+        let silent = connect_retry(&endpoint_client, address_server.clone()).await;
         let reason = tokio::time::timeout(Duration::from_secs(15), silent.closed())
             .await
             .expect("the server must close a silent connection, not park on it forever");
@@ -5336,7 +5487,7 @@ pub(crate) mod tests {
         let mut admitted = false;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while tokio::time::Instant::now() < deadline {
-            if let Some(refused) = probe_refused(&endpoint_client, addr_server.clone()).await {
+            if let Some(refused) = probe_refused(&endpoint_client, address_server.clone()).await {
                 admitted = !refused;
                 if admitted {
                     break;
@@ -5362,23 +5513,26 @@ pub(crate) mod tests {
         let endpoint_server = bind_direct_endpoint().await;
         let endpoint_client = bind_direct_endpoint().await;
 
-        let id_server = endpoint_server.id();
-        let id_client = endpoint_client.id();
+        let identifier_server = endpoint_server.id();
+        let identifier_client = endpoint_client.id();
         let allow_server =
-            PeerAllowlist::parse(&[id_client.to_string()]).expect("allowlist server");
+            PeerAllowlist::parse(&[identifier_client.to_string()]).expect("allowlist server");
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_server: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("server.bean"), id_server.to_string())
-                .expect("boot server ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("server.bean"),
+                identifier_server.to_string(),
+            )
+            .expect("boot server ledger"),
         ));
 
         // A budget of two: one Want in, one Supply out, then the next loop turn
         // trips the cut-off.
         let limits = AntiEntropyLimits {
-            max_total_connections: 256,
-            max_connections_per_peer: 32,
-            max_requests_per_connection: 2,
+            maximum_total_connections: 256,
+            maximum_connections_per_peer: 32,
+            maximum_requests_per_connection: 2,
             ..AntiEntropyLimits::default()
         };
         let handler_server = make_handler_with_limits(ledger_server, allow_server, limits);
@@ -5388,10 +5542,10 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_server).await;
         wait_until_dialable(&endpoint_client).await;
-        let addr_server = loopback_addr(&endpoint_server);
+        let address_server = loopback_address(&endpoint_server);
 
-        let conn = connect_retry(&endpoint_client, addr_server.clone()).await;
-        let (mut send, mut recv) = conn.open_bi().await.expect("open_bi");
+        let connection = connect_retry(&endpoint_client, address_server.clone()).await;
+        let (mut send, mut receive) = connection.open_bi().await.expect("open_bi");
         write_message(
             &mut send,
             &WireMessage::want(vec!["nope".to_owned()]),
@@ -5404,7 +5558,7 @@ pub(crate) mod tests {
         assert!(
             matches!(
                 read_message(
-                    &mut recv,
+                    &mut receive,
                     Duration::from_secs(5),
                     &mut FrameReservation::unmetered()
                 )
@@ -5414,7 +5568,7 @@ pub(crate) mod tests {
             "the budgeted reply must arrive before the connection closes"
         );
 
-        let reason = tokio::time::timeout(Duration::from_secs(15), conn.closed())
+        let reason = tokio::time::timeout(Duration::from_secs(15), connection.closed())
             .await
             .expect("the server must close once its budget is spent");
         assert!(
@@ -5436,25 +5590,28 @@ pub(crate) mod tests {
         let endpoint_server = bind_direct_endpoint().await;
         let endpoint_client = bind_direct_endpoint().await;
 
-        let id_server = endpoint_server.id();
-        let id_client = endpoint_client.id();
+        let identifier_server = endpoint_server.id();
+        let identifier_client = endpoint_client.id();
 
         let allow_server =
-            PeerAllowlist::parse(&[id_client.to_string()]).expect("allowlist server");
+            PeerAllowlist::parse(&[identifier_client.to_string()]).expect("allowlist server");
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_server: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("server.bean"), id_server.to_string())
-                .expect("boot server ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("server.bean"),
+                identifier_server.to_string(),
+            )
+            .expect("boot server ledger"),
         ));
 
         // Per-peer cap of 2; default (generous) I/O timeouts so the first two
         // guards stay held (the server's read blocks well past this test) while
         // we probe the third slot.
         let limits = AntiEntropyLimits {
-            max_total_connections: 256,
-            max_connections_per_peer: 2,
-            max_requests_per_connection: 100_000,
+            maximum_total_connections: 256,
+            maximum_connections_per_peer: 2,
+            maximum_requests_per_connection: 100_000,
             ..AntiEntropyLimits::default()
         };
         let handler_server = make_handler_with_limits(ledger_server, allow_server, limits);
@@ -5464,13 +5621,13 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_server).await;
         wait_until_dialable(&endpoint_client).await;
-        let addr_server = loopback_addr(&endpoint_server);
+        let address_server = loopback_address(&endpoint_server);
 
         // Establish and hold two connections; connectivity is proven here (these
         // panic if the path never comes up), so a later refusal is the cap, not
         // a dead network.
-        let held_one = open_and_hold(&endpoint_client, addr_server.clone()).await;
-        let held_two = open_and_hold(&endpoint_client, addr_server.clone()).await;
+        let held_one = open_and_hold(&endpoint_client, address_server.clone()).await;
+        let held_two = open_and_hold(&endpoint_client, address_server.clone()).await;
 
         // Let the server accept both and enter their read loops (guards held).
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -5480,7 +5637,7 @@ pub(crate) mod tests {
         let mut refused = false;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while tokio::time::Instant::now() < deadline {
-            match probe_refused(&endpoint_client, addr_server.clone()).await {
+            match probe_refused(&endpoint_client, address_server.clone()).await {
                 Some(result) => {
                     refused = result;
                     break;
@@ -5516,22 +5673,25 @@ pub(crate) mod tests {
         let endpoint_server = bind_direct_endpoint().await;
         let endpoint_client = bind_direct_endpoint().await;
 
-        let id_server = endpoint_server.id();
-        let id_client = endpoint_client.id();
+        let identifier_server = endpoint_server.id();
+        let identifier_client = endpoint_client.id();
 
         let allow_server =
-            PeerAllowlist::parse(&[id_client.to_string()]).expect("allowlist server");
+            PeerAllowlist::parse(&[identifier_client.to_string()]).expect("allowlist server");
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_server: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("server.bean"), id_server.to_string())
-                .expect("boot server ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("server.bean"),
+                identifier_server.to_string(),
+            )
+            .expect("boot server ledger"),
         ));
 
         let limits = AntiEntropyLimits {
-            max_total_connections: 256,
-            max_connections_per_peer: 32,
-            max_requests_per_connection: 6,
+            maximum_total_connections: 256,
+            maximum_connections_per_peer: 32,
+            maximum_requests_per_connection: 6,
             ..AntiEntropyLimits::default()
         };
         let handler_server = make_handler_with_limits(ledger_server, allow_server, limits);
@@ -5541,10 +5701,10 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_server).await;
         wait_until_dialable(&endpoint_client).await;
-        let addr_server = loopback_addr(&endpoint_server);
+        let address_server = loopback_address(&endpoint_server);
 
-        let conn = connect_retry(&endpoint_client, addr_server.clone()).await;
-        let (mut send, mut recv) = conn.open_bi().await.expect("open_bi");
+        let connection = connect_retry(&endpoint_client, address_server.clone()).await;
+        let (mut send, mut receive) = connection.open_bi().await.expect("open_bi");
 
         // Send 5 Wants for an unknown id, interleaving each with its reply (the
         // protocol's own request/response cadence). Each Want draws exactly one
@@ -5563,7 +5723,7 @@ pub(crate) mod tests {
                 break;
             }
             match read_message(
-                &mut recv,
+                &mut receive,
                 Duration::from_secs(5),
                 &mut FrameReservation::unmetered(),
             )
@@ -5603,22 +5763,25 @@ pub(crate) mod tests {
         let endpoint_server = bind_direct_endpoint().await;
         let endpoint_client = bind_direct_endpoint().await;
 
-        let id_server = endpoint_server.id();
-        let id_client = endpoint_client.id();
+        let identifier_server = endpoint_server.id();
+        let identifier_client = endpoint_client.id();
 
         let allow_server =
-            PeerAllowlist::parse(&[id_client.to_string()]).expect("allowlist server");
+            PeerAllowlist::parse(&[identifier_client.to_string()]).expect("allowlist server");
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_server: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("server.bean"), id_server.to_string())
-                .expect("boot server ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("server.bean"),
+                identifier_server.to_string(),
+            )
+            .expect("boot server ledger"),
         ));
 
         let limits = AntiEntropyLimits {
-            max_total_connections: 256,
-            max_connections_per_peer: 32,
-            max_requests_per_connection: 6,
+            maximum_total_connections: 256,
+            maximum_connections_per_peer: 32,
+            maximum_requests_per_connection: 6,
             ..AntiEntropyLimits::default()
         };
         let handler_server = make_handler_with_limits(ledger_server, allow_server, limits);
@@ -5628,9 +5791,9 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_server).await;
         wait_until_dialable(&endpoint_client).await;
-        let addr_server = loopback_addr(&endpoint_server);
+        let address_server = loopback_address(&endpoint_server);
 
-        let conn = connect_retry(&endpoint_client, addr_server.clone()).await;
+        let connection = connect_retry(&endpoint_client, address_server.clone()).await;
 
         // Open zero-byte streams until the server's budget closes the
         // connection. Each stream is finished immediately so it reaches the
@@ -5638,11 +5801,11 @@ pub(crate) mod tests {
         let mut opened = 0usize;
         let mut refused = false;
         for _ in 0..50 {
-            let Ok((mut send, _recv)) =
-                tokio::time::timeout(Duration::from_secs(5), conn.open_bi())
+            let Ok((mut send, _receive)) =
+                tokio::time::timeout(Duration::from_secs(5), connection.open_bi())
                     .await
                     .map_err(|_| ())
-                    .and_then(|r| r.map_err(|_| ()))
+                    .and_then(|result| result.map_err(|_| ()))
             else {
                 refused = true;
                 break;
@@ -5675,9 +5838,9 @@ pub(crate) mod tests {
     /// L-01: a client looping over one connection cannot extract bytes out of
     /// proportion to what it sends.
     ///
-    /// The Want arm was already bounded three ways — `MAX_WANT_IDS` (1,024) caps
+    /// The Want arm was already bounded three ways — `MAXIMUM_WANT_IDENTIFIERS` (1,024) caps
     /// the ids one request may name, `truncate_supply` caps the reply at
-    /// `MAX_SUPPLY_ENTRIES` / `SUPPLY_FRAME_BUDGET_BYTES`, and T26's budget caps
+    /// `MAXIMUM_SUPPLY_ENTRIES` / `SUPPLY_FRAME_BUDGET_BYTES`, and T26's budget caps
     /// requests per connection. The **advert** arm was not: a thirty-byte
     /// `HaveHeads` drew back the whole id list, however many pages that took,
     /// for one unit of budget. This drives both arms in a tight loop and asserts
@@ -5689,17 +5852,17 @@ pub(crate) mod tests {
 
         let endpoint_server = bind_direct_endpoint().await;
         let endpoint_client = bind_direct_endpoint().await;
-        let id_server = endpoint_server.id();
-        let id_client = endpoint_client.id();
+        let identifier_server = endpoint_server.id();
+        let identifier_client = endpoint_client.id();
         let allow_server =
-            PeerAllowlist::parse(&[id_client.to_string()]).expect("allowlist server");
+            PeerAllowlist::parse(&[identifier_client.to_string()]).expect("allowlist server");
 
         // A ledger with enough directives that one advert needs several pages —
         // which is exactly the shape the old accounting charged one unit for.
         const PAGES_PER_ADVERT: usize = 3;
-        let directives = p2p::protocol::MAX_HAVE_HEADS * (PAGES_PER_ADVERT - 1) + 1;
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let bean_path = temp_dir.path().join("server.bean");
+        let directives = p2p::protocol::MAXIMUM_HAVE_HEADS * (PAGES_PER_ADVERT - 1) + 1;
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let bean_path = temporary_directory.path().join("server.bean");
         // Written as a file and booted, not built through `open_account`: each
         // append re-serializes and fsyncs the whole ledger (T44), so 4,097 of
         // them would make the fixture quadratic on its own.
@@ -5708,12 +5871,12 @@ pub(crate) mod tests {
             content.push_str(&format!("2024-01-01 open Assets:A{index}\n"));
         }
         std::fs::write(&bean_path, &content).expect("write fixture ledger");
-        let service =
-            LedgerService::boot(&bean_path, id_server.to_string()).expect("boot server ledger");
+        let service = LedgerService::boot(&bean_path, identifier_server.to_string())
+            .expect("boot server ledger");
         assert_eq!(service.directive_count(), directives);
         let advert_pages = p2p::anti_entropy::paginate_have_heads(
-            &service.head_txids(),
-            &service.all_directive_ids(),
+            &service.head_transaction_identifiers(),
+            &service.all_directive_identifiers(),
         )
         .len();
         assert!(
@@ -5726,9 +5889,9 @@ pub(crate) mod tests {
         // try to draw out.
         const BUDGET: usize = 12;
         let limits = AntiEntropyLimits {
-            max_total_connections: 256,
-            max_connections_per_peer: 32,
-            max_requests_per_connection: BUDGET,
+            maximum_total_connections: 256,
+            maximum_connections_per_peer: 32,
+            maximum_requests_per_connection: BUDGET,
             ..AntiEntropyLimits::default()
         };
         let handler_server = make_handler_with_limits(ledger_server, allow_server, limits);
@@ -5738,10 +5901,10 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_server).await;
         wait_until_dialable(&endpoint_client).await;
-        let addr_server = loopback_addr(&endpoint_server);
+        let address_server = loopback_address(&endpoint_server);
 
-        let conn = connect_retry(&endpoint_client, addr_server.clone()).await;
-        let (mut send, mut recv) = conn.open_bi().await.expect("open_bi");
+        let connection = connect_retry(&endpoint_client, address_server.clone()).await;
+        let (mut send, mut receive) = connection.open_bi().await.expect("open_bi");
 
         // 40 bare adverts — each one used to cost the server a full multi-page
         // id dump and the client thirty bytes.
@@ -5749,9 +5912,9 @@ pub(crate) mod tests {
         let mut adverts_sent = 0usize;
         for _ in 0..40 {
             let advert = WireMessage::HaveHeads {
-                v: 1,
-                head_txids: Vec::new(),
-                directive_ids: Vec::new(),
+                version: 1,
+                head_transaction_identifiers: Vec::new(),
+                directive_identifiers: Vec::new(),
                 more: false,
             };
             if write_message(&mut send, &advert, Duration::from_secs(5))
@@ -5764,7 +5927,7 @@ pub(crate) mod tests {
             let mut drained = 0;
             loop {
                 match read_message(
-                    &mut recv,
+                    &mut receive,
                     Duration::from_secs(2),
                     &mut FrameReservation::unmetered(),
                 )
@@ -5791,15 +5954,15 @@ pub(crate) mod tests {
         // Each advert costs 1 (read) + `advert_pages` (written). The server can
         // therefore serve at most `BUDGET / (1 + advert_pages)` of them before
         // it closes, whatever the client asks for.
-        let max_adverts = BUDGET / (1 + advert_pages);
+        let maximum_adverts = BUDGET / (1 + advert_pages);
         assert!(
             frames_received <= BUDGET,
             "the connection yielded {frames_received} frames against a {BUDGET}-frame budget"
         );
         assert!(
-            frames_received <= max_adverts * advert_pages,
+            frames_received <= maximum_adverts * advert_pages,
             "L-01: {adverts_sent} adverts drew {frames_received} frames; the budget allows at \
-             most {max_adverts} adverts ({advert_pages} pages each)"
+             most {maximum_adverts} adverts ({advert_pages} pages each)"
         );
         assert!(
             adverts_sent < 40,
@@ -5818,32 +5981,38 @@ pub(crate) mod tests {
         let endpoint_client = bind_direct_endpoint().await;
         let endpoint_source = bind_direct_endpoint().await;
 
-        let id_client = endpoint_client.id();
-        let id_source = endpoint_source.id();
+        let identifier_client = endpoint_client.id();
+        let identifier_source = endpoint_source.id();
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger_source: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("source.bean"), id_source.to_string())
-                .expect("boot source ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("source.bean"),
+                identifier_source.to_string(),
+            )
+            .expect("boot source ledger"),
         ));
         let source_count = seed_funding_ledger(&ledger_source).await;
 
         let allow_source =
-            PeerAllowlist::parse(&[id_client.to_string()]).expect("allowlist source");
+            PeerAllowlist::parse(&[identifier_client.to_string()]).expect("allowlist source");
         let allow_client =
-            PeerAllowlist::parse(&[id_source.to_string()]).expect("allowlist client");
+            PeerAllowlist::parse(&[identifier_source.to_string()]).expect("allowlist client");
 
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("client.bean"), id_client.to_string())
-                .expect("boot client ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("client.bean"),
+                identifier_client.to_string(),
+            )
+            .expect("boot client ledger"),
         ));
 
         // Tight connection caps, generous request budget (a catch-up needs many
         // messages on one stream but only a handful of concurrent connections).
         let limits = AntiEntropyLimits {
-            max_total_connections: 8,
-            max_connections_per_peer: 4,
-            max_requests_per_connection: 100_000,
+            maximum_total_connections: 8,
+            maximum_connections_per_peer: 4,
+            maximum_requests_per_connection: 100_000,
             ..AntiEntropyLimits::default()
         };
         let handler_source = make_handler_with_limits(ledger_source.clone(), allow_source, limits);
@@ -5855,11 +6024,11 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_client).await;
         wait_until_dialable(&endpoint_source).await;
-        let addr_source = loopback_addr(&endpoint_source);
+        let address_source = loopback_address(&endpoint_source);
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
-            exchange_with_peer(&endpoint_client, addr_source.clone(), &handler_client).await;
+            exchange_with_peer(&endpoint_client, address_source.clone(), &handler_client).await;
             if ledger_client.read().await.directive_count() == source_count {
                 break;
             }
@@ -5888,11 +6057,11 @@ pub(crate) mod tests {
         handler_client: AntiEntropyHandler,
         handler_server: AntiEntropyHandler,
         router_server: Router,
-        addr_server: iroh::EndpointAddr,
-        server_id: EndpointId,
+        address_server: iroh::EndpointAddr,
+        server_identifier: EndpointIdentifier,
         ledger_server: SharedLedger,
         ledger_client: SharedLedger,
-        _temp_dir: tempfile::TempDir,
+        _temporary_directory: tempfile::TempDir,
     }
 
     impl ReusePair {
@@ -5945,17 +6114,17 @@ pub(crate) mod tests {
         async fn exchange(&self) {
             exchange_with_peer(
                 &self.endpoint_client,
-                self.addr_server.clone(),
+                self.address_server.clone(),
                 &self.handler_client,
             )
             .await;
         }
 
-        async fn fetch(&self, ids: Vec<String>) {
+        async fn fetch(&self, identifiers: Vec<String>) {
             fetch_want(
                 &self.endpoint_client,
-                self.addr_server.clone(),
-                ids,
+                self.address_server.clone(),
+                identifiers,
                 &self.handler_client,
             )
             .await;
@@ -5996,25 +6165,29 @@ pub(crate) mod tests {
         let endpoint_client = bind_direct_endpoint().await;
         let endpoint_server = bind_direct_endpoint().await;
 
-        let client_id = endpoint_client.id();
-        let server_id = endpoint_server.id();
+        let client_identifier = endpoint_client.id();
+        let server_identifier = endpoint_server.id();
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let server_path = temp_dir.path().join("server.bean");
-        write_open_directive_ledger(&server_path, directives, &server_id.to_string());
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let server_path = temporary_directory.path().join("server.bean");
+        write_open_directive_ledger(&server_path, directives, &server_identifier.to_string());
 
         let ledger_server: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(server_path, server_id.to_string()).expect("boot server ledger"),
+            LedgerService::boot(server_path, server_identifier.to_string())
+                .expect("boot server ledger"),
         ));
         let ledger_client: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("client.bean"), client_id.to_string())
-                .expect("boot client ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("client.bean"),
+                client_identifier.to_string(),
+            )
+            .expect("boot client ledger"),
         ));
 
         let allow_server =
-            PeerAllowlist::parse(&[client_id.to_string()]).expect("server allowlist");
+            PeerAllowlist::parse(&[client_identifier.to_string()]).expect("server allowlist");
         let allow_client =
-            PeerAllowlist::parse(&[server_id.to_string()]).expect("client allowlist");
+            PeerAllowlist::parse(&[server_identifier.to_string()]).expect("client allowlist");
 
         let handler_server = make_handler_with_timeouts(
             ledger_server.clone(),
@@ -6032,18 +6205,18 @@ pub(crate) mod tests {
 
         wait_until_dialable(&endpoint_client).await;
         wait_until_dialable(&endpoint_server).await;
-        let addr_server = loopback_addr(&endpoint_server);
+        let address_server = loopback_address(&endpoint_server);
 
         ReusePair {
             endpoint_client,
             handler_client,
             handler_server,
             router_server,
-            addr_server,
-            server_id,
+            address_server,
+            server_identifier,
             ledger_server,
             ledger_client,
-            _temp_dir: temp_dir,
+            _temporary_directory: temporary_directory,
         }
     }
 
@@ -6076,8 +6249,8 @@ pub(crate) mod tests {
         // And a FETCH — the other call site — shares the same pooled connection
         // as the exchanges, which is the point of keying the cache by peer
         // rather than giving each call site its own.
-        let new_id = pair.append_to_server("Assets:Fetched").await;
-        pair.fetch(vec![new_id.clone()]).await;
+        let new_identifier = pair.append_to_server("Assets:Fetched").await;
+        pair.fetch(vec![new_identifier.clone()]).await;
         assert_eq!(
             pair.accepted(),
             settled,
@@ -6087,7 +6260,7 @@ pub(crate) mod tests {
             pair.ledger_client
                 .read()
                 .await
-                .get_directive(&new_id)
+                .get_directive(&new_identifier)
                 .is_some(),
             "the fetch had to actually transfer the directive over that connection"
         );
@@ -6112,7 +6285,7 @@ pub(crate) mod tests {
         let pooled = pair
             .handler_client
             .connections
-            .pooled(pair.server_id)
+            .pooled(pair.server_identifier)
             .await
             .expect("T42: a successful exchange must leave a connection pooled");
         pooled.close(9u32.into(), b"test-killed-the-pooled-connection");
@@ -6156,22 +6329,22 @@ pub(crate) mod tests {
         let pair = reuse_pair(4, Duration::from_secs(30)).await;
 
         // Warm the path only — this connection never enters the cache.
-        let probe = connect_retry(&pair.endpoint_client, pair.addr_server.clone()).await;
+        let probe = connect_retry(&pair.endpoint_client, pair.address_server.clone()).await;
         drop(probe);
         pair.wait_for_accepted(1).await;
         let warmed = pair.accepted();
 
         let target = pair.server_count().await;
-        let ids: Vec<String> = pair
+        let identifiers: Vec<String> = pair
             .ledger_server
             .read()
             .await
-            .all_directive_ids()
+            .all_directive_identifiers()
             .into_iter()
             .collect();
 
         // Both call sites at once, from a cold cache.
-        tokio::join!(pair.fetch(ids), pair.exchange());
+        tokio::join!(pair.fetch(identifiers), pair.exchange());
 
         assert_eq!(
             pair.accepted(),
@@ -6207,7 +6380,7 @@ pub(crate) mod tests {
         let pooled = pair
             .handler_client
             .connections
-            .pooled(pair.server_id)
+            .pooled(pair.server_identifier)
             .await
             .expect("T42: a successful exchange must leave a connection pooled");
 
@@ -6250,14 +6423,14 @@ pub(crate) mod tests {
         open_cash: String,
         open_equity: String,
         open_food: String,
-        txn1: String,
-        txn2: String,
+        transaction_1: String,
+        transaction_2: String,
     }
 
     /// Seed a source ledger authored by `author` with 3 opens and 2 balanced
-    /// transactions; `txn2` references `txn1` as its DAG parent.
-    fn seed_mixed_source(dir: &std::path::Path, author: &str) -> SeededSource {
-        seed_mixed_source_in(dir, author, Epoch::V1)
+    /// transactions; `transaction_2` references `transaction_1` as its DAG parent.
+    fn seed_mixed_source(directory: &std::path::Path, author: &str) -> SeededSource {
+        seed_mixed_source_in(directory, author, Epoch::V1)
     }
 
     /// The Format v2 epoch matrix (`docs/FORMAT_V2_DESIGN.md` §4): a fixture
@@ -6324,8 +6497,12 @@ pub(crate) mod tests {
         }
     }
 
-    fn seed_mixed_source_in(dir: &std::path::Path, author: &str, epoch: Epoch) -> SeededSource {
-        let mut source = epoch.boot(dir.join("source.bean"), author);
+    fn seed_mixed_source_in(
+        directory: &std::path::Path,
+        author: &str,
+        epoch: Epoch,
+    ) -> SeededSource {
+        let mut source = epoch.boot(directory.join("source.bean"), author);
         let day = NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date");
         let open_cash = source
             .open_account("Assets:Cash".to_owned(), day, vec!["USD".to_owned()])
@@ -6336,12 +6513,12 @@ pub(crate) mod tests {
         let open_food = source
             .open_account("Expenses:Food".to_owned(), day, vec!["USD".to_owned()])
             .expect("open food");
-        let txn1 = source
+        let transaction_1 = source
             .append_transaction(balanced_funding_input())
             .expect("append txn1")
-            .txid;
+            .transaction_identifier;
         let mut source = epoch.switch(source, author);
-        let txn2 = source
+        let transaction_2 = source
             .append_transaction(TransactionInput {
                 date: NaiveDate::from_ymd_opt(2024, 1, 20).expect("valid date"),
                 flag: Flag::Complete,
@@ -6371,19 +6548,19 @@ pub(crate) mod tests {
                 ],
             })
             .expect("append txn2")
-            .txid;
+            .transaction_identifier;
         SeededSource {
             source,
             open_cash,
             open_equity,
             open_food,
-            txn1,
-            txn2,
+            transaction_1,
+            transaction_2,
         }
     }
 
-    fn entry_for(source: &LedgerService, id: &str) -> p2p::protocol::SupplyEntry {
-        make_supply_entry(source.get_directive(id).expect("directive present"))
+    fn entry_for(source: &LedgerService, identifier: &str) -> p2p::protocol::SupplyEntry {
+        make_supply_entry(source.get_directive(identifier).expect("directive present"))
     }
 
     /// T27 KEY TEST — determinism/equivalence. Applying the same set of
@@ -6406,28 +6583,28 @@ pub(crate) mod tests {
     async fn batch_path_is_byte_identical_to_per_entry_path_in(epoch: Epoch) {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
 
-        let seeded = seed_mixed_source_in(temp_dir.path(), &author.to_string(), epoch);
+        let seeded = seed_mixed_source_in(temporary_directory.path(), &author.to_string(), epoch);
         epoch.assert_holds(&seeded.source);
 
         // A realistic mix: opens shuffled among themselves (independent), with
         // both transactions after their parents (so the per-entry path, which
         // has no orphan buffer, can also insert every one).
-        let ordered_ids = [
+        let ordered_identifiers = [
             &seeded.open_food,
             &seeded.open_cash,
             &seeded.open_equity,
-            &seeded.txn1,
-            &seeded.txn2,
+            &seeded.transaction_1,
+            &seeded.transaction_2,
         ];
-        let entries: Vec<p2p::protocol::SupplyEntry> = ordered_ids
+        let entries: Vec<p2p::protocol::SupplyEntry> = ordered_identifiers
             .iter()
-            .map(|id| entry_for(&seeded.source, id))
+            .map(|identifier| entry_for(&seeded.source, identifier))
             .collect();
 
         // ── Batch path: one Supply, one persist. ──
-        let batch_path = temp_dir.path().join("batch.bean");
+        let batch_path = temporary_directory.path().join("batch.bean");
         let batch_ledger: SharedLedger = Arc::new(RwLock::new(
             LedgerService::boot(batch_path.clone(), "sink".to_owned()).expect("boot batch"),
         ));
@@ -6443,15 +6620,15 @@ pub(crate) mod tests {
         assert_eq!(outcome.rejected, 0);
 
         // ── Per-entry path: insert_remote_directive one at a time (persist each). ──
-        let per_entry_path = temp_dir.path().join("per_entry.bean");
+        let per_entry_path = temporary_directory.path().join("per_entry.bean");
         let per_entry_ledger: SharedLedger = Arc::new(RwLock::new(
             LedgerService::boot(per_entry_path.clone(), "sink".to_owned()).expect("boot per-entry"),
         ));
         {
-            let mut svc = per_entry_ledger.write().await;
+            let mut service = per_entry_ledger.write().await;
             for entry in &entries {
                 let directive = validate_supply_entry(entry).expect("valid entry");
-                svc.insert_remote_directive(directive).expect("insert");
+                service.insert_remote_directive(directive).expect("insert");
             }
         }
 
@@ -6462,35 +6639,38 @@ pub(crate) mod tests {
             "{epoch:?}: batched and per-entry .bean files must be byte-identical"
         );
 
-        let batch_ids = batch_ledger.read().await.all_directive_ids();
-        let per_entry_ids = per_entry_ledger.read().await.all_directive_ids();
+        let batch_identifiers = batch_ledger.read().await.all_directive_identifiers();
+        let per_entry_identifiers = per_entry_ledger.read().await.all_directive_identifiers();
         assert_eq!(
-            batch_ids, per_entry_ids,
+            batch_identifiers, per_entry_identifiers,
             "{epoch:?}: batched and per-entry directive-id sets must match"
         );
-        assert_eq!(batch_ids.len(), 5);
+        assert_eq!(batch_identifiers.len(), 5);
     }
 
     /// T27: intra-batch dependency — an open followed by a transaction on that
     /// account, both in one batch, both merge (the open staged earlier is
     /// visible to the transaction's validation).
     #[tokio::test]
-    async fn batch_open_then_txn_on_that_account_both_merge() {
+    async fn batch_open_then_transaction_on_that_account_both_merge() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
 
-        let seeded = seed_mixed_source(temp_dir.path(), &author.to_string());
+        let seeded = seed_mixed_source(temporary_directory.path(), &author.to_string());
         // opens + txn1 (genesis), all in one batch, opens before the txn.
         let entries = vec![
             entry_for(&seeded.source, &seeded.open_cash),
             entry_for(&seeded.source, &seeded.open_equity),
-            entry_for(&seeded.source, &seeded.txn1),
+            entry_for(&seeded.source, &seeded.transaction_1),
         ];
 
         let sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("sink.bean"), "sink".to_owned())
-                .expect("boot sink"),
+            LedgerService::boot(
+                temporary_directory.path().join("sink.bean"),
+                "sink".to_owned(),
+            )
+            .expect("boot sink"),
         ));
         let handler = make_handler(sink.clone(), allow);
         let remote = iroh::SecretKey::generate().public();
@@ -6503,7 +6683,11 @@ pub(crate) mod tests {
         assert_eq!(outcome.buffered, 0);
         assert_eq!(outcome.rejected, 0);
         assert_eq!(sink.read().await.directive_count(), 3);
-        assert!(sink.read().await.get_directive(&seeded.txn1).is_some());
+        assert!(sink
+            .read()
+            .await
+            .get_directive(&seeded.transaction_1)
+            .is_some());
     }
 
     /// T27: a transaction whose DAG parent appears LATER in the same batch is
@@ -6513,21 +6697,24 @@ pub(crate) mod tests {
     async fn batch_child_before_parent_resolves_via_drain() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
 
-        let seeded = seed_mixed_source(temp_dir.path(), &author.to_string());
+        let seeded = seed_mixed_source(temporary_directory.path(), &author.to_string());
         // txn2 (child of txn1) arrives BEFORE txn1 in the batch.
         let entries = vec![
             entry_for(&seeded.source, &seeded.open_cash),
             entry_for(&seeded.source, &seeded.open_equity),
             entry_for(&seeded.source, &seeded.open_food),
-            entry_for(&seeded.source, &seeded.txn2),
-            entry_for(&seeded.source, &seeded.txn1),
+            entry_for(&seeded.source, &seeded.transaction_2),
+            entry_for(&seeded.source, &seeded.transaction_1),
         ];
 
         let sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("sink.bean"), "sink".to_owned())
-                .expect("boot sink"),
+            LedgerService::boot(
+                temporary_directory.path().join("sink.bean"),
+                "sink".to_owned(),
+            )
+            .expect("boot sink"),
         ));
         let handler = make_handler(sink.clone(), allow);
         let remote = iroh::SecretKey::generate().public();
@@ -6542,14 +6729,14 @@ pub(crate) mod tests {
         assert_eq!(outcome.rejected, 0);
 
         // The post-batch drain resolved txn2, so the final state has all five.
-        let svc = sink.read().await;
+        let service = sink.read().await;
         assert_eq!(
-            svc.directive_count(),
+            service.directive_count(),
             5,
             "the drain resolved the buffered child; final state has all five"
         );
         assert!(
-            svc.get_directive(&seeded.txn2).is_some(),
+            service.get_directive(&seeded.transaction_2).is_some(),
             "the once-buffered child is present after the drain"
         );
     }
@@ -6569,9 +6756,11 @@ pub(crate) mod tests {
     async fn l35_advert_and_want_match_the_cloned_set_versions_after_every_insert_path() {
         async fn check(ledger: &SharedLedger, source: &LedgerService, step: &str) {
             let new_pages: Vec<WireMessage> = local_have_heads_pages(ledger).await.collect();
-            let svc = ledger.read().await;
-            let old_pages =
-                p2p::anti_entropy::paginate_have_heads(&svc.head_txids(), &svc.all_directive_ids());
+            let service = ledger.read().await;
+            let old_pages = p2p::anti_entropy::paginate_have_heads(
+                &service.head_transaction_identifiers(),
+                &service.all_directive_identifiers(),
+            );
             assert_eq!(new_pages, old_pages, "advert after {step}");
             for (new_page, old_page) in new_pages.iter().zip(&old_pages) {
                 assert_eq!(
@@ -6581,32 +6770,33 @@ pub(crate) mod tests {
                 );
             }
 
-            let mut remote_heads: Vec<String> = source.head_txids().into_iter().collect();
+            let mut remote_heads: Vec<String> =
+                source.head_transaction_identifiers().into_iter().collect();
             remote_heads.sort();
-            let remote_ids: Vec<String> = source.sorted_directive_ids().to_vec();
+            let remote_identifiers: Vec<String> = source.sorted_directive_identifiers().to_vec();
             let old = p2p::anti_entropy::compute_want(
-                &svc.head_txids(),
-                &svc.all_directive_ids(),
+                &service.head_transaction_identifiers(),
+                &service.all_directive_identifiers(),
                 &remote_heads,
-                &remote_ids,
+                &remote_identifiers,
             );
             let new = p2p::anti_entropy::compute_want_by_membership(
-                |id| svc.contains_directive(id),
+                |identifier| service.contains_directive(identifier),
                 &remote_heads,
-                &remote_ids,
+                &remote_identifiers,
             );
             let old_minus_held: Vec<String> = old
                 .into_iter()
-                .filter(|id| !svc.contains_directive(id))
+                .filter(|identifier| !service.contains_directive(identifier))
                 .collect();
             assert_eq!(new, old_minus_held, "want after {step}");
         }
 
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let seeded = seed_mixed_source(temp_dir.path(), &author.to_string());
-        let sink_path = temp_dir.path().join("sink.bean");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let seeded = seed_mixed_source(temporary_directory.path(), &author.to_string());
+        let sink_path = temporary_directory.path().join("sink.bean");
         let sink: SharedLedger = Arc::new(RwLock::new(
             LedgerService::boot(&sink_path, "sink".to_owned()).expect("boot sink"),
         ));
@@ -6628,9 +6818,9 @@ pub(crate) mod tests {
         let entries = vec![
             entry_for(&seeded.source, &seeded.open_cash),
             entry_for(&seeded.source, &seeded.open_equity),
-            entry_for(&seeded.source, &seeded.txn2),
+            entry_for(&seeded.source, &seeded.transaction_2),
             entry_for(&seeded.source, &seeded.open_food),
-            entry_for(&seeded.source, &seeded.txn1),
+            entry_for(&seeded.source, &seeded.transaction_1),
         ];
         let outcome =
             apply_supply_entries(&handler, entries, iroh::SecretKey::generate().public()).await;
@@ -6663,9 +6853,9 @@ pub(crate) mod tests {
     async fn batch_duplicate_entry_tallies_duplicate() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
 
-        let seeded = seed_mixed_source(temp_dir.path(), &author.to_string());
+        let seeded = seed_mixed_source(temporary_directory.path(), &author.to_string());
         // The same open twice in one batch.
         let entries = vec![
             entry_for(&seeded.source, &seeded.open_cash),
@@ -6673,8 +6863,11 @@ pub(crate) mod tests {
         ];
 
         let sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("sink.bean"), "sink".to_owned())
-                .expect("boot sink"),
+            LedgerService::boot(
+                temporary_directory.path().join("sink.bean"),
+                "sink".to_owned(),
+            )
+            .expect("boot sink"),
         ));
         let handler = make_handler(sink.clone(), allow);
         let remote = iroh::SecretKey::generate().public();
@@ -6692,7 +6885,7 @@ pub(crate) mod tests {
     // ─── T29 / M-09 — deterministic account lifecycle ─────────────────────
 
     /// A balanced `account`/`Equity:Opening` transaction.
-    fn lifecycle_txn(
+    fn lifecycle_transaction(
         account: &str,
         on: NaiveDate,
         amount: rust_decimal::Decimal,
@@ -6751,18 +6944,21 @@ pub(crate) mod tests {
     /// the backdated-close guard can never fire — which keeps this set free of
     /// the documented directive-set residual and lets the test demand an
     /// IDENTICAL accepted set from every order.
-    fn seed_lifecycle_source(dir: &std::path::Path, author: &str) -> (LedgerService, Vec<String>) {
-        seed_lifecycle_source_in(dir, author, Epoch::V1)
+    fn seed_lifecycle_source(
+        directory: &std::path::Path,
+        author: &str,
+    ) -> (LedgerService, Vec<String>) {
+        seed_lifecycle_source_in(directory, author, Epoch::V1)
     }
 
     fn seed_lifecycle_source_in(
-        dir: &std::path::Path,
+        directory: &std::path::Path,
         author: &str,
         epoch: Epoch,
     ) -> (LedgerService, Vec<String>) {
-        let mut source = epoch.boot(dir.join("lifecycle-source.bean"), author);
+        let mut source = epoch.boot(directory.join("lifecycle-source.bean"), author);
         // Creation order IS the canonical (date, type-priority) order.
-        let mut ids = vec![
+        let mut identifiers = vec![
             source
                 .open_account("Equity:Opening".to_owned(), day(1, 1), Vec::new())
                 .expect("open equity"),
@@ -6773,12 +6969,12 @@ pub(crate) mod tests {
                 .open_account("Assets:Bank".to_owned(), day(1, 1), vec!["USD".to_owned()])
                 .expect("open bank"),
             source
-                .append_transaction(lifecycle_txn("Assets:Cash", day(1, 15), dec!(100)))
+                .append_transaction(lifecycle_transaction("Assets:Cash", day(1, 15), dec!(100)))
                 .expect("cash txn")
-                .txid,
+                .transaction_identifier,
         ];
         let mut source = epoch.switch(source, author);
-        ids.extend([
+        identifiers.extend([
             source
                 .close_account("Assets:Cash".to_owned(), day(2, 1))
                 .expect("close cash"),
@@ -6789,21 +6985,21 @@ pub(crate) mod tests {
                 .close_account("Assets:Cash".to_owned(), day(4, 1))
                 .expect("re-close cash"),
             source
-                .append_transaction(lifecycle_txn("Assets:Bank", day(6, 1), dec!(250)))
+                .append_transaction(lifecycle_transaction("Assets:Bank", day(6, 1), dec!(250)))
                 .expect("bank txn")
-                .txid,
+                .transaction_identifier,
             source
                 .close_account("Assets:Bank".to_owned(), day(12, 31))
                 .expect("close bank"),
         ]);
 
-        (source, ids)
+        (source, identifiers)
     }
 
     /// Everything a replica must agree on, whatever order it saw the set in.
     #[derive(Debug, PartialEq, Eq)]
     struct ConvergedState {
-        directive_ids: Vec<String>,
+        directive_identifiers: Vec<String>,
         /// `(account, probe date, open?)` over a probe grid, plus the account's
         /// "currently open" verdict at the sentinel date `9999-12-31`.
         lifecycle: Vec<(String, NaiveDate, bool)>,
@@ -6814,9 +7010,10 @@ pub(crate) mod tests {
     const PROBE_ACCOUNTS: [&str; 3] = ["Assets:Cash", "Assets:Bank", "Equity:Opening"];
 
     async fn converged_state(ledger: &SharedLedger, path: &std::path::Path) -> ConvergedState {
-        let svc = ledger.read().await;
-        let mut directive_ids: Vec<String> = svc.all_directive_ids().into_iter().collect();
-        directive_ids.sort();
+        let service = ledger.read().await;
+        let mut directive_identifiers: Vec<String> =
+            service.all_directive_identifiers().into_iter().collect();
+        directive_identifiers.sort();
 
         let mut lifecycle = Vec::new();
         let mut balances = Vec::new();
@@ -6826,23 +7023,23 @@ pub(crate) mod tests {
                 lifecycle.push((
                     account.to_owned(),
                     probe,
-                    svc.accounts().is_open_at(account, probe),
+                    service.accounts().is_open_at(account, probe),
                 ));
             }
             // The date-free "currently open" verdict the local guards ask for.
             lifecycle.push((
                 account.to_owned(),
                 NaiveDate::from_ymd_opt(9999, 12, 31).expect("sentinel"),
-                svc.accounts().is_open(account),
+                service.accounts().is_open(account),
             ));
             balances.push((
                 account.to_owned(),
-                svc.read_model().account_balance(account, None),
+                service.read_model().account_balance(account, None),
             ));
         }
 
         ConvergedState {
-            directive_ids,
+            directive_identifiers,
             lifecycle,
             balances,
             file_bytes: std::fs::read(path).expect("read sink file"),
@@ -6851,12 +7048,12 @@ pub(crate) mod tests {
 
     /// Apply one arrival order through the real remote path and snapshot it.
     async fn apply_order(
-        dir: &std::path::Path,
+        directory: &std::path::Path,
         label: &str,
         allow: &PeerAllowlist,
         entries: Vec<p2p::protocol::SupplyEntry>,
     ) -> ConvergedState {
-        let path = dir.join(format!("sink-{label}.bean"));
+        let path = directory.join(format!("sink-{label}.bean"));
         let sink: SharedLedger = Arc::new(RwLock::new(
             LedgerService::boot(path.clone(), "sink".to_owned()).expect("boot sink"),
         ));
@@ -6870,12 +7067,12 @@ pub(crate) mod tests {
     /// replica that already holds a prefix of the set, then receives the rest
     /// — and snapshot it.
     async fn apply_batches(
-        dir: &std::path::Path,
+        directory: &std::path::Path,
         label: &str,
         allow: &PeerAllowlist,
         batches: Vec<Vec<p2p::protocol::SupplyEntry>>,
     ) -> ConvergedState {
-        let path = dir.join(format!("sink-{label}.bean"));
+        let path = directory.join(format!("sink-{label}.bean"));
         let sink: SharedLedger = Arc::new(RwLock::new(
             LedgerService::boot(path.clone(), "sink".to_owned()).expect("boot sink"),
         ));
@@ -6932,19 +7129,23 @@ pub(crate) mod tests {
     async fn lifecycle_converges_under_every_arrival_order_in(epoch: Epoch) {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
 
-        let (source, ids) = seed_lifecycle_source_in(temp_dir.path(), &author.to_string(), epoch);
+        let (source, identifiers) =
+            seed_lifecycle_source_in(temporary_directory.path(), &author.to_string(), epoch);
         epoch.assert_holds(&source);
-        let sorted: Vec<p2p::protocol::SupplyEntry> =
-            ids.iter().map(|id| entry_for(&source, id)).collect();
+        let sorted: Vec<p2p::protocol::SupplyEntry> = identifiers
+            .iter()
+            .map(|identifier| entry_for(&source, identifier))
+            .collect();
         assert_eq!(sorted.len(), 9, "the fixture shape is what the test claims");
 
         // The canonical (creation) order is the reference every other order
         // must match.
-        let reference = apply_order(temp_dir.path(), "sorted", &allow, sorted.clone()).await;
+        let reference =
+            apply_order(temporary_directory.path(), "sorted", &allow, sorted.clone()).await;
         assert_eq!(
-            reference.directive_ids.len(),
+            reference.directive_identifiers.len(),
             9,
             "the reference order must accept the whole set"
         );
@@ -6962,9 +7163,9 @@ pub(crate) mod tests {
         }
 
         for (label, entries) in orders {
-            let state = apply_order(temp_dir.path(), &label, &allow, entries).await;
+            let state = apply_order(temporary_directory.path(), &label, &allow, entries).await;
             assert_eq!(
-                state.directive_ids, reference.directive_ids,
+                state.directive_identifiers, reference.directive_identifiers,
                 "{epoch:?} order {label}: accepted directive set diverged"
             );
             assert_eq!(
@@ -6991,66 +7192,67 @@ pub(crate) mod tests {
     /// and after the rewrite the line is served like any other record.
     ///
     /// Bug-catch: serve through `get_directive` / `head_txids` /
-    /// `sorted_directive_ids` again and the line is advertised and supplied
+    /// `sorted_directive_identifiers` again and the line is advertised and supplied
     /// before its rewrite.
     #[tokio::test]
     async fn l116_a_line_adopted_from_the_file_is_served_only_after_its_rewrite() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let path = temp_dir.path().join("ledger.bean");
-        let mut svc = LedgerService::boot(path.clone(), "node".to_owned()).expect("boot");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let path = temporary_directory.path().join("ledger.bean");
+        let mut service = LedgerService::boot(path.clone(), "node".to_owned()).expect("boot");
         for account in ["Assets:Cash", "Equity:Opening"] {
-            svc.open_account(account.to_owned(), day(1, 1), Vec::new())
+            service
+                .open_account(account.to_owned(), day(1, 1), Vec::new())
                 .expect("open");
         }
-        let written = svc
+        let written = service
             .append_transaction(balanced_funding_input())
             .expect("write")
-            .txid;
-        svc.compact().expect("compact");
+            .transaction_identifier;
+        service.compact().expect("compact");
         let mut text = std::fs::read_to_string(&path).expect("read");
         text.push_str(
             "\n2024-01-20 * \"Hand\" \"typed while running\"\n  Assets:Cash  3 USD\n  \
              Equity:Opening  -3 USD\n",
         );
         std::fs::write(&path, text).expect("write");
-        let result = svc.reconcile_file_staged().expect("reconcile");
+        let result = service.reconcile_file_staged().expect("reconcile");
         assert_eq!(result.new_directives, 1, "{result:?}");
-        let hand = svc
-            .all_directive_ids()
+        let hand = service
+            .all_directive_identifiers()
             .into_iter()
-            .find(|id| {
-                matches!(svc.get_directive(id), Some(ledger::model::Directive::Transaction(txn))
-                    if txn.narration.as_deref() == Some("typed while running"))
+            .find(|identifier| {
+                matches!(service.get_directive(identifier), Some(ledger::model::Directive::Transaction(transaction))
+                    if transaction.narration.as_deref() == Some("typed while running"))
             })
             .expect("adopted");
-        assert!(svc.is_head(&hand), "premise: the hand line is the head");
-        let ledger: SharedLedger = Arc::new(RwLock::new(svc));
+        assert!(service.is_head(&hand), "premise: the hand line is the head");
+        let ledger: SharedLedger = Arc::new(RwLock::new(service));
         let advertised = |ledger: SharedLedger| async move {
             let mut heads = Vec::new();
-            let mut ids = Vec::new();
+            let mut identifiers = Vec::new();
             for page in local_have_heads_pages(&ledger).await {
                 if let WireMessage::HaveHeads {
-                    head_txids,
-                    directive_ids,
+                    head_transaction_identifiers,
+                    directive_identifiers,
                     ..
                 } = page
                 {
-                    heads.extend(head_txids);
-                    ids.extend(directive_ids);
+                    heads.extend(head_transaction_identifiers);
+                    identifiers.extend(directive_identifiers);
                 }
             }
-            (heads, ids)
+            (heads, identifiers)
         };
-        let supplied = |ledger: SharedLedger, id: String| async move {
-            match collect_supply(&ledger, std::slice::from_ref(&id)).await {
+        let supplied = |ledger: SharedLedger, identifier: String| async move {
+            match collect_supply(&ledger, std::slice::from_ref(&identifier)).await {
                 WireMessage::Supply { entries, .. } => entries.len(),
                 other => panic!("not a supply: {other:?}"),
             }
         };
 
-        let (heads, ids) = advertised(Arc::clone(&ledger)).await;
+        let (heads, identifiers) = advertised(Arc::clone(&ledger)).await;
         assert!(
-            !ids.contains(&hand) && !heads.contains(&hand),
+            !identifiers.contains(&hand) && !heads.contains(&hand),
             "not advertised"
         );
         assert!(
@@ -7064,9 +7266,9 @@ pub(crate) mod tests {
         );
 
         ledger.write().await.compact().expect("the rewrite");
-        let (heads, ids) = advertised(Arc::clone(&ledger)).await;
+        let (heads, identifiers) = advertised(Arc::clone(&ledger)).await;
         assert!(
-            ids.contains(&hand) && heads.contains(&hand),
+            identifiers.contains(&hand) && heads.contains(&hand),
             "advertised after it"
         );
         assert_eq!(supplied(Arc::clone(&ledger), hand).await, 1, "and supplied");
@@ -7098,18 +7300,21 @@ pub(crate) mod tests {
     async fn lifecycle_converges_when_the_account_is_posted_to_after_a_reopen() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
 
-        let (mut source, mut ids) = seed_lifecycle_source(temp_dir.path(), &author.to_string());
+        let (mut source, mut identifiers) =
+            seed_lifecycle_source(temporary_directory.path(), &author.to_string());
         // The source's own guard admits it: Cash is open on 03-15 (re-opened
         // 03-01, re-closed 04-01).
         let after_reopen = source
-            .append_transaction(lifecycle_txn("Assets:Cash", day(3, 15), dec!(40)))
+            .append_transaction(lifecycle_transaction("Assets:Cash", day(3, 15), dec!(40)))
             .expect("a posting after the re-open")
-            .txid;
-        ids.push(after_reopen.clone());
-        let entries: Vec<p2p::protocol::SupplyEntry> =
-            ids.iter().map(|id| entry_for(&source, id)).collect();
+            .transaction_identifier;
+        identifiers.push(after_reopen.clone());
+        let entries: Vec<p2p::protocol::SupplyEntry> = identifiers
+            .iter()
+            .map(|identifier| entry_for(&source, identifier))
+            .collect();
         assert_eq!(
             entries.len(),
             10,
@@ -7119,14 +7324,14 @@ pub(crate) mod tests {
         let (prefix, rest) = entries.split_at(4);
 
         let reference = apply_batches(
-            temp_dir.path(),
+            temporary_directory.path(),
             "sorted-reopen",
             &allow,
             vec![prefix.to_vec(), rest.to_vec()],
         )
         .await;
         assert_eq!(
-            reference.directive_ids.len(),
+            reference.directive_identifiers.len(),
             10,
             "the reference order must accept the whole set"
         );
@@ -7136,7 +7341,7 @@ pub(crate) mod tests {
         let mut heads_first = rest.to_vec();
         let position = heads_first
             .iter()
-            .position(|entry| entry.id == after_reopen)
+            .position(|entry| entry.identifier == after_reopen)
             .expect("present");
         let head = heads_first.remove(position);
         heads_first.insert(0, head);
@@ -7151,14 +7356,14 @@ pub(crate) mod tests {
         }
         for (label, entries) in orders {
             let state = apply_batches(
-                temp_dir.path(),
+                temporary_directory.path(),
                 &label,
                 &allow,
                 vec![prefix.to_vec(), entries],
             )
             .await;
             assert_eq!(
-                state.directive_ids, reference.directive_ids,
+                state.directive_identifiers, reference.directive_identifiers,
                 "order {label}: accepted directive set diverged"
             );
             assert_eq!(
@@ -7182,20 +7387,20 @@ pub(crate) mod tests {
     /// An `open` is never a DAG head, so it is never a transaction's parent:
     /// before T29 nothing buffered this entry and it was rejected outright.
     #[tokio::test]
-    async fn txn_before_its_account_open_is_buffered_then_drained() {
+    async fn transaction_before_its_account_open_is_buffered_then_drained() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
 
-        let seeded = seed_mixed_source(temp_dir.path(), &author.to_string());
+        let seeded = seed_mixed_source(temporary_directory.path(), &author.to_string());
         // The genesis transaction first, its accounts' opens after it.
         let entries = vec![
-            entry_for(&seeded.source, &seeded.txn1),
+            entry_for(&seeded.source, &seeded.transaction_1),
             entry_for(&seeded.source, &seeded.open_cash),
             entry_for(&seeded.source, &seeded.open_equity),
         ];
 
-        let sink_path = temp_dir.path().join("sink.bean");
+        let sink_path = temporary_directory.path().join("sink.bean");
         let sink: SharedLedger = Arc::new(RwLock::new(
             LedgerService::boot(sink_path, "sink".to_owned()).expect("boot sink"),
         ));
@@ -7210,12 +7415,12 @@ pub(crate) mod tests {
         assert_eq!(outcome.rejected, 0, "nothing is rejected");
         assert_eq!(outcome.merged, 2, "the two opens merge directly");
 
-        let svc = sink.read().await;
+        let service = sink.read().await;
         assert!(
-            svc.get_directive(&seeded.txn1).is_some(),
+            service.get_directive(&seeded.transaction_1).is_some(),
             "the drain accepted the once-buffered transaction"
         );
-        assert_eq!(svc.directive_count(), 3);
+        assert_eq!(service.directive_count(), 3);
         assert!(
             handler.orphan_buffer.read().await.is_empty(),
             "nothing is left waiting"
@@ -7234,8 +7439,8 @@ pub(crate) mod tests {
     async fn r15_a_balance_before_its_account_open_waits_and_one_with_no_open_never_lands() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let seeded = seed_mixed_source(temp_dir.path(), &author.to_string());
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let seeded = seed_mixed_source(temporary_directory.path(), &author.to_string());
 
         let balance = |account: &str, lamport: u64| {
             let mut metadata = std::collections::BTreeMap::new();
@@ -7260,8 +7465,11 @@ pub(crate) mod tests {
         ];
 
         let sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("sink.bean"), "sink".to_owned())
-                .expect("boot sink"),
+            LedgerService::boot(
+                temporary_directory.path().join("sink.bean"),
+                "sink".to_owned(),
+            )
+            .expect("boot sink"),
         ));
         let handler = make_handler(sink.clone(), allow);
         let outcome =
@@ -7275,14 +7483,18 @@ pub(crate) mod tests {
             "both assertions wait on their accounts"
         );
 
-        let svc = sink.read().await;
+        let service = sink.read().await;
         assert!(
-            svc.contains_directive(&cash_assertion.id),
+            service.contains_directive(&cash_assertion.identifier),
             "the drain admitted the assertion once its account's open landed"
         );
-        assert_eq!(svc.directive_count(), 2, "the open and its assertion only");
         assert_eq!(
-            handler.orphan_buffer.read().await.len(),
+            service.directive_count(),
+            2,
+            "the open and its assertion only"
+        );
+        assert_eq!(
+            handler.orphan_buffer.read().await.length(),
             1,
             "the Assets:Ghost assertion still waits for an open that never comes"
         );
@@ -7299,11 +7511,11 @@ pub(crate) mod tests {
     async fn backdated_remote_close_is_data_and_appends_keep_working() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
 
         // The victim: opens + a 2024-01-15 transaction on Assets:Cash.
-        let seeded = seed_mixed_source(temp_dir.path(), &author.to_string());
-        let sink_path = temp_dir.path().join("sink.bean");
+        let seeded = seed_mixed_source(temporary_directory.path(), &author.to_string());
+        let sink_path = temporary_directory.path().join("sink.bean");
         let sink: SharedLedger = Arc::new(RwLock::new(
             LedgerService::boot(sink_path, "sink".to_owned()).expect("boot sink"),
         ));
@@ -7313,7 +7525,7 @@ pub(crate) mod tests {
             entry_for(&seeded.source, &seeded.open_cash),
             entry_for(&seeded.source, &seeded.open_equity),
             entry_for(&seeded.source, &seeded.open_food),
-            entry_for(&seeded.source, &seeded.txn1),
+            entry_for(&seeded.source, &seeded.transaction_1),
         ];
         assert_eq!(
             apply_supply_entries(&handler, seeded_entries, remote)
@@ -7325,9 +7537,11 @@ pub(crate) mod tests {
         // The attacker: a node holding no transactions can legitimately close
         // Assets:Cash at 2024-01-10 through its own local API — that is what
         // makes this reachable with one allowlisted peer and no forgery.
-        let mut attacker =
-            LedgerService::boot(temp_dir.path().join("attacker.bean"), author.to_string())
-                .expect("boot attacker");
+        let mut attacker = LedgerService::boot(
+            temporary_directory.path().join("attacker.bean"),
+            author.to_string(),
+        )
+        .expect("boot attacker");
         attacker
             .open_account(
                 "Assets:Cash".to_owned(),
@@ -7338,13 +7552,13 @@ pub(crate) mod tests {
         let poison = attacker
             .close_account(
                 "Assets:Cash".to_owned(),
-                // Inside the interval `txn1` (01-15) sits in.
+                // Inside the interval `transaction_1` (01-15) sits in.
                 NaiveDate::from_ymd_opt(2024, 1, 10).expect("valid date"),
             )
             .expect("attacker's own close is legal on its own ledger");
 
         // T98 / M-09 remainder, decision (54): a peer's `close` is data. It
-        // was refused (ACCOUNT_HAS_LATER_TRANSACTIONS) while `txn1` was held
+        // was refused (ACCOUNT_HAS_LATER_TRANSACTIONS) while `transaction_1` was held
         // — which made the verdict depend on whether the `close` or the
         // posting arrived first.
         let outcome =
@@ -7355,20 +7569,21 @@ pub(crate) mod tests {
         );
         assert_eq!(outcome.rejected, 0);
 
-        let mut svc = sink.write().await;
-        assert!(svc.get_directive(&poison).is_some());
+        let mut service = sink.write().await;
+        assert!(service.get_directive(&poison).is_some());
         assert!(
-            svc.get_directive(&seeded.txn1).is_some(),
+            service.get_directive(&seeded.transaction_1).is_some(),
             "the posting after the close stays"
         );
         // The M-09 consequence that mattered: local writes still work — the
-        // close is inert over the interval `txn1` sits in.
-        svc.append_transaction(lifecycle_txn(
-            "Assets:Cash",
-            NaiveDate::from_ymd_opt(2024, 2, 1).expect("valid date"),
-            dec!(42),
-        ))
-        .expect("local append after the poison close must still succeed");
+        // close is inert over the interval `transaction_1` sits in.
+        service
+            .append_transaction(lifecycle_transaction(
+                "Assets:Cash",
+                NaiveDate::from_ymd_opt(2024, 2, 1).expect("valid date"),
+                dec!(42),
+            ))
+            .expect("local append after the poison close must still succeed");
     }
 
     /// T29 (M-09) — a remote close that does NOT predate the account's
@@ -7378,43 +7593,48 @@ pub(crate) mod tests {
     async fn forward_dated_remote_close_is_accepted() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
 
-        let mut source =
-            LedgerService::boot(temp_dir.path().join("source.bean"), author.to_string())
-                .expect("boot source");
+        let mut source = LedgerService::boot(
+            temporary_directory.path().join("source.bean"),
+            author.to_string(),
+        )
+        .expect("boot source");
         let open_equity = source
             .open_account("Equity:Opening".to_owned(), day(1, 1), Vec::new())
             .expect("open equity");
         let open_cash = source
             .open_account("Assets:Cash".to_owned(), day(1, 1), vec!["USD".to_owned()])
             .expect("open cash");
-        let txn = source
-            .append_transaction(lifecycle_txn("Assets:Cash", day(1, 15), dec!(100)))
+        let transaction = source
+            .append_transaction(lifecycle_transaction("Assets:Cash", day(1, 15), dec!(100)))
             .expect("txn")
-            .txid;
+            .transaction_identifier;
         let close = source
             .close_account("Assets:Cash".to_owned(), day(6, 1))
             .expect("close cash");
 
         let sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("sink.bean"), "sink".to_owned())
-                .expect("boot sink"),
+            LedgerService::boot(
+                temporary_directory.path().join("sink.bean"),
+                "sink".to_owned(),
+            )
+            .expect("boot sink"),
         ));
         let handler = make_handler(sink.clone(), allow);
         let remote = iroh::SecretKey::generate().public();
-        let entries = [&open_equity, &open_cash, &txn, &close]
+        let entries = [&open_equity, &open_cash, &transaction, &close]
             .iter()
-            .map(|id| entry_for(&source, id))
+            .map(|identifier| entry_for(&source, identifier))
             .collect();
 
         let outcome = apply_supply_entries(&handler, entries, remote).await;
         assert_eq!(outcome.merged, 4, "a well-dated close merges");
         assert_eq!(outcome.rejected, 0);
-        let svc = sink.read().await;
-        assert!(!svc.accounts().is_open("Assets:Cash"));
+        let service = sink.read().await;
+        assert!(!service.accounts().is_open("Assets:Cash"));
         assert!(
-            svc.accounts().is_open_at("Assets:Cash", day(1, 15)),
+            service.accounts().is_open_at("Assets:Cash", day(1, 15)),
             "the close does not retroactively invalidate the earlier transaction"
         );
     }
@@ -7428,16 +7648,16 @@ pub(crate) mod tests {
     /// the production one, wrapped.
     #[tokio::test]
     async fn collect_supply_serializes_only_what_one_reply_can_carry() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let path = temp_dir.path().join("server.bean");
-        write_open_directive_ledger(&path, p2p::protocol::MAX_WANT_IDS, "author");
-        let svc = LedgerService::boot(path, "author".to_owned()).expect("boot ledger");
-        let mut want: Vec<String> = svc.all_directive_ids().into_iter().collect();
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let path = temporary_directory.path().join("server.bean");
+        write_open_directive_ledger(&path, p2p::protocol::MAXIMUM_WANT_IDENTIFIERS, "author");
+        let service = LedgerService::boot(path, "author".to_owned()).expect("boot ledger");
+        let mut want: Vec<String> = service.all_directive_identifiers().into_iter().collect();
         want.sort();
-        assert_eq!(want.len(), p2p::protocol::MAX_WANT_IDS);
+        assert_eq!(want.len(), p2p::protocol::MAXIMUM_WANT_IDENTIFIERS);
 
         let mut serialized = 0usize;
-        let reply = supply_for_want(&svc, &want, |directive| {
+        let reply = supply_for_want(&service, &want, |directive| {
             serialized += 1;
             make_supply_entry(directive)
         });
@@ -7446,13 +7666,16 @@ pub(crate) mod tests {
         };
         assert_eq!(
             serialized,
-            MAX_SUPPLY_ENTRIES,
-            "L-33: a {}-id Want must serialize only the {MAX_SUPPLY_ENTRIES} entries one \
+            MAXIMUM_SUPPLY_ENTRIES,
+            "L-33: a {}-id Want must serialize only the {MAXIMUM_SUPPLY_ENTRIES} entries one \
              Supply can carry",
             want.len()
         );
-        let served: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-        let prefix: Vec<&str> = want[..MAX_SUPPLY_ENTRIES]
+        let served: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry.identifier.as_str())
+            .collect();
+        let prefix: Vec<&str> = want[..MAXIMUM_SUPPLY_ENTRIES]
             .iter()
             .map(String::as_str)
             .collect();
@@ -7500,17 +7723,19 @@ pub(crate) mod tests {
     /// session and the sink needs tens of rounds.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn l95_a_chain_longer_than_the_orphan_budget_catches_up_in_a_few_rounds() {
-        const CHAIN: usize = p2p::orphan_buffer::MAX_ORPHANS_PER_PEER + 300;
+        const CHAIN: usize = p2p::orphan_buffer::MAXIMUM_ORPHANS_PER_PEER + 300;
         let _serialized = NET_TEST_LOCK.lock().await;
 
         let endpoint_source = bind_direct_endpoint().await;
         let endpoint_sink = bind_direct_endpoint().await;
-        let id_source = endpoint_source.id();
-        let id_sink = endpoint_sink.id();
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let mut source =
-            LedgerService::boot(temp_dir.path().join("source.bean"), id_source.to_string())
-                .expect("boot source");
+        let identifier_source = endpoint_source.id();
+        let identifier_sink = endpoint_sink.id();
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let mut source = LedgerService::boot(
+            temporary_directory.path().join("source.bean"),
+            identifier_source.to_string(),
+        )
+        .expect("boot source");
         let day = NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date");
         source
             .open_account("Assets:Cash".to_owned(), day, vec![])
@@ -7558,16 +7783,19 @@ pub(crate) mod tests {
 
         let ledger_source: SharedLedger = Arc::new(RwLock::new(source));
         let ledger_sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("sink.bean"), id_sink.to_string())
-                .expect("boot sink"),
+            LedgerService::boot(
+                temporary_directory.path().join("sink.bean"),
+                identifier_sink.to_string(),
+            )
+            .expect("boot sink"),
         ));
         let handler_source = make_handler(
             ledger_source,
-            PeerAllowlist::parse(&[id_sink.to_string()]).expect("allowlist source"),
+            PeerAllowlist::parse(&[identifier_sink.to_string()]).expect("allowlist source"),
         );
         let handler_sink = make_handler(
             ledger_sink.clone(),
-            PeerAllowlist::parse(&[id_source.to_string()]).expect("allowlist sink"),
+            PeerAllowlist::parse(&[identifier_source.to_string()]).expect("allowlist sink"),
         );
         let router_source = Router::builder(endpoint_source.clone())
             .accept(p2p::protocol::ANTI_ENTROPY_ALPN, handler_source)
@@ -7579,7 +7807,7 @@ pub(crate) mod tests {
         loop {
             exchange_with_peer(
                 &endpoint_sink,
-                loopback_addr(&endpoint_source),
+                loopback_address(&endpoint_source),
                 &handler_sink,
             )
             .await;
@@ -7605,15 +7833,16 @@ pub(crate) mod tests {
 
         let endpoint_source = bind_direct_endpoint().await;
         let endpoint_sink = bind_direct_endpoint().await;
-        let id_source = endpoint_source.id();
-        let id_sink = endpoint_sink.id();
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let source_path = temp_dir.path().join("source.bean");
-        write_large_open_ledger(&source_path, COUNT, MEMO, &id_source.to_string());
-        let source = LedgerService::boot(source_path, id_source.to_string()).expect("boot source");
+        let identifier_source = endpoint_source.id();
+        let identifier_sink = endpoint_sink.id();
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let source_path = temporary_directory.path().join("source.bean");
+        write_large_open_ledger(&source_path, COUNT, MEMO, &identifier_source.to_string());
+        let source =
+            LedgerService::boot(source_path, identifier_source.to_string()).expect("boot source");
 
         // Deterministic half first: the byte budget, not the entry cap, cuts it.
-        let mut want: Vec<String> = source.all_directive_ids().into_iter().collect();
+        let mut want: Vec<String> = source.all_directive_identifiers().into_iter().collect();
         want.sort();
         let mut serialized = 0usize;
         let first = supply_for_want(&source, &want, |directive| {
@@ -7637,16 +7866,19 @@ pub(crate) mod tests {
 
         let ledger_source: SharedLedger = Arc::new(RwLock::new(source));
         let ledger_sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("sink.bean"), id_sink.to_string())
-                .expect("boot sink"),
+            LedgerService::boot(
+                temporary_directory.path().join("sink.bean"),
+                identifier_sink.to_string(),
+            )
+            .expect("boot sink"),
         ));
         let handler_source = make_handler(
             ledger_source,
-            PeerAllowlist::parse(&[id_sink.to_string()]).expect("allowlist source"),
+            PeerAllowlist::parse(&[identifier_sink.to_string()]).expect("allowlist source"),
         );
         let handler_sink = make_handler(
             ledger_sink.clone(),
-            PeerAllowlist::parse(&[id_source.to_string()]).expect("allowlist sink"),
+            PeerAllowlist::parse(&[identifier_source.to_string()]).expect("allowlist sink"),
         );
         let router_source = Router::builder(endpoint_source.clone())
             .accept(p2p::protocol::ANTI_ENTROPY_ALPN, handler_source)
@@ -7658,7 +7890,7 @@ pub(crate) mod tests {
         loop {
             exchange_with_peer(
                 &endpoint_sink,
-                loopback_addr(&endpoint_source),
+                loopback_address(&endpoint_source),
                 &handler_sink,
             )
             .await;
@@ -7677,33 +7909,33 @@ pub(crate) mod tests {
 
     // ─── T58 / L-34: the anti-entropy refusal cache ─────────────────────────
 
-    /// A seeded source, a sink holding its opens for Cash/Equity plus `txn1`,
+    /// A seeded source, a sink holding its opens for Cash/Equity plus `transaction_1`,
     /// and the three shapes L-34 must tell apart:
     ///
-    /// * `poison` — an unbalanced transaction naming `txn1` as its parent: an I1
+    /// * `poison` — an unbalanced transaction naming `transaction_1` as its parent: an I1
     ///   refusal, FOR GOOD (until T98 the M-09 backdated `close` played this
     ///   part; since decision (54) a `close` is data and never refused);
-    /// * `txn2` — posts to Expenses:Food, whose `open` the sink lacks: an
+    /// * `transaction_2` — posts to Expenses:Food, whose `open` the sink lacks: an
     ///   ACCOUNT WAIT, acceptable the moment that open arrives;
-    /// * `txn3` — a child of `txn2`: an ORPHAN, acceptable once `txn2` lands.
+    /// * `transaction_3` — a child of `transaction_2`: an ORPHAN, acceptable once `transaction_2` lands.
     struct RefusalFixture {
         seeded: SeededSource,
         poison: p2p::protocol::SupplyEntry,
-        txn3: String,
+        transaction_3: String,
         allow: PeerAllowlist,
     }
 
     fn refusal_fixture(
-        dir: &std::path::Path,
+        directory: &std::path::Path,
         author: &str,
         extra_allow: &[String],
     ) -> RefusalFixture {
-        let mut seeded = seed_mixed_source(dir, author);
-        let txn3 = seeded
+        let mut seeded = seed_mixed_source(directory, author);
+        let transaction_3 = seeded
             .source
-            .append_transaction(lifecycle_txn("Assets:Cash", day(1, 25), dec!(5)))
+            .append_transaction(lifecycle_transaction("Assets:Cash", day(1, 25), dec!(5)))
             .expect("append txn3 (child of txn2)")
-            .txid;
+            .transaction_identifier;
         // An allowlisted peer's transaction that does not balance (I1): the
         // wire intake parses it, the stage refuses it, and nothing that
         // arrives later can change that verdict.
@@ -7723,7 +7955,10 @@ pub(crate) mod tests {
         let mut metadata = ledger::model::Metadata::new();
         metadata.insert("openledger-author".to_owned(), author.to_owned());
         metadata.insert("openledger-lamport".to_owned(), "50".to_owned());
-        metadata.insert("openledger-parents".to_owned(), seeded.txn1.clone());
+        metadata.insert(
+            "openledger-parents".to_owned(),
+            seeded.transaction_1.clone(),
+        );
         let poison = ledger::model::Directive::Transaction(ledger::model::Transaction {
             date: day(1, 20),
             flag: Flag::Complete,
@@ -7742,22 +7977,25 @@ pub(crate) mod tests {
         RefusalFixture {
             poison: make_supply_entry(&poison),
             seeded,
-            txn3,
+            transaction_3,
             allow: PeerAllowlist::parse(&allowed).expect("allowlist"),
         }
     }
 
-    /// Boot a sink already holding Cash/Equity opens and `txn1`.
-    async fn refusal_sink(dir: &std::path::Path, fixture: &RefusalFixture) -> AntiEntropyHandler {
+    /// Boot a sink already holding Cash/Equity opens and `transaction_1`.
+    async fn refusal_sink(
+        directory: &std::path::Path,
+        fixture: &RefusalFixture,
+    ) -> AntiEntropyHandler {
         let sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(dir.join("sink.bean"), "sink".to_owned()).expect("boot sink"),
+            LedgerService::boot(directory.join("sink.bean"), "sink".to_owned()).expect("boot sink"),
         ));
         let handler = make_handler(sink, fixture.allow.clone());
         let seeded = &fixture.seeded;
         let seed = vec![
             entry_for(&seeded.source, &seeded.open_cash),
             entry_for(&seeded.source, &seeded.open_equity),
-            entry_for(&seeded.source, &seeded.txn1),
+            entry_for(&seeded.source, &seeded.transaction_1),
         ];
         let seeder = iroh::SecretKey::generate().public();
         assert_eq!(apply_supply_entries(&handler, seed, seeder).await.merged, 3);
@@ -7771,25 +8009,25 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn only_permanent_refusals_are_cached_and_waits_still_converge() {
         let author = iroh::SecretKey::generate().public();
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let fixture = refusal_fixture(temp_dir.path(), &author.to_string(), &[]);
-        let handler = refusal_sink(temp_dir.path(), &fixture).await;
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let fixture = refusal_fixture(temporary_directory.path(), &author.to_string(), &[]);
+        let handler = refusal_sink(temporary_directory.path(), &fixture).await;
         let seeded = &fixture.seeded;
         let remote = iroh::SecretKey::generate().public();
         let peer = remote.to_string();
 
         // An intake failure under a well-formed id: permanent for this peer.
-        let garbage_id = format!("{:064x}", 0xdead_beefu64);
+        let garbage_identifier = format!("{:064x}", 0xdead_beefu64);
         let garbage = p2p::protocol::SupplyEntry {
-            id: garbage_id.clone(),
+            identifier: garbage_identifier.clone(),
             kind: p2p::protocol::DirectiveKind::Open,
             economic_bean: "this is not valid beancount".to_owned(),
             envelope: std::collections::BTreeMap::new(),
         };
         let batch = vec![
             fixture.poison.clone(),
-            entry_for(&seeded.source, &seeded.txn2),
-            entry_for(&seeded.source, &fixture.txn3),
+            entry_for(&seeded.source, &seeded.transaction_2),
+            entry_for(&seeded.source, &fixture.transaction_3),
             garbage,
         ];
         let outcome = apply_supply_entries(&handler, batch, remote).await;
@@ -7804,23 +8042,23 @@ pub(crate) mod tests {
             let buffer = handler.orphan_buffer.read().await;
             let refusals = buffer.refusals();
             assert!(
-                refusals.is_refused(&peer, &fixture.poison.id, now),
+                refusals.is_refused(&peer, &fixture.poison.identifier, now),
                 "the backdated close is refused for good"
             );
-            assert!(refusals.is_refused(&peer, &garbage_id, now));
+            assert!(refusals.is_refused(&peer, &garbage_identifier, now));
             assert!(
-                !refusals.is_refused(&peer, &seeded.txn2, now),
+                !refusals.is_refused(&peer, &seeded.transaction_2, now),
                 "an ACCOUNT-WAIT must never be cached: its open may still arrive"
             );
             assert!(
-                !refusals.is_refused(&peer, &fixture.txn3, now),
+                !refusals.is_refused(&peer, &fixture.transaction_3, now),
                 "an ORPHAN must never be cached: its parent may still arrive"
             );
-            assert_eq!(refusals.len(), 2);
+            assert_eq!(refusals.length(), 2);
             assert!(
                 !refusals.is_refused(
                     &iroh::SecretKey::generate().public().to_string(),
-                    &fixture.poison.id,
+                    &fixture.poison.identifier,
                     now
                 ),
                 "another peer's copy is not suppressed"
@@ -7836,40 +8074,40 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(outcome.merged, 1);
-        let svc = handler.ledger.read().await;
+        let service = handler.ledger.read().await;
         assert!(
-            svc.get_directive(&seeded.txn2).is_some(),
+            service.get_directive(&seeded.transaction_2).is_some(),
             "the account-wait converged"
         );
         assert!(
-            svc.get_directive(&fixture.txn3).is_some(),
+            service.get_directive(&fixture.transaction_3).is_some(),
             "the orphan converged"
         );
-        assert!(svc.get_directive(&fixture.poison.id).is_none());
-        drop(svc);
+        assert!(service.get_directive(&fixture.poison.identifier).is_none());
+        drop(service);
         let buffer = handler.orphan_buffer.read().await;
         assert!(buffer.is_empty(), "nothing is left waiting");
-        assert_eq!(buffer.refusals().len(), 2);
+        assert_eq!(buffer.refusals().length(), 2);
     }
 
     // ─── T72 / L-69: the ratchet short-circuit and the refusal warn throttle ──
 
     /// The unit: an id refused against `remote` is held out of the Want while
-    /// the clock is below `remote − MAX_LAMPORT_ADVANCE + 1`, is released on
+    /// the clock is below `remote − MAXIMUM_LAMPORT_ADVANCE + 1`, is released on
     /// exactly that clock (the first at which adoption succeeds), is keyed by
     /// peer, and is bounded per peer.
     #[test]
-    fn ratchet_deferral_holds_an_id_exactly_until_the_clock_can_adopt_it() {
+    fn ratchet_deferral_holds_an_identifier_exactly_until_the_clock_can_adopt_it() {
         let backoff = SupplyBackoff::default();
         let peer = iroh::SecretKey::generate().public();
         let other = iroh::SecretKey::generate().public();
-        let id = format!("{:064x}", 0x1u64);
-        let remote = ledger::service::MAX_LAMPORT_ADVANCE + 10;
+        let identifier = format!("{:064x}", 0x1u64);
+        let remote = ledger::service::MAXIMUM_LAMPORT_ADVANCE + 10;
         // Refused at local clock 5 (remote − local = 2^32 + 5 ≥ 2^32).
-        backoff.defer_ratcheted(peer, id.clone(), remote);
+        backoff.defer_ratcheted(peer, identifier.clone(), remote);
 
-        let want_at = |clock: u64, who: EndpointId| {
-            let mut want = vec![id.clone()];
+        let want_at = |clock: u64, who: EndpointIdentifier| {
+            let mut want = vec![identifier.clone()];
             let dropped = backoff.retain_not_ratcheted(who, &mut want, clock);
             (dropped, want.len())
         };
@@ -7890,14 +8128,17 @@ pub(crate) mod tests {
         assert_eq!(want_at(5, peer), (0, 1), "not re-held once forgotten");
 
         // Bounded per peer: the cap stops recording, never evicts.
-        for n in 0..(RATCHET_DEFERRED_MAX_IDS_PER_PEER + 5) {
-            backoff.defer_ratcheted(peer, format!("{n:064x}"), remote);
+        for number in 0..(RATCHET_DEFERRED_MAXIMUM_IDENTIFIERS_PER_PEER + 5) {
+            backoff.defer_ratcheted(peer, format!("{number:064x}"), remote);
         }
         assert_eq!(
             backoff.ratcheted_count(peer),
-            RATCHET_DEFERRED_MAX_IDS_PER_PEER
+            RATCHET_DEFERRED_MAXIMUM_IDENTIFIERS_PER_PEER
         );
-        let mut want = vec![format!("{:064x}", RATCHET_DEFERRED_MAX_IDS_PER_PEER + 1)];
+        let mut want = vec![format!(
+            "{:064x}",
+            RATCHET_DEFERRED_MAXIMUM_IDENTIFIERS_PER_PEER + 1
+        )];
         assert_eq!(backoff.retain_not_ratcheted(peer, &mut want, 5), 0);
     }
 
@@ -7910,9 +8151,9 @@ pub(crate) mod tests {
         let other = iroh::SecretKey::generate().public();
         let start = std::time::Instant::now();
         assert_eq!(backoff.should_log_stage_refusal(peer, start), Some(0));
-        for i in 1..=5 {
+        for index in 1..=5 {
             assert_eq!(
-                backoff.should_log_stage_refusal(peer, start + Duration::from_secs(i)),
+                backoff.should_log_stage_refusal(peer, start + Duration::from_secs(index)),
                 None,
                 "inside the interval"
             );
@@ -7947,20 +8188,20 @@ pub(crate) mod tests {
         let endpoint_source = bind_direct_endpoint().await;
         let endpoint_sink = bind_direct_endpoint().await;
         let author = iroh::SecretKey::generate().public();
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let fixture = refusal_fixture(
-            temp_dir.path(),
+            temporary_directory.path(),
             &author.to_string(),
             &[endpoint_source.id().to_string()],
         );
-        let handler_sink = refusal_sink(temp_dir.path(), &fixture).await;
+        let handler_sink = refusal_sink(temporary_directory.path(), &fixture).await;
         let seeded = &fixture.seeded;
         let local = handler_sink.ledger.read().await.lamport_clock();
 
         // The jump: the source's `open_food`, re-enveloped one ratchet step
         // above the sink's clock (signing is off in this harness, so the
         // envelope needs no signature; the author is allowlisted).
-        let jump_lamport = local + ledger::service::MAX_LAMPORT_ADVANCE;
+        let jump_lamport = local + ledger::service::MAXIMUM_LAMPORT_ADVANCE;
         let mut jump = seeded
             .source
             .get_directive(&seeded.open_food)
@@ -7985,7 +8226,7 @@ pub(crate) mod tests {
         open.account = "Assets:Bridge".to_owned();
         open.metadata.insert(
             "openledger-lamport".to_owned(),
-            (local + ledger::service::MAX_LAMPORT_ADVANCE - 1).to_string(),
+            (local + ledger::service::MAXIMUM_LAMPORT_ADVANCE - 1).to_string(),
         );
         let bridge_entry = make_supply_entry(&bridge);
 
@@ -7999,36 +8240,36 @@ pub(crate) mod tests {
             .spawn();
         wait_until_dialable(&endpoint_source).await;
         wait_until_dialable(&endpoint_sink).await;
-        let times_wanted = |id: &str| {
+        let times_wanted = |identifier: &str| {
             source
                 .wanted
                 .lock()
                 .expect("wanted")
                 .iter()
-                .filter(|wanted| wanted.as_str() == id)
+                .filter(|wanted| wanted.as_str() == identifier)
                 .count()
         };
 
         for _ in 0..3 {
             exchange_with_peer(
                 &endpoint_sink,
-                loopback_addr(&endpoint_source),
+                loopback_address(&endpoint_source),
                 &handler_sink,
             )
             .await;
         }
         assert_eq!(
-            times_wanted(&jump_entry.id),
+            times_wanted(&jump_entry.identifier),
             1,
             "L-69: a ratchet-refused directive is fetched once while the clock has not moved"
         );
         {
-            let svc = handler_sink.ledger.read().await;
-            assert!(svc.get_directive(&jump_entry.id).is_none());
-            assert_eq!(svc.lamport_clock(), local, "the refusal moved nothing");
+            let service = handler_sink.ledger.read().await;
+            assert!(service.get_directive(&jump_entry.identifier).is_none());
+            assert_eq!(service.lamport_clock(), local, "the refusal moved nothing");
         }
         assert_eq!(
-            handler_sink.orphan_buffer.read().await.refusals().len(),
+            handler_sink.orphan_buffer.read().await.refusals().length(),
             0,
             "not a permanent verdict: the L-34 cache holds nothing"
         );
@@ -8048,36 +8289,36 @@ pub(crate) mod tests {
             .push(bridge_entry.clone());
         exchange_with_peer(
             &endpoint_sink,
-            loopback_addr(&endpoint_source),
+            loopback_address(&endpoint_source),
             &handler_sink,
         )
         .await;
         {
-            let svc = handler_sink.ledger.read().await;
+            let service = handler_sink.ledger.read().await;
             assert!(
-                svc.get_directive(&bridge_entry.id).is_some(),
+                service.get_directive(&bridge_entry.identifier).is_some(),
                 "the bridge landed"
             );
             assert!(
-                svc.lamport_clock() > jump_lamport - ledger::service::MAX_LAMPORT_ADVANCE,
+                service.lamport_clock() > jump_lamport - ledger::service::MAXIMUM_LAMPORT_ADVANCE,
                 "the clock is now within one step of the jump"
             );
         }
         exchange_with_peer(
             &endpoint_sink,
-            loopback_addr(&endpoint_source),
+            loopback_address(&endpoint_source),
             &handler_sink,
         )
         .await;
         let _ = router_source.shutdown().await;
         assert!(
-            times_wanted(&jump_entry.id) >= 2,
+            times_wanted(&jump_entry.identifier) >= 2,
             "re-Wanted once the clock could adopt it: {}",
-            times_wanted(&jump_entry.id)
+            times_wanted(&jump_entry.identifier)
         );
-        let svc = handler_sink.ledger.read().await;
+        let service = handler_sink.ledger.read().await;
         assert!(
-            svc.get_directive(&jump_entry.id).is_some(),
+            service.get_directive(&jump_entry.identifier).is_some(),
             "the short-circuit delayed nothing the node could adopt"
         );
         assert_eq!(
@@ -8092,25 +8333,34 @@ pub(crate) mod tests {
     /// T66 / L-60 (unit): the wanted-set filter keeps exactly the entries whose
     /// id was outstanding, in arrival order, and counts the rest.
     #[test]
-    fn retain_wanted_entries_keeps_only_the_outstanding_ids() {
-        let entry = |id: &str| p2p::protocol::SupplyEntry {
-            id: id.to_owned(),
+    fn retain_wanted_entries_keeps_only_the_outstanding_identifiers() {
+        let entry = |identifier: &str| p2p::protocol::SupplyEntry {
+            identifier: identifier.to_owned(),
             kind: p2p::protocol::DirectiveKind::Open,
             economic_bean: String::new(),
             envelope: std::collections::BTreeMap::new(),
         };
-        let a = format!("{:064x}", 0xau64);
-        let b = format!("{:064x}", 0xbu64);
+        let identifier_a = format!("{:064x}", 0xau64);
+        let identifier_b = format!("{:064x}", 0xbu64);
         let junk = format!("{:064x}", 0xdead_beefu64);
-        let wanted: HashSet<&str> = [a.as_str(), b.as_str()].into_iter().collect();
+        let wanted: HashSet<&str> = [identifier_a.as_str(), identifier_b.as_str()]
+            .into_iter()
+            .collect();
         let (kept, dropped) = retain_wanted_entries(
-            vec![entry(&junk), entry(&b), entry("not-even-an-id"), entry(&a)],
+            vec![
+                entry(&junk),
+                entry(&identifier_b),
+                entry("not-even-an-id"),
+                entry(&identifier_a),
+            ],
             &wanted,
         );
         assert_eq!(dropped, 2);
         assert_eq!(
-            kept.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-            vec![b.as_str(), a.as_str()]
+            kept.iter()
+                .map(|entry| entry.identifier.as_str())
+                .collect::<Vec<_>>(),
+            vec![identifier_b.as_str(), identifier_a.as_str()]
         );
         let (kept, dropped) = retain_wanted_entries(Vec::new(), &wanted);
         assert!(kept.is_empty());
@@ -8124,24 +8374,24 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_pushed_supply_records_no_refusals() {
         let author = iroh::SecretKey::generate().public();
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let fixture = refusal_fixture(temp_dir.path(), &author.to_string(), &[]);
-        let handler = refusal_sink(temp_dir.path(), &fixture).await;
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let fixture = refusal_fixture(temporary_directory.path(), &author.to_string(), &[]);
+        let handler = refusal_sink(temporary_directory.path(), &fixture).await;
         let seeded = &fixture.seeded;
         let remote = iroh::SecretKey::generate().public();
         let peer = remote.to_string();
 
-        let garbage_id = format!("{:064x}", 0xdead_beefu64);
+        let garbage_identifier = format!("{:064x}", 0xdead_beefu64);
         let garbage = p2p::protocol::SupplyEntry {
-            id: garbage_id.clone(),
+            identifier: garbage_identifier.clone(),
             kind: p2p::protocol::DirectiveKind::Open,
             economic_bean: "this is not valid beancount".to_owned(),
             envelope: std::collections::BTreeMap::new(),
         };
         let batch = vec![
             fixture.poison.clone(),
-            entry_for(&seeded.source, &seeded.txn2),
-            entry_for(&seeded.source, &fixture.txn3),
+            entry_for(&seeded.source, &seeded.transaction_2),
+            entry_for(&seeded.source, &fixture.transaction_3),
             garbage,
         ];
         let outcome = apply_supply_entries_from(
@@ -8161,10 +8411,10 @@ pub(crate) mod tests {
         assert!(
             refusals.is_empty(),
             "a pushed frame must not occupy the refusal cache: {}",
-            refusals.len()
+            refusals.length()
         );
-        assert!(!refusals.is_refused(&peer, &fixture.poison.id, now));
-        assert!(!refusals.is_refused(&peer, &garbage_id, now));
+        assert!(!refusals.is_refused(&peer, &fixture.poison.identifier, now));
+        assert!(!refusals.is_refused(&peer, &garbage_identifier, now));
         drop(buffer);
 
         // The Wanted path, for contrast, records both (the L-34 test proper).
@@ -8178,7 +8428,9 @@ pub(crate) mod tests {
         )
         .await;
         let buffer = handler.orphan_buffer.read().await;
-        assert!(buffer.refusals().is_refused(&peer, &fixture.poison.id, now));
+        assert!(buffer
+            .refusals()
+            .is_refused(&peer, &fixture.poison.identifier, now));
     }
 
     /// A stand-in peer that serves a fixed set of entries over the real wire
@@ -8205,25 +8457,29 @@ pub(crate) mod tests {
     impl ProtocolHandler for RecordingSource {
         async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
             let io = Duration::from_secs(5);
-            while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+            while let Ok((mut send, mut receive)) = connection.accept_bi().await {
                 while let Ok(message) =
-                    read_message(&mut recv, io, &mut FrameReservation::unmetered()).await
+                    read_message(&mut receive, io, &mut FrameReservation::unmetered()).await
                 {
                     let reply = match message {
                         WireMessage::HaveHeads { more: false, .. } => {
                             let held = self.entries.lock().expect("entries").clone();
-                            let ids = held.iter().map(|entry| entry.id.clone()).collect();
-                            WireMessage::have_heads_page(Vec::new(), ids, false)
+                            let identifiers =
+                                held.iter().map(|entry| entry.identifier.clone()).collect();
+                            WireMessage::have_heads_page(Vec::new(), identifiers, false)
                         }
-                        WireMessage::Want { ids, .. } => {
+                        WireMessage::Want { identifiers, .. } => {
                             self.wanted
                                 .lock()
                                 .expect("wanted")
-                                .extend(ids.iter().cloned());
+                                .extend(identifiers.iter().cloned());
                             let held = self.entries.lock().expect("entries").clone();
-                            let mut reply = p2p::anti_entropy::build_supply(&ids, |id| {
-                                held.iter().find(|entry| entry.id == id).cloned()
-                            });
+                            let mut reply =
+                                p2p::anti_entropy::build_supply(&identifiers, |identifier| {
+                                    held.iter()
+                                        .find(|entry| entry.identifier == identifier)
+                                        .cloned()
+                                });
                             if let WireMessage::Supply { entries, .. } = &mut reply {
                                 entries.extend(self.unsolicited.iter().cloned());
                             }
@@ -8253,22 +8509,22 @@ pub(crate) mod tests {
         let endpoint_source = bind_direct_endpoint().await;
         let endpoint_sink = bind_direct_endpoint().await;
         let author = iroh::SecretKey::generate().public();
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let fixture = refusal_fixture(
-            temp_dir.path(),
+            temporary_directory.path(),
             &author.to_string(),
             &[endpoint_source.id().to_string()],
         );
-        let handler_sink = refusal_sink(temp_dir.path(), &fixture).await;
+        let handler_sink = refusal_sink(temporary_directory.path(), &fixture).await;
         let seeded = &fixture.seeded;
 
         let held: Vec<p2p::protocol::SupplyEntry> = vec![
             entry_for(&seeded.source, &seeded.open_cash),
             entry_for(&seeded.source, &seeded.open_equity),
-            entry_for(&seeded.source, &seeded.txn1),
+            entry_for(&seeded.source, &seeded.transaction_1),
             fixture.poison.clone(),
-            entry_for(&seeded.source, &seeded.txn2),
-            entry_for(&seeded.source, &fixture.txn3),
+            entry_for(&seeded.source, &seeded.transaction_2),
+            entry_for(&seeded.source, &fixture.transaction_3),
         ];
         let source = RecordingSource {
             entries: Arc::new(std::sync::Mutex::new(held)),
@@ -8280,35 +8536,39 @@ pub(crate) mod tests {
             .spawn();
         wait_until_dialable(&endpoint_source).await;
         wait_until_dialable(&endpoint_sink).await;
-        let times_wanted = |id: &str| {
+        let times_wanted = |identifier: &str| {
             source
                 .wanted
                 .lock()
                 .expect("wanted")
                 .iter()
-                .filter(|wanted| wanted.as_str() == id)
+                .filter(|wanted| wanted.as_str() == identifier)
                 .count()
         };
 
         for _ in 0..3 {
             exchange_with_peer(
                 &endpoint_sink,
-                loopback_addr(&endpoint_source),
+                loopback_address(&endpoint_source),
                 &handler_sink,
             )
             .await;
         }
         assert_eq!(
-            times_wanted(&fixture.poison.id),
+            times_wanted(&fixture.poison.identifier),
             1,
             "L-34: a directive refused for good is wanted once, not once per tick"
         );
         assert_eq!(
-            times_wanted(&seeded.txn2),
+            times_wanted(&seeded.transaction_2),
             3,
             "an account-wait is re-wanted"
         );
-        assert_eq!(times_wanted(&fixture.txn3), 3, "an orphan is re-wanted");
+        assert_eq!(
+            times_wanted(&fixture.transaction_3),
+            3,
+            "an orphan is re-wanted"
+        );
 
         // The missing open appears; the waits land on the next exchange.
         source
@@ -8318,24 +8578,28 @@ pub(crate) mod tests {
             .push(entry_for(&seeded.source, &seeded.open_food));
         exchange_with_peer(
             &endpoint_sink,
-            loopback_addr(&endpoint_source),
+            loopback_address(&endpoint_source),
             &handler_sink,
         )
         .await;
         let _ = router_source.shutdown().await;
 
-        assert_eq!(times_wanted(&fixture.poison.id), 1, "still not re-wanted");
-        let svc = handler_sink.ledger.read().await;
-        assert!(svc.get_directive(&seeded.open_food).is_some());
+        assert_eq!(
+            times_wanted(&fixture.poison.identifier),
+            1,
+            "still not re-wanted"
+        );
+        let service = handler_sink.ledger.read().await;
+        assert!(service.get_directive(&seeded.open_food).is_some());
         assert!(
-            svc.get_directive(&seeded.txn2).is_some(),
+            service.get_directive(&seeded.transaction_2).is_some(),
             "the account-wait converged"
         );
         assert!(
-            svc.get_directive(&fixture.txn3).is_some(),
+            service.get_directive(&fixture.transaction_3).is_some(),
             "the orphan converged"
         );
-        assert!(svc.get_directive(&fixture.poison.id).is_none());
+        assert!(service.get_directive(&fixture.poison.identifier).is_none());
     }
 
     /// L-106 (T88, decision (27)) KEY TEST, end to end over QUIC. A peer
@@ -8355,13 +8619,13 @@ pub(crate) mod tests {
         let endpoint_source = bind_direct_endpoint().await;
         let endpoint_sink = bind_direct_endpoint().await;
         let author = iroh::SecretKey::generate().public();
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let fixture = refusal_fixture(
-            temp_dir.path(),
+            temporary_directory.path(),
             &author.to_string(),
             &[endpoint_source.id().to_string()],
         );
-        let handler_sink = refusal_sink(temp_dir.path(), &fixture).await;
+        let handler_sink = refusal_sink(temporary_directory.path(), &fixture).await;
 
         let hand_entry = |body: String, lamport: u64, parents: &str, identify: bool| {
             let limits = if identify {
@@ -8373,7 +8637,7 @@ pub(crate) mod tests {
                 .expect("parses")
                 .remove(0);
             p2p::protocol::SupplyEntry {
-                id: ledger::hash::compute_content_id(&parsed),
+                identifier: ledger::hash::compute_content_identifier(&parsed),
                 kind: p2p::protocol::DirectiveKind::Transaction,
                 economic_bean: body,
                 envelope: std::collections::BTreeMap::from([
@@ -8383,7 +8647,7 @@ pub(crate) mod tests {
                 ]),
             }
         };
-        let x = hand_entry(
+        let entry_x = hand_entry(
             "2024-01-20 * \"X past the cap\"\n  Assets:Cash 50000000000000000000000 USD\n  \
              Equity:Opening -50000000000000000000000 USD\n"
                 .to_owned(),
@@ -8391,22 +8655,26 @@ pub(crate) mod tests {
             "",
             true,
         );
-        let c = hand_entry(
+        let entry_c = hand_entry(
             "2024-01-21 * \"C child of X\"\n  Assets:Cash 1 USD\n  Equity:Opening -1 USD\n"
                 .to_owned(),
             51,
-            &x.id,
+            &entry_x.identifier,
             false,
         );
-        let g = hand_entry(
+        let entry_g = hand_entry(
             "2024-01-22 * \"G grandchild\"\n  Assets:Cash 2 USD\n  Equity:Opening -2 USD\n"
                 .to_owned(),
             52,
-            &c.id,
+            &entry_c.identifier,
             false,
         );
         let source = RecordingSource {
-            entries: Arc::new(std::sync::Mutex::new(vec![x.clone(), c.clone(), g.clone()])),
+            entries: Arc::new(std::sync::Mutex::new(vec![
+                entry_x.clone(),
+                entry_c.clone(),
+                entry_g.clone(),
+            ])),
             wanted: Arc::new(std::sync::Mutex::new(Vec::new())),
             unsolicited: Vec::new(),
         };
@@ -8415,34 +8683,45 @@ pub(crate) mod tests {
             .spawn();
         wait_until_dialable(&endpoint_source).await;
         wait_until_dialable(&endpoint_sink).await;
-        let times_wanted = |id: &str| {
+        let times_wanted = |identifier: &str| {
             source
                 .wanted
                 .lock()
                 .expect("wanted")
                 .iter()
-                .filter(|wanted| wanted.as_str() == id)
+                .filter(|wanted| wanted.as_str() == identifier)
                 .count()
         };
 
         for _ in 0..3 {
             exchange_with_peer(
                 &endpoint_sink,
-                loopback_addr(&endpoint_source),
+                loopback_address(&endpoint_source),
                 &handler_sink,
             )
             .await;
         }
         let _ = router_source.shutdown().await;
-        assert_eq!(times_wanted(&x.id), 1, "L-34: the refused record itself");
         assert_eq!(
-            (times_wanted(&c.id), times_wanted(&g.id)),
+            times_wanted(&entry_x.identifier),
+            1,
+            "L-34: the refused record itself"
+        );
+        assert_eq!(
+            (
+                times_wanted(&entry_c.identifier),
+                times_wanted(&entry_g.identifier)
+            ),
             (1, 1),
             "the subtree that can only wait on it is wanted once, not once per exchange"
         );
-        let svc = handler_sink.ledger.read().await;
-        for id in [&x.id, &c.id, &g.id] {
-            assert!(svc.get_directive(id).is_none());
+        let service = handler_sink.ledger.read().await;
+        for identifier in [
+            &entry_x.identifier,
+            &entry_c.identifier,
+            &entry_g.identifier,
+        ] {
+            assert!(service.get_directive(identifier).is_none());
         }
     }
 
@@ -8461,30 +8740,33 @@ pub(crate) mod tests {
         let endpoint_source = bind_direct_endpoint().await;
         let endpoint_sink = bind_direct_endpoint().await;
         let author = iroh::SecretKey::generate().public();
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let fixture = refusal_fixture(
-            temp_dir.path(),
+            temporary_directory.path(),
             &author.to_string(),
             &[endpoint_source.id().to_string()],
         );
-        let handler_sink = refusal_sink(temp_dir.path(), &fixture).await;
+        let handler_sink = refusal_sink(temporary_directory.path(), &fixture).await;
         let seeded = &fixture.seeded;
 
         let held: Vec<p2p::protocol::SupplyEntry> = vec![
             entry_for(&seeded.source, &seeded.open_food),
             fixture.poison.clone(),
-            entry_for(&seeded.source, &seeded.txn2),
-            entry_for(&seeded.source, &fixture.txn3),
+            entry_for(&seeded.source, &seeded.transaction_2),
+            entry_for(&seeded.source, &fixture.transaction_3),
         ];
         let unsolicited: Vec<p2p::protocol::SupplyEntry> = (0..200u64)
             .map(|index| p2p::protocol::SupplyEntry {
-                id: format!("{:064x}", 0xdead_0000u64 + index),
+                identifier: format!("{:064x}", 0xdead_0000u64 + index),
                 kind: p2p::protocol::DirectiveKind::Open,
                 economic_bean: "this is not valid beancount".to_owned(),
                 envelope: std::collections::BTreeMap::new(),
             })
             .collect();
-        let unsolicited_ids: Vec<String> = unsolicited.iter().map(|e| e.id.clone()).collect();
+        let unsolicited_identifiers: Vec<String> = unsolicited
+            .iter()
+            .map(|entry| entry.identifier.clone())
+            .collect();
         let source = RecordingSource {
             entries: Arc::new(std::sync::Mutex::new(held)),
             wanted: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -8499,7 +8781,7 @@ pub(crate) mod tests {
         for _ in 0..2 {
             exchange_with_peer(
                 &endpoint_sink,
-                loopback_addr(&endpoint_source),
+                loopback_address(&endpoint_source),
                 &handler_sink,
             )
             .await;
@@ -8507,31 +8789,34 @@ pub(crate) mod tests {
         let _ = router_source.shutdown().await;
 
         // The Wanted entries converged as usual.
-        let svc = handler_sink.ledger.read().await;
-        assert!(svc.get_directive(&seeded.open_food).is_some());
-        assert!(svc.get_directive(&seeded.txn2).is_some());
-        assert!(svc.get_directive(&fixture.txn3).is_some());
-        assert!(svc.get_directive(&fixture.poison.id).is_none());
-        drop(svc);
+        let service = handler_sink.ledger.read().await;
+        assert!(service.get_directive(&seeded.open_food).is_some());
+        assert!(service.get_directive(&seeded.transaction_2).is_some());
+        assert!(service.get_directive(&fixture.transaction_3).is_some());
+        assert!(service.get_directive(&fixture.poison.identifier).is_none());
+        drop(service);
 
         // The refusal cache holds the one earned refusal and nothing unwanted.
         let now = std::time::Instant::now();
         let peer = endpoint_source.id().to_string();
         let buffer = handler_sink.orphan_buffer.read().await;
         let refusals = buffer.refusals();
-        assert!(refusals.is_refused(&peer, &fixture.poison.id, now));
+        assert!(refusals.is_refused(&peer, &fixture.poison.identifier, now));
         assert_eq!(
-            refusals.len(),
+            refusals.length(),
             1,
             "L-60: unsolicited entries must not occupy the refusal cache"
         );
-        for id in &unsolicited_ids {
-            assert!(!refusals.is_refused(&peer, id, now), "{id} was recorded");
+        for identifier in &unsolicited_identifiers {
+            assert!(
+                !refusals.is_refused(&peer, identifier, now),
+                "{identifier} was recorded"
+            );
         }
         // And they were never asked for — the sink's Wants name only advert ids.
         let wanted = source.wanted.lock().expect("wanted");
-        for id in &unsolicited_ids {
-            assert!(!wanted.contains(id));
+        for identifier in &unsolicited_identifiers {
+            assert!(!wanted.contains(identifier));
         }
     }
 
@@ -8541,18 +8826,18 @@ pub(crate) mod tests {
     /// then never delivers another — a peer that stopped mid-frame.
     struct StallingReader {
         data: Vec<u8>,
-        pos: usize,
+        position: usize,
         stall_at: usize,
     }
 
     impl ExactReader for StallingReader {
-        async fn read_exact_bytes(&mut self, buf: &mut [u8]) -> Result<(), FrameError> {
-            let end = self.pos + buf.len();
+        async fn read_exact_bytes(&mut self, buffer: &mut [u8]) -> Result<(), FrameError> {
+            let end = self.position + buffer.len();
             if end > self.stall_at.min(self.data.len()) {
                 std::future::pending::<()>().await;
             }
-            buf.copy_from_slice(&self.data[self.pos..end]);
-            self.pos = end;
+            buffer.copy_from_slice(&self.data[self.position..end]);
+            self.position = end;
             Ok(())
         }
     }
@@ -8561,7 +8846,7 @@ pub(crate) mod tests {
     fn supply_frame(entries: usize) -> Vec<u8> {
         let entries = (0..entries)
             .map(|index| p2p::protocol::SupplyEntry {
-                id: format!("{index:064x}"),
+                identifier: format!("{index:064x}"),
                 kind: p2p::protocol::DirectiveKind::Open,
                 economic_bean: "x".repeat(120 * 1024),
                 envelope: std::collections::BTreeMap::new(),
@@ -8574,8 +8859,8 @@ pub(crate) mod tests {
 
     fn byte_budget_limiter(total: usize, per_peer: usize) -> ConnectionLimiter {
         ConnectionLimiter::new(AntiEntropyLimits {
-            max_frame_bytes_in_flight: total,
-            max_frame_bytes_in_flight_per_peer: per_peer,
+            maximum_frame_bytes_in_flight: total,
+            maximum_frame_bytes_in_flight_per_peer: per_peer,
             ..AntiEntropyLimits::default()
         })
     }
@@ -8651,7 +8936,7 @@ pub(crate) mod tests {
                 let peer = iroh::SecretKey::generate().public();
                 let mut reader = StallingReader {
                     data,
-                    pos: 0,
+                    position: 0,
                     stall_at: 4 + 300 * 1024,
                 };
                 let mut reservation = limiter.frame_reservation(peer);
@@ -8692,14 +8977,17 @@ pub(crate) mod tests {
 
         let endpoint_server = bind_direct_endpoint().await;
         let endpoint_client = bind_direct_endpoint().await;
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("server.bean"), "server".to_owned())
-                .expect("boot ledger"),
+            LedgerService::boot(
+                temporary_directory.path().join("server.bean"),
+                "server".to_owned(),
+            )
+            .expect("boot ledger"),
         ));
         let limits = AntiEntropyLimits {
-            max_frame_bytes_in_flight: 256 * 1024,
-            max_frame_bytes_in_flight_per_peer: 256 * 1024,
+            maximum_frame_bytes_in_flight: 256 * 1024,
+            maximum_frame_bytes_in_flight_per_peer: 256 * 1024,
             ..AntiEntropyLimits::default()
         };
         let handler = make_handler_with_limits(
@@ -8713,12 +9001,12 @@ pub(crate) mod tests {
         wait_until_dialable(&endpoint_server).await;
         wait_until_dialable(&endpoint_client).await;
 
-        let connection = connect_retry(&endpoint_client, loopback_addr(&endpoint_server)).await;
-        let (mut send, _recv) = connection.open_bi().await.expect("open stream");
-        let ids: Vec<String> = (0..MAX_HAVE_HEADS)
+        let connection = connect_retry(&endpoint_client, loopback_address(&endpoint_server)).await;
+        let (mut send, _receive) = connection.open_bi().await.expect("open stream");
+        let identifiers: Vec<String> = (0..MAXIMUM_HAVE_HEADS)
             .map(|index| format!("{index:064x}"))
             .collect();
-        let page = WireMessage::have_heads_page(ids.clone(), ids, false);
+        let page = WireMessage::have_heads_page(identifiers.clone(), identifiers, false);
         write_message(&mut send, &page, Duration::from_secs(5))
             .await
             .expect("send the page");
@@ -8743,12 +9031,12 @@ pub(crate) mod tests {
     pub(crate) struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
 
     impl std::io::Write for LogBuffer {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
             self.0
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .extend_from_slice(buf);
-            Ok(buf.len())
+                .extend_from_slice(buffer);
+            Ok(buffer.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
@@ -8764,7 +9052,13 @@ pub(crate) mod tests {
 
     impl LogBuffer {
         pub(crate) fn text(&self) -> String {
-            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|p| p.into_inner())).into_owned()
+            String::from_utf8_lossy(
+                &self
+                    .0
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            )
+            .into_owned()
         }
     }
 
@@ -8833,7 +9127,7 @@ pub(crate) mod tests {
         for _ in 0..50 {
             let dial = tokio::time::timeout(
                 Duration::from_secs(5),
-                stranger.connect(pair.addr.clone(), p2p::protocol::ANTI_ENTROPY_ALPN),
+                stranger.connect(pair.address.clone(), p2p::protocol::ANTI_ENTROPY_ALPN),
             )
             .await;
             if let Ok(Ok(connection)) = dial {
@@ -8852,7 +9146,7 @@ pub(crate) mod tests {
         for _ in 0..50 {
             let dial = tokio::time::timeout(
                 Duration::from_secs(5),
-                stranger.connect(pair.addr.clone(), b"t77/not-a-protocol/0"),
+                stranger.connect(pair.address.clone(), b"t77/not-a-protocol/0"),
             )
             .await;
             if !matches!(dial, Ok(Ok(_))) {
@@ -8892,14 +9186,14 @@ pub(crate) mod tests {
             own as u64 <= windows,
             "{own} own refusal lines for 50 dials in {elapsed:?}:\n{raw}"
         );
-        let iroh_err = raw
+        let iroh_error = raw
             .lines()
             .filter(|line| {
                 line.contains("iroh::protocol")
                     && line.contains("Handling incoming connection ended with error")
             })
             .count();
-        assert_eq!(iroh_err, 0, "the refusal arm must return Ok:\n{raw}");
+        assert_eq!(iroh_error, 0, "the refusal arm must return Ok:\n{raw}");
         let iroh_filtered = warn_lines(&filtered, "iroh::protocol");
         assert!(
             iroh_filtered.is_empty(),
@@ -8920,12 +9214,12 @@ pub(crate) mod tests {
         child_bytes: u64,
     }
 
-    fn narrated(narration_len: usize, day: u32) -> TransactionInput {
+    fn narrated(narration_length: usize, day: u32) -> TransactionInput {
         TransactionInput {
             date: NaiveDate::from_ymd_opt(2024, 1, day).expect("valid date"),
             flag: Flag::Complete,
             payee: None,
-            narration: Some("n".repeat(narration_len)),
+            narration: Some("n".repeat(narration_length)),
             tags: Vec::new(),
             links: Vec::new(),
             postings: vec![
@@ -8951,9 +9245,9 @@ pub(crate) mod tests {
         }
     }
 
-    fn orphan_fixture(dir: &std::path::Path, author: &str) -> OrphanFixture {
-        let mut source =
-            LedgerService::boot(dir.join("t77-source.bean"), author.to_owned()).expect("boot");
+    fn orphan_fixture(directory: &std::path::Path, author: &str) -> OrphanFixture {
+        let mut source = LedgerService::boot(directory.join("t77-source.bean"), author.to_owned())
+            .expect("boot");
         let day = NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date");
         let opens: Vec<String> = ["Assets:Cash", "Expenses:Food"]
             .iter()
@@ -8971,15 +9265,15 @@ pub(crate) mod tests {
         let parent = source
             .append_transaction_staged(narrated(200, 2), |_, _, _| None)
             .expect("parent")
-            .txid;
+            .transaction_identifier;
         let child = source
             .append_transaction_staged(narrated(700, 3), |_, _, _| None)
             .expect("child")
-            .txid;
+            .transaction_identifier;
         source.compact().expect("source commit");
-        let names = |id: &str| {
+        let names = |identifier: &str| {
             source
-                .get_directive(id)
+                .get_directive(identifier)
                 .expect("present")
                 .metadata()
                 .get("openledger-parents")
@@ -8989,10 +9283,15 @@ pub(crate) mod tests {
             names(&child).is_some_and(|parents| parents.contains(&parent)),
             "the child names the parent"
         );
-        let bytes = |id: &str| RecordEstimate::directive_bytes(source.get_directive(id).unwrap());
+        let bytes = |identifier: &str| {
+            RecordEstimate::directive_bytes(source.get_directive(identifier).unwrap())
+        };
         OrphanFixture {
-            opens: opens.iter().map(|id| entry_for(&source, id)).collect(),
-            opens_bytes: opens.iter().map(|id| bytes(id)).collect(),
+            opens: opens
+                .iter()
+                .map(|identifier| entry_for(&source, identifier))
+                .collect(),
+            opens_bytes: opens.iter().map(|identifier| bytes(identifier)).collect(),
             parent_bytes: bytes(&parent),
             child_bytes: bytes(&child),
             parent: entry_for(&source, &parent),
@@ -9017,8 +9316,8 @@ pub(crate) mod tests {
     async fn l70_drained_orphans_that_do_not_fit_are_deferred_without_a_reload() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let fixture = orphan_fixture(temp_dir.path(), &author.to_string());
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let fixture = orphan_fixture(temporary_directory.path(), &author.to_string());
 
         let mut opens_record = RecordEstimate::new();
         for bytes in &fixture.opens_bytes {
@@ -9045,7 +9344,7 @@ pub(crate) mod tests {
             "fixture: B + O must not fit"
         );
         let ledger = crate::ledger_commit::near_cap::near_cap_ledger(
-            &temp_dir.path().join("t77-orphan.bean"),
+            &temporary_directory.path().join("t77-orphan.bean"),
             headroom,
         );
         let handler = make_handler(Arc::clone(&ledger), allow);
@@ -9069,11 +9368,11 @@ pub(crate) mod tests {
         );
         let service = ledger.read().await;
         assert!(
-            service.contains_directive(&fixture.parent.id),
+            service.contains_directive(&fixture.parent.identifier),
             "no reload: B is still there"
         );
         assert!(
-            !service.contains_directive(&fixture.child.id),
+            !service.contains_directive(&fixture.child.identifier),
             "O was not staged"
         );
         assert_eq!(service.uncommitted_count(), 0, "B is durable");
@@ -9096,8 +9395,8 @@ pub(crate) mod tests {
     async fn t77_a_fitting_batch_in_the_last_40kb_is_admitted() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let entries = remote_open_entries(temp_dir.path(), &author.to_string(), 256);
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let entries = remote_open_entries(temporary_directory.path(), &author.to_string(), 256);
         let headroom = 40 * 1024;
         let mut record = RecordEstimate::new();
         for entry in &entries {
@@ -9116,7 +9415,7 @@ pub(crate) mod tests {
         );
 
         let ledger = crate::ledger_commit::near_cap::near_cap_ledger(
-            &temp_dir.path().join("t77-40k.bean"),
+            &temporary_directory.path().join("t77-40k.bean"),
             headroom,
         );
         let handler = make_handler(Arc::clone(&ledger), allow);
@@ -9149,13 +9448,13 @@ pub(crate) mod tests {
         use std::os::unix::fs::PermissionsExt;
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let source_dir = tempfile::tempdir().expect("temp dir");
-        let fixture = orphan_fixture(source_dir.path(), &author.to_string());
+        let source_directory = tempfile::tempdir().expect("temp dir");
+        let fixture = orphan_fixture(source_directory.path(), &author.to_string());
         let mut batch = fixture.opens.clone();
         batch.push(fixture.parent.clone());
 
-        let sink_dir = tempfile::tempdir().expect("temp dir");
-        let path = sink_dir.path().join("sink.bean");
+        let sink_directory = tempfile::tempdir().expect("temp dir");
+        let path = sink_directory.path().join("sink.bean");
         std::fs::write(&path, "").expect("seed file");
         let ledger: SharedLedger = Arc::new(RwLock::new(
             LedgerService::boot(&path, "sink".to_owned()).expect("boot sink"),
@@ -9164,18 +9463,27 @@ pub(crate) mod tests {
         let mut subscriber = handler.broadcast.subscribe();
         let remote = iroh::SecretKey::generate().public();
 
-        let writable = std::fs::metadata(sink_dir.path()).unwrap().permissions();
-        std::fs::set_permissions(sink_dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-        if std::fs::write(sink_dir.path().join("probe"), "").is_ok() {
-            std::fs::set_permissions(sink_dir.path(), writable).unwrap();
+        let writable = std::fs::metadata(sink_directory.path())
+            .unwrap()
+            .permissions();
+        std::fs::set_permissions(
+            sink_directory.path(),
+            std::fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+        if std::fs::write(sink_directory.path().join("probe"), "").is_ok() {
+            std::fs::set_permissions(sink_directory.path(), writable).unwrap();
             eprintln!("skipped: a read-only directory is writable here (root?)");
             return;
         }
         let failed = apply_supply_entries(&handler, batch.clone(), remote).await;
-        std::fs::set_permissions(sink_dir.path(), writable).unwrap();
+        std::fs::set_permissions(sink_directory.path(), writable).unwrap();
         assert_eq!(failed.merged, 3, "the batch was staged: {failed:?}");
         assert!(
-            !ledger.read().await.contains_directive(&fixture.parent.id),
+            !ledger
+                .read()
+                .await
+                .contains_directive(&fixture.parent.identifier),
             "the failed commit was rolled back"
         );
         assert!(
@@ -9191,7 +9499,10 @@ pub(crate) mod tests {
         let announced = subscriber
             .try_recv()
             .expect("the durable transaction is announced");
-        assert_eq!(announced.txid.0, fixture.parent.id);
+        assert_eq!(
+            announced.transaction_identifier.0,
+            fixture.parent.identifier
+        );
         assert!(subscriber.try_recv().is_err(), "announced once");
     }
 
@@ -9278,7 +9589,7 @@ pub(crate) mod tests {
         for key in 0..100 {
             body.push_str(&format!("  m{key}: \"\"\n"));
         }
-        for posting in 0..ledger::service::MAX_POSTINGS_PER_TRANSACTION {
+        for posting in 0..ledger::service::MAXIMUM_POSTINGS_PER_TRANSACTION {
             body.push_str("  Assets:A 1 AB\n");
             if posting < 100 {
                 body.push_str(&format!("    p{posting}: \"\"\n"));
@@ -9290,7 +9601,7 @@ pub(crate) mod tests {
         envelope.insert("openledger-lamport".to_owned(), "2".to_owned());
         envelope.insert("openledger-parents".to_owned(), String::new());
         p2p::protocol::SupplyEntry {
-            id: ledger::hash::compute_content_id(&parsed[0]),
+            identifier: ledger::hash::compute_content_identifier(&parsed[0]),
             kind: p2p::protocol::DirectiveKind::from_directive(&parsed[0]),
             economic_bean: body,
             envelope,
@@ -9314,11 +9625,13 @@ pub(crate) mod tests {
             .expect("runtime");
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger: SharedLedger = Arc::new(RwLock::new({
-            let mut service =
-                LedgerService::boot(temp_dir.path().join("t77-dense.bean"), "sink".to_owned())
-                    .expect("boot");
+            let mut service = LedgerService::boot(
+                temporary_directory.path().join("t77-dense.bean"),
+                "sink".to_owned(),
+            )
+            .expect("boot");
             service
                 .open_account(
                     "Assets:A".to_owned(),
@@ -9330,14 +9643,14 @@ pub(crate) mod tests {
         }));
         let handler = make_handler(Arc::clone(&ledger), allow);
         let remote = iroh::SecretKey::generate().public();
-        let entries: Vec<_> = (0..MAX_SUPPLY_ENTRIES)
+        let entries: Vec<_> = (0..MAXIMUM_SUPPLY_ENTRIES)
             .map(|index| densest_in_cap_entry(index, &author.to_string()))
             .collect();
         let frame = WireMessage::supply(entries.clone())
             .to_cbor()
             .expect("encode")
             .len();
-        assert!(frame <= MAX_MESSAGE_SIZE as usize);
+        assert!(frame <= MAXIMUM_MESSAGE_SIZE as usize);
         let weight: usize = entries
             .iter()
             .map(|entry| p2p::anti_entropy::resident_weight(&validate_supply_entry(entry).unwrap()))
@@ -9354,7 +9667,7 @@ pub(crate) mod tests {
             peak as f64 / frame as f64,
         );
         assert_eq!(
-            outcome.rejected, MAX_SUPPLY_ENTRIES,
+            outcome.rejected, MAXIMUM_SUPPLY_ENTRIES,
             "every dense entry is validated and refused at stage: {outcome:?}"
         );
         assert!(
@@ -9390,9 +9703,9 @@ pub(crate) mod tests {
             .expect("runtime");
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let remote = iroh::SecretKey::generate().public();
-        let entries: Vec<_> = (0..MAX_SUPPLY_ENTRIES)
+        let entries: Vec<_> = (0..MAXIMUM_SUPPLY_ENTRIES)
             .map(|index| {
                 let mut body = format!("2024-01-01 * \"honest {index:03}\"\n");
                 for _ in 0..999 {
@@ -9401,7 +9714,7 @@ pub(crate) mod tests {
                 body.push_str("  Equity:O -999 USD\n");
                 let parsed = ledger::parse::parse_file(&body).expect("parses");
                 p2p::protocol::SupplyEntry {
-                    id: ledger::hash::compute_content_id(&parsed[0]),
+                    identifier: ledger::hash::compute_content_identifier(&parsed[0]),
                     kind: p2p::protocol::DirectiveKind::Transaction,
                     economic_bean: body,
                     envelope: std::collections::BTreeMap::from([
@@ -9415,7 +9728,7 @@ pub(crate) mod tests {
                 }
             })
             .collect();
-        let entries_weight_max = entries
+        let entries_weight_maximum = entries
             .iter()
             .map(|entry| p2p::anti_entropy::resident_weight(&validate_supply_entry(entry).unwrap()))
             .max()
@@ -9430,7 +9743,7 @@ pub(crate) mod tests {
                 .unwrap_or(0)
         };
         let make = |name: &str| -> (SharedLedger, std::path::PathBuf) {
-            let bean = temp_dir.path().join(name);
+            let bean = temporary_directory.path().join(name);
             let ledger = crate::ledger_commit::near_cap::near_cap_ledger(&bean, 20 * 1024 * 1024);
             runtime.block_on(async {
                 let mut service = ledger.write().await;
@@ -9462,7 +9775,7 @@ pub(crate) mod tests {
         let control_took = control_started.elapsed();
         let control_records = records(&bean) - before;
         drop(free);
-        assert_eq!(outcome.merged, MAX_SUPPLY_ENTRIES, "{outcome:?}");
+        assert_eq!(outcome.merged, MAXIMUM_SUPPLY_ENTRIES, "{outcome:?}");
 
         // Attack: two other connections from the SAME peer hold 16 MiB each
         // (the per-peer budget is 32 MiB), then this frame is applied.
@@ -9470,12 +9783,12 @@ pub(crate) mod tests {
         let handler = make_handler(Arc::clone(&ledger), allow);
         let mut other_a = handler.limiter.frame_reservation(remote);
         let mut other_b = handler.limiter.frame_reservation(remote);
-        assert!(other_a.grow_to(MAX_MESSAGE_SIZE as usize));
-        assert!(other_b.grow_to(MAX_MESSAGE_SIZE as usize));
+        assert!(other_a.grow_to(MAXIMUM_MESSAGE_SIZE as usize));
+        assert!(other_b.grow_to(MAXIMUM_MESSAGE_SIZE as usize));
         let mut reservation = handler.limiter.frame_reservation(remote);
         let ok = reservation.grow_to(4 * 1024 * 1024);
         let before = records(&bean);
-        PHASE_ONE_MAX_UNCHARGED.with(|max| max.set(0));
+        PHASE_ONE_MAXIMUM_UNCHARGED.with(|maximum| maximum.set(0));
         let started = std::time::Instant::now();
         let outcome = runtime.block_on(apply_supply_entries_from(
             &handler,
@@ -9486,27 +9799,27 @@ pub(crate) mod tests {
         ));
         let took = started.elapsed();
         let attack_records = records(&bean) - before;
-        let max_uncharged = PHASE_ONE_MAX_UNCHARGED.with(std::cell::Cell::get);
+        let maximum_uncharged = PHASE_ONE_MAXIMUM_UNCHARGED.with(std::cell::Cell::get);
         eprintln!(
             "l90: body grow_to ok={ok}; control frame → {control_records} journal records in {control_took:?}; \
              budget-exhausted frame → {attack_records} journal records in {took:?}; max uncharged \
-             {max_uncharged} B; {outcome:?}"
+             {maximum_uncharged} B; {outcome:?}"
         );
-        assert_eq!(outcome.merged, MAX_SUPPLY_ENTRIES, "{outcome:?}");
+        assert_eq!(outcome.merged, MAXIMUM_SUPPLY_ENTRIES, "{outcome:?}");
         // T88 / M-62, decision (26): the exhausted budget now bounds what is
         // held uncharged (`UNCHARGED_RESIDUE_CAP`), so the frame is staged
         // per ~1 MiB of weight — several directives a commit, never one each
         // (L-90's property) — where T83 held it all uncharged and committed it
         // as the control does.
         assert!(
-            attack_records * 4 <= MAX_SUPPLY_ENTRIES,
+            attack_records * 4 <= MAXIMUM_SUPPLY_ENTRIES,
             "an exhausted budget must not split the frame one directive per commit: \
-             {attack_records} commits for {MAX_SUPPLY_ENTRIES} directives (control {control_records})"
+             {attack_records} commits for {MAXIMUM_SUPPLY_ENTRIES} directives (control {control_records})"
         );
-        let largest = entries_weight_max;
+        let largest = entries_weight_maximum;
         assert!(
-            max_uncharged <= UNCHARGED_RESIDUE_CAP + largest,
-            "M-62: {max_uncharged} B held uncharged, over the {UNCHARGED_RESIDUE_CAP} B cap plus \
+            maximum_uncharged <= UNCHARGED_RESIDUE_CAP + largest,
+            "M-62: {maximum_uncharged} B held uncharged, over the {UNCHARGED_RESIDUE_CAP} B cap plus \
              one directive ({largest} B)"
         );
     }
@@ -9519,15 +9832,18 @@ pub(crate) mod tests {
             .expect("runtime");
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let entries = remote_open_entries(temp_dir.path(), &author.to_string(), 64);
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let entries = remote_open_entries(temporary_directory.path(), &author.to_string(), 64);
         let weight: usize = entries
             .iter()
             .map(|entry| p2p::anti_entropy::resident_weight(&validate_supply_entry(entry).unwrap()))
             .sum();
         let ledger: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("t77-charge.bean"), "sink".to_owned())
-                .expect("boot"),
+            LedgerService::boot(
+                temporary_directory.path().join("t77-charge.bean"),
+                "sink".to_owned(),
+            )
+            .expect("boot"),
         ));
         let handler = make_handler(ledger, allow);
         let remote = iroh::SecretKey::generate().public();
@@ -9564,10 +9880,12 @@ pub(crate) mod tests {
     async fn h25_a_close_arriving_before_its_reopen_is_admitted() {
         let author = iroh::SecretKey::generate().public();
         let allow = PeerAllowlist::parse(&[author.to_string()]).expect("allowlist");
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let mut source =
-            LedgerService::boot(temp_dir.path().join("x2-source.bean"), author.to_string())
-                .expect("boot source");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let mut source = LedgerService::boot(
+            temporary_directory.path().join("x2-source.bean"),
+            author.to_string(),
+        )
+        .expect("boot source");
         let mut prefix = Vec::new();
         for account in ["Equity:Opening", "Assets:Cash"] {
             prefix.push(
@@ -9578,9 +9896,9 @@ pub(crate) mod tests {
         }
         prefix.push(
             source
-                .append_transaction(lifecycle_txn("Assets:Cash", day(1, 15), dec!(100)))
+                .append_transaction(lifecycle_transaction("Assets:Cash", day(1, 15), dec!(100)))
                 .expect("prefix txn")
-                .txid,
+                .transaction_identifier,
         );
         let close = source
             .close_account("Assets:Cash".to_owned(), day(2, 1))
@@ -9589,32 +9907,38 @@ pub(crate) mod tests {
             .open_account("Assets:Cash".to_owned(), day(3, 1), Vec::new())
             .expect("re-open");
         let after = source
-            .append_transaction(lifecycle_txn("Assets:Cash", day(3, 15), dec!(40)))
+            .append_transaction(lifecycle_transaction("Assets:Cash", day(3, 15), dec!(40)))
             .expect("posting after the re-open")
-            .txid;
+            .transaction_identifier;
 
         let sink: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("x2-sink.bean"), "sink".to_owned())
-                .expect("boot sink"),
+            LedgerService::boot(
+                temporary_directory.path().join("x2-sink.bean"),
+                "sink".to_owned(),
+            )
+            .expect("boot sink"),
         ));
         let handler = make_handler(sink.clone(), allow);
         let remote = iroh::SecretKey::generate().public();
-        let prefix_entries = prefix.iter().map(|id| entry_for(&source, id)).collect();
+        let prefix_entries = prefix
+            .iter()
+            .map(|identifier| entry_for(&source, identifier))
+            .collect();
         apply_supply_entries(&handler, prefix_entries, remote).await;
         let batch = [&after, &close, &reopen]
             .into_iter()
-            .map(|id| entry_for(&source, id))
+            .map(|identifier| entry_for(&source, identifier))
             .collect();
         let outcome = apply_supply_entries(&handler, batch, remote).await;
 
-        let svc = sink.read().await;
+        let service = sink.read().await;
         assert!(
-            svc.get_directive(&close).is_some(),
+            service.get_directive(&close).is_some(),
             "H-25: the close was refused because it was staged before its re-open \
              ({outcome:?}); the whole set admits it"
         );
         assert!(
-            !svc.accounts().is_open_at("Assets:Cash", day(2, 15)),
+            !service.accounts().is_open_at("Assets:Cash", day(2, 15)),
             "the sink agrees with the source that Cash is closed on 02-15"
         );
     }
@@ -9634,10 +9958,13 @@ pub(crate) mod tests {
     /// convergence harness pins the same rule.)
     #[tokio::test]
     async fn h19_the_join_peer_is_adopted_past_the_ratchet_until_it_has_nothing_left() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let ledger: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("joiner.bean"), "joiner".to_owned())
-                .expect("boot"),
+            LedgerService::boot(
+                temporary_directory.path().join("joiner.bean"),
+                "joiner".to_owned(),
+            )
+            .expect("boot"),
         ));
         let join = iroh::SecretKey::generate().public();
         let other = iroh::SecretKey::generate().public();
@@ -9646,8 +9973,8 @@ pub(crate) mod tests {
         let mut handler = make_handler(ledger.clone(), allowlist);
         handler.join_peer = Some(join);
         assert!(ledger.write().await.open_join_trust());
-        let far = ledger::service::MAX_LAMPORT_ADVANCE + 10;
-        let open_by = |account: &str, author: &EndpointId| {
+        let far = ledger::service::MAXIMUM_LAMPORT_ADVANCE + 10;
+        let open_by = |account: &str, author: &EndpointIdentifier| {
             make_supply_entry(&ledger::model::Directive::Open(ledger::model::Open {
                 date: NaiveDate::from_ymd_opt(2024, 1, 1).expect("date"),
                 account: account.to_owned(),
@@ -9672,13 +9999,13 @@ pub(crate) mod tests {
             .await;
         }
         {
-            let svc = ledger.read().await;
+            let service = ledger.read().await;
             assert!(
-                svc.contains_directive(&from_join.id),
+                service.contains_directive(&from_join.identifier),
                 "the join peer's record past the gap is adopted"
             );
             assert!(
-                !svc.contains_directive(&from_other.id),
+                !service.contains_directive(&from_other.identifier),
                 "another peer's is still ratcheted"
             );
         }
@@ -9686,7 +10013,7 @@ pub(crate) mod tests {
         // parent frees it: the child sits past the ratchet from its parent.
         let clock = ledger.read().await.lamport_clock();
         let equity = open_by("Equity:Opening", &join);
-        let txn_by = |narration: &str, lamport: u64, parents: &str| {
+        let transaction_by = |narration: &str, lamport: u64, parents: &str| {
             let posting = |account: &str, number: rust_decimal::Decimal| ledger::model::Posting {
                 account: account.to_owned(),
                 amount: Some(Amount {
@@ -9717,11 +10044,11 @@ pub(crate) mod tests {
                 },
             ))
         };
-        let parent = txn_by("parent", clock + 2, "");
-        let child = txn_by(
+        let parent = transaction_by("parent", clock + 2, "");
+        let child = transaction_by(
             "child past the gap",
-            clock + 2 + ledger::service::MAX_LAMPORT_ADVANCE + 10,
-            &parent.id,
+            clock + 2 + ledger::service::MAXIMUM_LAMPORT_ADVANCE + 10,
+            &parent.identifier,
         );
         for batch in [vec![equity], vec![child.clone()], vec![parent.clone()]] {
             apply_supply_entries_from(
@@ -9734,12 +10061,13 @@ pub(crate) mod tests {
             .await;
         }
         assert!(
-            ledger.read().await.contains_directive(&child.id),
+            ledger.read().await.contains_directive(&child.identifier),
             "the freed orphan is staged as the join peer's"
         );
 
         close_join_window_if_joined(&handler, other, &[]).await;
-        close_join_window_if_joined(&handler, join, std::slice::from_ref(&from_other.id)).await;
+        close_join_window_if_joined(&handler, join, std::slice::from_ref(&from_other.identifier))
+            .await;
         assert!(
             ledger.read().await.join_trust_open(),
             "open while another peer is done, or the join peer still has something"
@@ -9784,10 +10112,11 @@ pub(crate) mod tests {
         let endpoint_v1 = bind(both.clone()).await;
         let endpoint_v2 = bind(both.clone()).await;
         let endpoint_v2_stranded = bind(both).await;
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let boot = |name: &str, author: EndpointId| -> SharedLedger {
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let boot = |name: &str, author: EndpointIdentifier| -> SharedLedger {
             Arc::new(RwLock::new(
-                LedgerService::boot(temp_dir.path().join(name), author.to_string()).expect("boot"),
+                LedgerService::boot(temporary_directory.path().join(name), author.to_string())
+                    .expect("boot"),
             ))
         };
         let mut served = Vec::new();
@@ -9798,17 +10127,19 @@ pub(crate) mod tests {
         ] {
             let ledger = boot(name, endpoint.id());
             {
-                let mut svc = ledger.write().await;
+                let mut service = ledger.write().await;
                 for account in ["Equity:Opening", "Assets:Cash"] {
-                    svc.open_account(account.to_owned(), day(1, 1), Vec::new())
+                    service
+                        .open_account(account.to_owned(), day(1, 1), Vec::new())
                         .expect("open");
                 }
-                svc.append_transaction(lifecycle_txn(
-                    "Assets:Cash",
-                    day(2, 1),
-                    rust_decimal::Decimal::from(7),
-                ))
-                .expect("append");
+                service
+                    .append_transaction(lifecycle_transaction(
+                        "Assets:Cash",
+                        day(2, 1),
+                        rust_decimal::Decimal::from(7),
+                    ))
+                    .expect("append");
             }
             let clients = [
                 endpoint_v1.id().to_string(),
@@ -9822,7 +10153,7 @@ pub(crate) mod tests {
                 let node = p2p::node::PeerNode::new(
                     (*endpoint).clone(),
                     iroh_gossip::net::Gossip::builder().spawn((*endpoint).clone()),
-                    p2p::node::PeerNodeConfig {
+                    p2p::node::PeerNodeConfiguration {
                         swarm_topic: "openledger/wire-v2-router".to_owned(),
                         anti_entropy_interval_ms: 1_000,
                     },
@@ -9856,7 +10187,7 @@ pub(crate) mod tests {
             handler.wire_codec = codec;
             wait_until_dialable(endpoint).await;
             wait_until_dialable(server).await;
-            exchange_with_peer(endpoint, loopback_addr(server), &handler).await;
+            exchange_with_peer(endpoint, loopback_address(server), &handler).await;
             outcomes.push(ledger.read().await.directive_count());
         }
         for router in routers {
@@ -9877,32 +10208,39 @@ pub(crate) mod tests {
     /// Want comes out child-first.
     #[tokio::test]
     async fn m76_a_peers_want_is_ordered_by_its_own_copies() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let mut svc =
-            LedgerService::boot(temp_dir.path().join("o.bean"), "o".to_owned()).expect("boot");
-        let open = svc
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let mut service =
+            LedgerService::boot(temporary_directory.path().join("o.bean"), "o".to_owned())
+                .expect("boot");
+        let open = service
             .open_account("Assets:Cash".to_owned(), day(1, 1), Vec::new())
             .expect("open");
-        let directive = svc.get_directive(&open).expect("held").clone();
-        let ids: Vec<String> = ["a", "b", "c"].iter().map(|c| c.repeat(64)).collect();
+        let directive = service.get_directive(&open).expect("held").clone();
+        let identifiers: Vec<String> = ["a", "b", "c"]
+            .iter()
+            .map(|letter| letter.repeat(64))
+            .collect();
         let mut buffer = OrphanBuffer::new();
-        for (i, id) in ids.iter().enumerate() {
-            let parent = ids.get(i + 1).cloned().unwrap_or_else(|| "e".repeat(64));
+        for (index, identifier) in identifiers.iter().enumerate() {
+            let parent = identifiers
+                .get(index + 1)
+                .cloned()
+                .unwrap_or_else(|| "e".repeat(64));
             buffer.insert(
-                id.clone(),
+                identifier.clone(),
                 directive.clone(),
                 vec![parent],
                 Some("m".to_owned()),
             );
         }
-        let mut want = ids.clone();
+        let mut want = identifiers.clone();
         order_want_for_peer(&buffer, "h", &mut want);
-        assert_eq!(want, ids, "H's Want keeps H's order");
-        let mut want_from_m = ids.clone();
+        assert_eq!(want, identifiers, "H's Want keeps H's order");
+        let mut want_from_m = identifiers.clone();
         order_want_for_peer(&buffer, "m", &mut want_from_m);
         assert_eq!(
             want_from_m,
-            ids.iter().rev().cloned().collect::<Vec<_>>(),
+            identifiers.iter().rev().cloned().collect::<Vec<_>>(),
             "M's own Want is ordered by M's own copies"
         );
     }
@@ -9922,58 +10260,73 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn m76_another_peers_copies_do_not_slow_an_honest_catch_up() {
         let _serialized = NET_TEST_LOCK.lock().await;
-        let n = 40usize;
+        let entry_count = 40usize;
         let endpoint_client = bind_direct_endpoint().await;
         let endpoint_source = bind_direct_endpoint().await;
-        let (id_client, id_source) = (endpoint_client.id(), endpoint_source.id());
+        let (identifier_client, identifier_source) = (endpoint_client.id(), endpoint_source.id());
         let equivocator = iroh::SecretKey::generate().public();
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         let source: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("source.bean"), id_source.to_string())
-                .expect("boot source"),
+            LedgerService::boot(
+                temporary_directory.path().join("source.bean"),
+                identifier_source.to_string(),
+            )
+            .expect("boot source"),
         ));
         let mut chain = Vec::new();
         let mut opens = Vec::new();
         {
-            let mut svc = source.write().await;
+            let mut service = source.write().await;
             for account in ["Equity:Opening", "Assets:Cash"] {
                 opens.push(
-                    svc.open_account(account.to_owned(), day(1, 1), Vec::new())
+                    service
+                        .open_account(account.to_owned(), day(1, 1), Vec::new())
                         .expect("open"),
                 );
             }
-            for i in 0..n {
-                let txid = svc
-                    .append_transaction(lifecycle_txn(
+            for index in 0..entry_count {
+                let transaction_identifier = service
+                    .append_transaction(lifecycle_transaction(
                         "Assets:Cash",
-                        day(2, 1 + (i % 28) as u32),
-                        rust_decimal::Decimal::from(1 + i as i64),
+                        day(2, 1 + (index % 28) as u32),
+                        rust_decimal::Decimal::from(1 + index as i64),
                     ))
                     .expect("chain")
-                    .txid;
-                chain.push(svc.get_directive(&txid).expect("held").clone());
+                    .transaction_identifier;
+                chain.push(
+                    service
+                        .get_directive(&transaction_identifier)
+                        .expect("held")
+                        .clone(),
+                );
             }
-            svc.compact().expect("compact");
+            service.compact().expect("compact");
         }
-        let ids: Vec<String> = chain.iter().map(ledger::hash::compute_content_id).collect();
+        let identifiers: Vec<String> = chain
+            .iter()
+            .map(ledger::hash::compute_content_identifier)
+            .collect();
         let limits = AntiEntropyLimits {
-            max_total_connections: 8,
-            max_connections_per_peer: 4,
-            max_requests_per_connection: 100_000,
+            maximum_total_connections: 8,
+            maximum_connections_per_peer: 4,
+            maximum_requests_per_connection: 100_000,
             ..AntiEntropyLimits::default()
         };
         let client: SharedLedger = Arc::new(RwLock::new(
-            LedgerService::boot(temp_dir.path().join("client.bean"), id_client.to_string())
-                .expect("boot client"),
+            LedgerService::boot(
+                temporary_directory.path().join("client.bean"),
+                identifier_client.to_string(),
+            )
+            .expect("boot client"),
         ));
         let handler_source = make_handler_with_limits(
             source.clone(),
-            PeerAllowlist::parse(&[id_client.to_string()]).expect("allowlist"),
+            PeerAllowlist::parse(&[identifier_client.to_string()]).expect("allowlist"),
             limits,
         );
         let handler_client = make_handler_with_limits(
             client.clone(),
-            PeerAllowlist::parse(&[id_source.to_string(), equivocator.to_string()])
+            PeerAllowlist::parse(&[identifier_source.to_string(), equivocator.to_string()])
                 .expect("allowlist"),
             limits,
         );
@@ -9984,24 +10337,32 @@ pub(crate) mod tests {
         wait_until_dialable(&endpoint_source).await;
         {
             let src = source.read().await;
-            let entries = opens.iter().map(|id| entry_for(&src, id)).collect();
-            apply_supply_entries(&handler_client, entries, id_source).await;
+            let entries = opens
+                .iter()
+                .map(|identifier| entry_for(&src, identifier))
+                .collect();
+            apply_supply_entries(&handler_client, entries, identifier_source).await;
         }
         // M's envelope of each of H's bodies, naming the NEXT record as parent.
         let copies = chain
             .iter()
             .enumerate()
-            .map(|(i, directive)| {
+            .map(|(index, directive)| {
                 let mut copy = directive.clone();
-                if let ledger::model::Directive::Transaction(txn) = &mut copy {
-                    txn.metadata
+                if let ledger::model::Directive::Transaction(transaction) = &mut copy {
+                    transaction
+                        .metadata
                         .insert("openledger-author".into(), equivocator.to_string());
-                    txn.metadata.insert(
+                    transaction.metadata.insert(
                         "openledger-parents".into(),
-                        ids.get(i + 1).cloned().unwrap_or_else(|| "e".repeat(64)),
+                        identifiers
+                            .get(index + 1)
+                            .cloned()
+                            .unwrap_or_else(|| "e".repeat(64)),
                     );
-                    txn.metadata
-                        .insert("openledger-lamport".into(), (10_000 + i).to_string());
+                    transaction
+                        .metadata
+                        .insert("openledger-lamport".into(), (10_000 + index).to_string());
                 }
                 make_supply_entry(&copy)
             })
@@ -10017,20 +10378,23 @@ pub(crate) mod tests {
         for _ in 0..3 {
             exchange_with_peer(
                 &endpoint_client,
-                loopback_addr(&endpoint_source),
+                loopback_address(&endpoint_source),
                 &handler_client,
             )
             .await;
         }
         let held = {
-            let svc = client.read().await;
-            ids.iter().filter(|id| svc.contains_directive(id)).count()
+            let service = client.read().await;
+            identifiers
+                .iter()
+                .filter(|identifier| service.contains_directive(identifier))
+                .count()
         };
         let _ = router_source.shutdown().await;
         assert_eq!(
-            held, n,
-            "X2-2: after three exchanges with H the client holds {held} of H's {n} records \
-             (without M's copies: all {n} in one exchange)"
+            held, entry_count,
+            "X2-2: after three exchanges with H the client holds {held} of H's {entry_count} records \
+             (without M's copies: all {entry_count} in one exchange)"
         );
     }
 }

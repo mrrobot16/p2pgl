@@ -1,7 +1,7 @@
 use async_graphql::{Context, Object};
 use rust_decimal::Decimal;
 
-use super::scalars::{DateScalar, DecimalScalar, TransactionId};
+use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 use super::types::{
     Account, AccountBalance, Amount, BalanceAssertionFailure, BalanceAssertionReport, BalanceSheet,
     HealthStatus, IncomeStatement, Peer, Posting, Transaction, TrialBalance, TrialBalanceRow,
@@ -10,20 +10,20 @@ use super::types::{
 use super::SharedLedger;
 
 /// Maximum `journal` page size accepted from GraphQL (H-2).
-const MAX_JOURNAL_LIMIT: i32 = 10_000;
+const MAXIMUM_JOURNAL_LIMIT: i32 = 10_000;
 
-use super::{GRAPHQL_MAX_COMPLEXITY, HEAVY_RESOLVER_COMPLEXITY};
+use super::{GRAPHQL_MAXIMUM_COMPLEXITY, HEAVY_RESOLVER_COMPLEXITY};
 
 /// Ledger passes a single request may buy through `verify` (M-23).
 ///
 /// `verify` is the most expensive field in the schema by a wide margin, so it
 /// is rationed directly rather than sharing the flat heavy-resolver weight.
-pub(crate) const MAX_VERIFY_PER_REQUEST: usize = 2;
+pub(crate) const MAXIMUM_VERIFY_PER_REQUEST: usize = 2;
 
 /// The most quarantined ids one `verify` lists (T88 / L-103); the field
 /// `quarantinedTotal` carries the full count. The list is set by the file,
 /// not by the caller, and a 20,000-record quarantine was 1.3 MB per `verify`.
-pub(crate) const MAX_LISTED_QUARANTINED: usize = 1_000;
+pub(crate) const MAXIMUM_LISTED_QUARANTINED: usize = 1_000;
 
 /// Complexity weight for `verify` (M-23).
 ///
@@ -56,7 +56,7 @@ pub(crate) const MAX_LISTED_QUARANTINED: usize = 1_000;
 /// still admit at least one of them, and a request that asks for `verify`
 /// alongside a dashboard's reports is legitimate. The weight is therefore set
 /// by rationing the budget rather than by the raw ratio: at
-/// [`MAX_VERIFY_PER_REQUEST`] the worst case a single request can buy is two
+/// [`MAXIMUM_VERIFY_PER_REQUEST`] the worst case a single request can buy is two
 /// linear passes (~0.8 s at the 120k-directive shape above), instead of eight
 /// quadratic ones with no bound at all.
 ///
@@ -64,7 +64,7 @@ pub(crate) const MAX_LISTED_QUARANTINED: usize = 1_000;
 /// by a planted assertion count — is pinned by
 /// [`tests::test_verify_complexity_matches_measured_cost_model`], not by this
 /// comment.
-pub(crate) const VERIFY_COMPLEXITY: usize = GRAPHQL_MAX_COMPLEXITY / MAX_VERIFY_PER_REQUEST;
+pub(crate) const VERIFY_COMPLEXITY: usize = GRAPHQL_MAXIMUM_COMPLEXITY / MAXIMUM_VERIFY_PER_REQUEST;
 
 /// GraphQL query root. Resolvers pull from `SharedLedger` when available,
 /// fall back to empty defaults for introspection-only schemas.
@@ -76,12 +76,12 @@ impl QueryRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn trial_balance(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         at: DateScalar,
     ) -> async_graphql::Result<TrialBalance> {
-        if let Ok(ledger) = ctx.data::<SharedLedger>() {
-            let svc = ledger.read().await;
-            let report = svc
+        if let Ok(ledger) = context.data::<SharedLedger>() {
+            let service = ledger.read().await;
+            let report = service
                 .read_model()
                 .try_trial_balance(at.0)
                 .map_err(|error| out_of_range_error("trialBalance", error))?;
@@ -90,11 +90,11 @@ impl QueryRoot {
                 rows: report
                     .rows
                     .iter()
-                    .map(|r| TrialBalanceRow {
-                        account: r.account.clone(),
-                        debit: DecimalScalar(r.debit),
-                        credit: DecimalScalar(r.credit),
-                        exact: r.exact,
+                    .map(|row| TrialBalanceRow {
+                        account: row.account.clone(),
+                        debit: DecimalScalar(row.debit),
+                        credit: DecimalScalar(row.credit),
+                        exact: row.exact,
                     })
                     .collect(),
                 total_debit: DecimalScalar(report.total_debit),
@@ -116,12 +116,12 @@ impl QueryRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn balance_sheet(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         at: DateScalar,
     ) -> async_graphql::Result<BalanceSheet> {
-        if let Ok(ledger) = ctx.data::<SharedLedger>() {
-            let svc = ledger.read().await;
-            let report = svc
+        if let Ok(ledger) = context.data::<SharedLedger>() {
+            let service = ledger.read().await;
+            let report = service
                 .read_model()
                 .try_balance_sheet(at.0)
                 .map_err(|error| out_of_range_error("balanceSheet", error))?;
@@ -147,13 +147,13 @@ impl QueryRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn income_statement(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         from: DateScalar,
         to: DateScalar,
     ) -> async_graphql::Result<IncomeStatement> {
-        if let Ok(ledger) = ctx.data::<SharedLedger>() {
-            let svc = ledger.read().await;
-            let report = svc
+        if let Ok(ledger) = context.data::<SharedLedger>() {
+            let service = ledger.read().await;
+            let report = service
                 .read_model()
                 .try_income_statement(from.0, to.0)
                 .map_err(|error| out_of_range_error("incomeStatement", error))?;
@@ -184,23 +184,23 @@ impl QueryRoot {
     #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
     async fn journal(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         account: Option<String>,
         from: Option<DateScalar>,
         to: Option<DateScalar>,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> Vec<Transaction> {
-        if let Ok(ledger) = ctx.data::<SharedLedger>() {
+        if let Ok(ledger) = context.data::<SharedLedger>() {
             // M-45: postings are the bulk of a row (up to 1,000 each), so they
             // are materialized only when the query selects them. The weight
             // charges them only when selected, and this keeps the two in step.
-            let with_postings = ctx.look_ahead().field("postings").exists();
-            let svc = ledger.read().await;
-            let entries = svc.read_model().journal(
+            let with_postings = context.look_ahead().field("postings").exists();
+            let service = ledger.read().await;
+            let entries = service.read_model().journal(
                 account.as_deref(),
-                from.map(|d| d.0),
-                to.map(|d| d.0),
+                from.map(|date| date.0),
+                to.map(|date| date.0),
                 clamp_journal_limit(limit),
                 clamp_journal_offset(offset),
             );
@@ -208,7 +208,13 @@ impl QueryRoot {
             // old path cloned the whole transaction and re-hashed it per row.
             entries
                 .into_iter()
-                .map(|entry| txn_to_graphql(&entry.transaction, entry.txid.clone(), with_postings))
+                .map(|entry| {
+                    transaction_to_graphql(
+                        &entry.transaction,
+                        entry.transaction_identifier.clone(),
+                        with_postings,
+                    )
+                })
                 .collect()
         } else {
             Vec::new()
@@ -216,13 +222,19 @@ impl QueryRoot {
     }
 
     /// Look up a single transaction by its content hash.
-    async fn transaction(&self, ctx: &Context<'_>, txid: TransactionId) -> Option<Transaction> {
-        if let Ok(ledger) = ctx.data::<SharedLedger>() {
-            let svc = ledger.read().await;
+    async fn transaction(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "txid")] transaction_identifier: TransactionIdentifier,
+    ) -> Option<Transaction> {
+        if let Ok(ledger) = context.data::<SharedLedger>() {
+            let service = ledger.read().await;
             // The DAG is keyed by content id, so the id that found the
             // directive IS its content id — no need to re-hash it (M-45).
-            if let Some(ledger::model::Directive::Transaction(txn)) = svc.get_directive(&txid.0) {
-                return Some(txn_to_graphql(txn, txid.0, true));
+            if let Some(ledger::model::Directive::Transaction(txn)) =
+                service.get_directive(&transaction_identifier.0)
+            {
+                return Some(transaction_to_graphql(txn, transaction_identifier.0, true));
             }
         }
         None
@@ -238,15 +250,15 @@ impl QueryRoot {
     )]
     async fn account(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         name: String,
         at: Option<DateScalar>,
     ) -> async_graphql::Result<Option<AccountBalance>> {
-        if let Ok(ledger) = ctx.data::<SharedLedger>() {
-            let svc = ledger.read().await;
-            let entry = svc
+        if let Ok(ledger) = context.data::<SharedLedger>() {
+            let service = ledger.read().await;
+            let entry = service
                 .read_model()
-                .try_account_balance(&name, at.map(|d| d.0))
+                .try_account_balance(&name, at.map(|date| date.0))
                 .map_err(|error| out_of_range_error("account", error))?;
             return Ok(entry.as_ref().map(account_balance_to_graphql));
         }
@@ -264,12 +276,13 @@ impl QueryRoot {
     /// Carries the heavy weight like the other reports (M-45): it walks every
     /// account, and the weight rations aliased copies of it per request.
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
-    async fn accounts(&self, ctx: &Context<'_>) -> Vec<Account> {
-        let Ok(ledger) = ctx.data::<SharedLedger>() else {
+    async fn accounts(&self, context: &Context<'_>) -> Vec<Account> {
+        let Ok(ledger) = context.data::<SharedLedger>() else {
             return Vec::new();
         };
-        let svc = ledger.read().await;
-        svc.accounts()
+        let service = ledger.read().await;
+        service
+            .accounts()
             .summaries()
             .into_iter()
             .map(|summary| Account {
@@ -286,18 +299,18 @@ impl QueryRoot {
     /// Admin only.
     async fn access_list(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
     ) -> async_graphql::Result<Vec<super::access::PersonAccess>> {
-        super::access::access_list(ctx).await
+        super::access::access_list(context).await
     }
 
     /// The banks connected through Plaid (007), on the node that holds this
     /// ledger's connections: institution, accounts, last digits. Never a token.
     async fn connected_banks(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
     ) -> async_graphql::Result<Vec<super::plaid::ConnectedBank>> {
-        super::plaid::connected_banks(ctx).await
+        super::plaid::connected_banks(context).await
     }
 
     /// The bank transactions waiting in this ledger's bank inbox (008), to be
@@ -306,12 +319,13 @@ impl QueryRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn bank_inbox(
         &self,
-        ctx: &Context<'_>,
-        item_id: Option<String>,
+        context: &Context<'_>,
+        #[graphql(name = "itemId")] item_identifier: Option<String>,
         #[graphql(default = 200)] first: u32,
         #[graphql(default = 0)] offset: u32,
     ) -> async_graphql::Result<super::bank_inbox::BankInboxPage> {
-        super::bank_inbox::bank_inbox(ctx, item_id, first as usize, offset as usize).await
+        super::bank_inbox::bank_inbox(context, item_identifier, first as usize, offset as usize)
+            .await
     }
 
     /// Verify DAG integrity and balance assertions (FR-5 AC1, §3.6).
@@ -328,8 +342,8 @@ impl QueryRoot {
     /// (M-23): it hashes every directive and sweeps every posting, which is
     /// tens of ordinary ledger scans even now that it is linear again.
     #[graphql(complexity = "VERIFY_COMPLEXITY")]
-    async fn verify(&self, ctx: &Context<'_>) -> VerifyResult {
-        if let Ok(ledger) = ctx.data::<SharedLedger>() {
+    async fn verify(&self, context: &Context<'_>) -> VerifyResult {
+        if let Ok(ledger) = context.data::<SharedLedger>() {
             // Still computed under the read guard, deliberately (M-23, residual).
             //
             // `tokio::sync::RwLock` is write-preferring, so a long read here
@@ -342,27 +356,32 @@ impl QueryRoot {
             // and `LedgerService` hands out `&LedgerDag` / `&ReadModel` only.
             // The two ways to do it from here are both worse than the stall:
             // cloning the DAG and read model is O(ledger) allocation per call,
-            // and `MAX_VERIFY_PER_REQUEST` of those concurrently is a fresh
+            // and `MAXIMUM_VERIFY_PER_REQUEST` of those concurrently is a fresh
             // memory DoS; `block_in_place` frees the worker thread but keeps
             // the lock, so writers are no better off, and it panics outright on
             // a current-thread runtime. The real fix is `LedgerService` holding
             // its DAG and read model behind `Arc` so a reader can clone the
             // handle and drop the guard — a `ledger::service` change, out of scope
             // for this task and left for the pass that owns that file.
-            let svc = ledger.read().await;
-            let report = ledger::verify::verify_dag(svc.dag(), svc.read_model());
+            let service = ledger.read().await;
+            let report = ledger::verify::verify_dag(service.dag(), service.read_model());
             // T88 / L-103: capped like `errors`, with the full count beside it.
             let (quarantined, quarantined_total) =
-                svc.quarantined_ids_capped(MAX_LISTED_QUARANTINED);
+                service.quarantined_identifiers_capped(MAXIMUM_LISTED_QUARANTINED);
             VerifyResult {
                 ok: report.ok,
                 nodes_checked: report.nodes_checked as i32,
-                errors: report.errors.iter().map(|e| e.to_string()).collect(),
+                errors: report
+                    .errors
+                    .iter()
+                    .map(|error| error.to_string())
+                    .collect(),
                 truncated: i32::try_from(report.truncated).unwrap_or(i32::MAX),
                 balance_assertions: assertion_report(&report.assertions),
                 quarantined,
                 quarantined_total: i32::try_from(quarantined_total).unwrap_or(i32::MAX),
-                unparsable_blocks: i32::try_from(svc.unparsable_block_count()).unwrap_or(i32::MAX),
+                unparsable_blocks: i32::try_from(service.unparsable_block_count())
+                    .unwrap_or(i32::MAX),
             }
         } else {
             VerifyResult {
@@ -379,14 +398,14 @@ impl QueryRoot {
     }
 
     /// Node health status (§2.9 / FR-6 AC1).
-    async fn health(&self, ctx: &Context<'_>) -> HealthStatus {
-        let heads = if let Ok(ledger) = ctx.data::<SharedLedger>() {
-            let svc = ledger.read().await;
-            svc.head_count() as i32
+    async fn health(&self, context: &Context<'_>) -> HealthStatus {
+        let heads = if let Ok(ledger) = context.data::<SharedLedger>() {
+            let service = ledger.read().await;
+            service.head_count() as i32
         } else {
             0
         };
-        let peer_count = if let Ok(registry) = ctx.data::<p2p::node::PeerRegistry>() {
+        let peer_count = if let Ok(registry) = context.data::<p2p::node::PeerRegistry>() {
             registry.count() as i32
         } else {
             0
@@ -403,12 +422,14 @@ impl QueryRoot {
     ///
     /// Membership only: the per-peer `heads` list this used to return was
     /// always empty (see [`Peer`]).
-    async fn peers(&self, ctx: &Context<'_>) -> Vec<Peer> {
-        if let Ok(registry) = ctx.data::<p2p::node::PeerRegistry>() {
+    async fn peers(&self, context: &Context<'_>) -> Vec<Peer> {
+        if let Ok(registry) = context.data::<p2p::node::PeerRegistry>() {
             registry
                 .list()
                 .into_iter()
-                .map(|peer| Peer { id: peer.id })
+                .map(|peer| Peer {
+                    identifier: peer.identifier,
+                })
                 .collect()
         } else {
             Vec::new()
@@ -490,43 +511,51 @@ fn assertion_report(summary: &ledger::verify::BalanceAssertionSummary) -> Balanc
 /// `txid` must be `txn`'s content id — the read model's `IndexedTransaction`
 /// and the DAG's key both are. With `with_postings` false the `postings` list
 /// is left empty: pass it only when the query does not select the field.
-pub fn txn_to_graphql(
-    txn: &ledger::model::Transaction,
-    txid: String,
+pub fn transaction_to_graphql(
+    transaction: &ledger::model::Transaction,
+    transaction_identifier: String,
     with_postings: bool,
 ) -> Transaction {
     Transaction {
-        txid: TransactionId(txid),
-        date: DateScalar(txn.date),
-        flag: match txn.flag {
+        transaction_identifier: TransactionIdentifier(transaction_identifier),
+        date: DateScalar(transaction.date),
+        flag: match transaction.flag {
             ledger::model::Flag::Complete => "*".to_owned(),
             ledger::model::Flag::Incomplete => "!".to_owned(),
         },
-        payee: txn.payee.clone(),
-        narration: txn.narration.clone(),
-        tags: txn.tags.clone(),
-        links: txn.links.clone(),
+        payee: transaction.payee.clone(),
+        narration: transaction.narration.clone(),
+        tags: transaction.tags.clone(),
+        links: transaction.links.clone(),
         postings: if with_postings {
-            txn.postings.iter().map(posting_to_graphql).collect()
+            transaction
+                .postings
+                .iter()
+                .map(posting_to_graphql)
+                .collect()
         } else {
             Vec::new()
         },
-        author: txn
+        author: transaction
             .metadata
             .get("openledger-author")
             .cloned()
             .unwrap_or_default(),
-        signature: txn.metadata.get("openledger-signature").cloned(),
-        entered_by: txn.metadata.get(ledger::access_record::ENTERED_BY).cloned(),
-        parents: txn
+        signature: transaction.metadata.get("openledger-signature").cloned(),
+        entered_by: transaction
+            .metadata
+            .get(ledger::access_record::ENTERED_BY)
+            .cloned(),
+        parents: transaction
             .metadata
             .get("openledger-parents")
-            .map(|p| {
-                if p.is_empty() {
+            .map(|posting| {
+                if posting.is_empty() {
                     vec![]
                 } else {
-                    p.split(',')
-                        .map(|s| TransactionId(s.trim().to_owned()))
+                    posting
+                        .split(',')
+                        .map(|parent| TransactionIdentifier(parent.trim().to_owned()))
                         .collect()
                 }
             })
@@ -535,29 +564,33 @@ pub fn txn_to_graphql(
 }
 
 /// Convert one domain posting to its GraphQL shape.
-fn posting_to_graphql(p: &ledger::model::Posting) -> Posting {
-    let amt = p.amount.as_ref().map(|a| Amount {
-        number: DecimalScalar(a.number),
-        currency: a.currency.clone(),
+fn posting_to_graphql(posting: &ledger::model::Posting) -> Posting {
+    let graphql_amount = posting.amount.as_ref().map(|amount| Amount {
+        number: DecimalScalar(amount.number),
+        currency: amount.currency.clone(),
     });
     Posting {
-        account: p.account.clone(),
-        amount: amt.unwrap_or(Amount {
+        account: posting.account.clone(),
+        amount: graphql_amount.unwrap_or(Amount {
             number: DecimalScalar(Decimal::ZERO),
             currency: String::new(),
         }),
-        cost: p.cost.as_ref().and_then(|c| {
-            c.amount.as_ref().map(|a| Amount {
-                number: DecimalScalar(a.number),
-                currency: a.currency.clone(),
+        cost: posting.cost.as_ref().and_then(|cost| {
+            cost.amount.as_ref().map(|amount| Amount {
+                number: DecimalScalar(amount.number),
+                currency: amount.currency.clone(),
             })
         }),
-        price: p.price.as_ref().map(|pr| match pr {
-            ledger::model::PriceSpec::Unit(a) | ledger::model::PriceSpec::Total(a) => Amount {
-                number: DecimalScalar(a.number),
-                currency: a.currency.clone(),
-            },
-        }),
+        price: posting
+            .price
+            .as_ref()
+            .map(|price_specification| match price_specification {
+                ledger::model::PriceSpecification::Unit(amount)
+                | ledger::model::PriceSpecification::Total(amount) => Amount {
+                    number: DecimalScalar(amount.number),
+                    currency: amount.currency.clone(),
+                },
+            }),
     }
 }
 
@@ -597,9 +630,9 @@ fn journal_complexity(limit: i32, child_complexity: usize) -> usize {
     HEAVY_RESOLVER_COMPLEXITY.max(hundreds.saturating_mul(child_complexity.saturating_add(1)))
 }
 
-/// Clamp GraphQL `limit` to `[0, MAX_JOURNAL_LIMIT]` before the `i32 as usize` cast.
+/// Clamp GraphQL `limit` to `[0, MAXIMUM_JOURNAL_LIMIT]` before the `i32 as usize` cast.
 fn clamp_journal_limit(limit: i32) -> usize {
-    limit.clamp(0, MAX_JOURNAL_LIMIT) as usize
+    limit.clamp(0, MAXIMUM_JOURNAL_LIMIT) as usize
 }
 
 /// Clamp GraphQL `offset` to a non-negative `usize`.
@@ -616,7 +649,7 @@ mod tests {
     fn test_clamp_journal_limit_default_range() {
         assert_eq!(clamp_journal_limit(100), 100);
         assert_eq!(clamp_journal_limit(0), 0);
-        assert_eq!(clamp_journal_limit(MAX_JOURNAL_LIMIT), 10_000);
+        assert_eq!(clamp_journal_limit(MAXIMUM_JOURNAL_LIMIT), 10_000);
     }
 
     #[test]
@@ -647,7 +680,7 @@ mod tests {
     ///
     /// 1. the arithmetic — the weight *is* the budget divided by the rationed
     ///    call count, not an independently chosen number that can drift from
-    ///    [`GRAPHQL_MAX_COMPLEXITY`];
+    ///    [`GRAPHQL_MAXIMUM_COMPLEXITY`];
     /// 2. the ordering — `verify` is weighted strictly above a one-scan
     ///    resolver, which is what the 34x–116x measurement says;
     /// 3. the **premise** — that the assertion pass is one ledger walk whose
@@ -661,15 +694,15 @@ mod tests {
         // the build and not merely this test.
         const {
             assert!(
-                VERIFY_COMPLEXITY == GRAPHQL_MAX_COMPLEXITY / MAX_VERIFY_PER_REQUEST,
+                VERIFY_COMPLEXITY == GRAPHQL_MAXIMUM_COMPLEXITY / MAXIMUM_VERIFY_PER_REQUEST,
                 "VERIFY_COMPLEXITY must stay derived from the budget it rations"
             );
             assert!(
-                VERIFY_COMPLEXITY * MAX_VERIFY_PER_REQUEST <= GRAPHQL_MAX_COMPLEXITY,
+                VERIFY_COMPLEXITY * MAXIMUM_VERIFY_PER_REQUEST <= GRAPHQL_MAXIMUM_COMPLEXITY,
                 "the budget must actually admit MAX_VERIFY_PER_REQUEST verify calls"
             );
             assert!(
-                VERIFY_COMPLEXITY * (MAX_VERIFY_PER_REQUEST + 1) > GRAPHQL_MAX_COMPLEXITY,
+                VERIFY_COMPLEXITY * (MAXIMUM_VERIFY_PER_REQUEST + 1) > GRAPHQL_MAXIMUM_COMPLEXITY,
                 "the budget must not admit more than MAX_VERIFY_PER_REQUEST verify calls"
             );
             assert!(
@@ -687,10 +720,10 @@ mod tests {
         // that does not exist, which is the cheapest thing to plant.
         let mut bean = String::from("2024-01-01 open Assets:Cash USD\n");
         bean.push_str("2024-01-01 open Equity:Opening USD\n");
-        for i in 0..500 {
+        for index in 0..500 {
             bean.push_str(&format!(
-                "2024-01-{:02} * \"txn {i}\"\n  Assets:Cash 1 USD\n  Equity:Opening -1 USD\n",
-                i % 28 + 1
+                "2024-01-{:02} * \"txn {index}\"\n  Assets:Cash 1 USD\n  Equity:Opening -1 USD\n",
+                index % 28 + 1
             ));
         }
         let directives = ledger::parse::parse_file(&bean).expect("fixture parses");
@@ -712,7 +745,7 @@ mod tests {
         );
     }
 
-    /// M-23: the budget admits exactly [`MAX_VERIFY_PER_REQUEST`] `verify`
+    /// M-23: the budget admits exactly [`MAXIMUM_VERIFY_PER_REQUEST`] `verify`
     /// calls, enforced before execution.
     ///
     /// The arithmetic above is necessary but not sufficient — async-graphql has
@@ -721,29 +754,29 @@ mod tests {
     /// any constant.
     #[tokio::test]
     async fn test_verify_complexity_rations_calls_per_request() {
-        async fn aliased_verify_count(n: usize) -> Vec<async_graphql::ServerError> {
+        async fn aliased_verify_count(count: usize) -> Vec<async_graphql::ServerError> {
             let schema = crate::graphql::build_schema();
             let mut query = String::from("{");
-            for i in 0..n {
-                query.push_str(&format!(" a{i}: verify {{ ok }}"));
+            for index in 0..count {
+                query.push_str(&format!(" a{index}: verify {{ ok }}"));
             }
             query.push('}');
             schema.execute_as_operator(query).await.errors
         }
 
-        let admitted = aliased_verify_count(MAX_VERIFY_PER_REQUEST).await;
+        let admitted = aliased_verify_count(MAXIMUM_VERIFY_PER_REQUEST).await;
         assert!(
             admitted.is_empty(),
-            "{MAX_VERIFY_PER_REQUEST} verify calls must be admitted, got: {admitted:?}"
+            "{MAXIMUM_VERIFY_PER_REQUEST} verify calls must be admitted, got: {admitted:?}"
         );
 
-        let rejected = aliased_verify_count(MAX_VERIFY_PER_REQUEST + 1).await;
+        let rejected = aliased_verify_count(MAXIMUM_VERIFY_PER_REQUEST + 1).await;
         assert!(
             rejected
                 .iter()
-                .any(|e| e.message.to_lowercase().contains("complex")),
+                .any(|error| error.message.to_lowercase().contains("complex")),
             "{} verify calls must be rejected on complexity, got: {rejected:?}",
-            MAX_VERIFY_PER_REQUEST + 1
+            MAXIMUM_VERIFY_PER_REQUEST + 1
         );
     }
 
@@ -771,7 +804,7 @@ mod tests {
         assert!(
             result.errors.is_empty(),
             "a dashboard call (verify + one of each report) must stay within the \
-             {GRAPHQL_MAX_COMPLEXITY} budget: {:?}",
+             {GRAPHQL_MAXIMUM_COMPLEXITY} budget: {:?}",
             result.errors
         );
     }
@@ -828,10 +861,10 @@ mod tests {
             .expect("one full page with postings is admitted");
         assert_eq!(
             weight,
-            (MAX_JOURNAL_LIMIT as u64 / 100) * (1 + 5),
+            (MAXIMUM_JOURNAL_LIMIT as u64 / 100) * (1 + 5),
             "10,000 rows × (1 + postings {{ account amount {{ number currency }} }} = 5)"
         );
-        assert!(8 * weight > GRAPHQL_MAX_COMPLEXITY as u64);
+        assert!(8 * weight > GRAPHQL_MAXIMUM_COMPLEXITY as u64);
 
         let refused = aliased(8, &page).await;
         assert!(
@@ -851,7 +884,7 @@ mod tests {
     /// are admitted.
     #[tokio::test]
     async fn accounts_is_rationed_like_the_other_reports() {
-        let per_request = GRAPHQL_MAX_COMPLEXITY / HEAVY_RESOLVER_COMPLEXITY;
+        let per_request = GRAPHQL_MAXIMUM_COMPLEXITY / HEAVY_RESOLVER_COMPLEXITY;
         let admitted = aliased(per_request, "accounts { name }").await;
         assert!(admitted.is_empty(), "{per_request}: {admitted:?}");
         let refused = aliased(per_request + 1, "accounts { name }").await;
@@ -904,7 +937,7 @@ mod tests {
         assert!(
             errors.is_empty(),
             "a dashboard with a 100-row journal page must fit the \
-             {GRAPHQL_MAX_COMPLEXITY} budget: {errors:?}"
+             {GRAPHQL_MAXIMUM_COMPLEXITY} budget: {errors:?}"
         );
     }
 
@@ -912,9 +945,9 @@ mod tests {
     /// already hold instead of re-hashing — and it IS the content id — and
     /// `journal` materializes postings only when they are selected.
     #[tokio::test]
-    async fn m45_journal_and_transaction_use_the_stored_txid() {
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+    async fn m45_journal_and_transaction_use_the_stored_transaction_identifier() {
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(
             &bean_path,
             "2024-01-01 open Assets:Cash USD\n2024-01-01 open Equity:Opening USD\n\
@@ -928,7 +961,7 @@ mod tests {
             .journal(None, None, None, 10, 0)
             .first()
             .map(|entry| {
-                ledger::hash::compute_content_id(&ledger::model::Directive::Transaction(
+                ledger::hash::compute_content_identifier(&ledger::model::Directive::Transaction(
                     entry.transaction.clone(),
                 ))
             })
@@ -938,7 +971,7 @@ mod tests {
             ledger,
             crate::graphql::broadcast::TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            std::sync::Arc::new(security::signing::NoopSignatureProvider),
+            std::sync::Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
@@ -971,8 +1004,8 @@ mod tests {
     /// figure fails, with `actualExact: false`.
     #[tokio::test]
     async fn t76_exact_is_exposed_and_false_for_mixed_scale_dust() {
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(
             &bean_path,
             "2024-01-01 open Assets:Cash\n2024-01-01 open Assets:Bank\n\
@@ -991,7 +1024,7 @@ mod tests {
             ledger,
             crate::graphql::broadcast::TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            std::sync::Arc::new(security::signing::NoopSignatureProvider),
+            std::sync::Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );

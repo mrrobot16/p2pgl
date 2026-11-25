@@ -61,9 +61,11 @@ impl LedgerService {
         }
         let entries: Vec<(String, Directive)> = self
             .dag
-            .content_ids()
+            .content_identifiers()
             .into_iter()
-            .filter_map(|id| Some((id.to_owned(), self.dag.get(id)?.clone())))
+            .filter_map(|identifier| {
+                Some((identifier.to_owned(), self.dag.get(identifier)?.clone()))
+            })
             .collect();
         let pending: HashSet<String> = self.unsigned_operator_input.iter().cloned().collect();
         let hand_parented: HashSet<String> = self
@@ -73,42 +75,42 @@ impl LedgerService {
                 matches!(written, Directive::Transaction(_))
                     && written.metadata().contains_key(ENVELOPE_KEY_PARENTS)
             })
-            .map(|(stored_id, _)| stored_id.clone())
+            .map(|(stored_identifier, _)| stored_identifier.clone())
             .collect();
         let mut refused_now: BTreeSet<String> = refused.clone();
         let mut rebased = 0usize;
         let mut cascaded: Vec<(String, String)> = Vec::new();
         let mut dag = LedgerDag::new();
         let mut accounts = AccountState::new();
-        for (content_id, mut directive) in entries {
-            if let Some(committed) = replacements.get(&content_id) {
+        for (content_identifier, mut directive) in entries {
+            if let Some(committed) = replacements.get(&content_identifier) {
                 directive = committed.clone();
             }
-            if refused_now.contains(&content_id) {
-                self.hold_refused_in_quarantine(&content_id, directive);
+            if refused_now.contains(&content_identifier) {
+                self.hold_refused_in_quarantine(&content_identifier, directive);
                 continue;
             }
-            if pending.contains(&content_id) {
+            if pending.contains(&content_identifier) {
                 match Self::rebase_operator_input(
-                    &content_id,
+                    &content_identifier,
                     &mut directive,
-                    hand_parented.contains(&content_id),
+                    hand_parented.contains(&content_identifier),
                     &dag,
                     &accounts,
                 ) {
                     Ok(true) => rebased += 1,
                     Ok(false) => {}
                     Err(reason) => {
-                        refused_now.insert(content_id.clone());
-                        cascaded.push((content_id.clone(), reason));
-                        self.hold_refused_in_quarantine(&content_id, directive);
+                        refused_now.insert(content_identifier.clone());
+                        cascaded.push((content_identifier.clone(), reason));
+                        self.hold_refused_in_quarantine(&content_identifier, directive);
                         continue;
                     }
                 }
             }
             match dag.insert(directive.clone(), false) {
-                Ok(InsertResult::Inserted { content_id }) => {
-                    accounts.record_lifecycle(&directive, &content_id);
+                Ok(InsertResult::Inserted { content_identifier }) => {
+                    accounts.record_lifecycle(&directive, &content_identifier);
                 }
                 Ok(InsertResult::Duplicate { .. }) => {}
                 Err(error) => {
@@ -118,12 +120,12 @@ impl LedgerService {
                     // the directive its place in the DAG, never in the file.
                     error!(
                         %error,
-                        id = %content_id,
+                        id = %content_identifier,
                         "the DAG refused a directive while being rebuilt after a signature \
                          quarantine; the directive is quarantined too (H-08)"
                     );
-                    refused_now.insert(content_id.clone());
-                    self.hold_refused_in_quarantine(&content_id, directive);
+                    refused_now.insert(content_identifier.clone());
+                    self.hold_refused_in_quarantine(&content_identifier, directive);
                 }
             }
         }
@@ -131,23 +133,24 @@ impl LedgerService {
         self.read_model = ReadModel::build(&kept);
         self.dag = dag;
         self.accounts = accounts;
-        self.pending_ids.retain(|id| !refused_now.contains(id));
+        self.pending_identifiers
+            .retain(|identifier| !refused_now.contains(identifier));
         self.adopted_from_file
-            .retain(|id| !refused_now.contains(id));
+            .retain(|identifier| !refused_now.contains(identifier));
         self.unsigned_operator_input
-            .retain(|id| !refused_now.contains(id));
+            .retain(|identifier| !refused_now.contains(identifier));
         self.operator_input_with_file_author
-            .retain(|id| !refused_now.contains(id));
+            .retain(|identifier| !refused_now.contains(identifier));
         self.operator_input_as_written
-            .retain(|id, _| !refused_now.contains(id));
+            .retain(|identifier, _| !refused_now.contains(identifier));
         // L-35: the snapshot cache is keyed by DAG size, which just shrank
         // and can grow back to the same number over a different set.
         *self
-            .directive_id_snapshot
+            .directive_identifier_snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self
-            .served_id_snapshot
+            .served_identifier_snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self
@@ -167,9 +170,9 @@ impl LedgerService {
                  signed (H-22)"
             );
         }
-        for (content_id, reason) in &cascaded {
+        for (content_identifier, reason) in &cascaded {
             warn!(
-                id = %content_id,
+                id = %content_identifier,
                 reason = %reason,
                 file = %self.file_path.display(),
                 "quarantining operator input adopted at boot, kept in the file as written: it \
@@ -201,14 +204,18 @@ impl LedgerService {
     /// and the rewrite that followed deleted them. Only history is held:
     /// operator input a live reconcile refuses is still dropped, as the
     /// reconcile's summary says.
-    pub(super) fn hold_refused_file_entry(&mut self, content_id: &str, directive: &Directive) {
+    pub(super) fn hold_refused_file_entry(
+        &mut self,
+        content_identifier: &str,
+        directive: &Directive,
+    ) {
         if Self::is_operator_input(directive) {
             return;
         }
         self.fold_held_own_lamport(directive);
         Self::quarantine_keeping_envelope(
             &mut self.quarantined,
-            content_id.to_owned(),
+            content_identifier.to_owned(),
             directive.clone(),
         );
     }
@@ -224,7 +231,7 @@ impl LedgerService {
         if let (Some(author), Some(lamport)) =
             (directive_author(directive), directive.lamport_clock())
         {
-            if is_own_author(author, &self.author_id) {
+            if is_own_author(author, &self.author_identifier) {
                 self.lamport_clock = self.lamport_clock.max(lamport);
             }
         }
@@ -240,24 +247,24 @@ impl LedgerService {
     /// already serve (adopted from the node that restated it), and the WARN
     /// says to delete it — or, if no node has restated it, to restate it on
     /// one.
-    pub(super) fn warn_amount_cap_block(&self, line: usize, ids: &[String]) {
+    pub(super) fn warn_amount_cap_block(&self, line: usize, identifiers: &[String]) {
         let held: Vec<&str> = self
             .quarantined
             .iter()
             .filter(|(_, directive)| match directive {
-                Directive::Transaction(txn) => txn
-                    .parent_ids()
+                Directive::Transaction(transaction) => transaction
+                    .parent_identifiers()
                     .into_iter()
-                    .any(|parent| ids.iter().any(|id| id == parent)),
+                    .any(|parent| identifiers.iter().any(|identifier| identifier == parent)),
                 _ => false,
             })
-            .map(|(id, _)| id.as_str())
+            .map(|(identifier, _)| identifier.as_str())
             .collect();
         if held.is_empty() {
             warn!(
                 line,
-                ids = %ids.join(", "),
-                max = %crate::limits::MAX_AMOUNT_MAGNITUDE,
+                ids = %identifiers.join(", "),
+                max = %crate::limits::MAXIMUM_AMOUNT_MAGNITUDE,
                 file = %self.file_path.display(),
                 "a ledger-file block with an amount past the cap (|amount| ≤ 10^21) is kept in \
                  the file byte-for-byte, out of the DAG and every balance, and nothing this node \
@@ -270,9 +277,9 @@ impl LedgerService {
         } else {
             warn!(
                 line,
-                ids = %ids.join(", "),
+                ids = %identifiers.join(", "),
                 held = %held.join(", "),
-                max = %crate::limits::MAX_AMOUNT_MAGNITUDE,
+                max = %crate::limits::MAXIMUM_AMOUNT_MAGNITUDE,
                 file = %self.file_path.display(),
                 "quarantining a ledger-file block with an amount past the cap \
                  (|amount| ≤ 10^21) — kept in the file byte-for-byte, kept out of the DAG, NOT \
@@ -327,10 +334,10 @@ impl LedgerService {
         }
         let mut closure: BTreeSet<String> = BTreeSet::new();
         let mut frontier: Vec<String> = refused.iter().cloned().collect();
-        while let Some(id) = frontier.pop() {
-            let children: Vec<String> = match self.dag.children_of(&id) {
+        while let Some(identifier) = frontier.pop() {
+            let children: Vec<String> = match self.dag.children_of(&identifier) {
                 Some(children) => children.to_vec(),
-                None => self.dag.children_awaiting(&id).to_vec(),
+                None => self.dag.children_awaiting(&identifier).to_vec(),
             };
             for child in children {
                 if !refused.contains(&child) && closure.insert(child.clone()) {
@@ -383,20 +390,20 @@ impl LedgerService {
         let chosen = self.choose_servable_copies(&doomed, dag_copy_acceptable, false);
         let mut doomed = doomed;
         let mut replacements: BTreeMap<String, Directive> = BTreeMap::new();
-        for (content_id, copy) in chosen {
-            doomed.remove(&content_id);
-            if self.dag.get(&content_id) == Some(&copy) {
+        for (content_identifier, copy) in chosen {
+            doomed.remove(&content_identifier);
+            if self.dag.get(&content_identifier) == Some(&copy) {
                 continue;
             }
-            if let Some(displaced) = self.dag.get(&content_id).cloned() {
+            if let Some(displaced) = self.dag.get(&content_identifier).cloned() {
                 let others = self
                     .alternative_copies
-                    .entry(content_id.clone())
+                    .entry(content_identifier.clone())
                     .or_default();
                 others.retain(|other| other != &copy);
                 others.push(displaced);
             }
-            replacements.insert(content_id, copy);
+            replacements.insert(content_identifier, copy);
         }
         if !replacements.is_empty() {
             info!(
@@ -435,16 +442,16 @@ impl LedgerService {
         let judge_signature = self.verifier.is_some() || self.signer.is_some();
         let mut served: HashSet<String> = self
             .dag
-            .ids()
-            .filter(|id| !doomed.contains(*id))
+            .identifiers()
+            .filter(|identifier| !doomed.contains(*identifier))
             .map(str::to_owned)
             .collect();
         let mut candidates: Vec<(String, Directive)> = Vec::new();
         let mut unmet: Vec<usize> = Vec::new();
         let mut waiting: HashMap<String, Vec<usize>> = HashMap::new();
         let mut ready: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
-        for content_id in doomed {
-            let own = self.dag.get(content_id);
+        for content_identifier in doomed {
+            let own = self.dag.get(content_identifier);
             let mut copies: Vec<&Directive> = Vec::new();
             if dag_copy_acceptable {
                 copies.extend(own);
@@ -452,13 +459,13 @@ impl LedgerService {
             if from_quarantine {
                 copies.extend(
                     self.quarantined
-                        .get(content_id)
+                        .get(content_identifier)
                         .filter(|held| !Self::is_operator_input(held)),
                 );
             }
             copies.extend(
                 self.alternative_copies
-                    .get(content_id)
+                    .get(content_identifier)
                     .into_iter()
                     .flatten(),
             );
@@ -466,9 +473,9 @@ impl LedgerService {
                 // The served-set rule's body questions (`unservable_history`):
                 // a copy that fails them is no rescue.
                 match copy {
-                    Directive::Transaction(txn) => {
-                        if validate_transaction_as_data(txn, &self.accounts).is_err()
-                            || elided_posting_count(txn) > 0
+                    Directive::Transaction(transaction) => {
+                        if validate_transaction_as_data(transaction, &self.accounts).is_err()
+                            || elided_posting_count(transaction) > 0
                         {
                             continue;
                         }
@@ -485,15 +492,15 @@ impl LedgerService {
                 if judge_signature
                     && Some(copy) != own
                     && matches!(
-                        self.verify_history_directive(content_id, copy),
+                        self.verify_history_directive(content_identifier, copy),
                         HistoryVerdict::Refused(_)
                     )
                 {
                     continue;
                 }
                 let parents: BTreeSet<String> = match copy {
-                    Directive::Transaction(txn) => txn
-                        .parent_ids()
+                    Directive::Transaction(transaction) => transaction
+                        .parent_identifiers()
                         .into_iter()
                         .filter(|parent| !served.contains(*parent))
                         .map(str::to_owned)
@@ -501,7 +508,7 @@ impl LedgerService {
                     _ => BTreeSet::new(),
                 };
                 let index = candidates.len();
-                candidates.push((content_id.clone(), copy.clone()));
+                candidates.push((content_identifier.clone(), copy.clone()));
                 unmet.push(parents.len());
                 if parents.is_empty() {
                     ready.push_back(index);
@@ -513,12 +520,12 @@ impl LedgerService {
         }
         let mut chosen: Vec<(String, Directive)> = Vec::new();
         while let Some(index) = ready.pop_front() {
-            let content_id = candidates[index].0.clone();
-            if !served.insert(content_id.clone()) {
+            let content_identifier = candidates[index].0.clone();
+            if !served.insert(content_identifier.clone()) {
                 continue;
             }
             chosen.push(candidates[index].clone());
-            for waiter in waiting.remove(&content_id).unwrap_or_default() {
+            for waiter in waiting.remove(&content_identifier).unwrap_or_default() {
                 unmet[waiter] -= 1;
                 if unmet[waiter] == 0 {
                     ready.push_back(waiter);
@@ -537,7 +544,7 @@ impl LedgerService {
     pub(super) fn readmit_closure_members_now_servable(&mut self, members: &BTreeSet<String>) {
         let held: BTreeSet<String> = members
             .iter()
-            .filter(|id| self.dag.get(id.as_str()).is_none())
+            .filter(|identifier| self.dag.get(identifier.as_str()).is_none())
             .cloned()
             .collect();
         if held.is_empty() {
@@ -548,25 +555,25 @@ impl LedgerService {
             return;
         }
         let mut readmitted: Vec<String> = Vec::new();
-        for (content_id, copy) in chosen {
+        for (content_identifier, copy) in chosen {
             match self.dag.insert(copy.clone(), false) {
                 Ok(InsertResult::Inserted { .. }) => {
-                    self.accounts.record_lifecycle(&copy, &content_id);
+                    self.accounts.record_lifecycle(&copy, &content_identifier);
                     self.read_model.index_directive(&copy);
-                    self.quarantined.remove(&content_id);
-                    self.refused_history_closure.remove(&content_id);
-                    self.unverified_history.insert(content_id.clone());
-                    readmitted.push(content_id);
+                    self.quarantined.remove(&content_identifier);
+                    self.refused_history_closure.remove(&content_identifier);
+                    self.unverified_history.insert(content_identifier.clone());
+                    readmitted.push(content_identifier);
                 }
                 Ok(InsertResult::Duplicate { .. }) | Err(_) => {}
             }
         }
         *self
-            .directive_id_snapshot
+            .directive_identifier_snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self
-            .served_id_snapshot
+            .served_identifier_snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         if !readmitted.is_empty() {
@@ -582,14 +589,22 @@ impl LedgerService {
     /// as the file spelled it when it is operator input still awaiting
     /// finalisation, never a half-stamped copy the next boot would take for
     /// history; as loaded otherwise.
-    pub(super) fn hold_refused_in_quarantine(&mut self, content_id: &str, directive: Directive) {
-        match self.operator_input_as_written.get(content_id).cloned() {
-            Some((file_id, written)) => {
-                self.hold_operator_input_as_written(file_id, written);
+    pub(super) fn hold_refused_in_quarantine(
+        &mut self,
+        content_identifier: &str,
+        directive: Directive,
+    ) {
+        match self
+            .operator_input_as_written
+            .get(content_identifier)
+            .cloned()
+        {
+            Some((file_identifier, written)) => {
+                self.hold_operator_input_as_written(file_identifier, written);
             }
             None => {
                 self.quarantined
-                    .entry(content_id.to_owned())
+                    .entry(content_identifier.to_owned())
                     .or_insert(directive);
             }
         }
@@ -599,14 +614,14 @@ impl LedgerService {
     /// H-22) — see [`Self::quarantine_out_of_dag`]. `Ok(true)` when its
     /// parents changed; `Err` names why it can no longer be adopted.
     pub(super) fn rebase_operator_input(
-        content_id: &str,
+        content_identifier: &str,
         directive: &mut Directive,
         hand_parented: bool,
         dag: &LedgerDag,
         accounts: &AccountState,
     ) -> Result<bool, String> {
-        let txn = match directive {
-            Directive::Transaction(txn) => txn,
+        let transaction = match directive {
+            Directive::Transaction(transaction) => transaction,
             // R-15: an assertion has no parents to rebase, but its account's
             // `open` may be one this boot quarantined — judged now, as the
             // served-set rule would judge it at the next boot.
@@ -622,10 +637,10 @@ impl LedgerService {
             }
             _ => return Ok(false),
         };
-        let before = txn.metadata.get(ENVELOPE_KEY_PARENTS).cloned();
+        let before = transaction.metadata.get(ENVELOPE_KEY_PARENTS).cloned();
         if hand_parented {
-            if let Some(parent) = txn
-                .parent_ids()
+            if let Some(parent) = transaction
+                .parent_identifiers()
                 .into_iter()
                 .find(|parent| dag.get(parent).is_none())
             {
@@ -637,18 +652,18 @@ impl LedgerService {
                 ));
             }
         } else {
-            txn.metadata.insert(
+            transaction.metadata.insert(
                 ENVELOPE_KEY_PARENTS.to_owned(),
-                choose_parents_in(dag, content_id),
+                choose_parents_in(dag, content_identifier),
             );
         }
-        if let Err(error) = validate_transaction_as_data(txn, accounts) {
+        if let Err(error) = validate_transaction_as_data(transaction, accounts) {
             return Err(format!(
                 "{error} — without the records this boot quarantined, the entry no longer \
                  validates (H-22)"
             ));
         }
-        Ok(txn.metadata.get(ENVELOPE_KEY_PARENTS) != before.as_ref())
+        Ok(transaction.metadata.get(ENVELOPE_KEY_PARENTS) != before.as_ref())
     }
 
     /// How many boot-adopted operator-input directives still await

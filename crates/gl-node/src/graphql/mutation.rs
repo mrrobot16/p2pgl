@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::access::{self, AccessChange, AccessRole, GrantedAccess};
 use super::broadcast::TransactionBroadcast;
 use super::inputs;
-use super::query::txn_to_graphql;
+use super::query::transaction_to_graphql;
 use super::scalars::DateScalar;
 use super::types::AppendedTransaction;
 use super::{GossipSender, SharedLedger, HEAVY_RESOLVER_COMPLEXITY};
@@ -13,7 +13,7 @@ use crate::ledger_commit::{
     LocalWrite,
 };
 
-use ledger::model::{Amount, CostSpec, Flag, PriceSpec};
+use ledger::model::{Amount, CostSpecification, Flag, PriceSpecification};
 use ledger::service::{PostingInput, ServiceError, TransactionInput};
 use security::signing::{SignableMessage, SignatureProvider};
 
@@ -41,12 +41,12 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn append_transaction(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         input: inputs::TransactionInput,
     ) -> Result<AppendedTransaction> {
-        let ledger = ctx.data::<SharedLedger>().map_err(|_| {
+        let ledger = context.data::<SharedLedger>().map_err(|_| {
             async_graphql::Error::new("Ledger service not initialized")
-                .extend_with(|_, ext| ext.set("code", "INTERNAL"))
+                .extend_with(|_, extension| extension.set("code", "INTERNAL"))
         })?;
 
         let flag = match input.flag.as_str() {
@@ -56,7 +56,7 @@ impl MutationRoot {
                 return Err(async_graphql::Error::new(format!(
                     "flag must be \"*\" or \"!\", got \"{other}\""
                 ))
-                .extend_with(|_, ext| ext.set("code", "INVALID_FLAG")));
+                .extend_with(|_, extension| extension.set("code", "INVALID_FLAG")));
             }
         };
 
@@ -70,29 +70,29 @@ impl MutationRoot {
             postings: input
                 .postings
                 .into_iter()
-                .map(|p| PostingInput {
-                    account: p.account,
-                    amount: p.amount.map(|a| Amount {
-                        number: a.number.0,
-                        currency: a.currency,
+                .map(|posting| PostingInput {
+                    account: posting.account,
+                    amount: posting.amount.map(|amount| Amount {
+                        number: amount.number.0,
+                        currency: amount.currency,
                     }),
-                    cost: p.cost.map(|c| CostSpec {
+                    cost: posting.cost.map(|cost| CostSpecification {
                         amount: Some(Amount {
-                            number: c.number.0,
-                            currency: c.currency,
+                            number: cost.number.0,
+                            currency: cost.currency,
                         }),
                         date: None,
                     }),
-                    price: p.price.map(|pr| {
-                        PriceSpec::Unit(Amount {
-                            number: pr.number.0,
-                            currency: pr.currency,
+                    price: posting.price.map(|price_input| {
+                        PriceSpecification::Unit(Amount {
+                            number: price_input.number.0,
+                            currency: price_input.currency,
                         })
                     }),
                 })
                 .collect(),
         };
-        append_transaction_input(ctx, ledger, domain_input).await
+        append_transaction_input(context, ledger, domain_input).await
     }
 
     /// Open an account (FR-3 AC1).
@@ -103,24 +103,24 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn open_account(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         name: String,
         date: DateScalar,
         currencies: Option<Vec<String>>,
     ) -> Result<bool> {
-        let ledger = ctx.data::<SharedLedger>().map_err(|_| {
+        let ledger = context.data::<SharedLedger>().map_err(|_| {
             async_graphql::Error::new("Ledger service not initialized")
-                .extend_with(|_, ext| ext.set("code", "INTERNAL"))
+                .extend_with(|_, extension| extension.set("code", "INTERNAL"))
         })?;
 
         let permit = acquire_write_permit(ledger).await;
-        let mut svc = ledger.write().await;
-        let signer = ctx.data::<Arc<dyn SignatureProvider>>().ok().cloned();
-        let entered_by = entered_by(ctx);
+        let mut service = ledger.write().await;
+        let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
+        let entered_by = entered_by(context);
         let currencies = currencies.unwrap_or_default();
         // T77 / L-71: see `append_transaction`.
         if let Err(error) = refuse_if_local_write_cannot_fit(
-            &svc,
+            &service,
             LocalWrite::Open {
                 account: &name,
                 date: date.0,
@@ -129,20 +129,20 @@ impl MutationRoot {
             entered_by.as_deref(),
             signer.as_deref(),
         ) {
-            drop(svc);
+            drop(service);
             drop(permit);
             return Err(service_error_to_graphql(error));
         }
-        let content_id = svc
+        let directive_identifier = service
             .open_account_staged_by(
                 name,
                 date.0,
                 currencies,
                 entered_by.as_deref(),
-                |id, parents, lamport| {
+                |identifier, parents, lamport| {
                     signer.as_ref().and_then(|provider| {
                         provider.sign(&SignableMessage {
-                            content_id: id,
+                            content_identifier: identifier,
                             is_transaction: false,
                             parents,
                             lamport,
@@ -152,7 +152,7 @@ impl MutationRoot {
             )
             .map_err(service_error_to_graphql)?;
         // M-39: see `append_transaction`.
-        let (svc, pending, permit) = prepare_or_recover(ledger, svc, false, permit)
+        let (service, pending, permit) = prepare_or_recover(ledger, service, false, permit)
             .await
             .map_err(service_error_to_graphql)?;
 
@@ -172,12 +172,12 @@ impl MutationRoot {
         // and the mutation's `Boolean` payload, which is an API change rather
         // than hygiene; see `duplicate_reopen_is_still_re_gossiped` for the
         // pinned current behaviour.
-        let to_gossip = svc.get_directive(&content_id).cloned();
-        drop(svc);
+        let to_gossip = service.get_directive(&directive_identifier).cloned();
+        drop(service);
         commit_pending(ledger, pending, permit)
             .await
             .map_err(service_error_to_graphql)?;
-        gossip_after_unlock(ctx, to_gossip).await;
+        gossip_after_unlock(context, to_gossip).await;
         Ok(true)
     }
 
@@ -190,16 +190,16 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn grant_access(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         name: Option<String>,
         role: AccessRole,
         expires: Option<DateScalar>,
-        user_id: Option<String>,
+        #[graphql(name = "userId")] user_identifier: Option<String>,
     ) -> Result<GrantedAccess> {
         let granted = access::change_access(
-            ctx,
+            context,
             AccessChange::Grant {
-                user_id,
+                user_identifier,
                 name,
                 role,
                 expires: expires.map(|date| date.0),
@@ -212,15 +212,31 @@ impl MutationRoot {
     /// End a person's access: their key is refused on every node once the
     /// record reaches it. Admin only.
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
-    async fn revoke_access(&self, ctx: &Context<'_>, user_id: String) -> Result<bool> {
-        access::change_access(ctx, AccessChange::Revoke { user_id }).await?;
+    async fn revoke_access(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "userId")] user_identifier: String,
+    ) -> Result<bool> {
+        access::change_access(context, AccessChange::Revoke { user_identifier }).await?;
         Ok(true)
     }
 
     /// Change a person's name; their role, expiry and key stay. Admin only.
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
-    async fn rename_user(&self, ctx: &Context<'_>, user_id: String, name: String) -> Result<bool> {
-        access::change_access(ctx, AccessChange::Rename { user_id, name }).await?;
+    async fn rename_user(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "userId")] user_identifier: String,
+        name: String,
+    ) -> Result<bool> {
+        access::change_access(
+            context,
+            AccessChange::Rename {
+                user_identifier,
+                name,
+            },
+        )
+        .await?;
         Ok(true)
     }
 
@@ -234,10 +250,10 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn create_plaid_link_token(
         &self,
-        ctx: &Context<'_>,
-        item_id: Option<String>,
+        context: &Context<'_>,
+        #[graphql(name = "itemId")] item_identifier: Option<String>,
     ) -> Result<super::plaid::PlaidLinkToken> {
-        super::plaid::create_link_token(ctx, item_id).await
+        super::plaid::create_link_token(context, item_identifier).await
     }
 
     /// Connect the bank Plaid Link just linked: `publicToken` is what Link
@@ -246,17 +262,21 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn connect_bank(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         public_token: String,
     ) -> Result<super::plaid::ConnectedBank> {
-        super::plaid::connect_bank(ctx, public_token).await
+        super::plaid::connect_bank(context, public_token).await
     }
 
     /// Disconnect a bank: removed at Plaid first, then its token deleted
     /// here. `false` when this ledger has no such bank. Admin only.
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
-    async fn disconnect_bank(&self, ctx: &Context<'_>, item_id: String) -> Result<bool> {
-        super::plaid::disconnect_bank(ctx, item_id).await
+    async fn disconnect_bank(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "itemId")] item_identifier: String,
+    ) -> Result<bool> {
+        super::plaid::disconnect_bank(context, item_identifier).await
     }
 
     /// Import a bank account's transactions to `ledgerAccount`, an open
@@ -266,16 +286,16 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn map_bank_account(
         &self,
-        ctx: &Context<'_>,
-        item_id: String,
-        account_id: String,
+        context: &Context<'_>,
+        #[graphql(name = "itemId")] item_identifier: String,
+        #[graphql(name = "accountId")] account_identifier: String,
         ledger_account: String,
         import_from: Option<DateScalar>,
     ) -> Result<super::plaid::ConnectedBank> {
         super::plaid::map_bank_account(
-            ctx,
-            item_id,
-            account_id,
+            context,
+            item_identifier,
+            account_identifier,
             ledger_account,
             import_from.map(|date| date.0),
         )
@@ -288,10 +308,10 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn refresh_bank_accounts(
         &self,
-        ctx: &Context<'_>,
-        item_id: String,
+        context: &Context<'_>,
+        #[graphql(name = "itemId")] item_identifier: String,
     ) -> Result<super::plaid::ConnectedBank> {
-        super::plaid::refresh_bank_accounts(ctx, item_id).await
+        super::plaid::refresh_bank_accounts(context, item_identifier).await
     }
 
     /// Stop importing a bank account: its mapping cleared (007 step 6c).
@@ -299,11 +319,11 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn unmap_bank_account(
         &self,
-        ctx: &Context<'_>,
-        item_id: String,
-        account_id: String,
+        context: &Context<'_>,
+        #[graphql(name = "itemId")] item_identifier: String,
+        #[graphql(name = "accountId")] account_identifier: String,
     ) -> Result<super::plaid::ConnectedBank> {
-        super::plaid::unmap_bank_account(ctx, item_id, account_id).await
+        super::plaid::unmap_bank_account(context, item_identifier, account_identifier).await
     }
 
     /// Connect one of Plaid's sandbox test banks without Link, for demos
@@ -313,10 +333,10 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn connect_sandbox_bank(
         &self,
-        ctx: &Context<'_>,
-        #[graphql(default = "ins_109508")] institution_id: String,
+        context: &Context<'_>,
+        #[graphql(default = "ins_109508", name = "institutionId")] institution_identifier: String,
     ) -> Result<super::plaid::ConnectedBank> {
-        super::plaid::connect_sandbox_bank(ctx, institution_id).await
+        super::plaid::connect_sandbox_bank(context, institution_identifier).await
     }
 
     /// Tell Plaid where to send webhooks (`plaid.webhookUrl`) for every bank
@@ -324,8 +344,8 @@ impl MutationRoot {
     /// changed (007 step 6d). New banks get it through their link token. The
     /// number of banks updated. Admin only.
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
-    async fn update_bank_webhooks(&self, ctx: &Context<'_>) -> Result<i32> {
-        super::plaid::update_bank_webhooks(ctx).await
+    async fn update_bank_webhooks(&self, context: &Context<'_>) -> Result<i32> {
+        super::plaid::update_bank_webhooks(context).await
     }
 
     /// Have Plaid's sandbox send a bank a webhook (007 step 6d), by default
@@ -334,19 +354,23 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn fire_sandbox_webhook(
         &self,
-        ctx: &Context<'_>,
-        item_id: String,
+        context: &Context<'_>,
+        #[graphql(name = "itemId")] item_identifier: String,
         #[graphql(default = "SYNC_UPDATES_AVAILABLE")] webhook_code: String,
     ) -> Result<bool> {
-        super::plaid::fire_sandbox_webhook(ctx, item_id, webhook_code).await
+        super::plaid::fire_sandbox_webhook(context, item_identifier, webhook_code).await
     }
 
     /// Make a sandbox bank need a new login (`ITEM_LOGIN_REQUIRED` at its
     /// next sync), to show logging in again (007 step 6c). Sandbox only.
     /// Admin only.
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
-    async fn reset_sandbox_login(&self, ctx: &Context<'_>, item_id: String) -> Result<bool> {
-        super::plaid::reset_sandbox_login(ctx, item_id).await
+    async fn reset_sandbox_login(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "itemId")] item_identifier: String,
+    ) -> Result<bool> {
+        super::plaid::reset_sandbox_login(context, item_identifier).await
     }
 
     /// Book transactions waiting in the bank inbox (008), up to 200 a call:
@@ -357,10 +381,10 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn classify_bank_transactions(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         items: Vec<super::bank_inbox::ClassifyInput>,
     ) -> Result<Vec<super::bank_inbox::BankBooking>> {
-        super::bank_inbox::classify_bank_transactions(ctx, items).await
+        super::bank_inbox::classify_bank_transactions(context, items).await
     }
 
     /// Ignore transactions waiting in the bank inbox (008), up to 200 a call
@@ -370,10 +394,10 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn ignore_bank_transactions(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         items: Vec<super::bank_inbox::IgnoreInput>,
     ) -> Result<Vec<super::bank_inbox::BankBooking>> {
-        super::bank_inbox::ignore_bank_transactions(ctx, items).await
+        super::bank_inbox::ignore_bank_transactions(context, items).await
     }
 
     /// Fetch a bank's new posted transactions into the ledger's bank inbox,
@@ -383,23 +407,23 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn fetch_bank_transactions(
         &self,
-        ctx: &Context<'_>,
-        item_id: String,
+        context: &Context<'_>,
+        #[graphql(name = "itemId")] item_identifier: String,
     ) -> Result<super::bank_inbox::BankFetch> {
-        super::bank_inbox::fetch_bank_transactions(ctx, item_id).await
+        super::bank_inbox::fetch_bank_transactions(context, item_identifier).await
     }
 
     /// Import a bank's new posted transactions: one entry each, flagged `!`,
     /// against `plaid.suspenseAccount` (007 step 6). Run it again any time:
     /// what the books hold already is skipped, and so is what the bank inbox
     /// holds (008). Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
-    async fn sync_bank(
+    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY", name = "syncBank")]
+    async fn synchronize_bank(
         &self,
-        ctx: &Context<'_>,
-        item_id: String,
-    ) -> Result<super::plaid::BankSync> {
-        super::plaid::sync_bank(ctx, item_id).await
+        context: &Context<'_>,
+        #[graphql(name = "itemId")] item_identifier: String,
+    ) -> Result<super::plaid::BankSynchronize> {
+        super::plaid::synchronize_bank(context, item_identifier).await
     }
 
     /// Close an account (FR-3 AC2).
@@ -410,22 +434,22 @@ impl MutationRoot {
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn close_account(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         name: String,
         date: DateScalar,
     ) -> Result<bool> {
-        let ledger = ctx.data::<SharedLedger>().map_err(|_| {
+        let ledger = context.data::<SharedLedger>().map_err(|_| {
             async_graphql::Error::new("Ledger service not initialized")
-                .extend_with(|_, ext| ext.set("code", "INTERNAL"))
+                .extend_with(|_, extension| extension.set("code", "INTERNAL"))
         })?;
 
         let permit = acquire_write_permit(ledger).await;
-        let mut svc = ledger.write().await;
-        let signer = ctx.data::<Arc<dyn SignatureProvider>>().ok().cloned();
-        let entered_by = entered_by(ctx);
+        let mut service = ledger.write().await;
+        let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
+        let entered_by = entered_by(context);
         // T77 / L-71: see `append_transaction`.
         if let Err(error) = refuse_if_local_write_cannot_fit(
-            &svc,
+            &service,
             LocalWrite::Close {
                 account: &name,
                 date: date.0,
@@ -433,19 +457,19 @@ impl MutationRoot {
             entered_by.as_deref(),
             signer.as_deref(),
         ) {
-            drop(svc);
+            drop(service);
             drop(permit);
             return Err(service_error_to_graphql(error));
         }
-        let content_id = svc
+        let directive_identifier = service
             .close_account_staged_by(
                 name,
                 date.0,
                 entered_by.as_deref(),
-                |id, parents, lamport| {
+                |identifier, parents, lamport| {
                     signer.as_ref().and_then(|provider| {
                         provider.sign(&SignableMessage {
-                            content_id: id,
+                            content_identifier: identifier,
                             is_transaction: false,
                             parents,
                             lamport,
@@ -455,17 +479,17 @@ impl MutationRoot {
             )
             .map_err(service_error_to_graphql)?;
         // M-39: see `append_transaction`.
-        let (svc, pending, permit) = prepare_or_recover(ledger, svc, false, permit)
+        let (service, pending, permit) = prepare_or_recover(ledger, service, false, permit)
             .await
             .map_err(service_error_to_graphql)?;
 
         // L-18: see `open_account`.
-        let to_gossip = svc.get_directive(&content_id).cloned();
-        drop(svc);
+        let to_gossip = service.get_directive(&directive_identifier).cloned();
+        drop(service);
         commit_pending(ledger, pending, permit)
             .await
             .map_err(service_error_to_graphql)?;
-        gossip_after_unlock(ctx, to_gossip).await;
+        gossip_after_unlock(context, to_gossip).await;
         Ok(true)
     }
 }
@@ -473,12 +497,14 @@ impl MutationRoot {
 /// Who entered a write (`docs/build-log/002-users-and-roles`, step 4): a
 /// person's user id, stamped as `entered-by`; none for the operator, whose
 /// writes stay exactly the records they were before people had keys.
-fn entered_by(ctx: &Context<'_>) -> Option<String> {
-    match ctx
+fn entered_by(context: &Context<'_>) -> Option<String> {
+    match context
         .data::<crate::access_control::Caller>()
         .map(|caller| &caller.who)
     {
-        Ok(crate::access_control::CallerId::User(user_id)) => Some(user_id.clone()),
+        Ok(crate::access_control::CallerIdentifier::User(user_identifier)) => {
+            Some(user_identifier.clone())
+        }
         _ => None,
     }
 }
@@ -499,7 +525,7 @@ pub(super) fn service_error_to_graphql(error: ServiceError) -> async_graphql::Er
         }
         _ => error.to_string(),
     };
-    async_graphql::Error::new(message).extend_with(|_, ext| ext.set("code", code))
+    async_graphql::Error::new(message).extend_with(|_, extension| extension.set("code", code))
 }
 
 /// Announce a just-written directive on the gossip topic (R1).
@@ -522,10 +548,10 @@ pub(super) fn service_error_to_graphql(error: ServiceError) -> async_graphql::Er
 /// will carry it to peers regardless — failing the mutation would be a lie about
 /// what was written.
 pub(super) async fn gossip_after_unlock(
-    ctx: &Context<'_>,
+    context: &Context<'_>,
     directive: Option<ledger::model::Directive>,
 ) {
-    if let (Some(directive), Ok(sender)) = (directive, ctx.data::<GossipSender>()) {
+    if let (Some(directive), Ok(sender)) = (directive, context.data::<GossipSender>()) {
         let _ = sender.send(directive).await;
     }
 }
@@ -535,38 +561,38 @@ pub(super) async fn gossip_after_unlock(
 /// so both are refused, signed, journaled, published and gossiped alike, and
 /// carry the caller as `enteredBy`.
 pub(super) async fn append_transaction_input(
-    ctx: &Context<'_>,
+    context: &Context<'_>,
     ledger: &SharedLedger,
     domain_input: TransactionInput,
 ) -> Result<AppendedTransaction> {
     // T44: single writer from here until the commit is finished.
     let permit = acquire_write_permit(ledger).await;
-    let mut svc = ledger.write().await;
-    let signer = ctx.data::<Arc<dyn SignatureProvider>>().ok().cloned();
-    let entered_by = entered_by(ctx);
+    let mut service = ledger.write().await;
+    let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
+    let entered_by = entered_by(context);
     // T77 / L-71: at the size cap, refuse BEFORE staging — see
     // `refuse_if_local_write_cannot_fit`.
     if let Err(error) = refuse_if_local_write_cannot_fit(
-        &svc,
+        &service,
         LocalWrite::Transaction(&domain_input),
         entered_by.as_deref(),
         signer.as_deref(),
     ) {
-        drop(svc);
+        drop(service);
         drop(permit);
         return Err(service_error_to_graphql(error));
     }
     // M-10: the service tells us whether this body was already in the DAG.
     // It is the only party that can — re-checking here would be a
     // get-then-append race — and the answer rides out on `alreadyExisted`.
-    let outcome = svc
+    let outcome = service
         .append_transaction_staged_by(
             domain_input,
             entered_by.as_deref(),
-            |id, parents, lamport| {
+            |identifier, parents, lamport| {
                 signer.as_ref().and_then(|provider| {
                     provider.sign(&SignableMessage {
-                        content_id: id,
+                        content_identifier: identifier,
                         is_transaction: true,
                         parents,
                         lamport,
@@ -575,28 +601,32 @@ pub(super) async fn append_transaction_input(
             },
         )
         .map_err(service_error_to_graphql)?;
-    let content_id = outcome.txid;
+    let content_id = outcome.transaction_identifier;
     // M-39: a failed prepare releases the write lock BEFORE its L-13
     // reload runs, so readers are not queued behind a full-ledger rebuild;
     // the permit rides back out for the commit.
-    let (svc, pending, permit) = prepare_or_recover(ledger, svc, false, permit)
+    let (service, pending, permit) = prepare_or_recover(ledger, service, false, permit)
         .await
         .map_err(service_error_to_graphql)?;
 
     // Look up the just-inserted transaction to return it.
-    let txn = svc
+    let appended_transaction = service
         .get_directive(&content_id)
-        .and_then(|d| {
-            if let ledger::model::Directive::Transaction(t) = d {
+        .and_then(|directive| {
+            if let ledger::model::Directive::Transaction(transaction) = directive {
                 // M-45: `content_id` is this transaction's id; no re-hash.
-                Some(txn_to_graphql(t, content_id.clone(), true))
+                Some(transaction_to_graphql(
+                    transaction,
+                    content_id.clone(),
+                    true,
+                ))
             } else {
                 None
             }
         })
         .ok_or_else(|| {
             async_graphql::Error::new("Transaction inserted but not found")
-                .extend_with(|_, ext| ext.set("code", "INTERNAL"))
+                .extend_with(|_, extension| extension.set("code", "INTERNAL"))
         })?;
 
     // T41: a duplicate append records nothing new, so it announces nothing.
@@ -618,9 +648,9 @@ pub(super) async fn append_transaction_input(
     let to_gossip = if outcome.already_existed {
         None
     } else {
-        svc.get_directive(&content_id).cloned()
+        service.get_directive(&content_id).cloned()
     };
-    drop(svc);
+    drop(service);
 
     // T44: the write and the fsync happen here — no ledger lock held, and
     // on a blocking-pool thread rather than a runtime worker. The caller
@@ -637,14 +667,14 @@ pub(super) async fn append_transaction_input(
         // Publish to subscribers (local + remote appends) only once the
         // write is durable: announcing a transaction that a failed commit
         // then rolled out of memory would be a lie to every subscriber.
-        if let Ok(broadcast) = ctx.data::<TransactionBroadcast>() {
-            broadcast.publish(txn.clone());
+        if let Ok(broadcast) = context.data::<TransactionBroadcast>() {
+            broadcast.publish(appended_transaction.clone());
         }
-        gossip_after_unlock(ctx, to_gossip).await;
+        gossip_after_unlock(context, to_gossip).await;
     }
 
     Ok(AppendedTransaction {
-        transaction: txn,
+        transaction: appended_transaction,
         already_existed: outcome.already_existed,
     })
 }
@@ -669,11 +699,11 @@ mod tests {
     fn schema_with_a_full_gossip_channel() -> (
         tempfile::TempDir,
         SharedLedger,
-        crate::graphql::AppSchema,
+        crate::graphql::ApplicationSchema,
         tokio::sync::mpsc::Receiver<ledger::model::Directive>,
     ) {
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, "").unwrap();
         let service = LedgerService::boot(&bean_path, "test-node".to_owned()).unwrap();
         let ledger: SharedLedger = Arc::new(RwLock::new(service));
@@ -693,11 +723,11 @@ mod tests {
             Arc::clone(&ledger),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             Some(sender),
         );
-        (dir, ledger, schema, receiver)
+        (directory, ledger, schema, receiver)
     }
 
     /// Wait until the mutation running in the background has persisted its
@@ -734,7 +764,7 @@ mod tests {
         // GraphQL reader AND writer behind the `RwLock`. The mutation itself
         // never returns here — the send has nowhere to go — but the ledger must
         // be free the moment the write is persisted.
-        let (_dir, ledger, schema, _receiver) = schema_with_a_full_gossip_channel();
+        let (_directory, ledger, schema, _receiver) = schema_with_a_full_gossip_channel();
 
         let mutation = tokio::spawn(async move {
             schema
@@ -768,7 +798,7 @@ mod tests {
     #[tokio::test]
     async fn test_close_account_does_not_hold_the_write_lock_across_gossip() {
         // Same shape for the other half of L-18.
-        let (_dir, ledger, schema, _receiver) = schema_with_a_full_gossip_channel();
+        let (_directory, ledger, schema, _receiver) = schema_with_a_full_gossip_channel();
 
         // Open first, through the service directly, so the gossip slot is still
         // free for the close to block on.
@@ -800,13 +830,15 @@ mod tests {
     async fn test_append_transaction_does_not_hold_the_write_lock_across_gossip() {
         // The path that was already correct, pinned so it stays that way — all
         // three mutations now run the identical drop-then-gossip sequence.
-        let (_dir, ledger, schema, _receiver) = schema_with_a_full_gossip_channel();
+        let (_directory, ledger, schema, _receiver) = schema_with_a_full_gossip_channel();
         {
-            let mut svc = ledger.write().await;
+            let mut service = ledger.write().await;
             let date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
-            svc.open_account("Assets:Cash".to_owned(), date, vec![])
+            service
+                .open_account("Assets:Cash".to_owned(), date, vec![])
                 .unwrap();
-            svc.open_account("Equity:Opening".to_owned(), date, vec![])
+            service
+                .open_account("Equity:Opening".to_owned(), date, vec![])
                 .unwrap();
         }
 
@@ -838,12 +870,12 @@ mod tests {
     fn schema_with_drainable_gossip() -> (
         tempfile::TempDir,
         SharedLedger,
-        crate::graphql::AppSchema,
+        crate::graphql::ApplicationSchema,
         TransactionBroadcast,
         tokio::sync::mpsc::Receiver<ledger::model::Directive>,
     ) {
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, "").unwrap();
         let service = LedgerService::boot(&bean_path, "test-node".to_owned()).unwrap();
         let ledger: SharedLedger = Arc::new(RwLock::new(service));
@@ -854,11 +886,11 @@ mod tests {
             Arc::clone(&ledger),
             broadcast.clone(),
             p2p::node::PeerRegistry::new(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             Some(sender),
         );
-        (dir, ledger, schema, broadcast, receiver)
+        (directory, ledger, schema, broadcast, receiver)
     }
 
     const FUNDING_MUTATION: &str = r#"mutation { appendTransaction(input: {
@@ -875,13 +907,15 @@ mod tests {
     /// directive — whose envelope, under M-10, names whoever inserted it first.
     #[tokio::test]
     async fn duplicate_append_neither_broadcasts_nor_re_gossips() {
-        let (_dir, ledger, schema, broadcast, mut gossip) = schema_with_drainable_gossip();
+        let (_directory, ledger, schema, broadcast, mut gossip) = schema_with_drainable_gossip();
         {
-            let mut svc = ledger.write().await;
+            let mut service = ledger.write().await;
             let date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
-            svc.open_account("Assets:Cash".to_owned(), date, vec![])
+            service
+                .open_account("Assets:Cash".to_owned(), date, vec![])
                 .unwrap();
-            svc.open_account("Equity:Opening".to_owned(), date, vec![])
+            service
+                .open_account("Equity:Opening".to_owned(), date, vec![])
                 .unwrap();
         }
         // Drain the two `open` announcements so only the appends are counted.
@@ -929,7 +963,7 @@ mod tests {
     /// an identical body. See the comment at the `openAccount` gossip site.
     #[tokio::test]
     async fn duplicate_reopen_is_still_re_gossiped() {
-        let (_dir, ledger, schema, _broadcast, mut gossip) = schema_with_drainable_gossip();
+        let (_directory, ledger, schema, _broadcast, mut gossip) = schema_with_drainable_gossip();
 
         let open = r#"mutation { openAccount(name: "Assets:Cash", date: "2024-01-01") }"#;
         assert!(schema.execute_as_operator(open).await.errors.is_empty());
@@ -981,8 +1015,8 @@ mod tests {
     // in the write, another serving reads.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn t44_a_stalled_commit_blocks_neither_reads_nor_the_ledger_lock() {
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, "").unwrap();
         let mut service = LedgerService::boot(&bean_path, "test-node".to_owned()).unwrap();
         service.set_commit_observer(Arc::new(|_kind, _bytes| {
@@ -994,7 +1028,7 @@ mod tests {
             Arc::clone(&ledger),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );

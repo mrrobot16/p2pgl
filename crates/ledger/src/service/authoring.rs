@@ -22,8 +22,8 @@ pub struct TransactionInput {
 pub struct PostingInput {
     pub account: String,
     pub amount: Option<Amount>,
-    pub cost: Option<CostSpec>,
-    pub price: Option<PriceSpec>,
+    pub cost: Option<CostSpecification>,
+    pub price: Option<PriceSpecification>,
 }
 
 /// What a local append actually did (§3.5 write path, M-10 interim signal).
@@ -40,7 +40,7 @@ pub struct PostingInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppendOutcome {
     /// The transaction's content id — newly inserted, or the pre-existing one.
-    pub txid: String,
+    pub transaction_identifier: String,
     /// `true` when this exact economic body was already in the ledger and
     /// nothing new was recorded.
     pub already_existed: bool,
@@ -128,11 +128,11 @@ impl LedgerService {
             postings: input
                 .postings
                 .into_iter()
-                .map(|p| Posting {
-                    account: p.account,
-                    amount: p.amount,
-                    cost: p.cost,
-                    price: p.price,
+                .map(|posting| Posting {
+                    account: posting.account,
+                    amount: posting.amount,
+                    cost: posting.cost,
+                    price: posting.price,
                     metadata: BTreeMap::new(),
                 })
                 .collect(),
@@ -147,25 +147,25 @@ impl LedgerService {
         // every peer is obliged to refuse.
         enforce_economic_bean_limit(&directive)?;
 
-        let Directive::Transaction(txn) = &directive else {
+        let Directive::Transaction(transaction) = &directive else {
             unreachable!("constructed as a transaction directly above")
         };
 
-        if let Some(ref narration) = txn.narration {
+        if let Some(ref narration) = transaction.narration {
             reject_control_characters("narration", narration)
                 .map_err(|message| ServiceError::InvalidInput { message })?;
         }
-        if let Some(ref payee) = txn.payee {
+        if let Some(ref payee) = transaction.payee {
             reject_control_characters("payee", payee)
                 .map_err(|message| ServiceError::InvalidInput { message })?;
         }
-        for tag in &txn.tags {
+        for tag in &transaction.tags {
             validate_tag(tag).map_err(|_| ServiceError::InvalidTag { tag: tag.clone() })?;
         }
-        for link in &txn.links {
+        for link in &transaction.links {
             validate_link(link).map_err(|_| ServiceError::InvalidLink { link: link.clone() })?;
         }
-        for posting in &txn.postings {
+        for posting in &transaction.postings {
             validate_account_name(&posting.account).map_err(|_| {
                 ServiceError::InvalidAccountName {
                     account: posting.account.clone(),
@@ -191,7 +191,9 @@ impl LedgerService {
             }
             if let Some(ref price) = posting.price {
                 let currency = match price {
-                    PriceSpec::Unit(amount) | PriceSpec::Total(amount) => &amount.currency,
+                    PriceSpecification::Unit(amount) | PriceSpecification::Total(amount) => {
+                        &amount.currency
+                    }
                 };
                 validate_currency(currency).map_err(|_| ServiceError::InvalidCurrency {
                     currency: currency.clone(),
@@ -200,7 +202,7 @@ impl LedgerService {
         }
 
         // Validate (I1, I2, I3, I9). Returns resolved txn with elided posting filled.
-        let mut resolved = self.validate_own_transaction(txn)?;
+        let mut resolved = self.validate_own_transaction(transaction)?;
 
         // The content id hashes the economic body only — the envelope stamped
         // next is excluded — so it is known before stamping, and the stamp
@@ -208,22 +210,23 @@ impl LedgerService {
         // Format v2: except the author and the marker, which a v2 id covers;
         // they are stamped first.
         self.stamp_identity(&mut resolved.metadata);
-        let content_id = compute_content_id(&Directive::Transaction(resolved.clone()));
+        let content_identifier =
+            compute_content_identifier(&Directive::Transaction(resolved.clone()));
 
         // Stamp envelope metadata (§3.3.1, §3.4.2). Refuses at the Lamport
         // ceiling (H-07); nothing has been mutated yet, so the refusal costs
         // the caller an error and nothing else.
-        self.stamp_transaction_envelope(&mut resolved.metadata, &content_id)?;
+        self.stamp_transaction_envelope(&mut resolved.metadata, &content_identifier)?;
 
         let (parents, lamport) = Self::envelope_parents_and_lamport(&resolved.metadata);
-        if let Some(signature_hex) = sign(&content_id, parents, lamport) {
+        if let Some(signature_hexadecimal) = sign(&content_identifier, parents, lamport) {
             resolved
                 .metadata
-                .insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hex);
+                .insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hexadecimal);
         }
 
         // T64 / H-16: the fan-in cap every peer applies, as an invariant on the
-        // local insert. `choose_parents` already names at most `MAX_PARENTS`,
+        // local insert. `choose_parents` already names at most `MAXIMUM_PARENTS`,
         // so this cannot fire today; it is here because the only fan-in check
         // this path used to reach was the FILE one at the next boot, which is
         // how an over-cap append was accepted locally, refused everywhere, and
@@ -233,16 +236,16 @@ impl LedgerService {
         validate_parent_fan_in(&directive)?;
 
         // Insert into DAG.
-        let content_id = match self.dag.insert(directive.clone(), false)? {
-            InsertResult::Inserted { content_id } => content_id,
-            InsertResult::Duplicate { content_id } => {
+        let content_identifier = match self.dag.insert(directive.clone(), false)? {
+            InsertResult::Inserted { content_identifier } => content_identifier,
+            InsertResult::Duplicate { content_identifier } => {
                 // FR-1 AC4: idempotent by content. Nothing is inserted, nothing
                 // is persisted, and the envelope just stamped above is thrown
                 // away — the entry that stays is whichever one landed first,
                 // with *its* author and signature. M-10: say so rather than
                 // handing the caller a pre-existing txid that looks fresh.
                 return Ok(AppendOutcome {
-                    txid: content_id,
+                    transaction_identifier: content_identifier,
                     already_existed: true,
                 });
             }
@@ -252,10 +255,10 @@ impl LedgerService {
         self.read_model.index_directive(&directive);
 
         // T44: durable on the next commit, not before this call returns.
-        self.pending_ids.push(content_id.clone());
+        self.pending_identifiers.push(content_identifier.clone());
 
         Ok(AppendOutcome {
-            txid: content_id,
+            transaction_identifier: content_identifier,
             already_existed: false,
         })
     }
@@ -284,9 +287,9 @@ impl LedgerService {
         currencies: Vec<String>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
-        let content_id = self.open_account_staged(account, date, currencies, sign)?;
+        let content_identifier = self.open_account_staged(account, date, currencies, sign)?;
         self.persist_or_reload()?;
-        Ok(content_id)
+        Ok(content_identifier)
     }
 
     /// Open an account into **memory only** — no file write (T44).
@@ -352,31 +355,32 @@ impl LedgerService {
         };
         self.stamp_directive_envelope(&mut open.metadata)?;
 
-        let content_id = compute_content_id(&directive);
+        let content_identifier = compute_content_identifier(&directive);
         let Directive::Open(open) = &mut directive else {
             unreachable!("constructed as an open directly above")
         };
         let (parents, lamport) = Self::envelope_parents_and_lamport(&open.metadata);
-        if let Some(signature_hex) = sign(&content_id, parents, lamport) {
+        if let Some(signature_hexadecimal) = sign(&content_identifier, parents, lamport) {
             open.metadata
-                .insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hex);
+                .insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hexadecimal);
         }
 
         // Insert into DAG.
-        let content_id = match self.dag.insert(directive.clone(), false)? {
-            InsertResult::Inserted { content_id } => content_id,
-            InsertResult::Duplicate { content_id } => return Ok(content_id),
+        let content_identifier = match self.dag.insert(directive.clone(), false)? {
+            InsertResult::Inserted { content_identifier } => content_identifier,
+            InsertResult::Duplicate { content_identifier } => return Ok(content_identifier),
         };
 
         // Update account state (M-09): record the event under the content id
         // and envelope the DAG just stored, so that this node's live state and
         // its state after a reboot from the same file are identical.
-        self.accounts.record_lifecycle(&directive, &content_id);
+        self.accounts
+            .record_lifecycle(&directive, &content_identifier);
 
         // T44: durable on the next commit.
-        self.pending_ids.push(content_id.clone());
+        self.pending_identifiers.push(content_identifier.clone());
 
-        Ok(content_id)
+        Ok(content_identifier)
     }
 
     /// Close an account (FR-3 AC2).
@@ -400,9 +404,9 @@ impl LedgerService {
         date: NaiveDate,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
-        let content_id = self.close_account_staged(account, date, sign)?;
+        let content_identifier = self.close_account_staged(account, date, sign)?;
         self.persist_or_reload()?;
-        Ok(content_id)
+        Ok(content_identifier)
     }
 
     /// Close an account into **memory only** — no file write (T44).
@@ -467,30 +471,31 @@ impl LedgerService {
         };
         self.stamp_directive_envelope(&mut close.metadata)?;
 
-        let content_id = compute_content_id(&directive);
+        let content_identifier = compute_content_identifier(&directive);
         let Directive::Close(close) = &mut directive else {
             unreachable!("constructed as a close directly above")
         };
         let (parents, lamport) = Self::envelope_parents_and_lamport(&close.metadata);
-        if let Some(signature_hex) = sign(&content_id, parents, lamport) {
+        if let Some(signature_hexadecimal) = sign(&content_identifier, parents, lamport) {
             close
                 .metadata
-                .insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hex);
+                .insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hexadecimal);
         }
 
         // Insert into DAG.
-        let content_id = match self.dag.insert(directive.clone(), false)? {
-            InsertResult::Inserted { content_id } => content_id,
-            InsertResult::Duplicate { content_id } => return Ok(content_id),
+        let content_identifier = match self.dag.insert(directive.clone(), false)? {
+            InsertResult::Inserted { content_identifier } => content_identifier,
+            InsertResult::Duplicate { content_identifier } => return Ok(content_identifier),
         };
 
         // Update account state (M-09) — see `open_account_staged`.
-        self.accounts.record_lifecycle(&directive, &content_id);
+        self.accounts
+            .record_lifecycle(&directive, &content_identifier);
 
         // T44: durable on the next commit.
-        self.pending_ids.push(content_id.clone());
+        self.pending_identifiers.push(content_identifier.clone());
 
-        Ok(content_id)
+        Ok(content_identifier)
     }
 
     /// Record an access record (`crate::access_record`) into **memory only** —
@@ -539,29 +544,29 @@ impl LedgerService {
             unreachable!("constructed as an event directly above")
         };
         self.stamp_directive_envelope(&mut event.metadata)?;
-        let content_id = compute_content_id(&directive);
+        let content_identifier = compute_content_identifier(&directive);
         let Directive::Event(event) = &mut directive else {
             unreachable!("constructed as an event directly above")
         };
         let (parents, lamport) = Self::envelope_parents_and_lamport(&event.metadata);
-        if let Some(signature_hex) = sign(&content_id, parents, lamport) {
+        if let Some(signature_hexadecimal) = sign(&content_identifier, parents, lamport) {
             event
                 .metadata
-                .insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hex);
+                .insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hexadecimal);
         }
 
-        let content_id = match self.dag.insert(directive.clone(), false)? {
-            InsertResult::Inserted { content_id } => content_id,
-            InsertResult::Duplicate { content_id } => {
+        let content_identifier = match self.dag.insert(directive.clone(), false)? {
+            InsertResult::Inserted { content_identifier } => content_identifier,
+            InsertResult::Duplicate { content_identifier } => {
                 return Err(ServiceError::InvalidInput {
-                    message: format!("access record {content_id} already exists; a new access record needs a fresh `record` value"),
+                    message: format!("access record {content_identifier} already exists; a new access record needs a fresh `record` value"),
                 });
             }
         };
         self.read_model.index_directive(&directive);
         // T44: durable on the next commit.
-        self.pending_ids.push(content_id.clone());
-        Ok(content_id)
+        self.pending_identifiers.push(content_identifier.clone());
+        Ok(content_identifier)
     }
 
     // ── Envelope stamping (§3.3.1, §3.4.2) ───────────────────────────────
@@ -582,16 +587,19 @@ impl LedgerService {
     /// same rejection-ordering rule H-04 and L-02 follow.
     ///
     /// `content_id` is the id the transaction will be stored under; parents are
-    /// chosen by [`Self::choose_parents`] (L-40, and at most [`MAX_PARENTS`] of
+    /// chosen by [`Self::choose_parents`] (L-40, and at most [`MAXIMUM_PARENTS`] of
     /// them since T64).
     pub(super) fn stamp_transaction_envelope(
         &mut self,
         metadata: &mut Metadata,
-        content_id: &str,
+        content_identifier: &str,
     ) -> Result<(), ServiceError> {
-        let parents = self.choose_parents(content_id);
+        let parents = self.choose_parents(content_identifier);
         self.lamport_clock = self.next_stamp()?;
-        metadata.insert(ENVELOPE_KEY_AUTHOR.to_owned(), self.author_id.clone());
+        metadata.insert(
+            ENVELOPE_KEY_AUTHOR.to_owned(),
+            self.author_identifier.clone(),
+        );
         metadata.insert(
             ENVELOPE_KEY_LAMPORT.to_owned(),
             self.lamport_clock.to_string(),
@@ -605,7 +613,7 @@ impl LedgerService {
     ///
     /// The current heads this transaction can name without closing a cycle
     /// ([`LedgerDag::heads_admissible_as_parents_of`]), sorted ascending, and —
-    /// since T64 — **at most [`MAX_PARENTS`] of them**, picked by
+    /// since T64 — **at most [`MAXIMUM_PARENTS`] of them**, picked by
     /// [`select_parents`]: author diversity first, then smallest id. The rest
     /// stay heads and are merged by later appends.
     ///
@@ -623,8 +631,8 @@ impl LedgerService {
     ///
     /// Shared by every site that stamps parents — the local append and the file
     /// path's adoption of a parentless operator entry — so they cannot drift.
-    pub(super) fn choose_parents(&self, content_id: &str) -> String {
-        choose_parents_in(&self.dag, content_id)
+    pub(super) fn choose_parents(&self, content_identifier: &str) -> String {
+        choose_parents_in(&self.dag, content_identifier)
     }
 
     /// [`Self::choose_parents`] for a line adopted from the FILE: the heads
@@ -647,15 +655,15 @@ impl LedgerService {
     /// adopted line — an adoption pass stages nothing — so a large hand edit
     /// adopted beside a large staged batch costs the lines plus the batch, not
     /// their product.
-    pub(super) fn choose_committed_parents(&self, content_id: &str) -> String {
-        if self.pending_ids.is_empty() {
-            return self.choose_parents(content_id);
+    pub(super) fn choose_committed_parents(&self, content_identifier: &str) -> String {
+        if self.pending_identifiers.is_empty() {
+            return self.choose_parents(content_identifier);
         }
         let frontier = self.staged_frontier();
         let (pending, named_by_staged) = (&frontier.0, &frontier.1);
         let mut committed: BTreeSet<&str> = self
             .dag
-            .heads_admissible_as_parents_of(content_id)
+            .heads_admissible_as_parents_of(content_identifier)
             .into_iter()
             .filter(|head| !pending.contains(*head))
             .collect();
@@ -663,13 +671,13 @@ impl LedgerService {
             named_by_staged
                 .iter()
                 .map(String::as_str)
-                .filter(|id| *id != content_id),
+                .filter(|identifier| *identifier != content_identifier),
         );
-        committed.retain(|id| {
-            self.dag.children_of(id).is_none_or(|children| {
+        committed.retain(|identifier| {
+            self.dag.children_of(identifier).is_none_or(|children| {
                 children
                     .iter()
-                    .all(|child| pending.contains(child.as_str()) || child == content_id)
+                    .all(|child| pending.contains(child.as_str()) || child == content_identifier)
             })
         });
         let mut candidates: Vec<(&str, Option<&str>)> = committed
@@ -681,10 +689,13 @@ impl LedgerService {
 
     /// The staged ids and the committed records a staged transaction names as
     /// a parent (T100 / L-149), cached under the staged count and last id —
-    /// `pending_ids` only grows by staging and is emptied by a commit, and a
+    /// `pending_identifiers` only grows by staging and is emptied by a commit, and a
     /// rebuild that shrinks it resets the cache.
     pub(super) fn staged_frontier(&self) -> std::sync::Arc<(HashSet<String>, Vec<String>)> {
-        let key = (self.pending_ids.len(), self.pending_ids.last().cloned());
+        let key = (
+            self.pending_identifiers.len(),
+            self.pending_identifiers.last().cloned(),
+        );
         let mut cache = self
             .staged_frontier
             .lock()
@@ -694,12 +705,13 @@ impl LedgerService {
                 return std::sync::Arc::clone(frontier);
             }
         }
-        let pending: HashSet<String> = self.pending_ids.iter().cloned().collect();
+        let pending: HashSet<String> = self.pending_identifiers.iter().cloned().collect();
         let mut named: BTreeSet<String> = BTreeSet::new();
-        for id in &self.pending_ids {
-            if let Some(Directive::Transaction(txn)) = self.dag.get(id) {
+        for identifier in &self.pending_identifiers {
+            if let Some(Directive::Transaction(transaction)) = self.dag.get(identifier) {
                 named.extend(
-                    txn.parent_ids()
+                    transaction
+                        .parent_identifiers()
                         .into_iter()
                         .filter(|parent| {
                             !pending.contains(*parent) && self.dag.get(parent).is_some()
@@ -769,14 +781,20 @@ impl LedgerService {
                     .iter()
                     .map(|(author, lamport)| (*lamport, author.as_str())),
             )
-            .map(|(lamport, author)| (!is_own_author(author, &self.author_id), lamport, author))
+            .map(|(lamport, author)| {
+                (
+                    !is_own_author(author, &self.author_identifier),
+                    lamport,
+                    author,
+                )
+            })
             .max_by_key(|(foreign, lamport, _)| (*foreign, *lamport))
             // T89 / L-96: the placeholder is this node — name it by its id.
             .map(|(foreign, _, author)| {
                 if foreign {
                     author.to_owned()
                 } else {
-                    self.author_id.clone()
+                    self.author_identifier.clone()
                 }
             })
     }
@@ -824,7 +842,10 @@ impl LedgerService {
         metadata: &mut Metadata,
     ) -> Result<(), ServiceError> {
         self.lamport_clock = self.next_stamp()?;
-        metadata.insert(ENVELOPE_KEY_AUTHOR.to_owned(), self.author_id.clone());
+        metadata.insert(
+            ENVELOPE_KEY_AUTHOR.to_owned(),
+            self.author_identifier.clone(),
+        );
         metadata.insert(
             ENVELOPE_KEY_LAMPORT.to_owned(),
             self.lamport_clock.to_string(),
@@ -838,7 +859,10 @@ impl LedgerService {
     /// over. Nothing on a v1 node.
     pub(super) fn stamp_identity(&self, metadata: &mut Metadata) {
         if self.emit_format == RecordFormat::V2 {
-            metadata.insert(ENVELOPE_KEY_AUTHOR.to_owned(), self.author_id.clone());
+            metadata.insert(
+                ENVELOPE_KEY_AUTHOR.to_owned(),
+                self.author_identifier.clone(),
+            );
             metadata.insert(
                 ENVELOPE_KEY_FORMAT.to_owned(),
                 crate::hash::FORMAT_V2.to_owned(),

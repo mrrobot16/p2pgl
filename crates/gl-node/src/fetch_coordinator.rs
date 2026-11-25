@@ -44,7 +44,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 /// Maximum number of gossip-triggered fetches allowed in flight at once. A
 /// flood of unique announce ids can spawn at most this many concurrent QUIC
 /// dials; further hints are dropped until a permit frees.
-pub const MAX_CONCURRENT_FETCHES: usize = 16;
+pub const MAXIMUM_CONCURRENT_FETCHES: usize = 16;
 
 /// How long an id that failed to fetch (or was unavailable) stays in the
 /// negative cache before gossip is allowed to chase it again.
@@ -85,9 +85,9 @@ impl NegativeCache {
     /// Record `id` as recently-failed. Evicts expired entries first, then, if
     /// inserting a new id would exceed `NEGATIVE_CACHE_CAPACITY`, evicts the
     /// oldest entries so the map size never exceeds the cap.
-    fn insert(&mut self, id: String) {
+    fn insert(&mut self, identifier: String) {
         self.evict_expired();
-        if !self.entries.contains_key(&id) {
+        if !self.entries.contains_key(&identifier) {
             while self.entries.len() >= NEGATIVE_CACHE_CAPACITY {
                 let Some(oldest) = self
                     .entries
@@ -100,12 +100,12 @@ impl NegativeCache {
                 self.entries.remove(&oldest);
             }
         }
-        self.entries.insert(id, Instant::now());
+        self.entries.insert(identifier, Instant::now());
     }
 
     /// True only if `id` is present and within the TTL.
-    fn contains_fresh(&self, id: &str) -> bool {
-        match self.entries.get(id) {
+    fn contains_fresh(&self, identifier: &str) -> bool {
+        match self.entries.get(identifier) {
             Some(inserted) => Instant::now().duration_since(*inserted) < self.ttl,
             None => false,
         }
@@ -128,18 +128,18 @@ impl FetchCoordinator {
     ///
     /// The TTL is a field (rather than the module constant) so tests can make
     /// negative-cache behavior deterministic without sleeping.
-    pub fn new(max_concurrent: usize, negative_cache_ttl: Duration) -> Self {
+    pub fn new(maximum_concurrent: usize, negative_cache_ttl: Duration) -> Self {
         Self {
             in_flight: Mutex::new(HashSet::new()),
             negative_cache: Mutex::new(NegativeCache::new(negative_cache_ttl)),
-            semaphore: Arc::new(Semaphore::new(max_concurrent)),
+            semaphore: Arc::new(Semaphore::new(maximum_concurrent)),
         }
     }
 
     /// Construct with the production constants
-    /// ([`MAX_CONCURRENT_FETCHES`], [`NEGATIVE_CACHE_TTL`]).
+    /// ([`MAXIMUM_CONCURRENT_FETCHES`], [`NEGATIVE_CACHE_TTL`]).
     pub fn with_defaults() -> Self {
-        Self::new(MAX_CONCURRENT_FETCHES, NEGATIVE_CACHE_TTL)
+        Self::new(MAXIMUM_CONCURRENT_FETCHES, NEGATIVE_CACHE_TTL)
     }
 
     /// Try to reserve a fetch slot for `id`.
@@ -149,7 +149,7 @@ impl FetchCoordinator {
     /// in flight, or the concurrency cap is saturated. The permit is acquired
     /// synchronously (never `.await`ed) so a saturated coordinator drops the
     /// hint immediately rather than parking a task.
-    pub fn try_begin(self: &Arc<Self>, id: &str) -> Option<FetchGuard> {
+    pub fn try_begin(self: &Arc<Self>, identifier: &str) -> Option<FetchGuard> {
         // 1. Negative cache: rate-limit retries of ids that recently failed.
         {
             let mut cache = self
@@ -157,7 +157,7 @@ impl FetchCoordinator {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             cache.evict_expired();
-            if cache.contains_fresh(id) {
+            if cache.contains_fresh(identifier) {
                 return None;
             }
         }
@@ -168,17 +168,17 @@ impl FetchCoordinator {
                 .in_flight
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if in_flight.contains(id) {
+            if in_flight.contains(identifier) {
                 return None;
             }
-            in_flight.insert(id.to_owned());
+            in_flight.insert(identifier.to_owned());
         }
 
         // 3. Concurrency permit LAST. Undo the in-flight insert on failure so
         //    the two structures stay consistent.
         match Arc::clone(&self.semaphore).try_acquire_owned() {
             Ok(permit) => Some(FetchGuard {
-                id: id.to_owned(),
+                identifier: identifier.to_owned(),
                 coordinator: Arc::clone(self),
                 permit: Some(permit),
                 succeeded: false,
@@ -187,7 +187,7 @@ impl FetchCoordinator {
                 self.in_flight
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(id);
+                    .remove(identifier);
                 None
             }
         }
@@ -208,7 +208,7 @@ impl Default for FetchCoordinator {
 /// [`mark_succeeded`](FetchGuard::mark_succeeded) was called — is added to the
 /// negative cache so a re-announce flood cannot re-trigger a fetch every round.
 pub struct FetchGuard {
-    id: String,
+    identifier: String,
     coordinator: Arc<FetchCoordinator>,
     /// Held only for its `Drop` side effect (releasing the concurrency permit);
     /// taken in `FetchGuard::drop`.
@@ -232,7 +232,7 @@ impl Drop for FetchGuard {
                 .in_flight
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            in_flight.remove(&self.id);
+            in_flight.remove(&self.identifier);
         }
         if !self.succeeded {
             let mut cache = self
@@ -240,7 +240,7 @@ impl Drop for FetchGuard {
                 .negative_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cache.insert(self.id.clone());
+            cache.insert(self.identifier.clone());
         }
         // Release the concurrency permit back to the semaphore (reading the
         // field also keeps it from tripping the dead-code lint).
@@ -255,7 +255,7 @@ mod tests {
     const TEST_TTL: Duration = Duration::from_secs(60);
 
     #[test]
-    fn dedup_blocks_second_begin_while_first_is_live() {
+    fn deduplicate_blocks_second_begin_while_first_is_live() {
         let coordinator = Arc::new(FetchCoordinator::new(8, TEST_TTL));
         let mut guard = coordinator
             .try_begin("dir-1")
@@ -340,12 +340,12 @@ mod tests {
             .try_begin("live")
             .expect("begin before poisoning");
         let poisons: [fn(&FetchCoordinator); 2] = [
-            |c: &FetchCoordinator| {
-                let _held = c.in_flight.lock().unwrap();
+            |coordinator: &FetchCoordinator| {
+                let _held = coordinator.in_flight.lock().unwrap();
                 panic!("poison the in-flight set");
             },
-            |c: &FetchCoordinator| {
-                let _held = c.negative_cache.lock().unwrap();
+            |coordinator: &FetchCoordinator| {
+                let _held = coordinator.negative_cache.lock().unwrap();
                 panic!("poison the negative cache");
             },
         ];
@@ -400,7 +400,7 @@ mod tests {
     // spawn a fetch; with it, exactly one does until the guard resolves.
     #[test]
     fn one_thousand_duplicate_begins_yield_exactly_one_proceed() {
-        let coordinator = Arc::new(FetchCoordinator::new(MAX_CONCURRENT_FETCHES, TEST_TTL));
+        let coordinator = Arc::new(FetchCoordinator::new(MAXIMUM_CONCURRENT_FETCHES, TEST_TTL));
         let mut guards = Vec::new();
         let mut proceeds = 0usize;
         for _ in 0..1000 {
@@ -416,17 +416,17 @@ mod tests {
     }
 
     #[test]
-    fn at_most_max_concurrent_guards_are_live() {
-        let coordinator = Arc::new(FetchCoordinator::new(MAX_CONCURRENT_FETCHES, TEST_TTL));
+    fn at_most_maximum_concurrent_guards_are_live() {
+        let coordinator = Arc::new(FetchCoordinator::new(MAXIMUM_CONCURRENT_FETCHES, TEST_TTL));
         let mut guards = Vec::new();
-        for index in 0..(MAX_CONCURRENT_FETCHES * 4) {
+        for index in 0..(MAXIMUM_CONCURRENT_FETCHES * 4) {
             if let Some(guard) = coordinator.try_begin(&format!("id-{index}")) {
                 guards.push(guard);
             }
         }
         assert_eq!(
             guards.len(),
-            MAX_CONCURRENT_FETCHES,
+            MAXIMUM_CONCURRENT_FETCHES,
             "no more than MAX_CONCURRENT_FETCHES guards can be live at once"
         );
     }

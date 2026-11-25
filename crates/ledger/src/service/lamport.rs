@@ -38,7 +38,7 @@ use super::*;
 /// need 2^63 further single-step increments to saturate.
 ///
 /// Single-sourced here and aliased by `p2p::union_merge`, for the same reason
-/// [`ENVELOPE_KEYS`] and [`MAX_PARENTS`] are. It lived in `p2p` alone until
+/// [`ENVELOPE_KEYS`] and [`MAXIMUM_PARENTS`] are. It lived in `p2p` alone until
 /// T46, and that split *was* H-07: the cap bounded what a node **accepted** and
 /// nothing bounded what it **stamped**.
 ///
@@ -50,7 +50,7 @@ use super::*;
 /// adopted it, survived restarts through the file, and came back with the next
 /// anti-entropy round after an operator removed it. T46 made that failure loud;
 /// T63 makes it expensive. Adoption also refuses a directive that would advance
-/// this node's clock by more than [`MAX_LAMPORT_ADVANCE`] (2^32) in one step —
+/// this node's clock by more than [`MAXIMUM_LAMPORT_ADVANCE`] (2^32) in one step —
 /// see [`check_lamport_advance`] — so walking a node from an honest clock to the
 /// ceiling now takes on the order of 2^21 accepted directives, each of which is
 /// ordinary, attributable, allowlisted traffic, rather than one.
@@ -72,7 +72,7 @@ pub const LAMPORT_CEILING: u64 = 1 << 53;
 /// that claims a larger jump is not ordinary causality; it is the one-shot
 /// H-12 move, and it is refused. See [`check_lamport_advance`] for the rule and
 /// for why it deliberately has no first-contact exemption.
-pub const MAX_LAMPORT_ADVANCE: u64 = 1 << 32;
+pub const MAXIMUM_LAMPORT_ADVANCE: u64 = 1 << 32;
 
 /// The lamport-gap warning (T72 / H-19; T83 / L-94, decision (12)): the
 /// history this node serves holds a jump of at least this size between two
@@ -80,7 +80,7 @@ pub const MAX_LAMPORT_ADVANCE: u64 = 1 << 32;
 ///
 /// # Why a warning, and why a gap
 ///
-/// The ratchet ([`MAX_LAMPORT_ADVANCE`]) is judged against THIS node's clock,
+/// The ratchet ([`MAXIMUM_LAMPORT_ADVANCE`]) is judged against THIS node's clock,
 /// deliberately with no first-contact exemption, so joinability is a property
 /// of the history: every directive a joiner needs must sit within 2^32 of
 /// something it has already adopted. One legal directive at `local + 2^32 − 1`
@@ -105,7 +105,7 @@ pub const LAMPORT_GAP_WARN: u64 = 1 << 28;
 
 // A gap the warning names must be one the ratchet could have admitted in a
 // single step (0925 §5: this held only inside a unit test).
-const _: () = assert!(LAMPORT_GAP_WARN < MAX_LAMPORT_ADVANCE);
+const _: () = assert!(LAMPORT_GAP_WARN < MAXIMUM_LAMPORT_ADVANCE);
 
 /// The largest difference between consecutive distinct values of
 /// `lamports`, counting from 0, and the value at the top of it (T83 /
@@ -129,7 +129,7 @@ pub fn largest_lamport_gap(lamports: impl IntoIterator<Item = u64>) -> (u64, u64
 
 /// The author whose records, left out, leave the largest gap — and that gap
 /// and the value at its top — when that gap is more than
-/// [`MAX_LAMPORT_ADVANCE`] (B14 of `docs/audits/RESIDUALS.md`).
+/// [`MAXIMUM_LAMPORT_ADVANCE`] (B14 of `docs/audits/RESIDUALS.md`).
 ///
 /// [`largest_lamport_gap`] sees one step at a time, so an author who advanced
 /// the clock in many steps each below [`LAMPORT_GAP_WARN`] (17 steps of just
@@ -149,7 +149,7 @@ pub fn gap_left_by_removing_an_author<'a>(
     for (value, author) in records {
         by_value.entry(value).or_default().insert(author);
     }
-    if by_value.keys().next_back().copied().unwrap_or(0) <= MAX_LAMPORT_ADVANCE {
+    if by_value.keys().next_back().copied().unwrap_or(0) <= MAXIMUM_LAMPORT_ADVANCE {
         return None;
     }
     let authors: std::collections::BTreeSet<&str> = by_value.values().flatten().copied().collect();
@@ -166,7 +166,11 @@ pub fn gap_left_by_removing_an_author<'a>(
             }
             previous = *value;
         }
-        if largest.0 > MAX_LAMPORT_ADVANCE && worst.as_ref().is_none_or(|w| largest.0 > w.1) {
+        if largest.0 > MAXIMUM_LAMPORT_ADVANCE
+            && worst
+                .as_ref()
+                .is_none_or(|current_worst| largest.0 > current_worst.1)
+        {
             worst = Some((removed.to_owned(), largest.0, largest.1));
         }
     }
@@ -184,7 +188,7 @@ pub fn gap_left_by_removing_an_author<'a>(
 /// known (T80 / M-53).
 ///
 /// `gl-node` boots the ledger before it loads the node key, so boot runs
-/// under this placeholder and [`LedgerService::set_author_id`] replaces it.
+/// under this placeholder and [`LedgerService::set_author_identifier`] replaces it.
 /// Since T80 it is replaced whenever signing is enabled, P2P on or off, so no
 /// signed envelope carries it any more. Before T80 a node that signed with
 /// P2P off wrote it into every record: [`LedgerService::verify_own_history`]
@@ -196,7 +200,7 @@ pub const PLACEHOLDER_AUTHOR: &str = "local";
 /// names (T89 / L-111, L-113, decision (33)).
 ///
 /// A gap of at least [`LAMPORT_GAP_WARN`] (2^28) is diagnosed; only one of at
-/// least [`MAX_LAMPORT_ADVANCE`] (2^32) is beyond what anti-entropy crosses in
+/// least [`MAXIMUM_LAMPORT_ADVANCE`] (2^32) is beyond what anti-entropy crosses in
 /// one step, and only then does a later joiner need the bootstrap join. The
 /// author named is the one at the top of the gap — the jumper, or, on a node
 /// that no longer holds the jumping directive, the first honest record above
@@ -216,7 +220,7 @@ pub(super) fn lamport_gap_verdict(gap: u64, without_named: u64) -> String {
                  the clock — or, on a node that no longer holds the jumping directive (its \
                  author removed from the allowlist, or the directive deleted), the first \
                  honest record stamped above it";
-    if gap > MAX_LAMPORT_ADVANCE || without_named > MAX_LAMPORT_ADVANCE {
+    if gap > MAXIMUM_LAMPORT_ADVANCE || without_named > MAXIMUM_LAMPORT_ADVANCE {
         format!(
             "{named}. Past 2^32 — as one step, or as the steps of the named author taken \
              together — the gap is uncrossable by anti-entropy once that author is off the \
@@ -278,12 +282,12 @@ pub(super) fn checked_lamport(value: u64, author: Option<&str>) -> Result<u64, S
 
 /// The adoption ratchet (T63 / H-12): refuse a directive whose adoption would
 /// move this node's clock from `local` to more than `local +`
-/// [`MAX_LAMPORT_ADVANCE`].
+/// [`MAXIMUM_LAMPORT_ADVANCE`].
 ///
 /// Adoption moves the clock to `max(local, remote) + 1` on the peer path (and
 /// to `max(local, remote)` on the file path, which is never further), so the
-/// refusal is `max(local, remote) + 1 > local + MAX_LAMPORT_ADVANCE`, which is
-/// `remote - local >= MAX_LAMPORT_ADVANCE`. A remote value at or below the local
+/// refusal is `max(local, remote) + 1 > local + MAXIMUM_LAMPORT_ADVANCE`, which is
+/// `remote - local >= MAXIMUM_LAMPORT_ADVANCE`. A remote value at or below the local
 /// clock can never trip it.
 ///
 /// # Relative to THIS node's clock — and no first-contact exemption
@@ -348,7 +352,7 @@ pub(super) fn check_lamport_advance(
     remote: u64,
     author: Option<&str>,
 ) -> Result<(), ServiceError> {
-    if remote.saturating_sub(local) >= MAX_LAMPORT_ADVANCE {
+    if remote.saturating_sub(local) >= MAXIMUM_LAMPORT_ADVANCE {
         return Err(ServiceError::LamportAdvance {
             remote,
             local,
@@ -411,7 +415,7 @@ pub(super) fn is_own_author(author: &str, own_author: &str) -> bool {
 /// afterwards, so at boot no out-of-DAG record is "own". Every out-of-DAG
 /// value is therefore also kept per author ([`Self::outside_dag`], moved into
 /// [`LedgerService::boot_outside_dag_lamports`]), and
-/// [`LedgerService::set_author_id`] folds the new author's entry exactly as
+/// [`LedgerService::set_author_identifier`] folds the new author's entry exactly as
 /// this fold would have had boot known it.
 #[derive(Default)]
 pub(super) struct BootLamportHigh {
@@ -447,7 +451,7 @@ impl BootLamportHigh {
     }
 
     /// Fold a directive that is NOT in the DAG: only this node's own count;
-    /// every author's value is remembered for a later `set_author_id`.
+    /// every author's value is remembered for a later `set_author_identifier`.
     pub(super) fn note_if_own(&mut self, directive: &Directive, own_author: &str) {
         if let (Some(author), Some(lamport)) =
             (directive_author(directive), directive.lamport_clock())

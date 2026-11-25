@@ -12,7 +12,7 @@ use tracing::{error, info, warn};
 
 use crate::dag::{DagError, InsertResult, LedgerDag};
 use crate::error::ParseError;
-use crate::hash::{compute_content_id, RecordFormat};
+use crate::hash::{compute_content_identifier, RecordFormat};
 use crate::model::*;
 use crate::parse::{
     parse_file, reject_control_characters, validate_account_name, validate_currency, validate_link,
@@ -58,8 +58,8 @@ pub use self::resource_limits::*;
 /// between rebuilds, which reset every snapshot keyed by this.
 type WithheldKey = (usize, usize, usize, Option<String>);
 
-/// `(key, the served ids)` — see `LedgerService::served_id_snapshot`.
-type ServedIdSnapshot = (WithheldKey, std::sync::Arc<[String]>);
+/// `(key, the served ids)` — see `LedgerService::served_identifier_snapshot`.
+type ServedIdentifierSnapshot = (WithheldKey, std::sync::Arc<[String]>);
 
 /// `((staged count, last staged id), (the staged ids, the committed records
 /// they name))` — see `LedgerService::staged_frontier`.
@@ -126,7 +126,7 @@ pub struct LedgerService {
     accounts: AccountState,
     read_model: ReadModel,
     lamport_clock: u64,
-    author_id: String,
+    author_identifier: String,
     file_path: PathBuf,
     leading_comments: Vec<String>,
     /// Directives the file holds that [`Self::boot`] deliberately refused to
@@ -384,7 +384,7 @@ pub struct LedgerService {
     /// adopting (T85): a complete-envelope record whose parent is not yet in
     /// the DAG may name one that comes later in canonical (date) order in the
     /// same file. Empty outside [`Self::reconcile_content`]'s adoption loop.
-    reconcile_batch_ids: HashSet<String>,
+    reconcile_batch_identifiers: HashSet<String>,
     /// Content ids of the directives [`Self::boot`] adopted as **operator
     /// input** whose envelope is not final yet (H-13).
     ///
@@ -421,7 +421,7 @@ pub struct LedgerService {
     ///
     /// This crate does not depend on `security`; the signer reaches the
     /// service through [`Self::set_signer`] after the node has loaded its key
-    /// — after `boot`, and after `set_author_id` has replaced the placeholder
+    /// — after `boot`, and after `set_author_identifier` has replaced the placeholder
     /// author `gl-node` boots with. So boot adopts (the DAG, the account
     /// state and the parents are fixed here, where every caller that asserts
     /// on `directive_count` after boot expects them; the lamport written here
@@ -465,12 +465,12 @@ pub struct LedgerService {
     /// The highest lamport per author among the records boot saw that did
     /// NOT reach the DAG (L-67, T78) — see [`BootLamportHigh`]. Boot folds
     /// only its own author's entry into the clock; `gl-node` boots under a
-    /// placeholder author, so [`Self::set_author_id`] folds the real one's.
+    /// placeholder author, so [`Self::set_author_identifier`] folds the real one's.
     /// One entry per distinct author outside the DAG; re-derived by every
     /// boot, so an L-13 reload replaces it.
     boot_outside_dag_lamports: BTreeMap<String, u64>,
     /// The clock value boot resumed from (L-67, T78): what
-    /// [`Self::set_author_id`] compares the new author's out-of-DAG high
+    /// [`Self::set_author_identifier`] compares the new author's out-of-DAG high
     /// against, raising the clock exactly as a boot under the new author would
     /// have. Operator input is stamped from the result at finalisation (T84).
     boot_clock_base: u64,
@@ -498,7 +498,7 @@ pub struct LedgerService {
     /// contents.
     canonical_is_current: bool,
     /// The canonical form of this ledger — what every compaction writes — is
-    /// larger than [`MAX_LEDGER_FILE_BYTES`] (T82 / L-80).
+    /// larger than [`MAXIMUM_LEDGER_FILE_BYTES`] (T82 / L-80).
     ///
     /// Set where the canonical size is measured — boot, the finalisation of
     /// boot's operator input, a reconcile of a hand edit — and cleared by a
@@ -521,13 +521,13 @@ pub struct LedgerService {
     /// Only what this node STAGED — its own writes and peer arrivals. What it
     /// adopted from the `.bean` is on disk already and lives in
     /// [`Self::adopted_from_file`] (M-46).
-    pending_ids: Vec<String>,
+    pending_identifiers: Vec<String>,
     /// Content ids adopted FROM the `.bean` — boot's operator input (H-13)
     /// and a live reconcile's inserts — since the last compaction (M-46).
     ///
     /// Not staged: the file holds every one of them, in the operator's
-    /// spelling. They used to be pushed onto `pending_ids`, and the L-13
-    /// floor subtracts `pending_ids` as "never on disk", so each adopted line
+    /// spelling. They used to be pushed onto `pending_identifiers`, and the L-13
+    /// floor subtracts `pending_identifiers` as "never on disk", so each adopted line
     /// lowered the floor by one: a backup copied over the live file (M acked
     /// records out, N ≥ M others in) plus one failed commit installed the
     /// replacement over memory, and the next write made the loss durable.
@@ -576,7 +576,7 @@ pub struct LedgerService {
     commit_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// Test seam; `None` in production. See [`CommitObserver`].
     commit_observer: Option<CommitObserver>,
-    /// The last [`Self::sorted_directive_ids`] snapshot, keyed by the DAG size
+    /// The last [`Self::sorted_directive_identifiers`] snapshot, keyed by the DAG size
     /// it was taken at (L-35).
     ///
     /// The DAG is a grow-only set for the life of a service — nothing removes
@@ -584,16 +584,16 @@ pub struct LedgerService {
     /// included — so "same size" means "same set" and the size is a complete
     /// invalidation key. Behind a `Mutex` because the snapshot is taken under
     /// the ledger's READ lock, by any number of concurrent readers.
-    directive_id_snapshot: std::sync::Mutex<Option<(usize, std::sync::Arc<[String]>)>>,
-    /// The last [`Self::served_sorted_directive_ids`] snapshot, keyed by the
+    directive_identifier_snapshot: std::sync::Mutex<Option<(usize, std::sync::Arc<[String]>)>>,
+    /// The last [`Self::served_sorted_directive_identifiers`] snapshot, keyed by the
     /// DAG size and the number of held-back file-adopted lines it was taken at
     /// (T95, the L-116 advert cost): without it, a node whose compaction kept
     /// failing cloned every id on every anti-entropy advert. The held-back set
     /// only grows (adoption) or empties (a successful rewrite) between
     /// rebuilds, and `rebuild_dag` resets this with the other snapshot.
-    served_id_snapshot: std::sync::Mutex<Option<ServedIdSnapshot>>,
+    served_identifier_snapshot: std::sync::Mutex<Option<ServedIdentifierSnapshot>>,
     /// The ids this node withholds from peers, cached under their
-    /// [`WithheldKey`] (T100) — see [`Self::withheld_ids`].
+    /// [`WithheldKey`] (T100) — see [`Self::withheld_identifiers`].
     withheld_snapshot: std::sync::Mutex<Option<(WithheldKey, std::sync::Arc<HashSet<String>>)>>,
     /// The staged ids and the committed records they name, cached under the
     /// staged count and last id (T100 / L-149) — see

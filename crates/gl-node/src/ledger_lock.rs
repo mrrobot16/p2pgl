@@ -28,7 +28,7 @@
 //! # Bonus: it makes the stale-temp sweep at boot safe
 //!
 //! Since T67 (L-57) `persist_atomically` writes to a fresh
-//! `<name>.tmp.<pid>.<nonce>` per call and never unlinks what it finds; boot
+//! `<name>.tmp.<process_identifier>.<nonce>` per call and never unlinks what it finds; boot
 //! sweeps the `<name>.tmp*` leftovers of crashed rewrites once, at process
 //! start. Without a process lock that sweep could delete a *sibling* process's
 //! in-flight temp. `ledger_runtime::start` takes this lock before it boots, so no sibling can be
@@ -144,12 +144,15 @@ mod tests {
     /// A fresh path locks cleanly and the sidecar is created next to the ledger.
     #[test]
     fn acquire_creates_sidecar_and_succeeds() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let ledger_path = temp_dir.path().join("ledger.bean");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let ledger_path = temporary_directory.path().join("ledger.bean");
 
         let guard = acquire(&ledger_path).expect("fresh ledger path must lock");
 
-        assert_eq!(guard.path(), temp_dir.path().join("ledger.bean.lock"));
+        assert_eq!(
+            guard.path(),
+            temporary_directory.path().join("ledger.bean.lock")
+        );
         assert!(guard.path().exists(), "the lock sidecar must be created");
     }
 
@@ -157,8 +160,8 @@ mod tests {
     /// — the node takes the lock before it creates an empty `.bean`.
     #[test]
     fn acquire_does_not_require_the_ledger_file_to_exist() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let ledger_path = temp_dir.path().join("absent.bean");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let ledger_path = temporary_directory.path().join("absent.bean");
 
         let guard = acquire(&ledger_path).expect("absent ledger must still lock");
 
@@ -175,8 +178,8 @@ mod tests {
     /// faithful stand-in for a second gl-node process.
     #[test]
     fn second_acquire_is_refused_while_the_first_is_held() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let ledger_path = temp_dir.path().join("contended.bean");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let ledger_path = temporary_directory.path().join("contended.bean");
 
         let _first = acquire(&ledger_path).expect("first acquire must succeed");
 
@@ -196,8 +199,8 @@ mod tests {
     /// operator can act on it without reading the source.
     #[test]
     fn contention_error_names_the_paths() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let ledger_path = temp_dir.path().join("named.bean");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let ledger_path = temporary_directory.path().join("named.bean");
 
         let _first = acquire(&ledger_path).expect("first acquire must succeed");
         let error = acquire(&ledger_path).expect_err("second acquire must fail");
@@ -216,8 +219,8 @@ mod tests {
     /// and a crashed process leaves nothing to clean up by hand.
     #[test]
     fn lock_is_released_when_the_guard_is_dropped() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let ledger_path = temp_dir.path().join("restart.bean");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let ledger_path = temporary_directory.path().join("restart.bean");
 
         let first = acquire(&ledger_path).expect("first acquire must succeed");
         assert!(
@@ -234,11 +237,11 @@ mod tests {
     /// each peer config has its own `ledgerPath`.
     #[test]
     fn distinct_ledgers_lock_independently() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
 
-        let _zero = acquire(&temp_dir.path().join("peer-0.bean")).expect("peer 0 locks");
-        let _one = acquire(&temp_dir.path().join("peer-1.bean")).expect("peer 1 locks");
-        let _two = acquire(&temp_dir.path().join("peer-2.bean")).expect("peer 2 locks");
+        let _zero = acquire(&temporary_directory.path().join("peer-0.bean")).expect("peer 0 locks");
+        let _one = acquire(&temporary_directory.path().join("peer-1.bean")).expect("peer 1 locks");
+        let _two = acquire(&temporary_directory.path().join("peer-2.bean")).expect("peer 2 locks");
     }
 
     /// A path with no file name cannot yield a sidecar; report it rather than
@@ -261,11 +264,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn l59_acquire_refuses_a_symlinked_lock_and_leaves_the_target_unlocked() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let ledger_path = temp_dir.path().join("ledger.bean");
-        let victim = temp_dir.path().join("victim-file");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let ledger_path = temporary_directory.path().join("ledger.bean");
+        let victim = temporary_directory.path().join("victim-file");
         std::fs::write(&victim, "").unwrap();
-        std::os::unix::fs::symlink(&victim, temp_dir.path().join("ledger.bean.lock")).unwrap();
+        std::os::unix::fs::symlink(&victim, temporary_directory.path().join("ledger.bean.lock"))
+            .unwrap();
 
         let error = acquire(&ledger_path).expect_err("a symlinked lock must be refused");
         assert!(error.contains("symbolic link"), "{error}");
@@ -274,7 +278,7 @@ mod tests {
             .try_lock()
             .expect("L-59: the symlink's target must not be locked");
         assert!(
-            std::fs::symlink_metadata(temp_dir.path().join("ledger.bean.lock"))
+            std::fs::symlink_metadata(temporary_directory.path().join("ledger.bean.lock"))
                 .unwrap()
                 .file_type()
                 .is_symlink()
@@ -287,10 +291,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn t67_acquire_refuses_a_fifo_lock_without_blocking() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let ledger_path = temp_dir.path().join("ledger.bean");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let ledger_path = temporary_directory.path().join("ledger.bean");
         let status = std::process::Command::new("mkfifo")
-            .arg(temp_dir.path().join("ledger.bean.lock"))
+            .arg(temporary_directory.path().join("ledger.bean.lock"))
             .status()
             .unwrap();
         assert!(status.success());
@@ -311,16 +315,16 @@ mod tests {
     #[test]
     fn t67_acquire_refuses_a_planted_or_hard_linked_lock_file() {
         use std::os::unix::fs::PermissionsExt;
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let ledger_path = temp_dir.path().join("ledger.bean");
-        let lock_path = temp_dir.path().join("ledger.bean.lock");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let ledger_path = temporary_directory.path().join("ledger.bean");
+        let lock_path = temporary_directory.path().join("ledger.bean.lock");
         std::fs::write(&lock_path, "").unwrap();
         std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let error = acquire(&ledger_path).expect_err("0644 is not a node-private file");
         assert!(error.contains("overly permissive"), "{error}");
 
         std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        std::fs::hard_link(&lock_path, temp_dir.path().join("second-name")).unwrap();
+        std::fs::hard_link(&lock_path, temporary_directory.path().join("second-name")).unwrap();
         let error = acquire(&ledger_path).expect_err("a second name is refused");
         assert!(error.contains("hard links"), "{error}");
     }

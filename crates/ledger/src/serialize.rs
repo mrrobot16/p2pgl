@@ -8,7 +8,7 @@ use std::fmt::Write;
 
 use chrono::NaiveDate;
 
-use crate::hash::compute_content_id;
+use crate::hash::compute_content_identifier;
 use crate::model::*;
 
 // ─── Public API ──────────────────────────────────────────────────────────────
@@ -140,7 +140,7 @@ fn canonical_order(directives: &[Directive]) -> Vec<usize> {
             index,
         })
         .collect();
-    order.sort_by(|a, b| a.primary().cmp(&b.primary()));
+    order.sort_by(|first, second| first.primary().cmp(&second.primary()));
 
     // Break the exact ties, and only those. Equal primaries are adjacent after
     // the sort above, so each run is one tie.
@@ -172,31 +172,37 @@ fn canonical_order(directives: &[Directive]) -> Vec<usize> {
 fn tie_break_key(directive: &Directive) -> (String, String) {
     let mut emitted = String::new();
     serialize_directive(&mut emitted, directive, true);
-    (compute_content_id(directive), emitted)
+    (compute_content_identifier(directive), emitted)
 }
 
 // ─── Stable sort key (§3.3.2) ────────────────────────────────────────────────
 
 fn stable_sort_key(directive: &Directive) -> String {
     match directive {
-        Directive::Transaction(t) => {
-            let narration = t.narration.as_deref().unwrap_or("");
-            let payee = t.payee.as_deref().unwrap_or("");
+        Directive::Transaction(transaction) => {
+            let narration = transaction.narration.as_deref().unwrap_or("");
+            let payee = transaction.payee.as_deref().unwrap_or("");
             format!("{narration}|{payee}")
         }
-        Directive::Open(o) => o.account.clone(),
-        Directive::Close(c) => c.account.clone(),
-        Directive::Balance(b) => {
-            format!("{}|{} {}", b.account, b.amount.number, b.amount.currency)
+        Directive::Open(open) => open.account.clone(),
+        Directive::Close(close) => close.account.clone(),
+        Directive::Balance(balance) => {
+            format!(
+                "{}|{} {}",
+                balance.account, balance.amount.number, balance.amount.currency
+            )
         }
-        Directive::Pad(p) => format!("{}|{}", p.account, p.source_account),
-        Directive::Commodity(c) => c.currency.clone(),
-        Directive::Price(p) => {
-            format!("{}|{} {}", p.currency, p.amount.number, p.amount.currency)
+        Directive::Pad(pad) => format!("{}|{}", pad.account, pad.source_account),
+        Directive::Commodity(commodity) => commodity.currency.clone(),
+        Directive::Price(price) => {
+            format!(
+                "{}|{} {}",
+                price.currency, price.amount.number, price.amount.currency
+            )
         }
-        Directive::Note(n) => format!("{}|{}", n.account, n.comment),
-        Directive::Document(d) => format!("{}|{}", d.account, d.path),
-        Directive::Event(e) => format!("{}|{}", e.event_type, e.description),
+        Directive::Note(note) => format!("{}|{}", note.account, note.comment),
+        Directive::Document(document) => format!("{}|{}", document.account, document.path),
+        Directive::Event(event) => format!("{}|{}", event.event_type, event.description),
     }
 }
 
@@ -204,32 +210,34 @@ fn stable_sort_key(directive: &Directive) -> String {
 
 fn serialize_directive(output: &mut String, directive: &Directive, include_envelope: bool) {
     match directive {
-        Directive::Transaction(t) => serialize_transaction(output, t, include_envelope),
-        Directive::Open(o) => serialize_open(output, o, include_envelope),
-        Directive::Close(c) => serialize_close(output, c, include_envelope),
-        Directive::Commodity(c) => serialize_commodity(output, c, include_envelope),
-        Directive::Pad(p) => serialize_pad(output, p, include_envelope),
-        Directive::Balance(b) => serialize_balance(output, b, include_envelope),
-        Directive::Note(n) => serialize_note(output, n, include_envelope),
-        Directive::Document(d) => serialize_document(output, d, include_envelope),
-        Directive::Event(e) => serialize_event(output, e, include_envelope),
-        Directive::Price(p) => serialize_price(output, p, include_envelope),
+        Directive::Transaction(transaction) => {
+            serialize_transaction(output, transaction, include_envelope)
+        }
+        Directive::Open(open) => serialize_open(output, open, include_envelope),
+        Directive::Close(close) => serialize_close(output, close, include_envelope),
+        Directive::Commodity(commodity) => serialize_commodity(output, commodity, include_envelope),
+        Directive::Pad(pad) => serialize_pad(output, pad, include_envelope),
+        Directive::Balance(balance) => serialize_balance(output, balance, include_envelope),
+        Directive::Note(note) => serialize_note(output, note, include_envelope),
+        Directive::Document(document) => serialize_document(output, document, include_envelope),
+        Directive::Event(event) => serialize_event(output, event, include_envelope),
+        Directive::Price(price) => serialize_price(output, price, include_envelope),
     }
 }
 
 // ─── Transaction ─────────────────────────────────────────────────────────────
 
-fn serialize_transaction(output: &mut String, txn: &Transaction, include_envelope: bool) {
+fn serialize_transaction(output: &mut String, transaction: &Transaction, include_envelope: bool) {
     // Header: DATE FLAG ["payee"] ["narration"] [#tags] [^links]
     write!(
         output,
         "{} {}",
-        txn.date.format("%Y-%m-%d"),
-        txn.flag.as_char()
+        transaction.date.format("%Y-%m-%d"),
+        transaction.flag.as_char()
     )
     .unwrap();
 
-    match (&txn.payee, &txn.narration) {
+    match (&transaction.payee, &transaction.narration) {
         (Some(payee), Some(narration)) => {
             write!(
                 output,
@@ -254,14 +262,14 @@ fn serialize_transaction(output: &mut String, txn: &Transaction, include_envelop
     }
 
     // Tags sorted lexicographically (§3.3.2).
-    let mut sorted_tags = txn.tags.clone();
+    let mut sorted_tags = transaction.tags.clone();
     sorted_tags.sort();
     for tag in &sorted_tags {
         write!(output, " #{tag}").unwrap();
     }
 
     // Links sorted lexicographically (§3.3.2).
-    let mut sorted_links = txn.links.clone();
+    let mut sorted_links = transaction.links.clone();
     sorted_links.sort();
     for link in &sorted_links {
         write!(output, " ^{link}").unwrap();
@@ -270,10 +278,10 @@ fn serialize_transaction(output: &mut String, txn: &Transaction, include_envelop
     output.push('\n');
 
     // Transaction-level metadata (2-space indent, sorted by key).
-    serialize_metadata(output, &txn.metadata, include_envelope, "  ");
+    serialize_metadata(output, &transaction.metadata, include_envelope, "  ");
 
     // Postings.
-    for posting in &txn.postings {
+    for posting in &transaction.postings {
         serialize_posting(output, posting, include_envelope);
     }
 }
@@ -315,11 +323,11 @@ fn serialize_posting(output: &mut String, posting: &Posting, include_envelope: b
         // Optional price: @ or @@
         if let Some(ref price) = posting.price {
             match price {
-                PriceSpec::Unit(a) => {
-                    write!(output, " @ {} {}", a.number, a.currency).unwrap();
+                PriceSpecification::Unit(amount) => {
+                    write!(output, " @ {} {}", amount.number, amount.currency).unwrap();
                 }
-                PriceSpec::Total(a) => {
-                    write!(output, " @@ {} {}", a.number, a.currency).unwrap();
+                PriceSpecification::Total(amount) => {
+                    write!(output, " @@ {} {}", amount.number, amount.currency).unwrap();
                 }
             }
         }
@@ -463,10 +471,10 @@ fn serialize_metadata(
 }
 
 /// Double-quote a string, escaping `"` and `\` per §3.3.2.
-fn quote_string(s: &str) -> String {
-    let mut result = String::with_capacity(s.len() + 2);
+fn quote_string(text: &str) -> String {
+    let mut result = String::with_capacity(text.len() + 2);
     result.push('"');
-    for character in s.chars() {
+    for character in text.chars() {
         match character {
             '"' => result.push_str("\\\""),
             '\\' => result.push_str("\\\\"),
@@ -482,7 +490,7 @@ fn quote_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hash::compute_content_id;
+    use crate::hash::compute_content_identifier;
     use crate::parse::parse_file;
     use chrono::NaiveDate;
     use rust_decimal::Decimal;
@@ -503,7 +511,11 @@ mod tests {
     // the id of nothing (both shapes are now unreachable) while risking the id
     // of everything. See `service::validate_posting_annotations`.
 
-    fn elided(account: &str, cost: Option<CostSpec>, price: Option<PriceSpec>) -> Posting {
+    fn elided(
+        account: &str,
+        cost: Option<CostSpecification>,
+        price: Option<PriceSpecification>,
+    ) -> Posting {
         Posting {
             account: account.to_owned(),
             amount: None,
@@ -521,7 +533,7 @@ mod tests {
         let bare = elided("Assets:Stock", None, None);
         let with_cost = elided(
             "Assets:Stock",
-            Some(CostSpec {
+            Some(CostSpecification {
                 amount: Some(Amount {
                     number: dec!(150),
                     currency: "USD".to_owned(),
@@ -533,7 +545,7 @@ mod tests {
         let with_price = elided(
             "Assets:Stock",
             None,
-            Some(PriceSpec::Unit(Amount {
+            Some(PriceSpecification::Unit(Amount {
                 number: dec!(1.10),
                 currency: "USD".to_owned(),
             })),
@@ -558,14 +570,14 @@ mod tests {
     #[test]
     fn test_l15_empty_cost_swallows_its_date() {
         // (b) `cost.date` is written inside `if let Some(cost_amount)`, so an
-        // amount-less `CostSpec` drops its date and emits a bare `{}`.
+        // amount-less `CostSpecification` drops its date and emits a bare `{}`.
         let dated = Posting {
             account: "Assets:Stock".to_owned(),
             amount: Some(Amount {
                 number: dec!(10),
                 currency: "AAPL".to_owned(),
             }),
-            cost: Some(CostSpec {
+            cost: Some(CostSpecification {
                 amount: None,
                 date: Some(make_date(2020, 3, 4)),
             }),
@@ -573,7 +585,7 @@ mod tests {
             metadata: BTreeMap::new(),
         };
         let undated = Posting {
-            cost: Some(CostSpec {
+            cost: Some(CostSpecification {
                 amount: None,
                 date: None,
             }),
@@ -595,8 +607,8 @@ mod tests {
     }
 
     #[test]
-    fn test_l15_collapsed_shapes_share_a_content_id() {
-        // Why the holes matter: `compute_content_id` hashes the serialized
+    fn test_l15_collapsed_shapes_share_a_content_identifier() {
+        // Why the holes matter: `compute_content_identifier` hashes the serialized
         // economic form, so two distinct directives get ONE id. In a G-Set DAG
         // keyed by that id the second arrival is a no-op "duplicate", and a
         // signature made over one body authenticates the other.
@@ -623,7 +635,7 @@ mod tests {
             metadata: BTreeMap::new(),
         };
         let mut annotated = base.clone();
-        annotated.postings[1].cost = Some(CostSpec {
+        annotated.postings[1].cost = Some(CostSpecification {
             amount: Some(Amount {
                 number: dec!(150),
                 currency: "USD".to_owned(),
@@ -632,8 +644,8 @@ mod tests {
         });
         assert_ne!(base, annotated);
         assert_eq!(
-            crate::hash::compute_content_id(&Directive::Transaction(base)),
-            crate::hash::compute_content_id(&Directive::Transaction(annotated)),
+            crate::hash::compute_content_identifier(&Directive::Transaction(base)),
+            crate::hash::compute_content_identifier(&Directive::Transaction(annotated)),
             "two distinct transactions must not share a content id"
         );
     }
@@ -691,7 +703,7 @@ mod tests {
 
     // ── Payee/narration injectivity (L5) ─────────────────────────────────
 
-    fn balanced_txn(payee: Option<&str>, narration: Option<&str>) -> Directive {
+    fn balanced_transaction(payee: Option<&str>, narration: Option<&str>) -> Directive {
         Directive::Transaction(Transaction {
             date: make_date(2024, 1, 15),
             flag: Flag::Complete,
@@ -729,12 +741,12 @@ mod tests {
     fn test_payee_only_distinct_from_narration_only() {
         // L5 regression: a payee-only transaction must not hash-collide with a
         // narration-only transaction carrying the same string.
-        use crate::hash::compute_content_id;
-        let payee_only = balanced_txn(Some("Acme"), None);
-        let narration_only = balanced_txn(None, Some("Acme"));
+        use crate::hash::compute_content_identifier;
+        let payee_only = balanced_transaction(Some("Acme"), None);
+        let narration_only = balanced_transaction(None, Some("Acme"));
         assert_ne!(
-            compute_content_id(&payee_only),
-            compute_content_id(&narration_only),
+            compute_content_identifier(&payee_only),
+            compute_content_identifier(&narration_only),
             "payee-only and narration-only with the same string must have distinct txids"
         );
     }
@@ -744,16 +756,16 @@ mod tests {
         // The `"payee" ""` form round-trips: re-parsing and re-serializing must
         // produce the same content id (payee + empty narration is the same
         // transaction as payee-only).
-        use crate::hash::compute_content_id;
-        let payee_only = balanced_txn(Some("Acme"), None);
-        let id_before = compute_content_id(&payee_only);
+        use crate::hash::compute_content_identifier;
+        let payee_only = balanced_transaction(Some("Acme"), None);
+        let identifier_before = compute_content_identifier(&payee_only);
 
         let body = economic_canonical_serialize(&payee_only);
         let reparsed = parse_file(&body).expect("payee-only body must re-parse");
         assert_eq!(reparsed.len(), 1);
         assert_eq!(
-            compute_content_id(&reparsed[0]),
-            id_before,
+            compute_content_identifier(&reparsed[0]),
+            identifier_before,
             "content id must be stable across a persist/reload round-trip"
         );
     }
@@ -762,7 +774,7 @@ mod tests {
 
     #[test]
     fn test_economic_serialize_worked_fixture() {
-        let txn = Transaction {
+        let transaction = Transaction {
             date: make_date(2024, 1, 15),
             flag: Flag::Complete,
             payee: Some("Acme Corp".to_owned()),
@@ -794,7 +806,7 @@ mod tests {
             metadata: BTreeMap::new(),
         };
 
-        let canonical = economic_canonical_serialize(&Directive::Transaction(txn));
+        let canonical = economic_canonical_serialize(&Directive::Transaction(transaction));
         let expected = "\
 2024-01-15 * \"Acme Corp\" \"Initial funding\"
   Assets:Cash                                      1000.00 USD
@@ -813,7 +825,7 @@ mod tests {
         metadata.insert("openledger-parents".to_owned(), "".to_owned());
         metadata.insert("category".to_owned(), "test".to_owned());
 
-        let txn = Transaction {
+        let transaction = Transaction {
             date: make_date(2024, 1, 15),
             flag: Flag::Complete,
             payee: None,
@@ -845,7 +857,7 @@ mod tests {
             metadata,
         };
 
-        let economic = economic_canonical_serialize(&Directive::Transaction(txn));
+        let economic = economic_canonical_serialize(&Directive::Transaction(transaction));
         // Should include "category" but NOT any "openledger-*" keys.
         assert!(economic.contains("category: \"test\""));
         assert!(!economic.contains("openledger-"));
@@ -856,7 +868,7 @@ mod tests {
         let mut metadata = BTreeMap::new();
         metadata.insert("openledger-author".to_owned(), "peer-1".to_owned());
 
-        let txn = Transaction {
+        let transaction = Transaction {
             date: make_date(2024, 1, 15),
             flag: Flag::Complete,
             payee: None,
@@ -888,7 +900,7 @@ mod tests {
             metadata,
         };
 
-        let full = full_file_serialize(&[Directive::Transaction(txn)], &[]);
+        let full = full_file_serialize(&[Directive::Transaction(transaction)], &[]);
         assert!(full.contains("openledger-author: \"peer-1\""));
     }
 
@@ -896,7 +908,7 @@ mod tests {
 
     #[test]
     fn test_tags_and_links_sorted() {
-        let txn = Transaction {
+        let transaction = Transaction {
             date: make_date(2024, 1, 1),
             flag: Flag::Complete,
             payee: None,
@@ -928,7 +940,7 @@ mod tests {
             metadata: BTreeMap::new(),
         };
 
-        let output = economic_canonical_serialize(&Directive::Transaction(txn));
+        let output = economic_canonical_serialize(&Directive::Transaction(transaction));
         let header = output.lines().next().unwrap();
         assert!(header.contains("#apple #zebra ^a-link ^z-link"));
     }
@@ -987,9 +999,15 @@ mod tests {
 
         // open (priority 0) before transaction (priority 4) before close (priority 9).
         assert!(lines[0].contains("open"), "first should be open");
-        let txn_line = lines.iter().position(|l| l.contains("* \"Test\"")).unwrap();
-        let close_line = lines.iter().position(|l| l.contains("close")).unwrap();
-        assert!(txn_line < close_line, "txn before close");
+        let transaction_line = lines
+            .iter()
+            .position(|line| line.contains("* \"Test\""))
+            .unwrap();
+        let close_line = lines
+            .iter()
+            .position(|line| line.contains("close"))
+            .unwrap();
+        assert!(transaction_line < close_line, "txn before close");
     }
 
     // ── Non-transaction serialization ────────────────────────────────────
@@ -1058,7 +1076,7 @@ mod tests {
                 number: dec!(10),
                 currency: "AAPL".to_owned(),
             }),
-            cost: Some(CostSpec {
+            cost: Some(CostSpecification {
                 amount: Some(Amount {
                     number: dec!(150.00),
                     currency: "USD".to_owned(),
@@ -1082,7 +1100,7 @@ mod tests {
                 currency: "EUR".to_owned(),
             }),
             cost: None,
-            price: Some(PriceSpec::Unit(Amount {
+            price: Some(PriceSpecification::Unit(Amount {
                 number: dec!(1.10),
                 currency: "USD".to_owned(),
             })),
@@ -1255,7 +1273,7 @@ mod tests {
     #[test]
     fn test_ct13_envelope_idempotency() {
         // Same economic body, different envelope → same economic canonical form.
-        let make_txn = |author: &str, lamport: &str| -> Transaction {
+        let make_transaction = |author: &str, lamport: &str| -> Transaction {
             let mut metadata = BTreeMap::new();
             metadata.insert("openledger-author".to_owned(), author.to_owned());
             metadata.insert("openledger-lamport".to_owned(), lamport.to_owned());
@@ -1292,11 +1310,11 @@ mod tests {
             }
         };
 
-        let txn_a = make_txn("peer-1", "1");
-        let txn_b = make_txn("peer-2", "42");
+        let transaction_a = make_transaction("peer-1", "1");
+        let transaction_b = make_transaction("peer-2", "42");
 
-        let canonical_a = economic_canonical_serialize(&Directive::Transaction(txn_a));
-        let canonical_b = economic_canonical_serialize(&Directive::Transaction(txn_b));
+        let canonical_a = economic_canonical_serialize(&Directive::Transaction(transaction_a));
+        let canonical_b = economic_canonical_serialize(&Directive::Transaction(transaction_b));
 
         assert_eq!(
             canonical_a, canonical_b,
@@ -1363,7 +1381,10 @@ mod tests {
         Directive::Open(Open {
             date: make_date(2024, 1, 1),
             account: "Assets:Cash".to_owned(),
-            currencies: currencies.iter().map(|c| (*c).to_owned()).collect(),
+            currencies: currencies
+                .iter()
+                .map(|currency| (*currency).to_owned())
+                .collect(),
             metadata: BTreeMap::new(),
         })
     }
@@ -1392,8 +1413,9 @@ mod tests {
     /// consistent order: the content id is the one discriminator every replica
     /// computes identically (arrival order, file position and the envelope
     /// Lamport are all replica-local — see M-10).
-    fn assert_emitted_in_content_id_order(first: &Directive, second: &Directive) {
-        let (low, high) = if compute_content_id(first) <= compute_content_id(second) {
+    fn assert_emitted_in_content_identifier_order(first: &Directive, second: &Directive) {
+        let (low, high) = if compute_content_identifier(first) <= compute_content_identifier(second)
+        {
             (first, second)
         } else {
             (second, first)
@@ -1416,8 +1438,8 @@ mod tests {
         let small = coffee(dec!(4.50));
         let large = coffee(dec!(6.25));
         assert_ne!(
-            compute_content_id(&small),
-            compute_content_id(&large),
+            compute_content_identifier(&small),
+            compute_content_identifier(&large),
             "the two coffees are distinct directives"
         );
         assert_eq!(
@@ -1432,7 +1454,10 @@ mod tests {
     fn test_m24_same_date_opens_with_different_currencies_are_order_insensitive() {
         let usd = open_cash(&["USD"]);
         let eur = open_cash(&["EUR", "GBP"]);
-        assert_ne!(compute_content_id(&usd), compute_content_id(&eur));
+        assert_ne!(
+            compute_content_identifier(&usd),
+            compute_content_identifier(&eur)
+        );
         assert_eq!(
             stable_sort_key(&usd),
             stable_sort_key(&eur),
@@ -1442,13 +1467,16 @@ mod tests {
     }
 
     #[test]
-    fn test_m24_tie_break_is_the_content_id() {
-        assert_emitted_in_content_id_order(&coffee(dec!(4.50)), &coffee(dec!(6.25)));
-        assert_emitted_in_content_id_order(&open_cash(&["USD"]), &open_cash(&["EUR", "GBP"]));
+    fn test_m24_tie_break_is_the_content_identifier() {
+        assert_emitted_in_content_identifier_order(&coffee(dec!(4.50)), &coffee(dec!(6.25)));
+        assert_emitted_in_content_identifier_order(
+            &open_cash(&["USD"]),
+            &open_cash(&["EUR", "GBP"]),
+        );
     }
 
     #[test]
-    fn test_m24_one_content_id_under_two_envelopes_still_has_one_order() {
+    fn test_m24_one_content_identifier_under_two_envelopes_still_has_one_order() {
         // The residual the emitted bytes close. Envelope metadata is outside
         // the content id — that is L-17's premise — so two entries can share an
         // id and still produce different bytes. `compaction_directives` cannot
@@ -1468,8 +1496,8 @@ mod tests {
         let peer_1 = stamped("peer-1");
         let peer_2 = stamped("peer-2");
         assert_eq!(
-            compute_content_id(&peer_1),
-            compute_content_id(&peer_2),
+            compute_content_identifier(&peer_1),
+            compute_content_identifier(&peer_2),
             "the envelope is outside the content id, so these tie on it too"
         );
         assert_one_file_under_both_arrival_orders(
@@ -1539,7 +1567,13 @@ mod tests {
 
         let mut keys: Vec<(NaiveDate, u8, String)> = directives
             .iter()
-            .map(|d| (d.date(), d.type_priority(), stable_sort_key(d)))
+            .map(|directive| {
+                (
+                    directive.date(),
+                    directive.type_priority(),
+                    stable_sort_key(directive),
+                )
+            })
             .collect();
         keys.sort();
         let distinct = {

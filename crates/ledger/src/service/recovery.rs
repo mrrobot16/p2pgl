@@ -63,7 +63,7 @@ impl LedgerService {
     pub fn begin_recovery(&self) -> RecoveryReload {
         RecoveryReload {
             file_path: self.file_path.clone(),
-            author_id: self.author_id.clone(),
+            author_identifier: self.author_identifier.clone(),
             emit_format: self.emit_format,
             fingerprint: self.recovery_fingerprint(),
         }
@@ -89,7 +89,7 @@ impl LedgerService {
     /// A failed commit may legitimately leave a rebuild short of memory by
     /// exactly two sets, and by nothing else:
     ///
-    /// * **`pending_ids`** — what this node staged (its own writes, peer
+    /// * **`pending_identifiers`** — what this node staged (its own writes, peer
     ///   arrivals) since the last commit. The failed commit was its only way
     ///   onto disk.
     /// * **`adopted_from_file`** — what boot or a reconcile adopted from the
@@ -111,8 +111,8 @@ impl LedgerService {
     /// a count cannot tell "the operator removed their own two hand lines"
     /// from "the operator removed two acked records and kept their hand
     /// lines": both leave the same number behind. Until M-46 the floor was the
-    /// count `dag.len() − pending_ids.len()` and file-adopted ids were in
-    /// `pending_ids`, so each adopted line lowered it by one. The count floor
+    /// count `dag.len() − pending_identifiers.len()` and file-adopted ids were in
+    /// `pending_identifiers`, so each adopted line lowered it by one. The count floor
     /// (`dag.len()` minus both sets) is kept as a cross-check and for the log;
     /// the id check implies it.
     ///
@@ -165,22 +165,22 @@ impl LedgerService {
             );
             LedgerService::boot_with(
                 self.file_path.clone(),
-                self.author_id.clone(),
+                self.author_identifier.clone(),
                 BootMode::Reload,
                 self.emit_format,
             )
         };
         match reloaded {
             Ok(reloaded) => {
-                let in_memory = self.dag.len();
-                let staged = self.pending_ids.len();
+                let in_memory = self.dag.length();
+                let staged = self.pending_identifiers.len();
                 let adopted_from_file = self.adopted_from_file.len();
-                let on_disk = reloaded.dag.len();
+                let on_disk = reloaded.dag.length();
                 // M-46: the count floor; implied by the id check below.
                 let floor = in_memory
                     .saturating_sub(staged)
                     .saturating_sub(adopted_from_file);
-                let missing = self.committed_ids_missing_from(&reloaded.dag);
+                let missing = self.committed_identifiers_missing_from(&reloaded.dag);
                 if on_disk < floor || !missing.is_empty() {
                     error!(
                         in_memory,
@@ -218,7 +218,7 @@ impl LedgerService {
                             sample = %unresolved
                                 .iter()
                                 .take(RECOVERY_MISSING_SAMPLE)
-                                .map(|(id, parent)| format!("{id}->{parent}"))
+                                .map(|(identifier, parent)| format!("{identifier}->{parent}"))
                                 .collect::<Vec<_>>()
                                 .join(", "),
                             file = %self.file_path.display(),
@@ -235,14 +235,14 @@ impl LedgerService {
                     }
                 };
                 let discarded_staged = self
-                    .pending_ids
+                    .pending_identifiers
                     .iter()
-                    .filter(|id| reloaded.dag.get(id).is_none())
+                    .filter(|identifier| reloaded.dag.get(identifier).is_none())
                     .count();
                 let discarded_file_adopted = self
                     .adopted_from_file
                     .iter()
-                    .filter(|id| reloaded.dag.get(id).is_none())
+                    .filter(|identifier| reloaded.dag.get(identifier).is_none())
                     .count();
                 warn!(
                     before = in_memory,
@@ -268,12 +268,12 @@ impl LedgerService {
                 // discards are on no disk — but they were served while staged
                 // (L-86), so a peer may hold them: the next write reusing one
                 // of their lamports re-issued an (author, lamport) pair.
-                let own = self.author_id.clone();
+                let own = self.author_identifier.clone();
                 let discarded_own_high = self
-                    .pending_ids
+                    .pending_identifiers
                     .iter()
-                    .filter(|id| reloaded.dag.get(id).is_none())
-                    .filter_map(|id| self.dag.get(id))
+                    .filter(|identifier| reloaded.dag.get(identifier).is_none())
+                    .filter_map(|identifier| self.dag.get(identifier))
                     .filter(|directive| {
                         directive_author(directive)
                             .is_some_and(|author| is_own_author(author, &own))
@@ -309,8 +309,8 @@ impl LedgerService {
                 self.journal_torn_at_boot = true;
                 error!(
                     %reload_error,
-                    in_memory = self.dag.len(),
-                    staged = self.pending_ids.len(),
+                    in_memory = self.dag.length(),
+                    staged = self.pending_identifiers.len(),
                     "ledger reload-from-disk failed after a failed commit; memory is kept, ahead \
                      of disk. The next commit is a full rewrite, never an append behind a tail \
                      the failed commit may have torn, and it keeps the journal as a .torn-* \
@@ -336,12 +336,12 @@ impl LedgerService {
     /// over-cap fact is measured again over what stays, since these arms return
     /// before the success path's measurement (M-74).
     pub(super) fn discard_staged_writes(&mut self) {
-        if !self.pending_ids.is_empty() {
-            let staged: BTreeSet<String> = self.pending_ids.iter().cloned().collect();
+        if !self.pending_identifiers.is_empty() {
+            let staged: BTreeSet<String> = self.pending_identifiers.iter().cloned().collect();
             let mut orphaned: BTreeSet<String> = BTreeSet::new();
             let mut frontier: Vec<String> = staged.iter().cloned().collect();
-            while let Some(id) = frontier.pop() {
-                for child in self.dag.children_of(&id).unwrap_or_default() {
+            while let Some(identifier) = frontier.pop() {
+                for child in self.dag.children_of(&identifier).unwrap_or_default() {
                     if !staged.contains(child) && orphaned.insert(child.clone()) {
                         frontier.push(child.clone());
                     }
@@ -350,36 +350,37 @@ impl LedgerService {
             let already_held: BTreeSet<String> = self
                 .quarantined
                 .keys()
-                .filter(|id| staged.contains(*id))
+                .filter(|identifier| staged.contains(*identifier))
                 .cloned()
                 .collect();
             // A line the file spells raw is held as it spells it: this node's
             // stamp is in memory only.
             let as_typed: Vec<(String, Directive)> = orphaned
                 .iter()
-                .filter(|id| self.adopted_from_file.contains(*id))
-                .filter_map(|id| {
-                    let mut written = self.dag.get(id)?.clone();
+                .filter(|identifier| self.adopted_from_file.contains(*identifier))
+                .filter_map(|identifier| {
+                    let mut written = self.dag.get(identifier)?.clone();
                     directive_metadata_mut(&mut written).retain(|key, _| {
                         !matches!(
                             key.as_str(),
                             ENVELOPE_KEY_AUTHOR | ENVELOPE_KEY_LAMPORT | ENVELOPE_KEY_SIGNATURE
                         )
                     });
-                    Some((id.clone(), written))
+                    Some((identifier.clone(), written))
                 })
                 .collect();
             let refused: BTreeSet<String> = staged.union(&orphaned).cloned().collect();
             self.rebuild_dag(&refused, &BTreeMap::new());
-            self.quarantined
-                .retain(|id, _| !staged.contains(id) || already_held.contains(id));
-            for (content_id, written) in as_typed {
-                self.adopted_from_file.remove(&content_id);
-                self.quarantined.insert(content_id, written);
+            self.quarantined.retain(|identifier, _| {
+                !staged.contains(identifier) || already_held.contains(identifier)
+            });
+            for (content_identifier, written) in as_typed {
+                self.adopted_from_file.remove(&content_identifier);
+                self.quarantined.insert(content_identifier, written);
             }
-            for content_id in &orphaned {
+            for content_identifier in &orphaned {
                 warn!(
-                    id = %content_id,
+                    id = %content_identifier,
                     file = %self.file_path.display(),
                     "quarantining a ledger record, kept in the file: its openledger-parents \
                      names a write whose commit failed and which is rolled back (L-147, L-75)"
@@ -396,7 +397,7 @@ impl LedgerService {
     }
 
     /// The ids memory holds that `rebuilt` lacks and that no failed commit can
-    /// explain (M-46): every id not in `pending_ids` (staged, never on disk).
+    /// explain (M-46): every id not in `pending_identifiers` (staged, never on disk).
     /// Everything else was on disk as of the last commit — in this node's
     /// spelling, or as a line the operator typed and this node adopted and
     /// stamped — so a rebuild of the same files holds it under the same id.
@@ -411,12 +412,19 @@ impl LedgerService {
     /// back — what the success path (the L-30 union) does anyway. Deleting a
     /// line this node has stamped is not a retraction (T62's floor (a) is
     /// gone); a reversing entry is.
-    pub(super) fn committed_ids_missing_from<'a>(&'a self, rebuilt: &LedgerDag) -> Vec<&'a str> {
-        let staged: HashSet<&str> = self.pending_ids.iter().map(String::as_str).collect();
+    pub(super) fn committed_identifiers_missing_from<'a>(
+        &'a self,
+        rebuilt: &LedgerDag,
+    ) -> Vec<&'a str> {
+        let staged: HashSet<&str> = self
+            .pending_identifiers
+            .iter()
+            .map(String::as_str)
+            .collect();
         self.dag
-            .ids()
-            .filter(|id| !staged.contains(id))
-            .filter(|id| rebuilt.get(id).is_none())
+            .identifiers()
+            .filter(|identifier| !staged.contains(identifier))
+            .filter(|identifier| rebuilt.get(identifier).is_none())
             .collect()
     }
 
@@ -454,10 +462,11 @@ impl LedgerService {
         let replacements: BTreeMap<String, Directive> = reloaded
             .unsigned_operator_input
             .iter()
-            .filter(|id| !pending_here.contains(id))
-            .filter_map(|id| {
-                let committed = self.dag.get(id)?;
-                (!Self::is_operator_input(committed)).then(|| (id.clone(), committed.clone()))
+            .filter(|identifier| !pending_here.contains(identifier))
+            .filter_map(|identifier| {
+                let committed = self.dag.get(identifier)?;
+                (!Self::is_operator_input(committed))
+                    .then(|| (identifier.clone(), committed.clone()))
             })
             .collect();
         if replacements.is_empty() {
@@ -465,14 +474,14 @@ impl LedgerService {
         }
         let unresolved: Vec<(String, String)> = replacements
             .iter()
-            .filter_map(|(id, directive)| match directive {
-                Directive::Transaction(txn) => txn
-                    .parent_ids()
+            .filter_map(|(identifier, directive)| match directive {
+                Directive::Transaction(transaction) => transaction
+                    .parent_identifiers()
                     .into_iter()
                     .find(|parent| {
                         reloaded.dag.get(parent).is_none() && !replacements.contains_key(*parent)
                     })
-                    .map(|parent| (id.clone(), parent.to_owned())),
+                    .map(|parent| (identifier.clone(), parent.to_owned())),
                 _ => None,
             })
             .collect();
@@ -481,13 +490,13 @@ impl LedgerService {
         }
         reloaded
             .unsigned_operator_input
-            .retain(|id| !replacements.contains_key(id));
+            .retain(|identifier| !replacements.contains_key(identifier));
         reloaded
             .operator_input_with_file_author
-            .retain(|id| !replacements.contains_key(id));
+            .retain(|identifier| !replacements.contains_key(identifier));
         reloaded
             .operator_input_as_written
-            .retain(|id, _| !replacements.contains_key(id));
+            .retain(|identifier, _| !replacements.contains_key(identifier));
         // M-18: the clock never falls below a lamport this node issued.
         let highest = replacements
             .values()
@@ -504,8 +513,8 @@ impl LedgerService {
         RecoveryFingerprint {
             commit_generation: self.commit_generation,
             lamport_clock: self.lamport_clock,
-            directive_count: self.dag.len(),
-            pending: self.pending_ids.len(),
+            directive_count: self.dag.length(),
+            pending: self.pending_identifiers.len(),
             quarantined: self.quarantined.len(),
             quarantined_text: self.quarantined_text.len(),
             external_reconcile_count: self.external_reconcile_count,
@@ -558,7 +567,7 @@ impl LedgerService {
     /// * [`Self::author_id`] (L-43). It used to be carried by construction —
     ///   `boot` is handed the current value — and on the synchronous path it
     ///   still is. But since L-43 the rebuild can run off the lock, so a
-    ///   `set_author_id` can land between the snapshot `boot` was given and
+    ///   `set_author_identifier` can land between the snapshot `boot` was given and
     ///   this swap; carrying the live value is what makes the later call win,
     ///   exactly as it would have without the split.
     ///
@@ -567,7 +576,7 @@ impl LedgerService {
     /// Everything else, because everything else is the file: the DAG, the
     /// account state, the read model, the Lamport clock, the leading comments,
     /// the L-30 file hash, and the whole T44 file-shape block (`canonical_*`,
-    /// `pending_ids`, `adopted_from_file`, `force_compaction`). Discarding
+    /// `pending_identifiers`, `adopted_from_file`, `force_compaction`). Discarding
     /// those *is* the L-13 reload.
     ///
     /// [`Self::quarantined`] is deliberately in that second list (H-08), and it
@@ -596,7 +605,7 @@ impl LedgerService {
     /// changed, or was never canonical) keeps boot's `false`.
     pub(super) fn adopt_reloaded(&mut self, reloaded: LedgerService) {
         // Moved out of the old `self` before the assignment drops it.
-        let author_id = std::mem::take(&mut self.author_id);
+        let author_identifier = std::mem::take(&mut self.author_identifier);
         let signer = self.signer.take();
         // H-20: carried like the signer; `finish_recovery` re-runs the
         // verification over the re-derived history.
@@ -617,7 +626,7 @@ impl LedgerService {
 
         *self = reloaded;
 
-        self.author_id = author_id;
+        self.author_identifier = author_identifier;
         self.signer = signer;
         self.verifier = verifier;
         self.external_reconcile_count = external_reconcile_count;

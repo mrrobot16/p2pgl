@@ -1,15 +1,15 @@
 {
   "I-R1-health-detail-by-the-bind": {
     "file": "crates/gl-node/src/main.rs",
-    "old": "        public_bind: config.is_public(),",
-    "new": "        public_bind: config.binds_non_loopback(),",
+    "old": "        public_bind: configuration.is_public(),",
+    "new": "        public_bind: configuration.binds_non_loopback(),",
     "runs": [
       [
         "-p",
         "gl-node",
         "--test",
         "shipped_binary",
-        "a_node_set_up_by_init_is_public_behind_its_proxy"
+        "a_node_set_up_by_initialize_is_public_behind_its_proxy"
       ]
     ]
   },
@@ -43,8 +43,8 @@
   },
   "I-R4-auth-off-by-the-bind": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "        if self.is_public() && !self.auth.enabled {",
-    "new": "        if self.binds_non_loopback() && !self.auth.enabled {",
+    "old": "        if self.is_public() && !self.authentication.enabled {",
+    "new": "        if self.binds_non_loopback() && !self.authentication.enabled {",
     "runs": [
       [
         "-p",
@@ -93,7 +93,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "init_never_replaces_a_config"
+        "initialize_never_replaces_a_configuration"
       ]
     ]
   },
@@ -107,7 +107,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "init_writes_a_public_node_behind_its_proxy"
+        "initialize_writes_a_public_node_behind_its_proxy"
       ]
     ]
   },
@@ -121,7 +121,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "init_writes_a_public_node_behind_its_proxy"
+        "initialize_writes_a_public_node_behind_its_proxy"
       ]
     ]
   },
@@ -135,7 +135,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "init_takes_a_domain_name_only"
+        "initialize_takes_a_domain_name_only"
       ]
     ]
   },
@@ -149,7 +149,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "init_leaves_no_config_that_does_not_load"
+        "initialize_leaves_no_configuration_that_does_not_load"
       ]
     ]
   },
@@ -177,7 +177,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "init_writes_a_public_node_behind_its_proxy"
+        "initialize_writes_a_public_node_behind_its_proxy"
       ]
     ]
   },
@@ -191,7 +191,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "init_writes_a_public_node_behind_its_proxy"
+        "initialize_writes_a_public_node_behind_its_proxy"
       ]
     ]
   },
@@ -205,7 +205,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "init_writes_a_public_node_behind_its_proxy"
+        "initialize_writes_a_public_node_behind_its_proxy"
       ]
     ]
   },
@@ -267,7 +267,7 @@
   },
   "I-R20-a-down-ledgers-port-given-away": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "        if let Ok(folders) = crate::config::ledger_folders(&self.ledgers_dir) {",
+    "old": "        if let Ok(folders) = crate::config::ledger_folders(&self.ledgers_directory) {",
     "new": "        if let Ok(folders) = Err::<Vec<crate::config::LedgerFolder>, ()>(()) {",
     "runs": [
       [

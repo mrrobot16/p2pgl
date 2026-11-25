@@ -18,11 +18,11 @@
 //! [`crate::protocol::SUPPLY_TYPE_DISCRIMINATOR`]). The residual it left, and
 //! the reason this module exists, is a frame that genuinely *carries* the
 //! `Supply` discriminator: it passes the pre-cap because it "is" a `Supply`,
-//! and `MAX_SUPPLY_ENTRIES` (256) only applies **after** the buffering decode
+//! and `MAXIMUM_SUPPLY_ENTRIES` (256) only applies **after** the buffering decode
 //! has already built the multi-million-element `Content` tree.
 //!
 //! [`scan_supply_frame`] answers "does this frame declare more than
-//! `MAX_SUPPLY_ENTRIES` entries, or anything else serde would have to buffer?"
+//! `MAXIMUM_SUPPLY_ENTRIES` entries, or anything else serde would have to buffer?"
 //! by walking CBOR **headers only**, touching no payload bytes beyond the map
 //! keys and allocating nothing at all. The answer comes back before serde is
 //! handed the buffer, so the cardinality cap now runs where it always should
@@ -39,7 +39,7 @@
 //! **enum**, not of the `Supply` variant, so `Want.ids` and `HaveHeads`'
 //! `head_txids` / `directive_ids` amplify the same way — measured at **80×** on
 //! a frame packed with one-byte ids, i.e. ~84 MB of transient allocation for a
-//! 1 MiB `Want` that `MAX_WANT_IDS` then rejects *post*-decode. That was
+//! 1 MiB `Want` that `MAXIMUM_WANT_IDENTIFIERS` then rejects *post*-decode. That was
 //! bounded, not closed: T26's `NON_SUPPLY_FRAME_CAP` (1 MiB) caps one frame, but
 //! `ConnectionLimiter`'s 256 concurrent inbound connections multiply it to
 //! ~21 GB from allowlisted peers.
@@ -57,10 +57,10 @@
 //! The amplification is per-element structure overhead × element count, and the
 //! two bounds now compose:
 //!
-//! * `MAX_MESSAGE_SIZE` (16 MiB) bounds the **bytes** a frame may carry, so the
+//! * `MAXIMUM_MESSAGE_SIZE` (16 MiB) bounds the **bytes** a frame may carry, so the
 //!   payload serde copies out of it is bounded whatever its shape.
-//! * The cardinality caps — `MAX_SUPPLY_ENTRIES` (256), `MAX_WANT_IDS` (1,024),
-//!   `MAX_HAVE_HEADS` (4,096) — enforced here before the decode, bound the
+//! * The cardinality caps — `MAXIMUM_SUPPLY_ENTRIES` (256), `MAXIMUM_WANT_IDENTIFIERS` (1,024),
+//!   `MAXIMUM_HAVE_HEADS` (4,096) — enforced here before the decode, bound the
 //!   **elements** of every unbounded-cardinality array a `WireMessage` has.
 //!
 //! The `Want` and `HaveHeads` arrays are `Vec<String>` — leaves, so nothing can
@@ -74,10 +74,10 @@
 //! amplification. Every CBOR item costs one byte on the wire and ~32 bytes of
 //! `Content`, so a frame whose bytes are all *items* is the 50× case whether
 //! those items sit at the top level or inside an entry, and ONE entry holding a
-//! sixteen-million-element array is inside `MAX_SUPPLY_ENTRIES` by a factor of
+//! sixteen-million-element array is inside `MAXIMUM_SUPPLY_ENTRIES` by a factor of
 //! 256. [`ElementKind::Struct`] supplies the missing bound: an entry may spend
 //! at most `items` CBOR headers, so the frame's node count is bounded by
-//! `MAX_SUPPLY_ENTRIES × items` — 17,408 — rather than by its byte length. That
+//! `MAXIMUM_SUPPLY_ENTRIES × items` — 17,408 — rather than by its byte length. That
 //! is the constant multiple of the frame `decode_memory.rs` asserts.
 //!
 //! # The element-skip allowance (T43b)
@@ -106,7 +106,7 @@
 //!   allowance twice runs the pool dry and is refused on the visit budget.
 //!
 //! So the walk is bounded by the caps themselves, by construction, rather than
-//! by a hand-picked number: at most `MAX_SCAN_VISITS + Σ(bound.max × cost)`
+//! by a hand-picked number: at most `MAXIMUM_SCAN_VISITS + Σ(bound.max × cost)`
 //! header reads, each consuming at least one byte of a frame the receive path
 //! has already read. The top-level visit, key-count and key-length budgets stay
 //! exactly as tight as T43 set them.
@@ -129,7 +129,7 @@
 //!
 //! * The `Supply` scan is now the same private `walk` as the general one, so it
 //!   reads **every** top-level pair and puts every value it does not recognise
-//!   through `Scanner::skip_value` under [`MAX_SCAN_VISITS`] — which is what
+//!   through `Scanner::skip_value` under [`MAXIMUM_SCAN_VISITS`] — which is what
 //!   refuses a sixteen-million-item array however it is keyed, and wherever in
 //!   the map it is hidden.
 //! * `entries` is now an [`ArrayBound`] like any other, carrying
@@ -151,9 +151,9 @@
 //! # Fail-closed, and why that is safe for honest peers
 //!
 //! Every bound below rejects rather than tolerates: an indefinite-length item,
-//! a non-text map key, a key longer than [`MAX_SCAN_KEY_BYTES`], a map with more
-//! than [`MAX_SCAN_MAP_KEYS`] pairs, nesting past [`MAX_SCAN_DEPTH`], more than
-//! [`MAX_SCAN_VISITS`] headers, a missing `entries` key, or an `entries` value
+//! a non-text map key, a key longer than [`MAXIMUM_SCAN_KEY_BYTES`], a map with more
+//! than [`MAXIMUM_SCAN_MAP_KEYS`] pairs, nesting past [`MAXIMUM_SCAN_DEPTH`], more than
+//! [`MAXIMUM_SCAN_VISITS`] headers, a missing `entries` key, or an `entries` value
 //! that is not a definite-length array. None of those can come from an honest
 //! peer:
 //!
@@ -184,8 +184,8 @@
 //!
 //! T43b widens those same rules from "every `Supply` frame" to "every frame",
 //! which raises the bar for a future `WireMessage` variant: it must still encode
-//! as a definite-length map of at most [`MAX_SCAN_MAP_KEYS`] text keys of at most
-//! [`MAX_SCAN_KEY_BYTES`] bytes, and any new unbounded array it adds wants a
+//! as a definite-length map of at most [`MAXIMUM_SCAN_MAP_KEYS`] text keys of at most
+//! [`MAXIMUM_SCAN_KEY_BYTES`] bytes, and any new unbounded array it adds wants a
 //! [`ArrayBound`] beside the others — with the [`ElementKind`] that says how its
 //! elements may be stepped over. Every variant today is a three-to-five-field
 //! struct whose longest key is `"directive_ids"` (13 bytes), so the headroom is
@@ -210,14 +210,14 @@
 /// sixteen-million-item array behind an empty `entries`: the array is an
 /// unrecognised value, and unrecognised values still get 64 headers between
 /// them.
-pub const MAX_SCAN_VISITS: usize = 64;
+pub const MAXIMUM_SCAN_VISITS: usize = 64;
 
 /// Maximum container nesting the skipper may enter (T43).
 ///
 /// The honest path never enters one: the two values skipped before `entries` is
 /// reached are a text string and an integer, both leaves. Anything deeper is a
 /// nesting bomb aimed at the scan.
-pub const MAX_SCAN_DEPTH: usize = 4;
+pub const MAXIMUM_SCAN_DEPTH: usize = 4;
 
 /// Maximum pairs the top-level map may declare (T43).
 ///
@@ -225,13 +225,13 @@ pub const MAX_SCAN_DEPTH: usize = 4;
 /// `more`); a `Supply` is three. 16 is generous headroom, and refusing an
 /// absurd count up front stops a header claiming `u64::MAX` pairs from turning
 /// the key loop into the attack.
-pub const MAX_SCAN_MAP_KEYS: u64 = 16;
+pub const MAXIMUM_SCAN_MAP_KEYS: u64 = 16;
 
 /// Maximum byte length of a top-level map key the scan will read (T43).
 ///
 /// The longest real key on any variant is `"directive_ids"` (13 bytes);
 /// `"entries"` is seven.
-pub const MAX_SCAN_KEY_BYTES: u64 = 64;
+pub const MAXIMUM_SCAN_KEY_BYTES: u64 = 64;
 
 /// What the elements of a bounded array are, and therefore how a walk may step
 /// over one it has already proven to be within cap (T43b, H-09).
@@ -282,14 +282,14 @@ impl ElementKind {
 /// The caller owns the whole policy — which keys are arrays, what each one's cap
 /// is, and what to call it in an error — so this module stays a CBOR walker with
 /// no opinion about the protocol. `crate::protocol` builds the list from the
-/// same `MAX_WANT_IDS` / `MAX_HAVE_HEADS` constants its post-decode cardinality
+/// same `MAXIMUM_WANT_IDENTIFIERS` / `MAXIMUM_HAVE_HEADS` constants its post-decode cardinality
 /// check uses, which is what keeps the two enforcement points from drifting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArrayBound {
     /// The top-level map key whose value is the array.
     pub key: &'static [u8],
     /// Maximum element count the array's header may claim.
-    pub max: usize,
+    pub maximum: usize,
     /// The caller's name for this bound, echoed back in
     /// [`ScanOutcome::OverBound`]. Opaque here: the scan never interprets it.
     pub label: &'static str,
@@ -320,7 +320,7 @@ pub enum ScanOutcome {
         /// The element count the array header CLAIMED.
         claimed: u64,
         /// The bound it broke.
-        max: usize,
+        maximum: usize,
     },
 }
 
@@ -345,11 +345,11 @@ pub enum CborScanError {
     IndefiniteLength,
     /// A header used a reserved additional-info value (28–30).
     MalformedHeader(u8),
-    /// The top-level map declared more than [`MAX_SCAN_MAP_KEYS`] pairs.
+    /// The top-level map declared more than [`MAXIMUM_SCAN_MAP_KEYS`] pairs.
     TooManyMapKeys(u64),
     /// A top-level map key was not a text string.
     NonTextKey,
-    /// A top-level map key declared more than [`MAX_SCAN_KEY_BYTES`] bytes.
+    /// A top-level map key declared more than [`MAXIMUM_SCAN_KEY_BYTES`] bytes.
     KeyTooLong(u64),
     /// The `entries` key's value was not a definite-length array.
     EntriesNotAnArray,
@@ -371,13 +371,13 @@ pub enum CborScanError {
     /// unambiguous, and stops a second `entries` from being smuggled past a
     /// harmless first one.
     DuplicateKey,
-    /// The scan read [`MAX_SCAN_VISITS`] headers without finishing the walk.
+    /// The scan read [`MAXIMUM_SCAN_VISITS`] headers without finishing the walk.
     ///
     /// Also how an over-budget [`ElementKind::Struct`] element is refused, and
     /// how a frame that repeats a recognised key to draw the element-skip
     /// allowance twice runs the frame-wide pool dry (T43b, H-09).
     VisitBudgetExhausted,
-    /// A skipped value nested deeper than [`MAX_SCAN_DEPTH`].
+    /// A skipped value nested deeper than [`MAXIMUM_SCAN_DEPTH`].
     DepthExceeded,
     /// A key named by an [`ArrayBound`] held something other than a
     /// definite-length array (T43b).
@@ -417,14 +417,14 @@ impl std::fmt::Display for CborScanError {
             Self::TooManyMapKeys(pairs) => {
                 write!(
                     formatter,
-                    "map declares {pairs} pairs (max {MAX_SCAN_MAP_KEYS})"
+                    "map declares {pairs} pairs (max {MAXIMUM_SCAN_MAP_KEYS})"
                 )
             }
             Self::NonTextKey => write!(formatter, "non-text map key"),
-            Self::KeyTooLong(len) => {
+            Self::KeyTooLong(length) => {
                 write!(
                     formatter,
-                    "map key is {len} bytes (max {MAX_SCAN_KEY_BYTES})"
+                    "map key is {length} bytes (max {MAXIMUM_SCAN_KEY_BYTES})"
                 )
             }
             Self::EntriesNotAnArray => {
@@ -438,11 +438,11 @@ impl std::fmt::Display for CborScanError {
             Self::VisitBudgetExhausted => {
                 write!(
                     formatter,
-                    "scan budget exhausted after {MAX_SCAN_VISITS} headers"
+                    "scan budget exhausted after {MAXIMUM_SCAN_VISITS} headers"
                 )
             }
             Self::DepthExceeded => {
-                write!(formatter, "CBOR nesting deeper than {MAX_SCAN_DEPTH}")
+                write!(formatter, "CBOR nesting deeper than {MAXIMUM_SCAN_DEPTH}")
             }
             Self::BoundedKeyNotAnArray(label) => {
                 write!(formatter, "{label} ids are not a definite-length array")
@@ -482,12 +482,12 @@ enum Head {
 /// A budgeted, non-allocating cursor over CBOR headers.
 struct Scanner<'a> {
     data: &'a [u8],
-    pos: usize,
+    position: usize,
     visits: usize,
     /// Extra header reads granted for stepping over the elements of arrays whose
     /// counts have already been proven within cap (T43b).
     ///
-    /// Separate from [`MAX_SCAN_VISITS`] so that proving a 4,096-id
+    /// Separate from [`MAXIMUM_SCAN_VISITS`] so that proving a 4,096-id
     /// `head_txids` is within cap — and then walking past it to reach
     /// `directive_ids` — cannot buy a hostile frame any extra budget for the
     /// parts of the walk that are *not* bounded by a cap. See the module docs.
@@ -498,7 +498,7 @@ impl<'a> Scanner<'a> {
     fn new(data: &'a [u8]) -> Self {
         Self {
             data,
-            pos: 0,
+            position: 0,
             visits: 0,
             granted: 0,
         }
@@ -506,32 +506,38 @@ impl<'a> Scanner<'a> {
 
     /// Consume `N` bytes as a fixed array. No indexing, so no panic path.
     fn take_array<const N: usize>(&mut self) -> Result<[u8; N], CborScanError> {
-        let end = self.pos.checked_add(N).ok_or(CborScanError::Truncated)?;
+        let end = self
+            .position
+            .checked_add(N)
+            .ok_or(CborScanError::Truncated)?;
         let slice = self
             .data
-            .get(self.pos..end)
+            .get(self.position..end)
             .ok_or(CborScanError::Truncated)?;
         let mut out = [0u8; N];
         out.copy_from_slice(slice);
-        self.pos = end;
+        self.position = end;
         Ok(out)
     }
 
     /// Consume and return `len` payload bytes.
-    fn take(&mut self, len: u64) -> Result<&'a [u8], CborScanError> {
-        let len = usize::try_from(len).map_err(|_| CborScanError::Truncated)?;
-        let end = self.pos.checked_add(len).ok_or(CborScanError::Truncated)?;
+    fn take(&mut self, length: u64) -> Result<&'a [u8], CborScanError> {
+        let length = usize::try_from(length).map_err(|_| CborScanError::Truncated)?;
+        let end = self
+            .position
+            .checked_add(length)
+            .ok_or(CborScanError::Truncated)?;
         let slice = self
             .data
-            .get(self.pos..end)
+            .get(self.position..end)
             .ok_or(CborScanError::Truncated)?;
-        self.pos = end;
+        self.position = end;
         Ok(slice)
     }
 
     /// Skip `len` payload bytes without reading them.
-    fn skip(&mut self, len: u64) -> Result<(), CborScanError> {
-        self.take(len).map(|_| ())
+    fn skip(&mut self, length: u64) -> Result<(), CborScanError> {
+        self.take(length).map(|_| ())
     }
 
     /// Read one CBOR header, charging it to the visit budget.
@@ -541,14 +547,14 @@ impl<'a> Scanner<'a> {
     /// honest peer never sends one.
     fn head(&mut self) -> Result<Head, CborScanError> {
         self.visits += 1;
-        if self.visits > MAX_SCAN_VISITS.saturating_add(self.granted) {
+        if self.visits > MAXIMUM_SCAN_VISITS.saturating_add(self.granted) {
             return Err(CborScanError::VisitBudgetExhausted);
         }
         let initial = u8::from_be_bytes(self.take_array::<1>()?);
         let major = initial >> 5;
-        let info = initial & 0x1f;
-        let argument: u64 = match info {
-            0..=23 => u64::from(info),
+        let information = initial & 0x1f;
+        let argument: u64 = match information {
+            0..=23 => u64::from(information),
             24 => u64::from(u8::from_be_bytes(self.take_array::<1>()?)),
             25 => u64::from(u16::from_be_bytes(self.take_array::<2>()?)),
             26 => u64::from(u32::from_be_bytes(self.take_array::<4>()?)),
@@ -578,7 +584,7 @@ impl<'a> Scanner<'a> {
     /// and the failure a [`CborScanError`].
     fn skip_value(&mut self) -> Result<(), CborScanError> {
         // Remaining item counts for each enclosing container. A fixed array
-        // rather than a `Vec` because [`MAX_SCAN_DEPTH`] already bounds how deep
+        // rather than a `Vec` because [`MAXIMUM_SCAN_DEPTH`] already bounds how deep
         // this can go, and because the scan's contract is that it allocates
         // NOTHING: T43 could honour that with a `Vec` only because every value
         // it skipped was a leaf, and H-09 sends it through `Supply` entries,
@@ -586,7 +592,7 @@ impl<'a> Scanner<'a> {
         // allocation the guard performs on behalf of a hostile frame — the one
         // thing this module exists to avoid — and would land in
         // `decode_memory.rs`'s measurement besides.
-        let mut enclosing = [0u64; MAX_SCAN_DEPTH];
+        let mut enclosing = [0u64; MAXIMUM_SCAN_DEPTH];
         let mut depth: usize = 0;
         let mut remaining: u64 = 1;
         loop {
@@ -605,8 +611,8 @@ impl<'a> Scanner<'a> {
             remaining -= 1;
             let items = match self.head()? {
                 Head::Integer | Head::Simple => continue,
-                Head::Bytes(len) | Head::Text(len) => {
-                    self.skip(len)?;
+                Head::Bytes(length) | Head::Text(length) => {
+                    self.skip(length)?;
                     continue;
                 }
                 // A tag is a prefix, not a container: one more item follows it
@@ -639,7 +645,7 @@ impl<'a> Scanner<'a> {
     /// Read the top-level map header and return its declared pair count.
     ///
     /// Shared by both public scans so "a frame is a definite-length map of at
-    /// most [`MAX_SCAN_MAP_KEYS`] pairs" is stated once. Refusing an absurd pair
+    /// most [`MAXIMUM_SCAN_MAP_KEYS`] pairs" is stated once. Refusing an absurd pair
     /// count here, before the key loop, is what stops a header claiming
     /// `u64::MAX` pairs from turning the loop itself into the attack.
     fn open_top_level_map(&mut self) -> Result<u64, CborScanError> {
@@ -647,7 +653,7 @@ impl<'a> Scanner<'a> {
             Head::Map(pairs) => pairs,
             _ => return Err(CborScanError::NotAMap),
         };
-        if pairs > MAX_SCAN_MAP_KEYS {
+        if pairs > MAXIMUM_SCAN_MAP_KEYS {
             return Err(CborScanError::TooManyMapKeys(pairs));
         }
         Ok(pairs)
@@ -656,16 +662,16 @@ impl<'a> Scanner<'a> {
     /// Read one top-level map key and return its bytes.
     ///
     /// The only payload bytes either scan ever reads: at most
-    /// [`MAX_SCAN_KEY_BYTES`] of them, and only so the key can be compared.
+    /// [`MAXIMUM_SCAN_KEY_BYTES`] of them, and only so the key can be compared.
     fn map_key(&mut self) -> Result<&'a [u8], CborScanError> {
-        let len = match self.head()? {
-            Head::Text(len) => len,
+        let length = match self.head()? {
+            Head::Text(length) => length,
             _ => return Err(CborScanError::NonTextKey),
         };
-        if len > MAX_SCAN_KEY_BYTES {
-            return Err(CborScanError::KeyTooLong(len));
+        if length > MAXIMUM_SCAN_KEY_BYTES {
+            return Err(CborScanError::KeyTooLong(length));
         }
-        self.take(len)
+        self.take(length)
     }
 
     /// Step over `count` definite-length text strings — the elements of an array
@@ -690,7 +696,7 @@ impl<'a> Scanner<'a> {
         self.granted = self.granted.saturating_add(count);
         for _ in 0..count {
             match self.head()? {
-                Head::Text(len) => self.skip(len)?,
+                Head::Text(length) => self.skip(length)?,
                 _ => return Err(CborScanError::NonTextArrayElement(label)),
             }
         }
@@ -708,7 +714,7 @@ impl<'a> Scanner<'a> {
     /// be imposed. Each element gets `items`, and then two things happen to it:
     ///
     /// * **It is a ceiling, not just an allowance.** A grant only widens
-    ///   [`Self::head`]'s comparison against `MAX_SCAN_VISITS + granted`, so an
+    ///   [`Self::head`]'s comparison against `MAXIMUM_SCAN_VISITS + granted`, so an
     ///   element could otherwise also draw on however much of the top-level
     ///   budget the walk had not spent — which would make the per-element bound
     ///   `items + 64`, and a different number for every frame shape. Comparing
@@ -718,7 +724,7 @@ impl<'a> Scanner<'a> {
     /// * **What it does not spend is handed back**, so `granted` ends up equal
     ///   to what the elements ACTUALLY spent. Without that, a frame of 256 empty
     ///   maps would bank ~17,000 unspent headers and could spend them on the
-    ///   parts of the walk no cap covers; with it, [`MAX_SCAN_VISITS`] keeps
+    ///   parts of the walk no cap covers; with it, [`MAXIMUM_SCAN_VISITS`] keeps
     ///   governing everything outside these arrays exactly as it did before.
     ///
     /// The caller owes the same thing [`Self::skip_text_elements`] is owed:
@@ -776,7 +782,7 @@ impl<'a> KeyAllowlist<'a> {
     ///
     /// The assertion is on the ALLOWLIST, never on the frame: it depends on a
     /// `&'static` constant this crate writes, so it either always holds or never
-    /// does and no peer can reach it. [`MAX_SCAN_MAP_KEYS`] caps a frame at 16
+    /// does and no peer can reach it. [`MAXIMUM_SCAN_MAP_KEYS`] caps a frame at 16
     /// pairs, so an allowlist longer than `seen` can track would be pointless as
     /// well as untrackable.
     fn of(keys: &'a [&'static [u8]]) -> Self {
@@ -836,7 +842,7 @@ impl<'a> KeyAllowlist<'a> {
 /// split is what makes "nothing in this frame is unbounded" checkable:
 ///
 /// * a value under a key no [`ArrayBound`] names goes through
-///   [`Scanner::skip_value`] on the ordinary [`MAX_SCAN_VISITS`] budget, so a
+///   [`Scanner::skip_value`] on the ordinary [`MAXIMUM_SCAN_VISITS`] budget, so a
 ///   wide or deep one is refused wherever in the map it sits;
 /// * a bounded array over its cap is refused AT ITS HEADER, before an element
 ///   byte is touched;
@@ -856,7 +862,7 @@ fn walk(
     // visit budget then refuses the walk.
     let mut allowance: usize = bounds
         .iter()
-        .map(|bound| bound.max.saturating_mul(bound.elements.header_cost()))
+        .map(|bound| bound.maximum.saturating_mul(bound.elements.header_cost()))
         .fold(0usize, usize::saturating_add);
     for _ in 0..pairs {
         let key = scanner.map_key()?;
@@ -874,12 +880,12 @@ fn walk(
         let over_bound = || ScanOutcome::OverBound {
             label: bound.label,
             claimed,
-            max: bound.max,
+            maximum: bound.maximum,
         };
         let Ok(count) = usize::try_from(claimed) else {
             return Ok(over_bound());
         };
-        if count > bound.max {
+        if count > bound.maximum {
             return Ok(over_bound());
         }
         // `count <= bound.max` from here, so the allowance this array draws is
@@ -901,7 +907,7 @@ fn walk(
 /// key set alone (T43, rewritten by H-09).
 ///
 /// The strict counterpart of [`scan_bounded_arrays`], for the one variant T26's
-/// peek gate deliberately admits at the full 16 MiB `MAX_MESSAGE_SIZE` — and
+/// peek gate deliberately admits at the full 16 MiB `MAXIMUM_MESSAGE_SIZE` — and
 /// therefore the one whose every byte has to be accounted for here rather than
 /// by a byte cap. It is the same `walk`, with two rules added:
 ///
@@ -978,17 +984,17 @@ pub fn scan_bounded_arrays(
 mod tests {
     use super::*;
     use crate::protocol::{
-        DirectiveKind, SupplyEntry, WireMessage, MAX_HAVE_HEADS, MAX_SUPPLY_ENTRIES,
-        MAX_SUPPLY_ENTRY_ITEMS, MAX_WANT_IDS, NON_SUPPLY_ARRAY_BOUNDS, SUPPLY_ARRAY_BOUNDS,
-        SUPPLY_TOP_LEVEL_KEYS, SUPPLY_TYPE_DISCRIMINATOR,
+        DirectiveKind, SupplyEntry, WireMessage, MAXIMUM_HAVE_HEADS, MAXIMUM_SUPPLY_ENTRIES,
+        MAXIMUM_SUPPLY_ENTRY_ITEMS, MAXIMUM_WANT_IDENTIFIERS, NON_SUPPLY_ARRAY_BOUNDS,
+        SUPPLY_ARRAY_BOUNDS, SUPPLY_TOP_LEVEL_KEYS, SUPPLY_TYPE_DISCRIMINATOR,
     };
 
     /// A maximal honest entry: every key the closed envelope set allows, which
     /// is the most CBOR items an entry can honestly be worth and therefore what
-    /// `MAX_SUPPLY_ENTRY_ITEMS` has to cover (H-09).
+    /// `MAXIMUM_SUPPLY_ENTRY_ITEMS` has to cover (H-09).
     fn entry(index: usize) -> SupplyEntry {
         SupplyEntry {
-            id: format!("{index:064x}"),
+            identifier: format!("{index:064x}"),
             kind: DirectiveKind::Open,
             economic_bean: "2024-01-01 open Assets:Cash USD".to_owned(),
             envelope: ledger::service::ENVELOPE_KEYS
@@ -1028,13 +1034,13 @@ mod tests {
     /// Since H-09 it pins one thing more, and the expensive-looking part is the
     /// point: every entry is a maximal one, so a 256-entry frame is walked
     /// element by element and every one of them has to fit
-    /// `MAX_SUPPLY_ENTRY_ITEMS`. A budget the real encoding could not meet would
+    /// `MAXIMUM_SUPPLY_ENTRY_ITEMS`. A budget the real encoding could not meet would
     /// break honest traffic on the next `Supply` a peer sent.
     #[test]
     fn honest_supply_frames_scan_within_their_bounds() {
         // 23/24 and 255/256 straddle CBOR's additional-info encoding boundaries
         // (inline, one-byte, two-byte), so all three argument widths are covered.
-        for count in [0usize, 1, 23, 24, 255, MAX_SUPPLY_ENTRIES] {
+        for count in [0usize, 1, 23, 24, 255, MAXIMUM_SUPPLY_ENTRIES] {
             let message = WireMessage::supply((0..count).map(entry).collect());
             let cbor = message.to_cbor().unwrap();
             assert_eq!(
@@ -1050,13 +1056,13 @@ mod tests {
         }
         // The claim is read off the array the frame really carries, not guessed:
         // one entry over the cap is refused naming the count ciborium wrote.
-        let over_cap = WireMessage::supply((0..MAX_SUPPLY_ENTRIES + 1).map(entry).collect());
+        let over_cap = WireMessage::supply((0..MAXIMUM_SUPPLY_ENTRIES + 1).map(entry).collect());
         assert_eq!(
             scan_supply(&over_cap.to_cbor().unwrap()),
             Ok(ScanOutcome::OverBound {
                 label: "supply",
-                claimed: MAX_SUPPLY_ENTRIES as u64 + 1,
-                max: MAX_SUPPLY_ENTRIES,
+                claimed: MAXIMUM_SUPPLY_ENTRIES as u64 + 1,
+                maximum: MAXIMUM_SUPPLY_ENTRIES,
             })
         );
     }
@@ -1064,7 +1070,7 @@ mod tests {
     /// What an honestly-encoded entry actually costs the element-skip allowance,
     /// measured rather than assumed (H-09).
     ///
-    /// `MAX_SUPPLY_ENTRY_ITEMS` is the bound that stops a frame hiding its
+    /// `MAXIMUM_SUPPLY_ENTRY_ITEMS` is the bound that stops a frame hiding its
     /// amplification inside `entries`, so it has to sit above what the real
     /// encoder emits and well below anything that would let one entry matter.
     /// Binary-searching the budget an entry needs pins both halves: if a field
@@ -1073,11 +1079,11 @@ mod tests {
     #[test]
     fn an_honest_entry_costs_far_less_than_its_item_budget() {
         let frame = WireMessage::supply(vec![entry(0)]).to_cbor().unwrap();
-        let needed = (1..=MAX_SUPPLY_ENTRY_ITEMS)
+        let needed = (1..=MAXIMUM_SUPPLY_ENTRY_ITEMS)
             .find(|items| {
                 let bounds = [ArrayBound {
                     key: b"entries",
-                    max: MAX_SUPPLY_ENTRIES,
+                    maximum: MAXIMUM_SUPPLY_ENTRIES,
                     label: "supply",
                     elements: ElementKind::Struct { items: *items },
                 }];
@@ -1092,7 +1098,7 @@ mod tests {
              the envelope key and header, and 2 per envelope key"
         );
         assert!(
-            needed * 4 <= MAX_SUPPLY_ENTRY_ITEMS,
+            needed * 4 <= MAXIMUM_SUPPLY_ENTRY_ITEMS,
             "the budget must keep a 4x margin over the real encoding"
         );
     }
@@ -1111,7 +1117,7 @@ mod tests {
             Ok(ScanOutcome::OverBound {
                 label: "supply",
                 claimed: 10_000_000,
-                max: MAX_SUPPLY_ENTRIES,
+                maximum: MAXIMUM_SUPPLY_ENTRIES,
             })
         );
     }
@@ -1168,7 +1174,7 @@ mod tests {
 
     /// The other half of the same hole: the payload hidden INSIDE `entries`.
     ///
-    /// One element is within `MAX_SUPPLY_ENTRIES` by a factor of 256, so no
+    /// One element is within `MAXIMUM_SUPPLY_ENTRIES` by a factor of 256, so no
     /// bound on the entry COUNT can see this — T43's header claim said `1` and
     /// was perfectly true. `ElementKind::Struct` is what refuses it: the entry
     /// is walked, and it runs out of its item budget long before its ten
@@ -1203,8 +1209,8 @@ mod tests {
         // separates this from honest traffic.
         let mut spread = supply_prefix();
         spread.push(0x99);
-        spread.extend_from_slice(&(MAX_SUPPLY_ENTRIES as u16).to_be_bytes());
-        for _ in 0..MAX_SUPPLY_ENTRIES {
+        spread.extend_from_slice(&(MAXIMUM_SUPPLY_ENTRIES as u16).to_be_bytes());
+        for _ in 0..MAXIMUM_SUPPLY_ENTRIES {
             spread.extend_from_slice(&empty_string_array(1_000));
         }
         assert_eq!(
@@ -1226,8 +1232,8 @@ mod tests {
         let mut frame = vec![0xa3];
         frame.extend_from_slice(SUPPLY_TYPE_DISCRIMINATOR);
         frame.extend_from_slice(b"\x67entries\x99");
-        frame.extend_from_slice(&(MAX_SUPPLY_ENTRIES as u16).to_be_bytes());
-        frame.extend(std::iter::repeat_n(0xa0u8, MAX_SUPPLY_ENTRIES));
+        frame.extend_from_slice(&(MAXIMUM_SUPPLY_ENTRIES as u16).to_be_bytes());
+        frame.extend(std::iter::repeat_n(0xa0u8, MAXIMUM_SUPPLY_ENTRIES));
         frame.extend_from_slice(b"\x61v");
         frame.push(0x99);
         frame.extend_from_slice(&1000u16.to_be_bytes());
@@ -1420,7 +1426,7 @@ mod tests {
         array
     }
 
-    fn hex_ids(count: usize) -> Vec<String> {
+    fn hexadecimal_identifiers(count: usize) -> Vec<String> {
         (0..count).map(|index| format!("{index:064x}")).collect()
     }
 
@@ -1436,7 +1442,7 @@ mod tests {
     /// burden of proof: it pins that ciborium emits definite lengths for these
     /// variants too (an indefinite head anywhere would make `scan` return
     /// `IndefiniteLength`), that their keys are text and within
-    /// `MAX_SCAN_KEY_BYTES`, that their maps are within `MAX_SCAN_MAP_KEYS`, and
+    /// `MAXIMUM_SCAN_KEY_BYTES`, that their maps are within `MAXIMUM_SCAN_MAP_KEYS`, and
     /// — the T43b-specific part — that the element-skip allowance is enough to
     /// walk a page that is full in BOTH of `HaveHeads`' arrays, with `more` set
     /// exactly as `paginate_have_heads` sets it.
@@ -1447,22 +1453,28 @@ mod tests {
             WireMessage::want(Vec::new()),
         ];
         // 23/24 and 255/256 straddle CBOR's additional-info encoding boundaries.
-        for count in [1usize, 23, 24, 255, 256, MAX_WANT_IDS] {
-            frames.push(WireMessage::want(hex_ids(count)));
+        for count in [1usize, 23, 24, 255, 256, MAXIMUM_WANT_IDENTIFIERS] {
+            frames.push(WireMessage::want(hexadecimal_identifiers(count)));
         }
-        for count in [0usize, 1, MAX_HAVE_HEADS] {
+        for count in [0usize, 1, MAXIMUM_HAVE_HEADS] {
             for more in [false, true] {
                 frames.push(WireMessage::have_heads_page(
-                    hex_ids(count),
-                    hex_ids(count),
+                    hexadecimal_identifiers(count),
+                    hexadecimal_identifiers(count),
                     more,
                 ));
             }
         }
         // The asymmetric pages `paginate_have_heads` produces when one list runs
         // out before the other: a full array beside an absent one.
-        frames.push(WireMessage::have_heads(hex_ids(MAX_HAVE_HEADS), Vec::new()));
-        frames.push(WireMessage::have_heads(Vec::new(), hex_ids(MAX_HAVE_HEADS)));
+        frames.push(WireMessage::have_heads(
+            hexadecimal_identifiers(MAXIMUM_HAVE_HEADS),
+            Vec::new(),
+        ));
+        frames.push(WireMessage::have_heads(
+            Vec::new(),
+            hexadecimal_identifiers(MAXIMUM_HAVE_HEADS),
+        ));
 
         for message in frames {
             let cbor = message.to_cbor().unwrap();
@@ -1483,7 +1495,7 @@ mod tests {
     /// arrays, so a forged second one is only reachable by walking all the way
     /// through an honest-full first one.
     ///
-    /// The first array holds exactly `MAX_HAVE_HEADS` elements — far past the
+    /// The first array holds exactly `MAXIMUM_HAVE_HEADS` elements — far past the
     /// 64-visit budget the T43 scan ran on — and the second claims ten million
     /// with no elements at all behind it. A walker that stopped at the first
     /// array, or that ran out of budget inside it, would return `WithinBounds`
@@ -1494,7 +1506,7 @@ mod tests {
         frame.extend_from_slice(b"\x64type\x6ahave_heads");
         frame.extend_from_slice(b"\x61v\x01");
         frame.extend_from_slice(b"\x6ahead_txids");
-        frame.extend_from_slice(&empty_string_array(MAX_HAVE_HEADS as u32));
+        frame.extend_from_slice(&empty_string_array(MAXIMUM_HAVE_HEADS as u32));
         frame.extend_from_slice(b"\x6ddirective_ids");
         frame.extend_from_slice(&array_header_claiming(10_000_000));
         assert_eq!(
@@ -1502,7 +1514,7 @@ mod tests {
             Ok(ScanOutcome::OverBound {
                 label: "have_heads",
                 claimed: 10_000_000,
-                max: MAX_HAVE_HEADS,
+                maximum: MAXIMUM_HAVE_HEADS,
             })
         );
     }
@@ -1526,7 +1538,7 @@ mod tests {
             Ok(ScanOutcome::OverBound {
                 label: "want",
                 claimed: 10_000_000,
-                max: MAX_WANT_IDS,
+                maximum: MAXIMUM_WANT_IDENTIFIERS,
             })
         );
     }
@@ -1544,7 +1556,7 @@ mod tests {
         let mut frame = vec![0xa3];
         for _ in 0..3 {
             frame.extend_from_slice(b"\x6ahead_txids");
-            frame.extend_from_slice(&empty_string_array(MAX_HAVE_HEADS as u32));
+            frame.extend_from_slice(&empty_string_array(MAXIMUM_HAVE_HEADS as u32));
         }
         assert_eq!(scan(&frame), Err(CborScanError::VisitBudgetExhausted));
     }

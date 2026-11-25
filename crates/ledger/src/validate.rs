@@ -52,20 +52,20 @@ pub struct CurrencyImbalance {
 }
 
 impl std::fmt::Display for ValidationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ValidationError::UnbalancedTransaction { imbalances } => {
                 let details: Vec<String> = imbalances
                     .iter()
-                    .map(|i| format!("{} {}", i.amount, i.currency))
+                    .map(|imbalance| format!("{} {}", imbalance.amount, imbalance.currency))
                     .collect();
-                write!(f, "Unbalanced transaction: {}", details.join(", "))
+                write!(formatter, "Unbalanced transaction: {}", details.join(", "))
             }
             ValidationError::InvalidElision { reason } => {
-                write!(f, "Invalid elision: {reason}")
+                write!(formatter, "Invalid elision: {reason}")
             }
             ValidationError::AccountNotOpen { account, date } => {
-                write!(f, "Account {account} not open at {date}")
+                write!(formatter, "Account {account} not open at {date}")
             }
             ValidationError::AccountClosed {
                 account,
@@ -73,7 +73,7 @@ impl std::fmt::Display for ValidationError {
                 transaction_date,
             } => {
                 write!(
-                    f,
+                    formatter,
                     "Account {account} closed on {close_date}, cannot post on {transaction_date}"
                 )
             }
@@ -83,13 +83,13 @@ impl std::fmt::Display for ValidationError {
                 allowed,
             } => {
                 write!(
-                    f,
+                    formatter,
                     "Account {account} does not accept {currency}; allowed: {}",
                     allowed.join(", ")
                 )
             }
             ValidationError::InvalidPosting { message } => {
-                write!(f, "Invalid posting: {message}")
+                write!(formatter, "Invalid posting: {message}")
             }
         }
     }
@@ -113,10 +113,10 @@ impl ValidationError {
 
 // ─── Amount magnitude cap (H-17, T76) ────────────────────────────────────────
 
-use crate::limits::MAX_AMOUNT_MAGNITUDE;
+use crate::limits::MAXIMUM_AMOUNT_MAGNITUDE;
 
 /// Whether `number` is inside the amount cap: `|number| ≤`
-/// [`MAX_AMOUNT_MAGNITUDE`] (`10^21`), at any precision (T76).
+/// [`MAXIMUM_AMOUNT_MAGNITUDE`] (`10^21`), at any precision (T76).
 ///
 /// Compared exactly on the integers: `|mantissa| ≤ 10^21 × 10^scale`. From
 /// scale 8 on, `10^(21 + scale)` exceeds every mantissa a `Decimal` can hold,
@@ -124,7 +124,7 @@ use crate::limits::MAX_AMOUNT_MAGNITUDE;
 pub fn amount_within_cap(number: Decimal) -> bool {
     let magnitude = number.mantissa().unsigned_abs();
     match 10u128.checked_pow(number.scale()) {
-        Some(unit) => match MAX_AMOUNT_MAGNITUDE.checked_mul(unit) {
+        Some(unit) => match MAXIMUM_AMOUNT_MAGNITUDE.checked_mul(unit) {
             Some(bound) => magnitude <= bound,
             // `10^(21 + scale)` past `u128` is past every mantissa too.
             None => true,
@@ -143,11 +143,11 @@ pub struct AmountCapError {
 }
 
 impl std::fmt::Display for AmountCapError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
-            f,
+            formatter,
             "{} {} exceeds the amount cap: an amount that is summed into a balance must \
-             have magnitude at most {MAX_AMOUNT_MAGNITUDE} (10^21) (H-17, M-50)",
+             have magnitude at most {MAXIMUM_AMOUNT_MAGNITUDE} (10^21) (H-17, M-50)",
             self.label, self.number
         )
     }
@@ -170,7 +170,7 @@ pub fn explain_unrepresentable_amount(text: &str) -> Option<String> {
     let (integer, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
     let digits = |part: &str| {
         part.chars()
-            .filter(|c| *c != '_' && *c != ',')
+            .filter(|character| *character != '_' && *character != ',')
             .collect::<String>()
     };
     let (integer, fraction) = (digits(integer), digits(fraction));
@@ -178,7 +178,7 @@ pub fn explain_unrepresentable_amount(text: &str) -> Option<String> {
         || !integer
             .chars()
             .chain(fraction.chars())
-            .all(|c| c.is_ascii_digit())
+            .all(|character| character.is_ascii_digit())
     {
         return None;
     }
@@ -193,12 +193,12 @@ pub fn explain_unrepresentable_amount(text: &str) -> Option<String> {
     let mantissa_digits = format!("{integer}{fraction}");
     let mantissa_digits = mantissa_digits.trim_start_matches('0');
     let significant = mantissa_digits.len();
-    const MAX_MANTISSA: u128 = (1u128 << 96) - 1;
+    const MAXIMUM_MANTISSA: u128 = (1u128 << 96) - 1;
     let too_long = !mantissa_digits.is_empty()
         && (significant > 38
             || mantissa_digits
                 .parse::<u128>()
-                .map_or(true, |mantissa| mantissa > MAX_MANTISSA));
+                .map_or(true, |mantissa| mantissa > MAXIMUM_MANTISSA));
     if too_long {
         return Some(format!(
             "amount {text} has {significant} significant digits, trailing zeros included; a \
@@ -228,8 +228,10 @@ fn check_posting_amounts(posting: &Posting) -> Result<(), AmountCapError> {
         check_amount_cap("cost", cost_amount.number)?;
     }
     match posting.price {
-        Some(PriceSpec::Unit(ref amount)) => check_amount_cap("unit price", amount.number),
-        Some(PriceSpec::Total(ref amount)) => check_amount_cap("total price", amount.number),
+        Some(PriceSpecification::Unit(ref amount)) => check_amount_cap("unit price", amount.number),
+        Some(PriceSpecification::Total(ref amount)) => {
+            check_amount_cap("total price", amount.number)
+        }
         None => Ok(()),
     }
 }
@@ -287,16 +289,16 @@ fn amount_cap_violation(error: AmountCapError) -> ValidationError {
 /// If the transaction has an elided posting, this resolves it in-place.
 /// Returns the resolved transaction (with elided posting filled in, if any).
 ///
-/// Also enforces the amount cap ([`MAX_AMOUNT_MAGNITUDE`], `|amount| ≤ 10^21`
+/// Also enforces the amount cap ([`MAXIMUM_AMOUNT_MAGNITUDE`], `|amount| ≤ 10^21`
 /// at any precision) on every amount the transaction carries — units, cost,
 /// price — and on the resolved elided amount. Every path that admits a
 /// transaction runs this function, so the cap holds on each of them without a
 /// second call site.
 pub fn validate_transaction(
-    txn: &Transaction,
+    transaction: &Transaction,
     accounts: &AccountState,
 ) -> Result<Transaction, ValidationError> {
-    validate_transaction_under(txn, accounts, LifecycleRule::Authoring(None))
+    validate_transaction_under(transaction, accounts, LifecycleRule::Authoring(None))
 }
 
 /// [`validate_transaction`] for DATA — a transaction a peer supplied, the
@@ -306,10 +308,10 @@ pub fn validate_transaction(
 /// and every replica admits the same set in every arrival order. I1, I2 and
 /// the amount cap are the same as for a local write.
 pub fn validate_transaction_as_data(
-    txn: &Transaction,
+    transaction: &Transaction,
     accounts: &AccountState,
 ) -> Result<Transaction, ValidationError> {
-    validate_transaction_under(txn, accounts, LifecycleRule::Data)
+    validate_transaction_under(transaction, accounts, LifecycleRule::Data)
 }
 
 /// I3 for a `balance` assertion as DATA (R-15): an `open` of its account dated
@@ -336,12 +338,12 @@ pub fn validate_balance_as_data(
 /// for local writes alone (the M-09 write-DoS). A `close` with nothing held
 /// after it still binds: authoring stays stricter than acceptance.
 pub fn validate_transaction_as_author(
-    txn: &Transaction,
+    transaction: &Transaction,
     accounts: &AccountState,
     holds_posting_in: HoldsPostingIn<'_>,
 ) -> Result<Transaction, ValidationError> {
     validate_transaction_under(
-        txn,
+        transaction,
         accounts,
         LifecycleRule::Authoring(Some(holds_posting_in)),
     )
@@ -367,7 +369,7 @@ enum LifecycleRule<'a> {
 }
 
 fn validate_transaction_under(
-    txn: &Transaction,
+    transaction: &Transaction,
     accounts: &AccountState,
     rule: LifecycleRule<'_>,
 ) -> Result<Transaction, ValidationError> {
@@ -375,15 +377,16 @@ fn validate_transaction_under(
     //
     // First, so an over-cap amount is refused by name rather than surfacing
     // as whatever overflow the weight arithmetic below happens to hit.
-    txn.postings
+    transaction
+        .postings
         .iter()
         .try_for_each(check_posting_amounts)
         .map_err(amount_cap_violation)?;
 
-    let mut txn = txn.clone();
+    let mut transaction = transaction.clone();
 
     // ── I2: resolve elided posting ──────────────────────────────────────
-    let (sums, elided_count) = sum_weights(&txn.postings).map_err(|e| match e {
+    let (sums, elided_count) = sum_weights(&transaction.postings).map_err(|error| match error {
         WeightError::CostAndPriceOnSamePosting { account } => ValidationError::InvalidPosting {
             message: format!("Both cost and price on posting to {account}"),
         },
@@ -406,10 +409,10 @@ fn validate_transaction_under(
     }
 
     if elided_count == 1 {
-        let resolved_amount = resolve_elided(&sums).map_err(|e| match e {
+        let resolved_amount = resolve_elided(&sums).map_err(|error| match error {
             WeightError::ElisionInvalid { reason } => ValidationError::InvalidElision { reason },
             _ => ValidationError::InvalidElision {
-                reason: e.to_string(),
+                reason: error.to_string(),
             },
         })?;
 
@@ -424,7 +427,7 @@ fn validate_transaction_under(
             .map_err(amount_cap_violation)?;
 
         // Fill in the elided posting.
-        for posting in &mut txn.postings {
+        for posting in &mut transaction.postings {
             if posting.amount.is_none() {
                 posting.amount = Some(resolved_amount.clone());
                 break;
@@ -433,7 +436,7 @@ fn validate_transaction_under(
     }
 
     // ── I1: check balance per currency ──────────────────────────────────
-    let (final_sums, _) = sum_weights(&txn.postings).map_err(|e| match e {
+    let (final_sums, _) = sum_weights(&transaction.postings).map_err(|error| match error {
         WeightError::CostAndPriceOnSamePosting { account } => ValidationError::InvalidPosting {
             message: format!("Both cost and price on posting to {account}"),
         },
@@ -474,16 +477,16 @@ fn validate_transaction_under(
     // T98 / M-09 remainder, decision (54): data is judged without the
     // `close`s (see `LifecycleRule`); only this node's own write is held to
     // them.
-    for posting in &txn.postings {
+    for posting in &transaction.postings {
         let inert_close = |holds: HoldsPostingIn<'_>| {
             accounts
-                .deciding_close_interval(&posting.account, txn.date)
+                .deciding_close_interval(&posting.account, transaction.date)
                 .is_some_and(|interval| holds(&posting.account, interval))
         };
         let rule = match rule {
             LifecycleRule::Authoring(Some(holds))
                 if matches!(
-                    accounts.check_account_open(&posting.account, txn.date),
+                    accounts.check_account_open(&posting.account, transaction.date),
                     Err(ValidationError::AccountClosed { .. })
                 ) && inert_close(holds) =>
             {
@@ -493,29 +496,29 @@ fn validate_transaction_under(
         };
         match rule {
             LifecycleRule::Authoring(_) => {
-                accounts.check_account_open(&posting.account, txn.date)?;
+                accounts.check_account_open(&posting.account, transaction.date)?;
                 if let Some(ref amount) = posting.amount {
                     accounts.check_currency_constraint_at(
                         &posting.account,
                         &amount.currency,
-                        txn.date,
+                        transaction.date,
                     )?;
                 }
             }
             LifecycleRule::Data => {
-                accounts.check_account_opened_by(&posting.account, txn.date)?;
+                accounts.check_account_opened_by(&posting.account, transaction.date)?;
                 if let Some(ref amount) = posting.amount {
                     accounts.check_currency_admitted_by(
                         &posting.account,
                         &amount.currency,
-                        txn.date,
+                        transaction.date,
                     )?;
                 }
             }
         }
     }
 
-    Ok(txn)
+    Ok(transaction)
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -531,7 +534,7 @@ mod tests {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
 
-    fn simple_balanced_txn() -> Transaction {
+    fn simple_balanced_transaction() -> Transaction {
         Transaction {
             date: make_date(2024, 1, 15),
             flag: Flag::Complete,
@@ -615,25 +618,25 @@ mod tests {
     #[test]
     fn test_ct1_balanced_transaction_accepted() {
         let accounts = setup_accounts();
-        let txn = simple_balanced_txn();
-        let result = validate_transaction(&txn, &accounts);
+        let transaction = simple_balanced_transaction();
+        let result = validate_transaction(&transaction, &accounts);
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_ct1_unbalanced_transaction_rejected() {
         let accounts = setup_accounts();
-        let mut txn = simple_balanced_txn();
-        txn.postings[1].amount = Some(Amount {
+        let mut transaction = simple_balanced_transaction();
+        transaction.postings[1].amount = Some(Amount {
             number: dec!(-50),
             currency: "USD".to_owned(),
         });
-        let err = validate_transaction(&txn, &accounts).unwrap_err();
+        let error = validate_transaction(&transaction, &accounts).unwrap_err();
         assert!(
-            matches!(err, ValidationError::UnbalancedTransaction { .. }),
-            "Expected UNBALANCED_TRANSACTION, got {err:?}"
+            matches!(error, ValidationError::UnbalancedTransaction { .. }),
+            "Expected UNBALANCED_TRANSACTION, got {error:?}"
         );
-        assert_eq!(err.error_code(), "UNBALANCED_TRANSACTION");
+        assert_eq!(error.error_code(), "UNBALANCED_TRANSACTION");
     }
 
     #[test]
@@ -643,7 +646,7 @@ mod tests {
             .open_account("Assets:Foreign", make_date(2024, 1, 1), &[])
             .unwrap();
 
-        let txn = Transaction {
+        let transaction = Transaction {
             date: make_date(2024, 1, 15),
             flag: Flag::Complete,
             payee: None,
@@ -668,7 +671,7 @@ mod tests {
                         currency: "EUR".to_owned(),
                     }),
                     cost: None,
-                    price: Some(PriceSpec::Unit(Amount {
+                    price: Some(PriceSpecification::Unit(Amount {
                         number: dec!(1.10),
                         currency: "USD".to_owned(),
                     })),
@@ -677,7 +680,7 @@ mod tests {
             ],
             metadata: BTreeMap::new(),
         };
-        let result = validate_transaction(&txn, &accounts);
+        let result = validate_transaction(&transaction, &accounts);
         assert!(
             result.is_ok(),
             "Multi-currency with price should balance: {result:?}"
@@ -689,7 +692,7 @@ mod tests {
     #[test]
     fn test_ct2_elided_posting_resolved() {
         let accounts = setup_accounts();
-        let txn = Transaction {
+        let transaction = Transaction {
             date: make_date(2024, 1, 15),
             flag: Flag::Complete,
             payee: None,
@@ -718,7 +721,7 @@ mod tests {
             metadata: BTreeMap::new(),
         };
 
-        let resolved = validate_transaction(&txn, &accounts).unwrap();
+        let resolved = validate_transaction(&transaction, &accounts).unwrap();
         let elided = &resolved.postings[1];
         assert_eq!(elided.amount.as_ref().unwrap().number, dec!(-100));
         assert_eq!(elided.amount.as_ref().unwrap().currency, "USD");
@@ -727,7 +730,7 @@ mod tests {
     #[test]
     fn test_ct2_two_elided_rejected() {
         let accounts = setup_accounts();
-        let txn = Transaction {
+        let transaction = Transaction {
             date: make_date(2024, 1, 15),
             flag: Flag::Complete,
             payee: None,
@@ -752,8 +755,8 @@ mod tests {
             ],
             metadata: BTreeMap::new(),
         };
-        let err = validate_transaction(&txn, &accounts).unwrap_err();
-        assert_eq!(err.error_code(), "ELIDED_POSTING_INVALID");
+        let error = validate_transaction(&transaction, &accounts).unwrap_err();
+        assert_eq!(error.error_code(), "ELIDED_POSTING_INVALID");
     }
 
     // ── CT-7: I3 account lifecycle ───────────────────────────────────────
@@ -761,9 +764,9 @@ mod tests {
     #[test]
     fn test_ct7_account_not_open_rejected() {
         let accounts = AccountState::new(); // no accounts opened
-        let txn = simple_balanced_txn();
-        let err = validate_transaction(&txn, &accounts).unwrap_err();
-        assert_eq!(err.error_code(), "ACCOUNT_NOT_OPEN");
+        let transaction = simple_balanced_transaction();
+        let error = validate_transaction(&transaction, &accounts).unwrap_err();
+        assert_eq!(error.error_code(), "ACCOUNT_NOT_OPEN");
     }
 
     #[test]
@@ -773,9 +776,9 @@ mod tests {
             .close_account("Assets:Cash", make_date(2024, 1, 10))
             .unwrap();
 
-        let txn = simple_balanced_txn(); // date = 2024-01-15
-        let err = validate_transaction(&txn, &accounts).unwrap_err();
-        assert_eq!(err.error_code(), "ACCOUNT_CLOSED");
+        let transaction = simple_balanced_transaction(); // date = 2024-01-15
+        let error = validate_transaction(&transaction, &accounts).unwrap_err();
+        assert_eq!(error.error_code(), "ACCOUNT_CLOSED");
     }
 
     #[test]
@@ -786,8 +789,8 @@ mod tests {
             .close_account("Assets:Cash", make_date(2024, 1, 15))
             .unwrap();
 
-        let txn = simple_balanced_txn(); // date = 2024-01-15
-        let result = validate_transaction(&txn, &accounts);
+        let transaction = simple_balanced_transaction(); // date = 2024-01-15
+        let result = validate_transaction(&transaction, &accounts);
         assert!(
             result.is_ok(),
             "Same-day close should be allowed: {result:?}"
@@ -804,9 +807,9 @@ mod tests {
             .open_account("Equity:Opening", make_date(2024, 1, 1), &[])
             .unwrap();
 
-        let txn = simple_balanced_txn(); // date = 2024-01-15
-        let err = validate_transaction(&txn, &accounts).unwrap_err();
-        assert_eq!(err.error_code(), "ACCOUNT_NOT_OPEN");
+        let transaction = simple_balanced_transaction(); // date = 2024-01-15
+        let error = validate_transaction(&transaction, &accounts).unwrap_err();
+        assert_eq!(error.error_code(), "ACCOUNT_NOT_OPEN");
     }
 
     // ── I9: currency constraints ─────────────────────────────────────────
@@ -815,34 +818,34 @@ mod tests {
     fn test_i9_currency_mismatch_rejected() {
         let accounts = setup_accounts();
         // Assets:Cash allows USD only.
-        let mut txn = simple_balanced_txn();
-        txn.postings[0].amount = Some(Amount {
+        let mut transaction = simple_balanced_transaction();
+        transaction.postings[0].amount = Some(Amount {
             number: dec!(100),
             currency: "EUR".to_owned(),
         });
-        txn.postings[1].amount = Some(Amount {
+        transaction.postings[1].amount = Some(Amount {
             number: dec!(-100),
             currency: "EUR".to_owned(),
         });
 
-        let err = validate_transaction(&txn, &accounts).unwrap_err();
-        assert_eq!(err.error_code(), "ACCOUNT_CURRENCY_MISMATCH");
+        let error = validate_transaction(&transaction, &accounts).unwrap_err();
+        assert_eq!(error.error_code(), "ACCOUNT_CURRENCY_MISMATCH");
     }
 
     #[test]
     fn test_i9_unconstrained_account_accepts_any() {
         let accounts = setup_accounts();
         // Equity:Opening has no currency constraint.
-        let mut txn = simple_balanced_txn();
-        txn.postings[0].amount = Some(Amount {
+        let mut transaction = simple_balanced_transaction();
+        transaction.postings[0].amount = Some(Amount {
             number: dec!(100),
             currency: "USD".to_owned(),
         });
-        txn.postings[1].amount = Some(Amount {
+        transaction.postings[1].amount = Some(Amount {
             number: dec!(-100),
             currency: "USD".to_owned(),
         });
-        let result = validate_transaction(&txn, &accounts);
+        let result = validate_transaction(&transaction, &accounts);
         assert!(result.is_ok());
     }
 
@@ -906,10 +909,10 @@ mod tests {
     #[test]
     fn test_close_unknown_account_error() {
         let mut state = AccountState::new();
-        let err = state
+        let error = state
             .close_account("Assets:Cash", make_date(2024, 1, 1))
             .unwrap_err();
-        assert_eq!(err.error_code(), "ACCOUNT_NOT_OPEN");
+        assert_eq!(error.error_code(), "ACCOUNT_NOT_OPEN");
     }
 
     // ── Cost + price same posting ────────────────────────────────────────
@@ -917,7 +920,7 @@ mod tests {
     #[test]
     fn test_cost_and_price_same_posting_rejected() {
         let accounts = setup_accounts();
-        let txn = Transaction {
+        let transaction = Transaction {
             date: make_date(2024, 1, 15),
             flag: Flag::Complete,
             payee: None,
@@ -931,14 +934,14 @@ mod tests {
                         number: dec!(10),
                         currency: "AAPL".to_owned(),
                     }),
-                    cost: Some(CostSpec {
+                    cost: Some(CostSpecification {
                         amount: Some(Amount {
                             number: dec!(150),
                             currency: "USD".to_owned(),
                         }),
                         date: None,
                     }),
-                    price: Some(PriceSpec::Unit(Amount {
+                    price: Some(PriceSpecification::Unit(Amount {
                         number: dec!(160),
                         currency: "USD".to_owned(),
                     })),
@@ -957,8 +960,8 @@ mod tests {
             ],
             metadata: BTreeMap::new(),
         };
-        let err = validate_transaction(&txn, &accounts).unwrap_err();
-        assert_eq!(err.error_code(), "INVALID_POSTING");
+        let error = validate_transaction(&transaction, &accounts).unwrap_err();
+        assert_eq!(error.error_code(), "INVALID_POSTING");
     }
 
     // ── H-17: the amount cap ─────────────────────────────────────────────
@@ -982,7 +985,7 @@ mod tests {
                 posting("Assets:Cash", number, "USD"),
                 posting("Equity:Opening", -number, "USD"),
             ],
-            ..simple_balanced_txn()
+            ..simple_balanced_transaction()
         }
     }
 
@@ -994,7 +997,7 @@ mod tests {
 
     /// `10^21 × 10^-scale`-units: the cap itself as a mantissa at `scale`.
     fn cap_mantissa_at(scale: u32) -> i128 {
-        (MAX_AMOUNT_MAGNITUDE * 10u128.pow(scale)) as i128
+        (MAXIMUM_AMOUNT_MAGNITUDE * 10u128.pow(scale)) as i128
     }
 
     /// T76: the boundary is a magnitude, inclusive, at any precision:
@@ -1008,7 +1011,7 @@ mod tests {
             let largest = Decimal::from_i128_with_scale(cap_mantissa_at(scale), scale);
             assert!(amount_within_cap(largest) && amount_within_cap(-largest));
             validate_transaction(&pair(largest), &accounts)
-                .unwrap_or_else(|e| panic!("{largest} is inside the cap: {e}"));
+                .unwrap_or_else(|error| panic!("{largest} is inside the cap: {error}"));
             let over = Decimal::from_i128_with_scale(cap_mantissa_at(scale) + 1, scale);
             assert!(
                 !amount_within_cap(over) && !amount_within_cap(-over),
@@ -1020,14 +1023,14 @@ mod tests {
             let widest = Decimal::from_i128_with_scale(Decimal::MAX.mantissa(), scale);
             assert!(amount_within_cap(widest) && amount_within_cap(-widest));
             validate_transaction(&pair(widest), &accounts)
-                .unwrap_or_else(|e| panic!("{widest} is below 10^21: {e}"));
+                .unwrap_or_else(|error| panic!("{widest} is below 10^21: {error}"));
         }
         // `10000000000000.00000000` is 10^13: 22 digits of mantissa are
         // precision, not magnitude (M-50's trailing-zero case).
         for padded in ["10000000000000.00000000", "1000000000000000000000.0000000"] {
             let padded: Decimal = padded.parse().unwrap();
             validate_transaction(&pair(padded), &accounts)
-                .unwrap_or_else(|e| panic!("{padded} is inside the cap: {e}"));
+                .unwrap_or_else(|error| panic!("{padded} is inside the cap: {error}"));
         }
         // The B6 pair itself.
         assert_cap_refusal(validate_transaction(&pair(Decimal::MAX), &accounts), "MAX");
@@ -1048,25 +1051,26 @@ mod tests {
             number: Decimal::from_i128_with_scale(cap_mantissa_at(2) + 1, 2),
             currency: "USD".to_owned(),
         };
-        let stock = |cost: Option<CostSpec>, price: Option<PriceSpec>| Transaction {
-            postings: vec![
-                Posting {
-                    cost,
-                    price,
-                    ..posting("Assets:Stock", dec!(0.000001), "AAPL")
-                },
-                Posting {
-                    amount: None,
-                    ..posting("Equity:Opening", dec!(0), "USD")
-                },
-            ],
-            ..simple_balanced_txn()
-        };
-        for (what, txn) in [
+        let stock =
+            |cost: Option<CostSpecification>, price: Option<PriceSpecification>| Transaction {
+                postings: vec![
+                    Posting {
+                        cost,
+                        price,
+                        ..posting("Assets:Stock", dec!(0.000001), "AAPL")
+                    },
+                    Posting {
+                        amount: None,
+                        ..posting("Equity:Opening", dec!(0), "USD")
+                    },
+                ],
+                ..simple_balanced_transaction()
+            };
+        for (what, transaction) in [
             (
                 "cost",
                 stock(
-                    Some(CostSpec {
+                    Some(CostSpecification {
                         amount: Some(over.clone()),
                         date: None,
                     }),
@@ -1075,14 +1079,14 @@ mod tests {
             ),
             (
                 "unit price",
-                stock(None, Some(PriceSpec::Unit(over.clone()))),
+                stock(None, Some(PriceSpecification::Unit(over.clone()))),
             ),
             (
                 "total price",
-                stock(None, Some(PriceSpec::Total(over.clone()))),
+                stock(None, Some(PriceSpecification::Total(over.clone()))),
             ),
         ] {
-            assert_cap_refusal(validate_transaction(&txn, &accounts), what);
+            assert_cap_refusal(validate_transaction(&transaction, &accounts), what);
         }
     }
 
@@ -1093,8 +1097,8 @@ mod tests {
     fn test_h17_cap_covers_the_resolved_elided_amount() {
         let accounts = setup_accounts();
         let at_cap = Decimal::from_i128_with_scale(cap_mantissa_at(0), 0);
-        let mut txn = simple_balanced_txn();
-        txn.postings = vec![
+        let mut transaction = simple_balanced_transaction();
+        transaction.postings = vec![
             posting("Assets:Cash", at_cap, "USD"),
             posting("Assets:Cash", at_cap, "USD"),
             Posting {
@@ -1102,14 +1106,14 @@ mod tests {
                 ..posting("Equity:Opening", dec!(0), "USD")
             },
         ];
-        let error = validate_transaction(&txn, &accounts).unwrap_err();
+        let error = validate_transaction(&transaction, &accounts).unwrap_err();
         assert!(
             error.to_string().contains("resolved elided amount"),
             "{error}"
         );
         // One of them resolves to exactly −10^21: inside (inclusive).
-        txn.postings.remove(0);
-        validate_transaction(&txn, &accounts).expect("−10^21 is inside the cap");
+        transaction.postings.remove(0);
+        validate_transaction(&transaction, &accounts).expect("−10^21 is inside the cap");
     }
 
     /// T76: the check boot's quarantine arm calls caps what is summed — a
@@ -1161,17 +1165,17 @@ mod tests {
     fn scratch_ledger(label: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let nanos = std::time::SystemTime::now()
+        let nanoseconds = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or_default();
-        let dir = std::env::temp_dir().join(format!(
-            "openledger-h17-{label}-{}-{nanos}-{}",
+        let directory = std::env::temp_dir().join(format!(
+            "openledger-h17-{label}-{}-{nanoseconds}-{}",
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join("ledger.bean")
+        std::fs::create_dir_all(&directory).unwrap();
+        directory.join("ledger.bean")
     }
 
     /// The B6 shape — `±MAX` from a peer — and an over-cap amount on every
@@ -1188,21 +1192,24 @@ mod tests {
                               Equity:Opening -1000000000000000000000.0000001 USD\n";
         let honest_block = "2024-01-03 * \"honest\"\n  Assets:Cash 7 USD\n  \
                             Equity:Opening -7 USD\n";
-        let cash = |svc: &LedgerService| {
-            svc.read_model()
+        let cash = |service: &LedgerService| {
+            service
+                .read_model()
                 .account_balance("Assets:Cash", None)
                 .map(|entry| entry.balances["USD"])
         };
 
         // Local API.
         let path = scratch_ledger("local");
-        let local_dir = path.parent().unwrap().to_path_buf();
-        let mut svc = LedgerService::boot(&path, "h17".to_owned()).unwrap();
-        svc.open_account("Assets:Cash".to_owned(), make_date(2024, 1, 1), vec![])
+        let local_directory = path.parent().unwrap().to_path_buf();
+        let mut service = LedgerService::boot(&path, "h17".to_owned()).unwrap();
+        service
+            .open_account("Assets:Cash".to_owned(), make_date(2024, 1, 1), vec![])
             .unwrap();
-        svc.open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
+        service
+            .open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
             .unwrap();
-        let error = svc
+        let error = service
             .append_transaction(TransactionInput {
                 date: make_date(2024, 1, 2),
                 flag: Flag::Complete,
@@ -1242,40 +1249,44 @@ mod tests {
                 metadata,
                 ..pair(number)
             });
-            let error = svc.stage_remote_directive(remote).unwrap_err();
+            let error = service.stage_remote_directive(remote).unwrap_err();
             assert!(error.to_string().contains("H-17"), "remote: {error}");
         }
-        assert_eq!(cash(&svc), None, "nothing over the cap reached the model");
+        assert_eq!(
+            cash(&service),
+            None,
+            "nothing over the cap reached the model"
+        );
 
         // Reconcile: the operator appends an over-cap record while running.
         let mut text = std::fs::read_to_string(&path).unwrap();
         text.push('\n');
         text.push_str(over_cap_block);
         std::fs::write(&path, &text).unwrap();
-        let _ = svc.reconcile_file();
-        assert_eq!(cash(&svc), None, "reconcile must not adopt it");
-        assert_eq!(svc.read_model().over_cap_posting_count(), 0);
-        drop(svc);
+        let _ = service.reconcile_file();
+        assert_eq!(cash(&service), None, "reconcile must not adopt it");
+        assert_eq!(service.read_model().over_cap_posting_count(), 0);
+        drop(service);
 
-        let _ = std::fs::remove_dir_all(&local_dir);
+        let _ = std::fs::remove_dir_all(&local_directory);
 
         // Boot: history holding one over-cap block among honest ones.
         let path = scratch_ledger("boot");
         std::fs::write(&path, format!("{opens}\n{over_cap_block}\n{honest_block}")).unwrap();
-        let svc = LedgerService::boot(&path, "h17".to_owned()).unwrap();
+        let service = LedgerService::boot(&path, "h17".to_owned()).unwrap();
         assert_eq!(
-            svc.unparsable_block_count(),
+            service.unparsable_block_count(),
             1,
             "the over-cap block is quarantined"
         );
-        assert_eq!(cash(&svc), Some(dec!(7)), "the rest of the file loads");
-        assert_eq!(svc.read_model().over_cap_posting_count(), 0);
+        assert_eq!(cash(&service), Some(dec!(7)), "the rest of the file loads");
+        assert_eq!(service.read_model().over_cap_posting_count(), 0);
         let on_disk = std::fs::read_to_string(&path).unwrap();
         assert!(
             on_disk.contains("1000000000000000000000.0000001 USD"),
             "quarantined, not deleted (H-08)"
         );
-        drop(svc);
+        drop(service);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

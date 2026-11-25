@@ -39,9 +39,9 @@ step anchors cargo xtask revert-check --check-all
 step guard .claude/hooks/test_guard_git.sh
 if [ "${1:-}" != "--quick" ]; then
     step tests cargo test --workspace --locked --no-fail-fast
-    passed=$(grep -E '^test result:' target/gate/tests.log | awk '{s += $4} END {print s + 0}')
-    failing=$(grep -E '^test result:' target/gate/tests.log | awk '{s += $6} END {print s + 0}')
-    ignored=$(grep -E '^test result:' target/gate/tests.log | awk '{s += $8} END {print s + 0}')
+    passed=$(grep -E '^test result:' target/gate/tests.log | awk '{total += $4} END {print total + 0}')
+    failing=$(grep -E '^test result:' target/gate/tests.log | awk '{total += $6} END {print total + 0}')
+    ignored=$(grep -E '^test result:' target/gate/tests.log | awk '{total += $8} END {print total + 0}')
     echo "   tests: $passed passed, $failing failed, $ignored ignored"
     grep -E '^test .* FAILED$' target/gate/tests.log | sed 's/^/   /'
 fi

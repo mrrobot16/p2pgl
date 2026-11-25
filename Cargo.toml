@@ -39,6 +39,8 @@ zeroize = "1"
 
 [workspace.lints.clippy]
 all = { level = "deny" }
+# 012: no single-letter names (clippy.toml clears the default exceptions).
+min_ident_chars = "deny"
 
 # Defense-in-depth (T17): keep integer overflow checks on in release builds
 # (the Docker image builds --release), so a silent wrap becomes a loud panic.

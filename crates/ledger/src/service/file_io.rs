@@ -34,7 +34,7 @@ impl FileMarker {
 }
 
 /// Infix of every temporary a full rewrite creates beside the ledger (L-57):
-/// `<name>.tmp.<pid>.<nonce>`. The pre-T67 name was exactly `<name>.tmp`, which
+/// `<name>.tmp.<process_identifier>.<nonce>`. The pre-T67 name was exactly `<name>.tmp`, which
 /// [`sweep_stale_temporaries`] still recognises.
 pub(super) const TEMPORARY_INFIX: &str = ".tmp";
 
@@ -52,11 +52,11 @@ pub(super) const TEMPORARY_INFIX: &str = ".tmp";
 pub(super) fn temporary_path_for(path: &Path, file_name: &std::ffi::OsStr) -> PathBuf {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let sequence = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
+    let nanoseconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos() as u64)
         .unwrap_or(0);
-    let nonce = nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ sequence.rotate_left(40);
+    let nonce = nanoseconds.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ sequence.rotate_left(40);
     path.with_file_name(format!(
         "{}{TEMPORARY_INFIX}.{}.{nonce:016x}",
         file_name.to_string_lossy(),
@@ -70,7 +70,7 @@ pub(super) fn temporary_path_for(path: &Path, file_name: &std::ffi::OsStr) -> Pa
 /// Exactly two shapes — the **reserved** names beside a ledger:
 ///
 /// * `<name>.tmp` — the fixed name every rewrite used before T67;
-/// * `<name>.tmp.<pid>.<nonce>` — [`temporary_path_for`]'s: `<pid>` is
+/// * `<name>.tmp.<process_identifier>.<nonce>` — [`temporary_path_for`]'s: `<process_identifier>` is
 ///   `std::process::id()` in decimal (1–10 ASCII digits, a `u32`), `<nonce>`
 ///   a `u64` formatted `{:016x}` (exactly 16 lowercase hex digits).
 ///
@@ -87,11 +87,13 @@ pub(super) fn is_reserved_temporary_name(name: &str, ledger_name: &str) -> bool 
     if rest.is_empty() {
         return true;
     }
-    let Some((pid, nonce)) = rest.strip_prefix('.').and_then(|rest| rest.split_once('.')) else {
+    let Some((process_identifier, nonce)) =
+        rest.strip_prefix('.').and_then(|rest| rest.split_once('.'))
+    else {
         return false;
     };
-    (1..=10).contains(&pid.len())
-        && pid.bytes().all(|byte| byte.is_ascii_digit())
+    (1..=10).contains(&process_identifier.len())
+        && process_identifier.bytes().all(|byte| byte.is_ascii_digit())
         && nonce.len() == 16
         && nonce
             .bytes()
@@ -122,7 +124,7 @@ pub fn sweep_temporaries_beside_the_link(configured: &Path, resolved: &Path) {
 /// `ledger_lock::acquire`, so no sibling process can be mid-persist on this
 /// ledger and every match is a crashed leftover. Matches only the reserved
 /// names [`is_reserved_temporary_name`] defines — `<name>.tmp` (the pre-T67
-/// fixed name) and `<name>.tmp.<pid>.<16 hex>` — never any other
+/// fixed name) and `<name>.tmp.<process_identifier>.<16 hex>` — never any other
 /// `<name>.tmp.*` (T78). Removes only what a crashed persist
 /// could have left: a regular file or a symlink, owned by this uid. Anything
 /// else — a directory, a FIFO, a file another account owns — is logged and
@@ -208,11 +210,11 @@ pub(super) fn sweep_stale_temporaries(path: &Path, keep: Option<&Path>) {
 
 /// Write `content` via a sibling temp file, fsync, then POSIX rename (H-10 / CAP-1).
 pub(super) fn persist_atomically(path: &Path, content: &str) -> Result<(), std::io::Error> {
-    if content.len() as u64 > MAX_LEDGER_FILE_BYTES {
+    if content.len() as u64 > MAXIMUM_LEDGER_FILE_BYTES {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
-                "ledger content is {} bytes (max {MAX_LEDGER_FILE_BYTES})",
+                "ledger content is {} bytes (max {MAXIMUM_LEDGER_FILE_BYTES})",
                 content.len()
             ),
         ));
@@ -305,7 +307,7 @@ pub(super) fn write_temporary(
     file.sync_all()
 }
 
-/// Read the ledger file, capped at [`MAX_LEDGER_FILE_BYTES`], with a leading
+/// Read the ledger file, capped at [`MAXIMUM_LEDGER_FILE_BYTES`], with a leading
 /// UTF-8 BOM stripped (L-28).
 ///
 /// The BOM is removed here rather than only inside [`parse_file`] because boot
@@ -335,20 +337,23 @@ pub(super) fn read_ledger_file(path: &Path) -> Result<String, ServiceError> {
         "ledger file",
     )?;
     let over_cap = |length: String| ServiceError::ResourceLimitExceeded {
-        message: format!("ledger file is {length} bytes (max {MAX_LEDGER_FILE_BYTES})"),
+        message: format!("ledger file is {length} bytes (max {MAXIMUM_LEDGER_FILE_BYTES})"),
     };
     let length = checked.metadata.len();
-    if length > MAX_LEDGER_FILE_BYTES {
+    if length > MAXIMUM_LEDGER_FILE_BYTES {
         return Err(over_cap(length.to_string()));
     }
-    let bytes =
-        match crate::journal::read_to_end_capped(&checked.file, length, MAX_LEDGER_FILE_BYTES) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
-                return Err(over_cap(format!("more than {MAX_LEDGER_FILE_BYTES}")));
-            }
-            Err(error) => return Err(ServiceError::Io(error)),
-        };
+    let bytes = match crate::journal::read_to_end_capped(
+        &checked.file,
+        length,
+        MAXIMUM_LEDGER_FILE_BYTES,
+    ) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+            return Err(over_cap(format!("more than {MAXIMUM_LEDGER_FILE_BYTES}")));
+        }
+        Err(error) => return Err(ServiceError::Io(error)),
+    };
     // Same error `read_to_string` gave for non-UTF-8 content.
     let content = String::from_utf8(bytes).map_err(|_| {
         ServiceError::Io(std::io::Error::new(

@@ -1,22 +1,22 @@
 {
   "H01-R1-auth-off-by-default": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "fn default_auth_enabled() -> bool {\n    true\n}",
-    "new": "fn default_auth_enabled() -> bool {\n    false\n}",
+    "old": "fn default_authentication_enabled() -> bool {\n    true\n}",
+    "new": "fn default_authentication_enabled() -> bool {\n    false\n}",
     "runs": [
       [
         "-p",
         "gl-node",
         "--bin",
         "gl-node",
-        "test_minimal_config_loads h01_a_default_loopback_node"
+        "test_minimal_configuration_loads h01_a_default_loopback_node"
       ]
     ]
   },
   "H01-R2-boot-skips-the-key-file": {
     "file": "crates/gl-node/src/main.rs",
-    "old": "    if config.uses_api_key_file() {\n        config.auth.api_key",
-    "new": "    if false && config.uses_api_key_file() {\n        config.auth.api_key",
+    "old": "    if configuration.uses_api_key_file() {\n        configuration.authentication.api_key",
+    "new": "    if false && configuration.uses_api_key_file() {\n        configuration.authentication.api_key",
     "runs": [
       [
         "-p",
@@ -65,7 +65,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "test_auth_enabled_without_key_uses_the_key_file"
+        "test_authentication_enabled_without_key_uses_the_key_file"
       ]
     ]
   },
@@ -93,7 +93,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "test_mesh_id_unset_on_a_signing_node"
+        "test_mesh_identifier_unset_on_a_signing_node"
       ]
     ]
   }

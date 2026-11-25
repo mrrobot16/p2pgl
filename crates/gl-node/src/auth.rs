@@ -15,7 +15,7 @@ use crate::access_control::Caller;
 
 /// Shared auth state for the middleware layer.
 #[derive(Clone)]
-pub struct AuthState {
+pub struct AuthenticationState {
     pub enabled: bool,
     /// The node's operator key (`auth.apiKey`, `GL_NODE_API_KEY`, the key file).
     pub api_key: String,
@@ -80,12 +80,13 @@ impl AccessSource {
 /// every node of the mesh — would hand admin keys to whoever asked (step 3
 /// review I-1); and such a node accepts no keys anyway.
 pub fn access_source_for(
-    auth_enabled: bool,
-    config: &crate::config::LedgerConfig,
+    authentication_enabled: bool,
+    configuration: &crate::config::LedgerConfiguration,
     ledger: crate::graphql::SharedLedger,
     admin_nodes: Option<std::sync::Arc<std::collections::HashSet<String>>>,
 ) -> Option<AccessSource> {
-    (auth_enabled && config.signing.enabled).then(|| AccessSource::new(ledger, admin_nodes))
+    (authentication_enabled && configuration.signing.enabled)
+        .then(|| AccessSource::new(ledger, admin_nodes))
 }
 
 /// Hand-written so the API key is never printed (T41).
@@ -99,7 +100,7 @@ pub fn access_source_for(
 ///
 /// `enabled` stays visible — it is policy, not a credential, and it is the field
 /// anyone actually debugs.
-impl std::fmt::Debug for AuthState {
+impl std::fmt::Debug for AuthenticationState {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("AuthState")
@@ -129,13 +130,13 @@ pub(crate) fn redact(secret: &str) -> String {
     format!("<redacted, {length} bytes, starts {prefix}…>")
 }
 
-impl AuthState {
+impl AuthenticationState {
     /// Who this request's `X-Api-Key` belongs to, if anyone (§3.8): the
     /// operator key (compared in constant time, as always), or a person's key
     /// from the access list the ledger's access records fold to — expired and
     /// revoked keys belong to no one (002-users-and-roles).
     ///
-    /// This is the single decision [`auth_middleware`] makes, factored out so
+    /// This is the single decision [`authentication_middleware`] makes, factored out so
     /// `/health` can ask the same question (L-09). Health is deliberately *not*
     /// behind the middleware — it must answer `200` to an unauthenticated
     /// prober — so it needs the check without the 401, and it must not grow a
@@ -171,8 +172,8 @@ impl AuthState {
 /// which the GraphQL handler hands to the role check (002-users-and-roles):
 /// the operator key is admin, and so is anyone on a loopback node with auth
 /// turned off (as before — nothing to tell callers apart by).
-pub async fn auth_middleware(
-    axum::extract::State(auth_state): axum::extract::State<AuthState>,
+pub async fn authentication_middleware(
+    axum::extract::State(authentication_state): axum::extract::State<AuthenticationState>,
     mut request: Request<Body>,
     next: Next,
 ) -> Response {
@@ -181,12 +182,12 @@ pub async fn auth_middleware(
         return next.run(request).await;
     }
 
-    if !auth_state.enabled {
+    if !authentication_state.enabled {
         request.extensions_mut().insert(Caller::operator());
         return next.run(request).await;
     }
 
-    match auth_state.authenticate(request.headers()).await {
+    match authentication_state.authenticate(request.headers()).await {
         Some(caller) => {
             request.extensions_mut().insert(caller);
             next.run(request).await
@@ -210,7 +211,7 @@ pub(crate) fn unauthorized() -> Response {
 
 /// Upper bound on the API key file's size (H-01): 64 hex characters plus room
 /// for whitespace, as for the node's secret key file (T67).
-const MAX_API_KEY_FILE_BYTES: u64 = 4096;
+const MAXIMUM_API_KEY_FILE_BYTES: u64 = 4096;
 
 /// The API key of a node with auth on and no key configured (H-01): read from
 /// `path`, or generated there on the first boot.
@@ -301,11 +302,11 @@ fn read_api_key_file(path: &Path) -> Result<Option<Zeroizing<String>>, Box<dyn s
     );
     let mut content = Zeroizing::new(String::new());
     (&checked.file)
-        .take(MAX_API_KEY_FILE_BYTES + 1)
+        .take(MAXIMUM_API_KEY_FILE_BYTES + 1)
         .read_to_string(&mut content)?;
-    if content.len() as u64 > MAX_API_KEY_FILE_BYTES {
+    if content.len() as u64 > MAXIMUM_API_KEY_FILE_BYTES {
         return Err(format!(
-            "API key file {} is larger than {MAX_API_KEY_FILE_BYTES} bytes; a generated key is \
+            "API key file {} is larger than {MAXIMUM_API_KEY_FILE_BYTES} bytes; a generated key is \
              64 hex characters",
             path.display()
         )
@@ -346,22 +347,25 @@ mod tests {
     /// any local process mints mesh-wide admin keys.
     #[tokio::test]
     async fn only_a_signing_node_honours_peoples_keys() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let service =
-            ledger::service::LedgerService::boot(dir.path().join("node.bean"), "node-a".to_owned())
-                .expect("boot");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let service = ledger::service::LedgerService::boot(
+            directory.path().join("node.bean"),
+            "node-a".to_owned(),
+        )
+        .expect("boot");
         let ledger: crate::graphql::SharedLedger =
             std::sync::Arc::new(tokio::sync::RwLock::new(service));
-        let config = |signing: bool, auth: bool| -> crate::config::NodeConfig {
-            serde_json::from_str(&format!(
-                r#"{{ "ledgerPath": "ledger.bean", "signing": {{ "enabled": {signing} }},
-                     "auth": {{ "enabled": {auth} }} }}"#
-            ))
-            .expect("config")
-        };
+        let configuration =
+            |signing: bool, authentication: bool| -> crate::config::NodeConfiguration {
+                serde_json::from_str(&format!(
+                    r#"{{ "ledgerPath": "ledger.bean", "signing": {{ "enabled": {signing} }},
+                     "auth": {{ "enabled": {authentication} }} }}"#
+                ))
+                .expect("config")
+            };
         assert!(access_source_for(
             true,
-            &config(false, true).ledger_config(),
+            &configuration(false, true).ledger_configuration(),
             ledger.clone(),
             None
         )
@@ -369,16 +373,20 @@ mod tests {
         assert!(
             access_source_for(
                 false,
-                &config(true, false).ledger_config(),
+                &configuration(true, false).ledger_configuration(),
                 ledger.clone(),
                 None
             )
             .is_none(),
             "auth off"
         );
-        assert!(
-            access_source_for(true, &config(true, true).ledger_config(), ledger, None).is_some()
-        );
+        assert!(access_source_for(
+            true,
+            &configuration(true, true).ledger_configuration(),
+            ledger,
+            None
+        )
+        .is_some());
     }
 
     /// `authenticate` (002-users-and-roles): the operator key is the operator;
@@ -392,15 +400,17 @@ mod tests {
     /// month never ends.
     #[tokio::test]
     async fn a_persons_key_has_their_role_until_revoked_or_expired() {
-        use crate::access_control::{CallerId, Role};
-        let dir = tempfile::tempdir().expect("tempdir");
-        let service =
-            ledger::service::LedgerService::boot(dir.path().join("node.bean"), "node-a".to_owned())
-                .expect("boot");
-        let author = service.author_id().to_owned();
+        use crate::access_control::{CallerIdentifier, Role};
+        let directory = tempfile::tempdir().expect("tempdir");
+        let service = ledger::service::LedgerService::boot(
+            directory.path().join("node.bean"),
+            "node-a".to_owned(),
+        )
+        .expect("boot");
+        let author = service.author_identifier().to_owned();
         let ledger: crate::graphql::SharedLedger =
             std::sync::Arc::new(tokio::sync::RwLock::new(service));
-        let state = |admin_nodes: Option<&str>| AuthState {
+        let state = |admin_nodes: Option<&str>| AuthenticationState {
             enabled: true,
             api_key: "operator-key-0123456789abcdef".to_owned(),
             access: Some(AccessSource::new(
@@ -418,7 +428,7 @@ mod tests {
             let action = action.to_owned();
             let mut fields: std::collections::BTreeMap<String, String> = pairs
                 .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect();
             static NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             fields.insert(
@@ -443,7 +453,7 @@ mod tests {
         };
         let user = "u_0123456789abcdef";
         let key = "person-key-fedcba9876543210";
-        let hash = crate::access_list::sha256_hex(key);
+        let hash = crate::access_list::sha256_hexadecimal(key);
         // One state for the whole test, as the running node keeps one: its
         // cached access list must follow every new access record.
         let node = state(None);
@@ -470,7 +480,7 @@ mod tests {
         let caller = node.authenticate(&headers(key)).await.expect("granted");
         assert_eq!(
             (caller.who, caller.role),
-            (CallerId::User(user.to_owned()), Role::Read)
+            (CallerIdentifier::User(user.to_owned()), Role::Read)
         );
         assert!(
             state(Some(&author))
@@ -660,7 +670,7 @@ mod tests {
         let secret = "s3cr3t-key-value-0123456789abcdef";
         let rendered = format!(
             "{:?}",
-            AuthState {
+            AuthenticationState {
                 enabled: true,
                 api_key: secret.to_owned(),
                 access: None,
@@ -678,7 +688,7 @@ mod tests {
         // key is most of the key.
         let short = format!(
             "{:?}",
-            AuthState {
+            AuthenticationState {
                 enabled: true,
                 api_key: "abcdef".to_owned(),
                 access: None,
@@ -690,7 +700,7 @@ mod tests {
         // reads as "redacted" and is the opposite of the truth.
         let unset = format!(
             "{:?}",
-            AuthState {
+            AuthenticationState {
                 enabled: false,
                 api_key: String::new(),
                 access: None,
@@ -699,15 +709,18 @@ mod tests {
         assert!(unset.contains("<unset>"), "{unset}");
     }
 
-    fn build_app(auth_state: AuthState) -> Router {
+    fn build_application(authentication_state: AuthenticationState) -> Router {
         Router::new()
             .route("/protected", get(ok_handler))
-            .layer(middleware::from_fn_with_state(auth_state, auth_middleware))
+            .layer(middleware::from_fn_with_state(
+                authentication_state,
+                authentication_middleware,
+            ))
     }
 
     #[tokio::test]
-    async fn test_auth_disabled_passes_through() {
-        let application = build_app(AuthState {
+    async fn test_authentication_disabled_passes_through() {
+        let application = build_application(AuthenticationState {
             enabled: false,
             api_key: String::new(),
             access: None,
@@ -718,8 +731,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_auth_enabled_valid_key() {
-        let application = build_app(AuthState {
+    async fn test_authentication_enabled_valid_key() {
+        let application = build_application(AuthenticationState {
             enabled: true,
             api_key: "test-secret".to_owned(),
             access: None,
@@ -733,8 +746,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_auth_enabled_missing_key() {
-        let application = build_app(AuthState {
+    async fn test_authentication_enabled_missing_key() {
+        let application = build_application(AuthenticationState {
             enabled: true,
             api_key: "test-secret".to_owned(),
             access: None,
@@ -749,8 +762,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_auth_enabled_wrong_key() {
-        let application = build_app(AuthState {
+    async fn test_authentication_enabled_wrong_key() {
+        let application = build_application(AuthenticationState {
             enabled: true,
             api_key: "test-secret".to_owned(),
             access: None,

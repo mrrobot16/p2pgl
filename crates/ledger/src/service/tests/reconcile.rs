@@ -6,16 +6,16 @@ use super::*;
 
 #[test]
 fn test_reconcile_signs_an_adopted_hand_edit() {
-    let (mut svc, path) = setup_with_accounts();
-    svc.set_signer(marker_signer());
+    let (mut service, path) = setup_with_accounts();
+    service.set_signer(marker_signer());
     append_to_file(&path, HAND_EDITED_TRANSACTION);
 
-    assert_eq!(svc.reconcile_file().unwrap().new_directives, 1);
-    let adopted = svc
+    assert_eq!(service.reconcile_file().unwrap().new_directives, 1);
+    let adopted = service
         .dag()
         .directives()
         .into_iter()
-        .find(|d| matches!(d, Directive::Transaction(_)))
+        .find(|directive| matches!(directive, Directive::Transaction(_)))
         .unwrap();
     let metadata = adopted.metadata();
     let signature = metadata
@@ -24,11 +24,14 @@ fn test_reconcile_signs_an_adopted_hand_edit() {
     // Signed over the id it is stored under, as a transaction, with the
     // envelope this reconcile stamped.
     assert!(
-        signature.contains(&compute_content_id(adopted)),
+        signature.contains(&compute_content_identifier(adopted)),
         "signature must cover the stored id: {signature}"
     );
     assert!(signature.contains("|true|"), "{signature}");
-    assert_eq!(metadata.get("openledger-author"), Some(&svc.author_id));
+    assert_eq!(
+        metadata.get("openledger-author"),
+        Some(&service.author_identifier)
+    );
 
     std::fs::remove_file(path).ok();
 }
@@ -42,8 +45,8 @@ fn test_reconcile_does_not_sign_for_another_author() {
     // next write named, so everything written after it was refused by
     // every peer (M-54). Since T79 (decision (7) of 2026-09-24) it is
     // refused, and the canonical rewrite removes it from the file.
-    let (mut svc, path) = setup_with_accounts();
-    svc.set_signer(marker_signer());
+    let (mut service, path) = setup_with_accounts();
+    service.set_signer(marker_signer());
     append_to_file(
         &path,
         "\n2024-01-15 * \"Shop\" \"Someone else's coffee\"\n  \
@@ -52,14 +55,15 @@ fn test_reconcile_does_not_sign_for_another_author() {
              Assets:Cash                                         -4.50 USD\n",
     );
 
-    let (result, logs) = capture_warnings(|| svc.reconcile_file().unwrap());
+    let (result, logs) = capture_warnings(|| service.reconcile_file().unwrap());
     assert_eq!(result.new_directives, 0, "M-54: refused, not adopted");
     assert_eq!(result.rejected, 1);
     assert!(
-        !svc.dag()
+        !service
+            .dag()
             .directives()
             .into_iter()
-            .any(|d| matches!(d, Directive::Transaction(_))),
+            .any(|directive| matches!(directive, Directive::Transaction(_))),
         "nothing this node could not sign is served"
     );
     assert!(
@@ -75,20 +79,25 @@ fn test_persist_time_adoption_also_signs() {
     // The second reconcile entry point (L-30's adopt-before-persist, reached
     // from inside `persist_or_reload`) must sign too — it is why the signer
     // lives on the service rather than being a `reconcile_file` parameter.
-    let (mut svc, path) = setup_with_accounts();
-    svc.set_signer(marker_signer());
+    let (mut service, path) = setup_with_accounts();
+    service.set_signer(marker_signer());
     append_to_file(&path, HAND_EDITED_TRANSACTION);
 
     // A normal mutation now triggers the adopt-then-persist path.
-    svc.open_account("Assets:Savings".to_owned(), make_date(2024, 1, 1), vec![])
+    service
+        .open_account("Assets:Savings".to_owned(), make_date(2024, 1, 1), vec![])
         .unwrap();
-    assert_eq!(svc.external_reconcile_count(), 1, "adoption must have run");
+    assert_eq!(
+        service.external_reconcile_count(),
+        1,
+        "adoption must have run"
+    );
 
-    let adopted = svc
+    let adopted = service
         .dag()
         .directives()
         .into_iter()
-        .find(|d| matches!(d, Directive::Transaction(_)))
+        .find(|directive| matches!(directive, Directive::Transaction(_)))
         .expect("the hand edit must have been adopted, not clobbered");
     assert!(
         adopted.metadata().contains_key("openledger-signature"),
@@ -102,21 +111,23 @@ fn test_persist_time_adoption_also_signs() {
 
 #[test]
 fn ct11_external_edit_disabled_detects_modification() {
-    use crate::file_watcher::FileWatcherConfig;
+    use crate::file_watcher::FileWatcherConfiguration;
 
     let path = test_file_path();
     // Boot a ledger and append a transaction.
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.open_account("Assets:Cash".to_owned(), make_date(2024, 1, 1), vec![])
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service
+        .open_account("Assets:Cash".to_owned(), make_date(2024, 1, 1), vec![])
         .unwrap();
-    svc.open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
+    service
+        .open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
         .unwrap();
-    svc.append_transaction(balanced_input()).unwrap();
-    drop(svc);
+    service.append_transaction(balanced_input()).unwrap();
+    drop(service);
 
     // Record the last-write hash.
     let original_content = std::fs::read_to_string(&path).unwrap();
-    let config = FileWatcherConfig {
+    let configuration = FileWatcherConfiguration {
         watch_enabled: false,
         ..Default::default()
     };
@@ -145,7 +156,10 @@ fn ct11_external_edit_disabled_detects_modification() {
     // The config flag is correctly set to disabled. M-19 renamed it from
     // `external_edits_enabled`: what it gates is the polling, not whether
     // an edit is accepted, and CT-11's contract is the detection above.
-    assert!(!config.watch_enabled, "CT-11: the watcher must be off");
+    assert!(
+        !configuration.watch_enabled,
+        "CT-11: the watcher must be off"
+    );
 
     std::fs::remove_file(path).ok();
 }
@@ -155,16 +169,18 @@ fn ct11_external_edit_disabled_detects_modification() {
 #[test]
 fn ct12_hand_appended_transaction_adopted() {
     let path = test_file_path();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.open_account(
-        "Assets:Cash".to_owned(),
-        make_date(2024, 1, 1),
-        vec!["USD".to_owned()],
-    )
-    .unwrap();
-    svc.open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service
+        .open_account(
+            "Assets:Cash".to_owned(),
+            make_date(2024, 1, 1),
+            vec!["USD".to_owned()],
+        )
         .unwrap();
-    let original_count = svc.directive_count();
+    service
+        .open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
+        .unwrap();
+    let original_count = service.directive_count();
 
     // Simulate a hand-appended transaction: write directly to the file.
     let current_content = std::fs::read_to_string(&path).unwrap();
@@ -177,7 +193,7 @@ fn ct12_hand_appended_transaction_adopted() {
     std::fs::write(&path, &hand_appended).unwrap();
 
     // Reconcile — the hand-appended transaction should be adopted.
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert!(
         result.new_directives >= 1,
         "CT-12: Hand-appended transaction should be adopted, got new={}, dup={}, rej={}",
@@ -186,19 +202,19 @@ fn ct12_hand_appended_transaction_adopted() {
         result.rejected,
     );
     assert!(
-        svc.directive_count() > original_count,
+        service.directive_count() > original_count,
         "CT-12: Directive count should increase after adoption"
     );
 
     // The adopted transaction should have been stamped with our author.
-    let directives: Vec<_> = svc
+    let directives: Vec<_> = service
         .dag()
         .directives()
         .into_iter()
-        .filter_map(|d| {
-            if let Directive::Transaction(t) = d {
-                if t.narration.as_deref() == Some("External edit") {
-                    return Some(t.clone());
+        .filter_map(|directive| {
+            if let Directive::Transaction(transaction) = directive {
+                if transaction.narration.as_deref() == Some("External edit") {
+                    return Some(transaction.clone());
                 }
             }
             None
@@ -219,21 +235,26 @@ fn ct12_hand_appended_transaction_adopted() {
 }
 
 #[test]
-fn ct12_hand_edit_creates_new_txid_keeps_original() {
+fn ct12_hand_edit_creates_new_transaction_identifier_keeps_original() {
     let path = test_file_path();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.open_account(
-        "Assets:Cash".to_owned(),
-        make_date(2024, 1, 1),
-        vec!["USD".to_owned()],
-    )
-    .unwrap();
-    svc.open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service
+        .open_account(
+            "Assets:Cash".to_owned(),
+            make_date(2024, 1, 1),
+            vec!["USD".to_owned()],
+        )
+        .unwrap();
+    service
+        .open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
         .unwrap();
 
     // Append a transaction via API.
-    let txid = svc.append_transaction(balanced_input()).unwrap().txid;
-    let count_before = svc.directive_count();
+    let transaction_identifier = service
+        .append_transaction(balanced_input())
+        .unwrap()
+        .transaction_identifier;
+    let count_before = service.directive_count();
 
     // Simulate hand-editing the narration → changes txid.
     let content = std::fs::read_to_string(&path).unwrap();
@@ -241,17 +262,17 @@ fn ct12_hand_edit_creates_new_txid_keeps_original() {
     std::fs::write(&path, &edited).unwrap();
 
     // Reconcile.
-    svc.reconcile_file().unwrap();
+    service.reconcile_file().unwrap();
 
     // The original is still in the DAG (append-only, C2).
     assert!(
-        svc.get_directive(&txid).is_some(),
+        service.get_directive(&transaction_identifier).is_some(),
         "CT-12: Original transaction must still exist (C2 append-only)"
     );
 
     // A new transaction with the modified narration should also exist.
     assert!(
-        svc.directive_count() > count_before,
+        service.directive_count() > count_before,
         "CT-12: Editing creates a new txid, increasing count"
     );
 
@@ -261,17 +282,22 @@ fn ct12_hand_edit_creates_new_txid_keeps_original() {
 #[test]
 fn ct12_hand_delete_does_not_remove_transaction() {
     let path = test_file_path();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.open_account(
-        "Assets:Cash".to_owned(),
-        make_date(2024, 1, 1),
-        vec!["USD".to_owned()],
-    )
-    .unwrap();
-    svc.open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service
+        .open_account(
+            "Assets:Cash".to_owned(),
+            make_date(2024, 1, 1),
+            vec!["USD".to_owned()],
+        )
         .unwrap();
-    let txid = svc.append_transaction(balanced_input()).unwrap().txid;
-    let count_before = svc.directive_count();
+    service
+        .open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
+        .unwrap();
+    let transaction_identifier = service
+        .append_transaction(balanced_input())
+        .unwrap()
+        .transaction_identifier;
+    let count_before = service.directive_count();
 
     // Simulate hand-deleting: remove the transaction lines from file.
     let content = std::fs::read_to_string(&path).unwrap();
@@ -285,13 +311,13 @@ fn ct12_hand_delete_does_not_remove_transaction() {
     std::fs::write(&path, trimmed.join("\n") + "\n").unwrap();
 
     // Reconcile — should not remove the original.
-    let _result = svc.reconcile_file().unwrap();
+    let _result = service.reconcile_file().unwrap();
     assert!(
-        svc.get_directive(&txid).is_some(),
+        service.get_directive(&transaction_identifier).is_some(),
         "CT-12: Deleting from file does NOT remove from DAG (C2 append-only)"
     );
     assert_eq!(
-        svc.directive_count(),
+        service.directive_count(),
         count_before,
         "CT-12: Directive count should not decrease after hand-delete"
     );
@@ -317,17 +343,19 @@ fn test_reconcile_rejects_a_body_over_the_wire_size_cap() {
     // into the DAG, where L-11 SIGNED it with this node's key, the persist
     // wrote it, and every peer refused it forever.
     let path = test_file_path();
-    let asset = long_account("Assets", MAX_ECONOMIC_BEAN_LENGTH / 2 + 16);
-    let equity = long_account("Equity", MAX_ECONOMIC_BEAN_LENGTH / 2 + 16);
+    let asset = long_account("Assets", MAXIMUM_ECONOMIC_BEAN_LENGTH / 2 + 16);
+    let equity = long_account("Equity", MAXIMUM_ECONOMIC_BEAN_LENGTH / 2 + 16);
     std::fs::write(&path, "").unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     let (signer, signed) = recording_signer();
-    svc.open_account(asset.clone(), make_date(2024, 1, 1), vec![])
+    service
+        .open_account(asset.clone(), make_date(2024, 1, 1), vec![])
         .unwrap();
-    svc.open_account(equity.clone(), make_date(2024, 1, 1), vec![])
+    service
+        .open_account(equity.clone(), make_date(2024, 1, 1), vec![])
         .unwrap();
     // Installed only now, so the two setup opens do not pollute the log.
-    svc.set_signer(signer);
+    service.set_signer(signer);
 
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
@@ -341,10 +369,10 @@ fn test_reconcile_rejects_a_body_over_the_wire_size_cap() {
     )
     .unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.rejected, 1, "the over-cap body must be refused");
     assert_eq!(result.new_directives, 0);
-    assert_refused_before_signing(&svc, &signed, "Oversized");
+    assert_refused_before_signing(&service, &signed, "Oversized");
 
     std::fs::remove_file(path).ok();
 }
@@ -363,7 +391,7 @@ fn test_reconcile_rejects_a_body_over_the_wire_size_cap() {
 fn l157_a_full_envelope_over_the_cap_once_resolved_is_held_in_the_file() {
     let path = test_file_path();
     std::fs::write(&path, "").unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
 
     let measure = |asset: &str, equity: &str, elide: bool| -> usize {
         let directive = Directive::Transaction(Transaction {
@@ -406,32 +434,37 @@ fn l157_a_full_envelope_over_the_cap_once_resolved_is_held_in_the_file() {
 
     // Start from a base pair, then grow the equity name until the RESOLVED
     // body is exactly one byte over the cap.
-    let asset = long_account("Assets", MAX_ECONOMIC_BEAN_LENGTH / 2 - 256);
-    let base = long_account("Equity", MAX_ECONOMIC_BEAN_LENGTH / 2 - 256);
+    let asset = long_account("Assets", MAXIMUM_ECONOMIC_BEAN_LENGTH / 2 - 256);
+    let base = long_account("Equity", MAXIMUM_ECONOMIC_BEAN_LENGTH / 2 - 256);
     let short = measure(&asset, &base, false);
     assert!(
-        short <= MAX_ECONOMIC_BEAN_LENGTH,
+        short <= MAXIMUM_ECONOMIC_BEAN_LENGTH,
         "the base pair must leave room to grow, got {short}"
     );
     // Growing the account name by one character grows the body by exactly
     // one, so the pad is exact rather than searched for.
-    let equity = format!("{base}{}", "a".repeat(MAX_ECONOMIC_BEAN_LENGTH + 1 - short));
+    let equity = format!(
+        "{base}{}",
+        "a".repeat(MAXIMUM_ECONOMIC_BEAN_LENGTH + 1 - short)
+    );
     assert_eq!(
         measure(&asset, &equity, false),
-        MAX_ECONOMIC_BEAN_LENGTH + 1,
+        MAXIMUM_ECONOMIC_BEAN_LENGTH + 1,
         "premise: the resolved body is one byte over the cap"
     );
     assert!(
-        measure(&asset, &equity, true) <= MAX_ECONOMIC_BEAN_LENGTH,
+        measure(&asset, &equity, true) <= MAXIMUM_ECONOMIC_BEAN_LENGTH,
         "premise: the ELIDED body — the one the file spells — is under it, \
              so only the post-resolution check can catch this"
     );
 
-    svc.open_account(asset.clone(), make_date(2024, 1, 1), vec![])
+    service
+        .open_account(asset.clone(), make_date(2024, 1, 1), vec![])
         .unwrap();
-    svc.open_account(equity.clone(), make_date(2024, 1, 1), vec![])
+    service
+        .open_account(equity.clone(), make_date(2024, 1, 1), vec![])
         .unwrap();
-    svc.compact().unwrap();
+    service.compact().unwrap();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
@@ -449,15 +482,22 @@ fn l157_a_full_envelope_over_the_cap_once_resolved_is_held_in_the_file() {
     )
     .unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(
         (result.rejected, result.new_directives),
         (1, 0),
         "premise: the post-I2 body is over the cap and is refused"
     );
-    assert!(transaction_named(&svc, "Straddle").is_none(), "not served");
-    assert_eq!(svc.quarantined_ids().len(), 1, "held in the quarantine");
-    svc.compact().unwrap();
+    assert!(
+        transaction_named(&service, "Straddle").is_none(),
+        "not served"
+    );
+    assert_eq!(
+        service.quarantined_identifiers().len(),
+        1,
+        "held in the quarantine"
+    );
+    service.compact().unwrap();
     assert!(
         std::fs::read_to_string(&path).unwrap().contains("Straddle"),
         "the rewrite keeps a held full envelope in the file"
@@ -478,7 +518,7 @@ fn test_reconcile_rejects_a_body_that_only_crosses_the_cap_once_i2_resolves() {
     // the serializer's spacing changes.
     let path = test_file_path();
     std::fs::write(&path, "").unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
 
     let measure = |asset: &str, equity: &str, elide: bool| -> usize {
         let directive = Directive::Transaction(Transaction {
@@ -521,33 +561,38 @@ fn test_reconcile_rejects_a_body_that_only_crosses_the_cap_once_i2_resolves() {
 
     // Start from a base pair, then grow the equity name until the RESOLVED
     // body is exactly one byte over the cap.
-    let asset = long_account("Assets", MAX_ECONOMIC_BEAN_LENGTH / 2 - 256);
-    let base = long_account("Equity", MAX_ECONOMIC_BEAN_LENGTH / 2 - 256);
+    let asset = long_account("Assets", MAXIMUM_ECONOMIC_BEAN_LENGTH / 2 - 256);
+    let base = long_account("Equity", MAXIMUM_ECONOMIC_BEAN_LENGTH / 2 - 256);
     let short = measure(&asset, &base, false);
     assert!(
-        short <= MAX_ECONOMIC_BEAN_LENGTH,
+        short <= MAXIMUM_ECONOMIC_BEAN_LENGTH,
         "the base pair must leave room to grow, got {short}"
     );
     // Growing the account name by one character grows the body by exactly
     // one, so the pad is exact rather than searched for.
-    let equity = format!("{base}{}", "a".repeat(MAX_ECONOMIC_BEAN_LENGTH + 1 - short));
+    let equity = format!(
+        "{base}{}",
+        "a".repeat(MAXIMUM_ECONOMIC_BEAN_LENGTH + 1 - short)
+    );
     assert_eq!(
         measure(&asset, &equity, false),
-        MAX_ECONOMIC_BEAN_LENGTH + 1,
+        MAXIMUM_ECONOMIC_BEAN_LENGTH + 1,
         "premise: the resolved body is one byte over the cap"
     );
     assert!(
-        measure(&asset, &equity, true) <= MAX_ECONOMIC_BEAN_LENGTH,
+        measure(&asset, &equity, true) <= MAXIMUM_ECONOMIC_BEAN_LENGTH,
         "premise: the ELIDED body — the one the file spells — is under it, \
              so only the post-resolution check can catch this"
     );
 
-    svc.open_account(asset.clone(), make_date(2024, 1, 1), vec![])
+    service
+        .open_account(asset.clone(), make_date(2024, 1, 1), vec![])
         .unwrap();
-    svc.open_account(equity.clone(), make_date(2024, 1, 1), vec![])
+    service
+        .open_account(equity.clone(), make_date(2024, 1, 1), vec![])
         .unwrap();
     let (signer, signed) = recording_signer();
-    svc.set_signer(signer);
+    service.set_signer(signer);
 
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
@@ -561,20 +606,20 @@ fn test_reconcile_rejects_a_body_that_only_crosses_the_cap_once_i2_resolves() {
     )
     .unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(
         result.rejected, 1,
         "the post-I2 body is over the cap and must be refused"
     );
     assert_eq!(result.new_directives, 0);
-    assert_refused_before_signing(&svc, &signed, "Straddle");
+    assert_refused_before_signing(&service, &signed, "Straddle");
 
     std::fs::remove_file(path).ok();
 }
 
 #[test]
-fn test_reconcile_rejects_an_uppercase_hex_parent() {
-    // L-29 on the file path (M-20). `parent_txid_is_well_formed` had
+fn test_reconcile_rejects_an_uppercase_hexadecimal_parent() {
+    // L-29 on the file path (M-20). `parent_transaction_identifier_is_well_formed` had
     // exactly ONE production call site — `stage_remote_directive` — so the
     // rule was a wire rule and the file was a sibling ingest path with no
     // form check at all. `validate_parent_fan_in` is a COUNT check and
@@ -585,13 +630,16 @@ fn test_reconcile_rejects_an_uppercase_hex_parent() {
     // changes NO content id and breaks NO signature, so the edit is
     // invisible to everything except a peer's validator — where it is
     // refused forever.
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let (signer, signed) = recording_signer();
-    svc.set_signer(signer);
+    service.set_signer(signer);
 
     // L-75: a hand-spelled parent must resolve, so the control below
     // names a real transaction rather than an id that exists nowhere.
-    let real_parent = svc.append_transaction(balanced_input()).unwrap().txid;
+    let real_parent = service
+        .append_transaction(balanced_input())
+        .unwrap()
+        .transaction_identifier;
     signed.lock().unwrap().clear();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
@@ -607,10 +655,10 @@ fn test_reconcile_rejects_an_uppercase_hex_parent() {
     )
     .unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.rejected, 1);
     assert_eq!(result.new_directives, 0);
-    assert_refused_before_signing(&svc, &signed, "UppercaseParent");
+    assert_refused_before_signing(&service, &signed, "UppercaseParent");
 
     // The control: the identical entry in lowercase is adopted, so this is
     // a form check and not a blanket refusal of hand-written parents.
@@ -626,7 +674,7 @@ fn test_reconcile_rejects_an_uppercase_hex_parent() {
         ),
     )
     .unwrap();
-    assert_eq!(svc.reconcile_file().unwrap().new_directives, 1);
+    assert_eq!(service.reconcile_file().unwrap().new_directives, 1);
 
     // That adoption forces the canonical re-persist, which is where L-12
     // says a refused entry leaves the file. The uppercase one is gone; the
@@ -650,9 +698,9 @@ fn test_reconcile_rejects_a_malformed_lamport() {
     // `+7` is in the test on purpose: `str::parse::<u64>` ACCEPTS it, so a
     // bare `.parse()` is not the wire rule. The digit scan is, and it is
     // spelled the same way on both sides.
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let (signer, signed) = recording_signer();
-    svc.set_signer(signer);
+    service.set_signer(signer);
 
     let content = std::fs::read_to_string(&path).unwrap();
     for (label, lamport) in [("Unreadable", "seven"), ("Signed", "+7"), ("Empty", "")] {
@@ -669,10 +717,10 @@ fn test_reconcile_rejects_a_malformed_lamport() {
         )
         .unwrap();
 
-        let result = svc.reconcile_file().unwrap();
+        let result = service.reconcile_file().unwrap();
         assert_eq!(result.rejected, 1, "{label}: must be refused");
         assert_eq!(result.new_directives, 0, "{label}");
-        assert_refused_before_signing(&svc, &signed, label);
+        assert_refused_before_signing(&service, &signed, label);
     }
 
     std::fs::remove_file(path).ok();
@@ -686,10 +734,10 @@ fn test_reconcile_rejects_an_out_of_range_lamport() {
     // value is refused by the same single constant rather than by a second
     // copy of the rule here. Pinned so a future edit cannot quietly drop
     // the range check while adding the format one.
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let (signer, signed) = recording_signer();
-    svc.set_signer(signer);
-    let clock_before = svc.lamport_clock();
+    service.set_signer(signer);
+    let clock_before = service.lamport_clock();
 
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
@@ -698,29 +746,29 @@ fn test_reconcile_rejects_an_out_of_range_lamport() {
             "{content}\n\
                  2024-03-01 * \"Hand\" \"Ceiling\"\n\
                  \x20 openledger-author: \"test-peer\"\n\
-                 \x20 openledger-lamport: \"{max}\"\n\
+                 \x20 openledger-lamport: \"{maximum}\"\n\
                  \x20 Assets:Cash                                      2.00 USD\n\
                  \x20 Equity:Opening                                   -2.00 USD\n",
-            max = u64::MAX
+            maximum = u64::MAX
         ),
     )
     .unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.rejected, 1);
     assert_eq!(result.new_directives, 0);
     assert_eq!(
-        svc.lamport_clock(),
+        service.lamport_clock(),
         clock_before,
         "a refused adoption must not move the clock (H-07)"
     );
-    assert_refused_before_signing(&svc, &signed, "Ceiling");
+    assert_refused_before_signing(&service, &signed, "Ceiling");
 
     std::fs::remove_file(path).ok();
 }
 
 #[test]
-fn test_boot_quarantines_an_uppercase_hex_parent_without_deleting_it() {
+fn test_boot_quarantines_an_uppercase_hexadecimal_parent_without_deleting_it() {
     // The same rule on the other file path, with boot's tolerant treatment
     // (M-20 × H-08): out of the DAG, still on disk after the startup
     // compaction. An uppercase parent is a pointer nobody — including this
@@ -743,15 +791,15 @@ fn test_boot_quarantines_an_uppercase_hex_parent_without_deleting_it() {
 
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "peer-1".to_owned()));
-    let mut svc = booted.expect("a malformed parent must not brick boot");
-    assert_eq!(svc.directive_count(), 2, "only the two opens load");
-    assert_eq!(svc.quarantined_count(), 1);
+    let mut service = booted.expect("a malformed parent must not brick boot");
+    assert_eq!(service.directive_count(), 2, "only the two opens load");
+    assert_eq!(service.quarantined_count(), 1);
     assert!(
         logged.contains("lowercase hex txid"),
         "boot must say what it refused and why: {logged}"
     );
 
-    svc.compact().unwrap();
+    service.compact().unwrap();
     let on_disk = std::fs::read_to_string(&path).unwrap();
     assert!(
         on_disk.contains("Shouted"),
@@ -765,7 +813,7 @@ fn test_boot_quarantines_an_uppercase_hex_parent_without_deleting_it() {
 fn test_boot_quarantines_a_malformed_lamport_without_deleting_it() {
     // M-20's lamport half at boot. `Directive::lamport_clock()` already
     // yields `None` for an unreadable value, so quarantining it cannot move
-    // `max_lamport` — the directive is simply kept out of the served set.
+    // `maximum_lamport` — the directive is simply kept out of the served set.
     let path = test_file_path();
     std::fs::write(
         &path,
@@ -781,15 +829,15 @@ fn test_boot_quarantines_a_malformed_lamport_without_deleting_it() {
 
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "peer-1".to_owned()));
-    let mut svc = booted.expect("a malformed lamport must not brick boot");
-    assert_eq!(svc.directive_count(), 2);
-    assert_eq!(svc.quarantined_count(), 1);
+    let mut service = booted.expect("a malformed lamport must not brick boot");
+    assert_eq!(service.directive_count(), 2);
+    assert_eq!(service.quarantined_count(), 1);
     assert!(
         logged.contains("openledger-lamport must be a decimal u64"),
         "boot must say what it refused and why: {logged}"
     );
 
-    svc.compact().unwrap();
+    service.compact().unwrap();
     assert!(
         std::fs::read_to_string(&path).unwrap().contains("Garbled"),
         "H-08: the quarantined record must survive the rewrite"
@@ -803,7 +851,7 @@ fn test_reconcile_rejects_body_smuggled_envelope_key() {
     // H-06: a hand-edited (or peer-written) file must not be able to smuggle
     // an unvalidated `openledger-*` key into the DAG, from where the next
     // serve would promote it into the envelope and brick the receiving peer.
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
@@ -821,14 +869,14 @@ fn test_reconcile_rejects_body_smuggled_envelope_key() {
     )
     .unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.rejected, 1, "the poisoned directive is rejected");
     assert_eq!(result.new_directives, 1, "the clean one is still adopted");
 
     assert!(
-        !svc.dag().directives().iter().any(|directive| matches!(
+        !service.dag().directives().iter().any(|directive| matches!(
             directive,
-            Directive::Transaction(txn) if txn.narration.as_deref() == Some("Poisoned")
+            Directive::Transaction(transaction) if transaction.narration.as_deref() == Some("Poisoned")
         )),
         "the poisoned directive must not be adopted"
     );
@@ -843,7 +891,7 @@ fn test_reconcile_rejects_body_smuggled_envelope_key() {
 
 #[test]
 fn test_reconcile_rejects_posting_level_envelope_key() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
@@ -857,7 +905,7 @@ fn test_reconcile_rejects_posting_level_envelope_key() {
     )
     .unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.rejected, 1);
     assert_eq!(result.new_directives, 0);
     std::fs::remove_file(path).ok();
@@ -868,7 +916,7 @@ fn test_reconcile_adopts_directive_carrying_the_envelope_keys() {
     // No over-rejection: a file directive that legitimately carries all four
     // envelope keys at directive level (how a peer's write round-trips) is
     // still adopted.
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
@@ -886,7 +934,7 @@ fn test_reconcile_adopts_directive_carrying_the_envelope_keys() {
     )
     .unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.rejected, 0, "the closed-set keys are legitimate");
     assert_eq!(result.new_directives, 1);
     std::fs::remove_file(path).ok();
@@ -896,7 +944,7 @@ fn test_reconcile_adopts_directive_carrying_the_envelope_keys() {
 fn test_reconcile_rejects_control_characters_in_body() {
     // L-26: an ESC reaching the DAG here would be re-serialized into the
     // file on every later persist, and gossiped to every replica.
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
@@ -909,13 +957,13 @@ fn test_reconcile_rejects_control_characters_in_body() {
     )
     .unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.rejected, 1);
     assert_eq!(result.new_directives, 0);
     assert!(
-            !svc.dag().directives().iter().any(|directive| matches!(
+            !service.dag().directives().iter().any(|directive| matches!(
                 directive,
-                Directive::Transaction(txn) if txn.narration.as_deref().is_some_and(|n| n.contains('\u{1b}'))
+                Directive::Transaction(transaction) if transaction.narration.as_deref().is_some_and(|narration| narration.contains('\u{1b}'))
             )),
             "a control character must not reach the DAG"
         );
@@ -927,7 +975,7 @@ fn test_reconcile_still_adopts_hand_written_elided_posting() {
     // Elision is rejected on the *remote* path only: a hand-written file
     // legitimately elides one amount, and the local resolution path is
     // id-consistent (the resolved form is what gets hashed and stored).
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
@@ -940,7 +988,7 @@ fn test_reconcile_still_adopts_hand_written_elided_posting() {
     )
     .unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.new_directives, 1, "hand-written elision is adopted");
     assert_eq!(result.rejected, 0);
     std::fs::remove_file(path).ok();
@@ -952,7 +1000,7 @@ fn test_reconcile_still_adopts_hand_written_elided_posting() {
 
 #[test]
 fn test_persist_adopts_a_concurrent_hand_edit_instead_of_clobbering_it() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
 
     // A human edits the .bean while the node runs. The T30 sidecar flock
     // excludes other gl-node processes, not text editors.
@@ -970,7 +1018,7 @@ fn test_persist_adopts_a_concurrent_hand_edit_instead_of_clobbering_it() {
 
     // An ordinary API append. Its persist used to rewrite the whole file
     // from memory, deleting the edit above without a word.
-    svc.append_transaction(balanced_input()).unwrap();
+    service.append_transaction(balanced_input()).unwrap();
 
     let after = std::fs::read_to_string(&path).unwrap();
     assert!(
@@ -979,21 +1027,22 @@ fn test_persist_adopts_a_concurrent_hand_edit_instead_of_clobbering_it() {
     );
     assert!(after.contains("Funding"), "the API append is on disk too");
     assert_eq!(
-        svc.external_reconcile_count(),
+        service.external_reconcile_count(),
         1,
         "the mismatched hash triggered exactly one adoption"
     );
     assert!(
-        svc.dag()
+        service
+            .dag()
             .transactions()
             .iter()
-            .any(|t| t.narration.as_deref() == Some("Typed by a human")),
+            .any(|transaction| transaction.narration.as_deref() == Some("Typed by a human")),
         "L-30: the adopted directive is in memory, not only on disk"
     );
 
     // The merged file is canonical, not an append of raw edited text.
     let mut rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    assert_eq!(rebooted.directive_count(), svc.directive_count());
+    assert_eq!(rebooted.directive_count(), service.directive_count());
     rebooted.compact().unwrap();
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
@@ -1006,23 +1055,23 @@ fn test_persist_adopts_a_concurrent_hand_edit_instead_of_clobbering_it() {
 
 #[test]
 fn test_persist_surfaces_a_rejected_hand_edit_before_dropping_it() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
 
     // Assets:Vault is never opened, so this entry cannot be adopted — and
     // the canonical re-persist is about to delete it from the file.
     let bad_entry = "2024-03-01 * \"Hand\" \"Unopened account\"\n\
                          \x20 Assets:Vault                                     250.00 USD\n\
                          \x20 Equity:Opening                                   -250.00 USD\n";
-    let rejected_id = compute_content_id(&parse_file(bad_entry).unwrap()[0]);
+    let rejected_identifier = compute_content_identifier(&parse_file(bad_entry).unwrap()[0]);
 
     let on_disk = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, format!("{on_disk}\n{bad_entry}")).unwrap();
 
-    let (outcome, logged) = capture_warnings(|| svc.append_transaction(balanced_input()));
+    let (outcome, logged) = capture_warnings(|| service.append_transaction(balanced_input()));
     outcome.expect("a rejected hand edit must not fail the append");
 
     assert!(
-        logged.contains(&rejected_id),
+        logged.contains(&rejected_identifier),
         "L-12: the warning must identify the rejected entry by id, got:\n{logged}"
     );
     assert!(
@@ -1034,11 +1083,16 @@ fn test_persist_surfaces_a_rejected_hand_edit_before_dropping_it() {
     let after = std::fs::read_to_string(&path).unwrap();
     assert!(!after.contains("Unopened account"));
     assert!(after.contains("Funding"));
-    assert_eq!(svc.directive_count(), 4, "three opens plus the API append");
+    assert_eq!(
+        service.directive_count(),
+        4,
+        "three opens plus the API append"
+    );
     let mut later = balanced_input();
     later.narration = Some("Still working".to_owned());
     later.date = make_date(2024, 4, 1);
-    svc.append_transaction(later)
+    service
+        .append_transaction(later)
         .expect("the service still accepts writes");
 
     std::fs::remove_file(path).ok();
@@ -1046,14 +1100,15 @@ fn test_persist_surfaces_a_rejected_hand_edit_before_dropping_it() {
 
 #[test]
 fn test_persist_without_a_hand_edit_never_reconciles() {
-    let (mut svc, path) = setup_with_accounts();
-    assert_eq!(svc.external_reconcile_count(), 0);
+    let (mut service, path) = setup_with_accounts();
+    assert_eq!(service.external_reconcile_count(), 0);
 
-    svc.append_transaction(balanced_input()).unwrap();
-    svc.open_account("Assets:Vault".to_owned(), make_date(2024, 1, 1), vec![])
+    service.append_transaction(balanced_input()).unwrap();
+    service
+        .open_account("Assets:Vault".to_owned(), make_date(2024, 1, 1), vec![])
         .unwrap();
     assert_eq!(
-        svc.external_reconcile_count(),
+        service.external_reconcile_count(),
         0,
         "L-30: with the recorded hash matching, a persist must take the fast path"
     );
@@ -1065,9 +1120,9 @@ fn test_persist_without_a_hand_edit_never_reconciles() {
     let mut again = balanced_input();
     again.narration = Some("After a no-op rewrite".to_owned());
     again.date = make_date(2024, 5, 1);
-    svc.append_transaction(again).unwrap();
+    service.append_transaction(again).unwrap();
     assert_eq!(
-        svc.external_reconcile_count(),
+        service.external_reconcile_count(),
         0,
         "L-30: identical bytes are not a hand edit"
     );
@@ -1081,7 +1136,7 @@ fn test_reconcile_processes_the_file_in_canonical_order() {
     // Reading raw file order rejected that transaction for referencing an
     // unopened account — while the very same file booted cleanly, because
     // boot sorts. Reconcile now sorts the same way (L-12).
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let on_disk = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
@@ -1096,7 +1151,7 @@ fn test_reconcile_processes_the_file_in_canonical_order() {
     )
     .unwrap();
 
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
 
     assert_eq!(
         result.rejected, 0,
@@ -1106,12 +1161,12 @@ fn test_reconcile_processes_the_file_in_canonical_order() {
         result.new_directives, 2,
         "both the open and the transaction"
     );
-    assert!(svc.accounts().is_open("Assets:Vault"));
-    assert!(svc
+    assert!(service.accounts().is_open("Assets:Vault"));
+    assert!(service
         .dag()
         .transactions()
         .iter()
-        .any(|t| t.narration.as_deref() == Some("Needs the open below it")));
+        .any(|transaction| transaction.narration.as_deref() == Some("Needs the open below it")));
 
     std::fs::remove_file(path).ok();
 }
@@ -1129,18 +1184,18 @@ fn test_reconcile_processes_the_file_in_canonical_order() {
 /// assertion that says why not.
 #[test]
 fn m19_a_hand_edit_is_adopted_on_the_compaction_path() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     assert!(
-        svc.canonical_bytes() < COMPACTION_MIN_CANONICAL_BYTES,
+        service.canonical_bytes() < COMPACTION_MINIMUM_CANONICAL_BYTES,
         "premise: a small ledger, so every commit is a compaction"
     );
     append_to_file(&path, HAND_EDITED_TRANSACTION);
 
     // An ordinary write. Nothing here asks for a reconcile.
-    svc.append_transaction(balanced_input()).unwrap();
+    service.append_transaction(balanced_input()).unwrap();
 
     assert_eq!(
-        svc.external_reconcile_count(),
+        service.external_reconcile_count(),
         1,
         "M-19: the compaction path adopts, with no configuration consulted"
     );
@@ -1163,12 +1218,15 @@ fn m19_a_hand_edit_is_adopted_on_the_compaction_path() {
 /// `adopt_external_edits`.
 #[test]
 fn m19_a_quarantined_record_is_released_by_the_compaction_path() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let mut input = balanced_input();
     input.date = make_date(2024, 2, 1);
     input.narration = Some("Self parent".to_owned());
-    let txid = svc.append_transaction(input).unwrap().txid;
-    drop(svc);
+    let transaction_identifier = service
+        .append_transaction(input)
+        .unwrap()
+        .transaction_identifier;
+    drop(service);
 
     // Break it exactly as T47/T51's quarantine tests do: a transaction that
     // names itself as a parent is a one-node cycle, so boot refuses it and
@@ -1176,33 +1234,33 @@ fn m19_a_quarantined_record_is_released_by_the_compaction_path() {
     let content = std::fs::read_to_string(&path).unwrap();
     let broken = content.replace(
         "openledger-parents: \"\"",
-        &format!("openledger-parents: \"{txid}\""),
+        &format!("openledger-parents: \"{transaction_identifier}\""),
     );
     assert_ne!(broken, content, "the parents line must have been rewritten");
     std::fs::write(&path, &broken).unwrap();
 
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    assert_eq!(svc.quarantined_count(), 1, "premise: it is quarantined");
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    assert_eq!(service.quarantined_count(), 1, "premise: it is quarantined");
 
     // The operator repairs the file and the node simply writes, as it does
     // at shutdown or on the next mutation.
     let on_disk = std::fs::read_to_string(&path).unwrap();
     let repaired = on_disk.replace(
-        &format!("openledger-parents: \"{txid}\""),
+        &format!("openledger-parents: \"{transaction_identifier}\""),
         "openledger-parents: \"\"",
     );
     assert_ne!(repaired, on_disk, "the repair must have changed the file");
     std::fs::write(&path, &repaired).unwrap();
 
-    svc.compact().unwrap();
+    service.compact().unwrap();
 
     assert_eq!(
-        svc.quarantined_count(),
+        service.quarantined_count(),
         0,
         "M-19: the repair is read by the compaction path's adoption, so the record \
              leaves quarantine — this is what disabling adoption would have stranded"
     );
-    assert!(svc.get_directive(&txid).is_some());
+    assert!(service.get_directive(&transaction_identifier).is_some());
     assert_eq!(
         transactions_on_disk(&path).len(),
         1,
@@ -1224,10 +1282,10 @@ fn m19_a_quarantined_record_is_released_by_the_compaction_path() {
 /// operator's bytes stay on disk.
 #[test]
 fn m25_a_truncated_hand_edit_is_refused_not_adopted() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     append_to_file(&path, "\n2024-02-01 open Assets:Vault USD AND MORE JUNK\n");
 
-    let (outcome, logged) = capture_warnings(|| svc.append_transaction(balanced_input()));
+    let (outcome, logged) = capture_warnings(|| service.append_transaction(balanced_input()));
     let error = outcome.expect_err(
         "M-25: a line the parser cannot read in full must block the write, not be \
              silently truncated into a different directive",
@@ -1249,7 +1307,7 @@ fn m25_a_truncated_hand_edit_is_refused_not_adopted() {
              re-spelling of it:\n{on_disk}"
     );
     assert!(
-        !svc.accounts().is_open("Assets:Vault"),
+        !service.accounts().is_open("Assets:Vault"),
         "M-25: and the truncated reading must not have been adopted"
     );
 
@@ -1264,24 +1322,28 @@ fn m25_a_truncated_hand_edit_is_refused_not_adopted() {
 /// forced rewrite — a loop the node entered by writing its own file.
 #[test]
 fn m29_a_watcher_tick_over_our_own_bytes_keeps_the_append_path() {
-    let (mut svc, path) = boot_large_ledger();
+    let (mut service, path) = boot_large_ledger();
 
     let mut kinds = Vec::new();
-    let take_one_commit = |svc: &mut LedgerService, index: usize| {
+    let take_one_commit = |service: &mut LedgerService, index: usize| {
         let mut input = balanced_input();
         input.date = make_date(2024, 4, 1);
         input.narration = Some(format!("Before {index}"));
-        svc.append_transaction_staged(input, |_, _, _| None)
+        service
+            .append_transaction_staged(input, |_, _, _| None)
             .unwrap();
-        let pending = svc.prepare_commit().unwrap().expect("something is staged");
+        let pending = service
+            .prepare_commit()
+            .unwrap()
+            .expect("something is staged");
         let kind = pending.kind();
         let receipt = pending.commit().unwrap();
-        svc.finish_commit(receipt);
+        service.finish_commit(receipt);
         kind
     };
 
     for index in 0..4 {
-        kinds.push(take_one_commit(&mut svc, index));
+        kinds.push(take_one_commit(&mut service, index));
     }
     assert_eq!(
         kinds,
@@ -1291,7 +1353,7 @@ fn m29_a_watcher_tick_over_our_own_bytes_keeps_the_append_path() {
 
     // One watcher tick over the file the node itself wrote. This is the
     // exact call `gl-node`'s watcher makes.
-    let result = svc.reconcile_file_staged().unwrap();
+    let result = service.reconcile_file_staged().unwrap();
     assert_eq!(result.new_directives, 0);
     assert_eq!(
         result.duplicates, 0,
@@ -1305,9 +1367,9 @@ fn m29_a_watcher_tick_over_our_own_bytes_keeps_the_append_path() {
     // rewrote the file, which the next tick saw as a change, which forced
     // the next compaction.
     let after: Vec<CommitKind> = (0..4)
-        .map(|i| {
-            svc.reconcile_file_staged().unwrap();
-            take_one_commit(&mut svc, 10 + i)
+        .map(|index| {
+            service.reconcile_file_staged().unwrap();
+            take_one_commit(&mut service, 10 + index)
         })
         .collect();
     assert_eq!(
@@ -1325,13 +1387,13 @@ fn m29_a_watcher_tick_over_our_own_bytes_keeps_the_append_path() {
 /// The short-circuit must be a hash comparison, not a way of never looking.
 #[test]
 fn m29_a_watcher_tick_over_a_real_edit_still_reconciles() {
-    let (mut svc, path) = setup_with_accounts();
-    svc.compact().unwrap();
-    assert_eq!(svc.reconcile_file_staged().unwrap().new_directives, 0);
+    let (mut service, path) = setup_with_accounts();
+    service.compact().unwrap();
+    assert_eq!(service.reconcile_file_staged().unwrap().new_directives, 0);
 
     append_to_file(&path, HAND_EDITED_TRANSACTION);
     assert_eq!(
-        svc.reconcile_file_staged().unwrap().new_directives,
+        service.reconcile_file_staged().unwrap().new_directives,
         1,
         "M-29: a genuine edit must still be adopted"
     );
@@ -1343,22 +1405,22 @@ fn m29_a_watcher_tick_over_a_real_edit_still_reconciles() {
 /// the hash the watcher actually computes.
 #[test]
 fn m29_the_self_write_predicate_agrees_with_the_watchers_hash() {
-    let (mut svc, path) = setup_with_accounts();
-    svc.compact().unwrap();
+    let (mut service, path) = setup_with_accounts();
+    service.compact().unwrap();
 
     let polled = crate::file_watcher::FileState::from_path(&path);
     let hash = polled
-        .content_hash_hex()
+        .content_hash_hexadecimal()
         .expect("the watcher must have hashed a readable file");
     assert!(
-        svc.file_hash_is_current(&hash),
+        service.file_hash_is_current(&hash),
         "M-29: the file the node just wrote must be recognised as its own write"
     );
 
     append_to_file(&path, HAND_EDITED_TRANSACTION);
     let edited = crate::file_watcher::FileState::from_path(&path);
     assert!(
-        !svc.file_hash_is_current(&edited.content_hash_hex().unwrap()),
+        !service.file_hash_is_current(&edited.content_hash_hexadecimal().unwrap()),
         "M-29: a hand edit must not be suppressed as a self-write"
     );
 

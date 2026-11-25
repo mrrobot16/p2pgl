@@ -11,7 +11,7 @@
 //! even,** to the finest scale that fits, and flagged `exact: false`. `balance`
 //! assertions and `verify` always compare against the exact sum, never the
 //! reported figure. With every summed amount capped at
-//! `|amount| ≤ 10^21` ([`crate::limits::MAX_AMOUNT_MAGNITUDE`]) every total
+//! `|amount| ≤ 10^21` ([`crate::limits::MAXIMUM_AMOUNT_MAGNITUDE`]) every total
 //! fits at scale 0, so only mixed-scale dust (`1000 + 10^-28` needs 32
 //! digits) is ever rounded.
 //!
@@ -27,7 +27,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::hash::compute_content_id;
+use crate::hash::compute_content_identifier;
 use crate::model::*;
 use crate::validate::amount_within_cap;
 use crate::wide::I256;
@@ -125,14 +125,14 @@ pub struct BatchedBalances {
 /// A transaction with its computed content ID.
 #[derive(Debug, Clone)]
 pub struct IndexedTransaction {
-    pub txid: String,
+    pub transaction_identifier: String,
     pub transaction: Transaction,
 }
 
 // ─── Exact accumulation (H-17, T76) ──────────────────────────────────────────
 
 /// The largest mantissa magnitude a `Decimal` carries, `2^96 − 1`.
-const DECIMAL_MANTISSA_MAX: u128 = (1 << 96) - 1;
+const DECIMAL_MANTISSA_MAXIMUM: u128 = (1 << 96) - 1;
 
 /// The most postings one per-scale partial sum holds (T76).
 ///
@@ -265,7 +265,7 @@ pub struct Reported {
 /// A sum no `Decimal` can report even rounded to scale 0 (T76).
 ///
 /// Unreachable for any ledger whose summed amounts are inside
-/// [`crate::limits::MAX_AMOUNT_MAGNITUDE`]: every total is then below
+/// [`crate::limits::MAXIMUM_AMOUNT_MAGNITUDE`]: every total is then below
 /// `10^28 < 2^96`. It exists for the `2^31`-postings-per-partial bound
 /// ([`PARTIAL_POSTING_LIMIT`]) and for a library caller that builds a model
 /// from amounts no ingress would admit. The `try_*` report methods return it;
@@ -274,8 +274,8 @@ pub struct Reported {
 pub struct OutOfRange;
 
 impl std::fmt::Display for OutOfRange {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a balance is too large for any Decimal to report")
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a balance is too large for any Decimal to report")
     }
 }
 
@@ -354,7 +354,7 @@ impl ExactAmount {
         let aligned = |amount: ExactAmount| {
             amount
                 .mantissa
-                .checked_mul_pow10(u32::from(scale.saturating_sub(amount.scale)))
+                .checked_multiply_by_power_of_ten(u32::from(scale.saturating_sub(amount.scale)))
         };
         // A zero operand is exactly representable at any scale, so aligning
         // it "down" (scale below its own) is still exact: it is zero.
@@ -401,7 +401,7 @@ impl ExactAmount {
         let at_common = |amount: &ExactAmount| {
             amount
                 .mantissa
-                .checked_mul_pow10(u32::from(common - amount.scale))
+                .checked_multiply_by_power_of_ten(u32::from(common - amount.scale))
         };
         match (at_common(self), at_common(&claim)) {
             (Some(ours), Some(theirs)) => ours == theirs,
@@ -429,7 +429,7 @@ impl ExactAmount {
             return Err(OutOfRange);
         }
         let scale = self.scale();
-        if let Some(mantissa) = self.mantissa.to_i128_within(DECIMAL_MANTISSA_MAX) {
+        if let Some(mantissa) = self.mantissa.to_i128_within(DECIMAL_MANTISSA_MAXIMUM) {
             return Ok(Reported {
                 value: Decimal::from_i128_with_scale(mantissa, scale),
                 exact: true,
@@ -438,10 +438,10 @@ impl ExactAmount {
         for coarser in (0..scale).rev() {
             let dropped = scale - coarser;
             let rounded = self.mantissa.div_pow10_round_half_even(dropped);
-            if let Some(mantissa) = rounded.to_i128_within(DECIMAL_MANTISSA_MAX) {
+            if let Some(mantissa) = rounded.to_i128_within(DECIMAL_MANTISSA_MAXIMUM) {
                 return Ok(Reported {
                     value: Decimal::from_i128_with_scale(mantissa, coarser),
-                    exact: rounded.checked_mul_pow10(dropped) == Some(self.mantissa),
+                    exact: rounded.checked_multiply_by_power_of_ten(dropped) == Some(self.mantissa),
                 });
             }
         }
@@ -522,7 +522,7 @@ pub struct ReadModel {
     /// Transactions indexed by txid, sorted by (date, lamport, txid).
     transactions: Vec<IndexedTransaction>,
     /// Transaction lookup by txid.
-    txid_index: HashMap<String, usize>,
+    transaction_identifier_index: HashMap<String, usize>,
     /// Postings index: `account → [txid]`.
     account_postings: HashMap<String, Vec<String>>,
     /// Transaction dates per account: `account → {txn.date}`.
@@ -538,7 +538,7 @@ pub struct ReadModel {
     /// ([`Self::build`]), so the index cannot go stale in either direction.
     posting_dates: HashMap<String, BTreeSet<NaiveDate>>,
     /// Indexed postings whose amount is outside the amount cap
-    /// ([`crate::limits::MAX_AMOUNT_MAGNITUDE`]); informational — see
+    /// ([`crate::limits::MAXIMUM_AMOUNT_MAGNITUDE`]); informational — see
     /// [`Self::over_cap_posting_count`].
     over_cap_postings: usize,
 }
@@ -549,7 +549,7 @@ impl ReadModel {
         let mut model = ReadModel {
             account_balances: HashMap::new(),
             transactions: Vec::new(),
-            txid_index: HashMap::new(),
+            transaction_identifier_index: HashMap::new(),
             account_postings: HashMap::new(),
             posting_dates: HashMap::new(),
             over_cap_postings: 0,
@@ -557,10 +557,11 @@ impl ReadModel {
 
         // Sort directives by canonical order for consistent processing.
         let mut sorted: Vec<&Directive> = directives.iter().collect();
-        sorted.sort_by(|a, b| {
-            a.date()
-                .cmp(&b.date())
-                .then_with(|| a.type_priority().cmp(&b.type_priority()))
+        sorted.sort_by(|first, second| {
+            first
+                .date()
+                .cmp(&second.date())
+                .then_with(|| first.type_priority().cmp(&second.type_priority()))
         });
 
         for directive in sorted {
@@ -568,22 +569,30 @@ impl ReadModel {
         }
 
         // Sort transactions by display order (date, lamport, txid).
-        model.transactions.sort_by(|a, b| {
-            a.transaction
+        model.transactions.sort_by(|first, second| {
+            first
+                .transaction
                 .date
-                .cmp(&b.transaction.date)
+                .cmp(&second.transaction.date)
                 .then_with(|| {
-                    a.transaction
+                    first
+                        .transaction
                         .lamport_clock()
-                        .cmp(&b.transaction.lamport_clock())
+                        .cmp(&second.transaction.lamport_clock())
                 })
-                .then_with(|| a.txid.cmp(&b.txid))
+                .then_with(|| {
+                    first
+                        .transaction_identifier
+                        .cmp(&second.transaction_identifier)
+                })
         });
 
         // Rebuild txid_index after sorting.
-        model.txid_index.clear();
-        for (i, indexed) in model.transactions.iter().enumerate() {
-            model.txid_index.insert(indexed.txid.clone(), i);
+        model.transaction_identifier_index.clear();
+        for (index, indexed) in model.transactions.iter().enumerate() {
+            model
+                .transaction_identifier_index
+                .insert(indexed.transaction_identifier.clone(), index);
         }
 
         model
@@ -591,17 +600,20 @@ impl ReadModel {
 
     /// Index a single directive into the read model (for incremental updates).
     pub fn index_directive(&mut self, directive: &Directive) {
-        if let Directive::Transaction(txn) = directive {
-            let txid = compute_content_id(directive);
+        if let Directive::Transaction(transaction) = directive {
+            let transaction_identifier = compute_content_identifier(directive);
 
             // Skip duplicates.
-            if self.txid_index.contains_key(&txid) {
+            if self
+                .transaction_identifier_index
+                .contains_key(&transaction_identifier)
+            {
                 return;
             }
 
             // Update running balances — exactly, so arrival order cannot
             // matter (H-17, T76; see `ExactSum`).
-            for posting in &txn.postings {
+            for posting in &transaction.postings {
                 if let Some(ref amount) = posting.amount {
                     if !amount_within_cap(amount.number) {
                         self.over_cap_postings += 1;
@@ -619,23 +631,24 @@ impl ReadModel {
 
             // Index by account, and record the transaction's date against it
             // (see `posting_dates`).
-            for posting in &txn.postings {
+            for posting in &transaction.postings {
                 self.account_postings
                     .entry(posting.account.clone())
                     .or_default()
-                    .push(txid.clone());
+                    .push(transaction_identifier.clone());
                 self.posting_dates
                     .entry(posting.account.clone())
                     .or_default()
-                    .insert(txn.date);
+                    .insert(transaction.date);
             }
 
             // Store the transaction.
             let index = self.transactions.len();
-            self.txid_index.insert(txid.clone(), index);
+            self.transaction_identifier_index
+                .insert(transaction_identifier.clone(), index);
             self.transactions.push(IndexedTransaction {
-                txid,
-                transaction: txn.clone(),
+                transaction_identifier,
+                transaction: transaction.clone(),
             });
         }
     }
@@ -652,17 +665,20 @@ impl ReadModel {
     /// posting index, no date index. A directive this model has not indexed,
     /// or a non-transaction, is indexed as [`Self::index_directive`] would.
     pub fn reindex_directive(&mut self, directive: &Directive) {
-        let Directive::Transaction(txn) = directive else {
+        let Directive::Transaction(transaction) = directive else {
             return;
         };
-        let txid = compute_content_id(directive);
-        match self.txid_index.get(&txid) {
+        let transaction_identifier = compute_content_identifier(directive);
+        match self
+            .transaction_identifier_index
+            .get(&transaction_identifier)
+        {
             Some(&index) => {
                 debug_assert_eq!(
-                    self.transactions[index].transaction.postings, txn.postings,
+                    self.transactions[index].transaction.postings, transaction.postings,
                     "reindex_directive is for an envelope change; the body is the txid"
                 );
-                self.transactions[index].transaction = txn.clone();
+                self.transactions[index].transaction = transaction.clone();
             }
             None => self.index_directive(directive),
         }
@@ -916,7 +932,7 @@ impl ReadModel {
                     .transaction
                     .postings
                     .iter()
-                    .any(|p| p.account == account)
+                    .any(|posting| posting.account == account)
                 {
                     return false;
                 }
@@ -928,10 +944,10 @@ impl ReadModel {
     }
 
     /// Look up a single transaction by txid.
-    pub fn transaction(&self, txid: &str) -> Option<&IndexedTransaction> {
-        self.txid_index
-            .get(txid)
-            .and_then(|&i| self.transactions.get(i))
+    pub fn transaction(&self, transaction_identifier: &str) -> Option<&IndexedTransaction> {
+        self.transaction_identifier_index
+            .get(transaction_identifier)
+            .and_then(|&index| self.transactions.get(index))
     }
 
     /// Look up an account's balances (optionally at a specific date).
@@ -1037,7 +1053,7 @@ impl ReadModel {
         // same date keep their input order — irrelevant to the answer, but it
         // keeps the sweep deterministic.
         let mut visit: Vec<usize> = (0..queries.len()).collect();
-        visit.sort_by_key(|&i| queries[i].1);
+        visit.sort_by_key(|&index| queries[index].1);
 
         let order = self.date_ordered_transactions();
         let mut running: HashMap<&str, ExactBalances> = HashMap::new();
@@ -1051,11 +1067,11 @@ impl ReadModel {
             // cursor never rewinds, which is what makes the whole batch one
             // pass rather than one pass each.
             while cursor < order.len() {
-                let txn = &self.transactions[order[cursor]].transaction;
-                if txn.date > at {
+                let transaction = &self.transactions[order[cursor]].transaction;
+                if transaction.date > at {
                     break;
                 }
-                for posting in &txn.postings {
+                for posting in &transaction.postings {
                     postings_visited += 1;
                     let Some(ref amount) = posting.amount else {
                         continue;
@@ -1115,7 +1131,7 @@ impl ReadModel {
     }
 
     /// Indexed postings whose amount is outside the amount cap
-    /// ([`crate::limits::MAX_AMOUNT_MAGNITUDE`]).
+    /// ([`crate::limits::MAXIMUM_AMOUNT_MAGNITUDE`]).
     ///
     /// Informational. Zero whenever every directive reached the model through
     /// an ingress — the local API, peer ingest, reconcile, journal replay and
@@ -1150,7 +1166,7 @@ impl ReadModel {
             .windows(2)
             .all(|pair| pair[0].transaction.date <= pair[1].transaction.date);
         if !already_sorted {
-            order.sort_by_key(|&i| self.transactions[i].transaction.date);
+            order.sort_by_key(|&index| self.transactions[index].transaction.date);
         }
         order
     }
@@ -1217,7 +1233,7 @@ mod tests {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
 
-    fn make_txn(
+    fn make_transaction(
         date: NaiveDate,
         narration: &str,
         postings: Vec<(&str, Decimal, &str)>,
@@ -1249,7 +1265,7 @@ mod tests {
     fn sample_directives() -> Vec<Directive> {
         vec![
             // Jan 15: Initial funding.
-            make_txn(
+            make_transaction(
                 make_date(2024, 1, 15),
                 "Initial funding",
                 vec![
@@ -1258,7 +1274,7 @@ mod tests {
                 ],
             ),
             // Feb 1: Rent.
-            make_txn(
+            make_transaction(
                 make_date(2024, 2, 1),
                 "Rent",
                 vec![
@@ -1267,7 +1283,7 @@ mod tests {
                 ],
             ),
             // Feb 15: Salary.
-            make_txn(
+            make_transaction(
                 make_date(2024, 2, 15),
                 "Salary",
                 vec![
@@ -1276,7 +1292,7 @@ mod tests {
                 ],
             ),
             // Mar 1: Groceries.
-            make_txn(
+            make_transaction(
                 make_date(2024, 3, 1),
                 "Groceries",
                 vec![
@@ -1361,7 +1377,7 @@ mod tests {
         let model = ReadModel::build(&directives);
         let report = model.trial_balance(make_date(2024, 12, 31));
 
-        let accounts: Vec<&str> = report.rows.iter().map(|r| r.account.as_str()).collect();
+        let accounts: Vec<&str> = report.rows.iter().map(|row| row.account.as_str()).collect();
         let mut sorted = accounts.clone();
         sorted.sort();
         assert_eq!(accounts, sorted, "Rows should be alphabetically sorted");
@@ -1385,7 +1401,7 @@ mod tests {
         let net_income_entry = report
             .equity
             .iter()
-            .find(|e| e.account == "Equity:Net-Income")
+            .find(|entry| entry.account == "Equity:Net-Income")
             .expect("Should have Equity:Net-Income");
         // Net-Income = -(Income - Expenses) in equity (credit) sign.
         // Income = -3000 (credit), Expenses = 700 (debit).
@@ -1400,7 +1416,13 @@ mod tests {
         let sum_balances = |entries: &[AccountBalanceEntry], currency: &str| -> Decimal {
             entries
                 .iter()
-                .map(|e| e.balances.get(currency).copied().unwrap_or(Decimal::ZERO))
+                .map(|entry| {
+                    entry
+                        .balances
+                        .get(currency)
+                        .copied()
+                        .unwrap_or(Decimal::ZERO)
+                })
                 .sum()
         };
 
@@ -1431,7 +1453,7 @@ mod tests {
             !report
                 .equity
                 .iter()
-                .any(|e| e.account == "Equity:Net-Income"),
+                .any(|entry| entry.account == "Equity:Net-Income"),
             "No Net-Income when no P&L activity"
         );
     }
@@ -1516,7 +1538,10 @@ mod tests {
 
         assert_eq!(page1.len(), 2);
         assert_eq!(page2.len(), 2);
-        assert_ne!(page1[0].txid, page2[0].txid);
+        assert_ne!(
+            page1[0].transaction_identifier,
+            page2[0].transaction_identifier
+        );
     }
 
     // ── Transaction lookup ───────────────────────────────────────────────
@@ -1527,9 +1552,12 @@ mod tests {
         let model = ReadModel::build(&directives);
 
         let first = &model.journal(None, None, None, 1, 0)[0];
-        let found = model.transaction(&first.txid);
+        let found = model.transaction(&first.transaction_identifier);
         assert!(found.is_some());
-        assert_eq!(found.unwrap().txid, first.txid);
+        assert_eq!(
+            found.unwrap().transaction_identifier,
+            first.transaction_identifier
+        );
     }
 
     #[test]
@@ -1572,7 +1600,7 @@ mod tests {
     #[test]
     fn test_multi_currency_balances() {
         let directives = vec![
-            make_txn(
+            make_transaction(
                 make_date(2024, 1, 15),
                 "USD deposit",
                 vec![
@@ -1580,7 +1608,7 @@ mod tests {
                     ("Equity:Opening", dec!(-1000), "USD"),
                 ],
             ),
-            make_txn(
+            make_transaction(
                 make_date(2024, 1, 16),
                 "EUR deposit",
                 vec![
@@ -1616,7 +1644,7 @@ mod tests {
     }
 
     #[test]
-    fn test_incremental_dedup() {
+    fn test_incremental_deduplicate() {
         let directives = sample_directives();
         let mut model = ReadModel::build(&directives);
         let count_before = model.transaction_count();
@@ -1685,7 +1713,7 @@ mod tests {
         let jan31 = make_date(2024, 1, 31);
 
         let directives = vec![
-            make_txn(
+            make_transaction(
                 jan10,
                 "deposit",
                 vec![
@@ -1693,7 +1721,7 @@ mod tests {
                     ("Equity:Opening", dec!(-1000), "USD"),
                 ],
             ),
-            make_txn(
+            make_transaction(
                 jan10,
                 "same day, second currency",
                 vec![
@@ -1701,7 +1729,7 @@ mod tests {
                     ("Equity:Opening", dec!(-7), "EUR"),
                 ],
             ),
-            make_txn(
+            make_transaction(
                 jan20,
                 "later",
                 vec![
@@ -1734,7 +1762,7 @@ mod tests {
         let usd = |entry: &Option<AccountBalanceEntry>| {
             entry
                 .as_ref()
-                .and_then(|e| e.balances.get("USD").copied())
+                .and_then(|entry| entry.balances.get("USD").copied())
                 .unwrap_or(Decimal::ZERO)
         };
         assert_eq!(usd(&batched.entries[0]), dec!(1500));
@@ -1766,10 +1794,10 @@ mod tests {
         let jan20 = make_date(2024, 1, 20);
 
         let mut directives = Vec::new();
-        for i in 0..500 {
-            directives.push(make_txn(
-                if i % 2 == 0 { jan10 } else { jan20 },
-                &format!("txn {i}"),
+        for index in 0..500 {
+            directives.push(make_transaction(
+                if index % 2 == 0 { jan10 } else { jan20 },
+                &format!("txn {index}"),
                 vec![
                     ("Assets:Cash", dec!(1), "USD"),
                     ("Equity:Opening", dec!(-1), "USD"),
@@ -1780,14 +1808,14 @@ mod tests {
 
         let one = [("Assets:Cash", jan20)];
         let many: Vec<(&str, NaiveDate)> = (0..20_000)
-            .map(|i| {
+            .map(|index| {
                 (
-                    if i % 3 == 0 {
+                    if index % 3 == 0 {
                         "Assets:Cash"
                     } else {
                         "Assets:Planted"
                     },
-                    if i % 7 == 0 { jan10 } else { jan20 },
+                    if index % 7 == 0 { jan10 } else { jan20 },
                 )
             })
             .collect();
@@ -1810,7 +1838,7 @@ mod tests {
         let jan20 = make_date(2024, 1, 20);
 
         let directives = vec![
-            make_txn(
+            make_transaction(
                 jan10,
                 "early",
                 vec![
@@ -1818,7 +1846,7 @@ mod tests {
                     ("Equity:Opening", dec!(-1), "USD"),
                 ],
             ),
-            make_txn(
+            make_transaction(
                 jan20,
                 "late",
                 vec![
@@ -1851,7 +1879,7 @@ mod tests {
         let jan10 = make_date(2024, 1, 10);
         let jan20 = make_date(2024, 1, 20);
 
-        let mut model = ReadModel::build(&[make_txn(
+        let mut model = ReadModel::build(&[make_transaction(
             jan20,
             "booted",
             vec![
@@ -1859,7 +1887,7 @@ mod tests {
                 ("Equity:Opening", dec!(-500), "USD"),
             ],
         )]);
-        model.index_directive(&make_txn(
+        model.index_directive(&make_transaction(
             jan10,
             "backdated arrival",
             vec![
@@ -1893,7 +1921,7 @@ mod tests {
     /// The amount cap's magnitude (`10^21`), as the signed type `Decimal`
     /// builds from: the largest in-cap integer, and an in-cap mantissa at any
     /// scale.
-    const CAP: i128 = crate::limits::MAX_AMOUNT_MAGNITUDE as i128;
+    const CAP: i128 = crate::limits::MAXIMUM_AMOUNT_MAGNITUDE as i128;
 
     fn at_scale(mantissa: i128, scale: u32) -> Decimal {
         Decimal::from_i128_with_scale(mantissa, scale)
@@ -1935,7 +1963,7 @@ mod tests {
         let big = at_scale(CAP, 0);
         let dust = at_scale(1, 28);
         let pair = |day: u32, narration: &str, number: Decimal| {
-            make_txn(
+            make_transaction(
                 make_date(2024, 1, day),
                 narration,
                 vec![("Assets:A", number, "USD"), ("Assets:B", -number, "USD")],
@@ -1993,7 +2021,7 @@ mod tests {
     /// arithmetic rather than asserting (T17/H1's no-panic contract).
     #[test]
     fn test_h17_over_cap_amounts_are_counted_not_panicked_on() {
-        let over = make_txn(
+        let over = make_transaction(
             make_date(2024, 1, 1),
             "over",
             vec![
@@ -2001,7 +2029,7 @@ mod tests {
                 ("Assets:B", Decimal::MIN, "USD"),
             ],
         );
-        let again = make_txn(
+        let again = make_transaction(
             make_date(2024, 1, 2),
             "again",
             vec![
@@ -2041,19 +2069,19 @@ mod tests {
     /// balance is `0.00`, never `-0.00`.
     #[test]
     fn test_h17_representation_is_order_independent() {
-        let t = |day: u32, number: Decimal| {
-            make_txn(
+        let transaction_on = |day: u32, number: Decimal| {
+            make_transaction(
                 make_date(2024, 1, day),
                 &format!("t{day}"),
                 vec![("Assets:A", number, "USD")],
             )
         };
-        let a = t(1, dec!(5.00));
-        let b = t(2, dec!(-5.00));
-        let c = t(3, dec!(3));
-        let one = ReadModel::build(&[a.clone(), b.clone(), c.clone()]);
+        let first = transaction_on(1, dec!(5.00));
+        let second = transaction_on(2, dec!(-5.00));
+        let third = transaction_on(3, dec!(3));
+        let one = ReadModel::build(&[first.clone(), second.clone(), third.clone()]);
         let mut two = ReadModel::default();
-        for directive in [&c, &b, &a] {
+        for directive in [&third, &second, &first] {
             two.index_directive(directive);
         }
         let printed = |model: &ReadModel| {
@@ -2061,7 +2089,7 @@ mod tests {
         };
         assert_eq!(printed(&one), printed(&two));
 
-        let zero = ReadModel::build(&[a, b]);
+        let zero = ReadModel::build(&[first, second]);
         assert_eq!(
             zero.account_balance("Assets:A", None).unwrap().balances["USD"].to_string(),
             "0.00"
@@ -2100,7 +2128,7 @@ mod tests {
                         (PROP_ACCOUNTS[account], number, PROP_CURRENCIES[currency])
                     })
                     .collect();
-                make_txn(date, &format!("n{nonce}"), postings)
+                make_transaction(date, &format!("n{nonce}"), postings)
             })
     }
 
@@ -2118,7 +2146,7 @@ mod tests {
         #[test]
         fn prop_h17_balances_are_exact_and_order_independent(
             (arrival, other_arrival) in prop::collection::vec(arbitrary_transaction(), 1..20)
-                .prop_flat_map(|txns| (Just(txns.clone()), Just(txns).prop_shuffle())),
+                .prop_flat_map(|transactions| (Just(transactions.clone()), Just(transactions).prop_shuffle())),
             query_days in prop::collection::vec(0u64..25, 1..8),
         ) {
             let far = make_date(2030, 1, 1);
@@ -2245,19 +2273,19 @@ mod tests {
         );
         // A tie at the cut rounds to the even neighbour: `…334.5` → `…334`,
         // `…333.5` → `…334`.
-        let near_max =
+        let near_maximum =
             |last: i128| Decimal::from_i128_with_scale(Decimal::MAX.mantissa() - 335 + last, 0);
         assert_eq!(
-            reported_text(&[near_max(334), dec!(0.5)]),
-            Ok((near_max(334).to_string(), false))
+            reported_text(&[near_maximum(334), dec!(0.5)]),
+            Ok((near_maximum(334).to_string(), false))
         );
         assert_eq!(
-            reported_text(&[near_max(333), dec!(0.5)]),
-            Ok((near_max(334).to_string(), false))
+            reported_text(&[near_maximum(333), dec!(0.5)]),
+            Ok((near_maximum(334).to_string(), false))
         );
         assert_eq!(
             reported_text(&[Decimal::MAX, dec!(-0.5)]),
-            Ok((near_max(334).to_string(), false))
+            Ok((near_maximum(334).to_string(), false))
         );
         // L-79's double-rounding case: the exact sum rounds UP at the last
         // kept digit; folding per scale rounded it down first.
@@ -2343,7 +2371,7 @@ mod tests {
         assert!(none.out_of_range);
         // The real bound keeps every prefix inside an `i128`.
         assert!(
-            i128::try_from(u128::from(PARTIAL_POSTING_LIMIT) * DECIMAL_MANTISSA_MAX).is_ok(),
+            i128::try_from(u128::from(PARTIAL_POSTING_LIMIT) * DECIMAL_MANTISSA_MAXIMUM).is_ok(),
             "2^31 × (2^96 − 1) must fit an i128"
         );
     }
@@ -2354,12 +2382,12 @@ mod tests {
     fn test_t76_entries_carry_the_exact_sum_behind_each_figure() {
         let dust = Decimal::from_i128_with_scale(1, 28);
         let model = ReadModel::build(&[
-            make_txn(
+            make_transaction(
                 make_date(2024, 1, 1),
                 "big",
                 vec![("Assets:A", dec!(1000), "USD")],
             ),
-            make_txn(
+            make_transaction(
                 make_date(2024, 1, 2),
                 "dust",
                 vec![("Assets:A", dust, "USD")],
@@ -2383,7 +2411,7 @@ mod tests {
     /// No queries: no answers, and no walk.
     #[test]
     fn test_batched_sweep_with_no_queries_does_no_work() {
-        let model = ReadModel::build(&[make_txn(
+        let model = ReadModel::build(&[make_transaction(
             make_date(2024, 1, 10),
             "txn",
             vec![

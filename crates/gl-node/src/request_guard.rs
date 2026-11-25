@@ -25,7 +25,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tracing::warn;
 
-use crate::connection_limiter::{KeyedRefusalLog, MAX_REFUSAL_LOG_SOURCES};
+use crate::connection_limiter::{KeyedRefusalLog, MAXIMUM_REFUSAL_LOG_SOURCES};
 
 /// Shared guard state for the middleware layer.
 #[derive(Clone)]
@@ -58,9 +58,9 @@ const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10);
 /// Longest prefix of an attacker-chosen header value a refusal line quotes (M-41).
 ///
 /// Enough to recognise a misconfigured proxy or a rebinding domain; far short
-/// of hyper's 64 KiB head buffer (`http_server::HTTP1_MAX_BUF_SIZE`), which is
+/// of hyper's 64 KiB head buffer (`http_server::HTTP1_MAXIMUM_BUFFER_SIZE`), which is
 /// the most a value could be.
-const MAX_ECHOED_HEADER_CHARS: usize = 128;
+const MAXIMUM_ECHOED_HEADER_CHARS: usize = 128;
 
 /// The guard's refusal-log throttle: one line per client per
 /// [`REFUSAL_LOG_INTERVAL`] (M-41, T77).
@@ -83,7 +83,7 @@ static REFUSAL_LOG: LazyLock<KeyedRefusalLog<Option<IpAddr>>> = LazyLock::new(gu
 fn guard_refusal_log() -> KeyedRefusalLog<Option<IpAddr>> {
     KeyedRefusalLog::new(
         REFUSAL_LOG_INTERVAL,
-        MAX_REFUSAL_LOG_SOURCES,
+        MAXIMUM_REFUSAL_LOG_SOURCES,
         report_guard_refusals,
     )
 }
@@ -110,11 +110,11 @@ fn report_guard_refusals(source: Option<&Option<IpAddr>>, suppressed: u64) {
     }
 }
 
-/// At most [`MAX_ECHOED_HEADER_CHARS`] of a header value, cut on a character
+/// At most [`MAXIMUM_ECHOED_HEADER_CHARS`] of a header value, cut on a character
 /// boundary and marked when cut (M-41).
 fn excerpt(value: &str) -> String {
     let mut chars = value.char_indices();
-    match chars.nth(MAX_ECHOED_HEADER_CHARS) {
+    match chars.nth(MAXIMUM_ECHOED_HEADER_CHARS) {
         Some((cut, _)) => format!("{}…({} bytes)", &value[..cut], value.len()),
         None => value.to_owned(),
     }
@@ -406,8 +406,8 @@ fn port_suffix(suffix: Option<&str>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::AuthState;
-    use crate::config::NodeConfig;
+    use crate::auth::AuthenticationState;
+    use crate::config::NodeConfiguration;
     use crate::graphql::broadcast::TransactionBroadcast;
     use crate::graphql::{build_schema_with_service, SharedLedger};
     use crate::health::HealthState;
@@ -433,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_host_ipv6_brackets() {
+    fn test_normalize_host_version_six_brackets() {
         assert_eq!(normalize_host("[::1]:4000"), "::1");
         assert_eq!(normalize_host("[::1]"), "::1");
         // Bare IPv6 literals have no port to strip.
@@ -469,29 +469,29 @@ mod tests {
     //   application, so a wiring regression (guard dropped, wrong layer order,
     //   body limit that does not bind) fails here.
 
-    fn load_config(json: &str) -> NodeConfig {
+    fn load_configuration(json: &str) -> NodeConfiguration {
         let mut file = NamedTempFile::new().expect("failed to create temp config");
         file.write_all(json.as_bytes())
             .expect("failed to write temp config");
-        NodeConfig::load_from_path(&file.path().to_path_buf()).expect("config should load")
+        NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("config should load")
     }
 
-    fn guard_state(config: &NodeConfig) -> RequestGuardState {
+    fn guard_state(configuration: &NodeConfiguration) -> RequestGuardState {
         RequestGuardState {
-            allowed_hosts: Arc::new(config.allowed_host_set()),
-            allowed_origins: Arc::new(config.cors.allowed_origins.iter().cloned().collect()),
-            tls_terminated: config.tls.mode == "terminated",
+            allowed_hosts: Arc::new(configuration.allowed_host_set()),
+            allowed_origins: Arc::new(configuration.cors.allowed_origins.iter().cloned().collect()),
+            tls_terminated: configuration.tls.mode == "terminated",
         }
     }
 
-    fn default_config() -> NodeConfig {
-        load_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#)
+    fn default_configuration() -> NodeConfiguration {
+        load_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#)
     }
 
     /// Assemble the real application router over a booted ledger service.
-    fn build_test_app(state: RequestGuardState) -> (tempfile::TempDir, Router) {
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
-        let bean_path = dir.path().join("guard.bean");
+    fn build_test_application(state: RequestGuardState) -> (tempfile::TempDir, Router) {
+        let directory = tempfile::tempdir().expect("failed to create temp dir");
+        let bean_path = directory.path().join("guard.bean");
         std::fs::write(&bean_path, "").expect("failed to create ledger file");
         let service = ledger::service::LedgerService::boot(&bean_path, "test-node".to_owned())
             .expect("ledger should boot");
@@ -501,13 +501,13 @@ mod tests {
             shared.clone(),
             TransactionBroadcast::new(),
             peer_registry.clone(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
         let application = crate::build_application(
             schema,
-            AuthState {
+            AuthenticationState {
                 enabled: false,
                 api_key: String::new(),
                 access: None,
@@ -516,7 +516,7 @@ mod tests {
                 ledger: shared,
                 peer_registry,
                 public_bind: false,
-                auth: AuthState {
+                authentication: AuthenticationState {
                     enabled: false,
                     api_key: String::new(),
                     access: None,
@@ -526,11 +526,11 @@ mod tests {
             CorsLayer::new(),
             true,
         );
-        (dir, application)
+        (directory, application)
     }
 
-    fn default_app() -> (tempfile::TempDir, Router) {
-        build_test_app(guard_state(&default_config()))
+    fn default_application() -> (tempfile::TempDir, Router) {
+        build_test_application(guard_state(&default_configuration()))
     }
 
     /// `POST /graphql` with a good Host and a JSON content type.
@@ -552,7 +552,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_valid_json_post_without_origin_is_allowed() {
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = graphql_post().body(Body::from(VALID_BODY)).unwrap();
         let response = application.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -563,7 +563,7 @@ mod tests {
     #[tokio::test]
     async fn test_text_plain_post_is_rejected() {
         // The CSRF reproduction: a CORS simple request needs no preflight.
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = Request::post("/graphql")
             .header(header::HOST, "127.0.0.1:4000")
             .header(header::CONTENT_TYPE, "text/plain")
@@ -575,7 +575,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_post_without_content_type_is_rejected() {
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = Request::post("/graphql")
             .header(header::HOST, "127.0.0.1:4000")
             .body(Body::from(VALID_BODY))
@@ -586,7 +586,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_json_content_type_with_charset_is_allowed() {
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = Request::post("/graphql")
             .header(header::HOST, "127.0.0.1:4000")
             .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
@@ -598,7 +598,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_rebinding_host_is_rejected() {
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = Request::post("/graphql")
             .header(header::HOST, "evil.example.com")
             .header(header::CONTENT_TYPE, "application/json")
@@ -610,7 +610,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_missing_host_is_rejected() {
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = Request::post("/graphql")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(VALID_BODY))
@@ -621,7 +621,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cross_origin_post_is_rejected() {
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = graphql_post()
             .header(header::ORIGIN, "https://evil.example.com")
             .body(Body::from(VALID_BODY))
@@ -633,7 +633,7 @@ mod tests {
     #[tokio::test]
     async fn test_same_origin_post_is_allowed() {
         // The shape the loopback GraphiQL playground sends.
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = graphql_post()
             .header(header::ORIGIN, "http://127.0.0.1:4000")
             .body(Body::from(VALID_BODY))
@@ -644,7 +644,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_null_origin_is_rejected() {
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = graphql_post()
             .header(header::ORIGIN, "null")
             .body(Body::from(VALID_BODY))
@@ -655,10 +655,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_allowlisted_origin_is_allowed() {
-        let config = load_config(
+        let configuration = load_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "cors": { "allowedOrigins": ["http://localhost:3000"] } }"#,
         );
-        let (_dir, application) = build_test_app(guard_state(&config));
+        let (_directory, application) = build_test_application(guard_state(&configuration));
         let request = graphql_post()
             .header(header::ORIGIN, "http://localhost:3000")
             .body(Body::from(VALID_BODY))
@@ -671,7 +671,7 @@ mod tests {
     async fn test_dev_origin_is_rejected_when_not_allowlisted() {
         // Identical request, empty CORS allowlist: port 3000 is a different
         // origin from the node on port 4000, so only the allowlist admits it.
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = graphql_post()
             .header(header::ORIGIN, "http://localhost:3000")
             .body(Body::from(VALID_BODY))
@@ -683,7 +683,7 @@ mod tests {
     #[tokio::test]
     async fn test_loopback_host_forms_are_allowed() {
         for host in ["[::1]:4000", "localhost:4000"] {
-            let (_dir, application) = default_app();
+            let (_directory, application) = default_application();
             let request = Request::post("/graphql")
                 .header(header::HOST, host)
                 .header(header::CONTENT_TYPE, "application/json")
@@ -696,7 +696,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_graphiql_get_is_host_checked() {
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = Request::get("/graphql")
             .header(header::HOST, "127.0.0.1:4000")
             .body(Body::empty())
@@ -704,7 +704,7 @@ mod tests {
         let response = application.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
 
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = Request::get("/graphql")
             .header(header::HOST, "evil.example.com")
             .body(Body::empty())
@@ -728,8 +728,8 @@ mod tests {
         // H-05 regression: `DefaultBodyLimit` never bound async-graphql's
         // extractor, so this used to be answered with 200 after buffering the
         // whole payload into RAM.
-        let (_dir, application) = default_app();
-        let body = padded_body(crate::GRAPHQL_MAX_BODY_BYTES + 1);
+        let (_directory, application) = default_application();
+        let body = padded_body(crate::GRAPHQL_MAXIMUM_BODY_BYTES + 1);
         let request = graphql_post()
             .header(header::CONTENT_LENGTH, body.len())
             .body(Body::from(body))
@@ -742,8 +742,8 @@ mod tests {
     async fn test_body_at_the_limit_is_not_rejected() {
         // The largest body the cap permits must still reach the schema; it may
         // answer 200 or with a GraphQL error, but never 413.
-        let (_dir, application) = default_app();
-        let body = padded_body(crate::GRAPHQL_MAX_BODY_BYTES);
+        let (_directory, application) = default_application();
+        let body = padded_body(crate::GRAPHQL_MAXIMUM_BODY_BYTES);
         let request = graphql_post()
             .header(header::CONTENT_LENGTH, body.len())
             .body(Body::from(body))
@@ -759,7 +759,7 @@ mod tests {
         // A loopback node's /health carries version, head count and peer
         // count; a DNS-rebound `evil.example.com` page must not read them. The
         // pre-T55 router answered this with 200 and the full body.
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let request = Request::get("/health")
             .header(header::HOST, "evil.example.com")
             .body(Body::empty())
@@ -774,7 +774,7 @@ mod tests {
         // `Host: ::1` (bare, unbracketed) for a `::` bind; an operator's curl
         // sends `localhost:<port>`. All three must keep passing.
         for host in ["127.0.0.1", "::1", "localhost:3000", "[::1]:3000"] {
-            let (_dir, application) = default_app();
+            let (_directory, application) = default_application();
             let request = Request::get("/health")
                 .header(header::HOST, host)
                 .body(Body::empty())
@@ -790,7 +790,7 @@ mod tests {
         // now has a limiter — a sibling of GraphQL's, so exhausting one does
         // not spend the other (the Docker probe shares loopback with local
         // GraphQL clients).
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let health = || {
             Request::get("/health")
                 .header(header::HOST, "127.0.0.1:4000")
@@ -834,11 +834,11 @@ mod tests {
     // — L-51: scheme-aware same-origin —
 
     fn terminated_state() -> RequestGuardState {
-        let config = load_config(
+        let configuration = load_configuration(
             // A node behind a terminator is public (005): its key is given.
             r#"{ "ledgerPath": "./data/ledger.bean", "tls": { "mode": "terminated" }, "allowedHosts": ["ledger.example.com"], "auth": { "apiKey": "unit-test-api-key-0123456789abcd" } }"#,
         );
-        let state = guard_state(&config);
+        let state = guard_state(&configuration);
         assert!(state.tls_terminated);
         state
     }
@@ -890,7 +890,7 @@ mod tests {
     #[tokio::test]
     async fn test_plaintext_origin_post_is_rejected_behind_a_terminator() {
         // The same rule through the real router.
-        let (_dir, application) = build_test_app(terminated_state());
+        let (_directory, application) = build_test_application(terminated_state());
         let request = Request::post("/graphql")
             .header(header::HOST, "ledger.example.com")
             .header(header::CONTENT_TYPE, "application/json")
@@ -900,7 +900,7 @@ mod tests {
         let response = application.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-        let (_dir, application) = build_test_app(terminated_state());
+        let (_directory, application) = build_test_application(terminated_state());
         let request = Request::post("/graphql")
             .header(header::HOST, "ledger.example.com")
             .header(header::CONTENT_TYPE, "application/json")
@@ -915,7 +915,7 @@ mod tests {
     fn test_loopback_dev_keeps_plaintext_same_origin() {
         // tls.mode "disabled": the node serves http itself, so its own http
         // origin is same-origin (GraphiQL on loopback depends on this).
-        let state = guard_state(&default_config());
+        let state = guard_state(&default_configuration());
         assert!(!state.tls_terminated);
         assert!(origin_allowed(
             "http://127.0.0.1:4000",
@@ -1006,7 +1006,8 @@ mod tests {
             .build()
             .expect("runtime");
         let interval = Duration::from_millis(200);
-        let log = KeyedRefusalLog::new(interval, MAX_REFUSAL_LOG_SOURCES, report_guard_refusals);
+        let log =
+            KeyedRefusalLog::new(interval, MAXIMUM_REFUSAL_LOG_SOURCES, report_guard_refusals);
         let (one, two) = (
             IpAddr::from([192, 0, 2, 10]),
             IpAddr::from([198, 51, 100, 20]),
@@ -1057,7 +1058,7 @@ mod tests {
             .enable_all()
             .build()
             .expect("runtime");
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         // TEST-NET addresses no other test in this binary uses, so the
         // process-wide throttle's windows for them are this test's alone.
         let clients: [SocketAddr; 2] = [
@@ -1100,7 +1101,7 @@ mod tests {
         assert_eq!(excerpt("evil.example"), "evil.example");
         let long = "é".repeat(100 * 1024);
         let cut = excerpt(&long);
-        assert!(cut.starts_with(&"é".repeat(MAX_ECHOED_HEADER_CHARS)));
+        assert!(cut.starts_with(&"é".repeat(MAXIMUM_ECHOED_HEADER_CHARS)));
         assert!(cut.ends_with(&format!("…({} bytes)", long.len())), "{cut}");
         assert!(cut.len() < 512, "{}", cut.len());
     }
@@ -1118,17 +1119,17 @@ mod tests {
             .enable_all()
             .build()
             .expect("runtime");
-        let (_dir, application) = default_app();
+        let (_directory, application) = default_application();
         let payload = format!("evil.example.{}", "a".repeat(100 * 1024));
         let marker = &payload[..2048];
 
         let (statuses, logged) = capture_warnings(|| {
             runtime.block_on(async {
                 let mut statuses = Vec::new();
-                for i in 0..200 {
+                for index in 0..200 {
                     // Built from scratch: adding a second `Host` on top of
                     // `graphql_post()`'s would leave the allowed one first.
-                    let request = match i % 3 {
+                    let request = match index % 3 {
                         0 => Request::post("/graphql")
                             .header(header::CONTENT_TYPE, "application/json")
                             .header(header::HOST, payload.as_str())
@@ -1157,10 +1158,14 @@ mod tests {
         assert!(
             statuses
                 .iter()
-                .all(|s| *s == StatusCode::FORBIDDEN || *s == StatusCode::UNSUPPORTED_MEDIA_TYPE),
+                .all(|status| *status == StatusCode::FORBIDDEN
+                    || *status == StatusCode::UNSUPPORTED_MEDIA_TYPE),
             "{statuses:?}"
         );
-        let guard_lines: Vec<&str> = logged.lines().filter(|l| l.contains("rejected")).collect();
+        let guard_lines: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("rejected"))
+            .collect();
         assert!(
             guard_lines.len() <= 2,
             "{} guard lines for 200 refusals:\n{}",

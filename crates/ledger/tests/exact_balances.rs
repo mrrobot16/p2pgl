@@ -15,7 +15,7 @@
 //! * a `balance` assertion is compared against the exact sum, never the
 //!   rounded one;
 //! * the amount cap is ONE magnitude rule on every path — `|amount| ≤ 10^21`
-//!   at any precision ([`MAX_AMOUNT_MAGNITUDE`]), inclusive — for every
+//!   at any precision ([`MAXIMUM_AMOUNT_MAGNITUDE`]), inclusive — for every
 //!   summed amount (posting units, cost, price, the resolved elided leg);
 //!   `balance` and `price` directive amounts are never summed and never
 //!   capped. So the M-50 pre-T65 history (`10^21`, trailing-zero legs) loads,
@@ -39,8 +39,8 @@
 //! CT-9 (byte-identical `.bean` after partition-and-converge) is pinned by
 //! `ledger::service::tests::remote::ct9_two_nodes_converge_after_partition`; T76 must
 //! leave it green and byte-identical. The stored spelling of an amount (and so
-//! every content id) is pinned by `hash::tests::test_ct3_worked_fixture_txid`
-//! and `service::tests::authoring::test_single_currency_elision_txid_is_pinned`.
+//! every content id) is pinned by `hash::tests::test_ct3_worked_fixture_transaction_identifier`
+//! and `service::tests::authoring::test_single_currency_elision_transaction_identifier_is_pinned`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -48,9 +48,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::NaiveDate;
 use ledger::checkpoint::{evaluate_all_assertions, evaluate_balance_assertion};
-use ledger::hash::compute_content_id;
-use ledger::limits::MAX_AMOUNT_MAGNITUDE;
-use ledger::model::{Amount, Balance, Directive, Flag, Open, Posting, PriceSpec, Transaction};
+use ledger::hash::compute_content_identifier;
+use ledger::limits::MAXIMUM_AMOUNT_MAGNITUDE;
+use ledger::model::{
+    Amount, Balance, Directive, Flag, Open, Posting, PriceSpecification, Transaction,
+};
 use ledger::parse::parse_file;
 use ledger::read_model::ReadModel;
 use ledger::serialize::economic_canonical_serialize;
@@ -120,19 +122,19 @@ mod oracle {
             self
         }
 
-        fn compare_magnitude(a: &[u32], b: &[u32]) -> Ordering {
-            a.len()
-                .cmp(&b.len())
-                .then_with(|| a.iter().rev().cmp(b.iter().rev()))
+        fn compare_magnitude(left: &[u32], right: &[u32]) -> Ordering {
+            left.len()
+                .cmp(&right.len())
+                .then_with(|| left.iter().rev().cmp(right.iter().rev()))
         }
 
-        fn add_magnitude(a: &[u32], b: &[u32]) -> Vec<u32> {
-            let mut out = Vec::with_capacity(a.len().max(b.len()) + 1);
+        fn add_magnitude(left: &[u32], right: &[u32]) -> Vec<u32> {
+            let mut out = Vec::with_capacity(left.len().max(right.len()) + 1);
             let mut carry = 0u64;
-            for index in 0..a.len().max(b.len()) {
+            for index in 0..left.len().max(right.len()) {
                 let sum = carry
-                    + u64::from(*a.get(index).unwrap_or(&0))
-                    + u64::from(*b.get(index).unwrap_or(&0));
+                    + u64::from(*left.get(index).unwrap_or(&0))
+                    + u64::from(*right.get(index).unwrap_or(&0));
                 out.push((sum % BASE) as u32);
                 carry = sum / BASE;
             }
@@ -142,12 +144,13 @@ mod oracle {
             out
         }
 
-        /// `a − b` for `|a| ≥ |b|`.
-        fn subtract_magnitude(a: &[u32], b: &[u32]) -> Vec<u32> {
-            let mut out = Vec::with_capacity(a.len());
+        /// `left − right` for `|left| ≥ |right|`.
+        fn subtract_magnitude(left: &[u32], right: &[u32]) -> Vec<u32> {
+            let mut out = Vec::with_capacity(left.len());
             let mut borrow = 0i64;
-            for (index, &limb) in a.iter().enumerate() {
-                let mut digit = i64::from(limb) - borrow - i64::from(*b.get(index).unwrap_or(&0));
+            for (index, &limb) in left.iter().enumerate() {
+                let mut digit =
+                    i64::from(limb) - borrow - i64::from(*right.get(index).unwrap_or(&0));
                 if digit < 0 {
                     digit += BASE as i64;
                     borrow = 1;
@@ -473,21 +476,21 @@ fn far() -> NaiveDate {
 /// `10^21`, the amount cap's magnitude, as the signed type `Decimal` builds
 /// from.
 fn cap() -> i128 {
-    i128::try_from(MAX_AMOUNT_MAGNITUDE).expect("the cap fits an i128")
+    i128::try_from(MAXIMUM_AMOUNT_MAGNITUDE).expect("the cap fits an i128")
 }
 
 /// The largest mantissa an in-cap amount at `scale` carries:
 /// `min(10^21 × 10^scale, 2^96 − 1)`. From scale 8 on it is `Decimal::MAX`'s.
 fn cap_mantissa(scale: u32) -> i128 {
-    let max = decimal_max_mantissa();
-    MAX_AMOUNT_MAGNITUDE
+    let maximum = decimal_maximum_mantissa();
+    MAXIMUM_AMOUNT_MAGNITUDE
         .checked_mul(10u128.pow(scale))
         .and_then(|bound| i128::try_from(bound).ok())
-        .map_or(max, |bound| bound.min(max))
+        .map_or(maximum, |bound| bound.min(maximum))
 }
 
 /// `Decimal::MAX`'s mantissa, `2^96 − 1`: the largest an amount can carry.
-fn decimal_max_mantissa() -> i128 {
+fn decimal_maximum_mantissa() -> i128 {
     Decimal::MAX.mantissa()
 }
 
@@ -566,22 +569,22 @@ static SCRATCH_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// A fresh ledger path in its own temporary directory.
 fn scratch_ledger(label: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
+    let nanoseconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock after 1970")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "openledger-t76-{label}-{}-{nanos}-{}",
+    let directory = std::env::temp_dir().join(format!(
+        "openledger-t76-{label}-{}-{nanoseconds}-{}",
         std::process::id(),
         SCRATCH_COUNTER.fetch_add(1, Ordering::SeqCst)
     ));
-    std::fs::create_dir_all(&dir).expect("create scratch dir");
-    dir.join("ledger.bean")
+    std::fs::create_dir_all(&directory).expect("create scratch dir");
+    directory.join("ledger.bean")
 }
 
 fn remove_scratch(path: &Path) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::remove_dir_all(dir);
+    if let Some(directory) = path.parent() {
+        let _ = std::fs::remove_dir_all(directory);
     }
 }
 
@@ -737,7 +740,7 @@ fn assert_assertions_are_exact(
 /// still a `Decimal`.
 fn one_ulp_above(value: Decimal) -> Option<Decimal> {
     let mantissa = value.mantissa().checked_add(1)?;
-    (mantissa <= decimal_max_mantissa())
+    (mantissa <= decimal_maximum_mantissa())
         .then(|| Decimal::from_i128_with_scale(mantissa, value.scale()))
 }
 
@@ -886,8 +889,8 @@ fn over_cap_amount() -> impl Strategy<Value = Decimal> {
     (0u32..=7)
         .prop_flat_map(|scale| {
             let above = cap_mantissa(scale) + 1;
-            let max = decimal_max_mantissa();
-            let magnitude = prop_oneof![Just(above), Just(max), above..=max];
+            let maximum = decimal_maximum_mantissa();
+            let magnitude = prop_oneof![Just(above), Just(maximum), above..=maximum];
             (magnitude, any::<bool>(), Just(scale))
         })
         .prop_map(|(magnitude, negative, scale)| {
@@ -899,7 +902,7 @@ fn over_cap_amount() -> impl Strategy<Value = Decimal> {
 /// `PROPTEST_CASES` overrides every property's case count (the design asks for
 /// a 100,000-case run before landing and nightly), since an explicit `cases`
 /// here would otherwise shadow the environment.
-fn config(cases: u32) -> ProptestConfig {
+fn configuration(cases: u32) -> ProptestConfig {
     let cases = std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -917,7 +920,7 @@ fn config(cases: u32) -> ProptestConfig {
 // ─── Properties over the read model ──────────────────────────────────────────
 
 proptest! {
-    #![proptest_config(config(512))]
+    #![proptest_config(configuration(512))]
 
     /// Enabled at HEAD. In-cap amounts at scales 0–28, any arrival order: every
     /// read path agrees with every other; when the exact sum fits 96 bits at
@@ -953,7 +956,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(config(256))]
+    #![proptest_config(configuration(256))]
 
     /// L-79. A total that does not fit 96 bits at its representation scale is
     /// rounded ONCE, half to even, from the exact value, to the finest scale
@@ -1089,15 +1092,15 @@ fn peer_transfers(amounts: &[Decimal]) -> Vec<Directive> {
 /// Both replicas hold the same directives, pass `verify`, and report the same
 /// balance on every path; returns replica A's `Assets:Cash` balance.
 fn assert_replicas_converged(
-    a: &LedgerService,
-    b: &LedgerService,
+    first_replica: &LedgerService,
+    second_replica: &LedgerService,
 ) -> Result<Option<String>, TestCaseError> {
     prop_assert_eq!(
-        a.all_directive_ids(),
-        b.all_directive_ids(),
+        first_replica.all_directive_identifiers(),
+        second_replica.all_directive_identifiers(),
         "DAG membership differs"
     );
-    for service in [a, b] {
+    for service in [first_replica, second_replica] {
         let report = verify_dag(service.dag(), service.read_model());
         prop_assert!(report.ok, "verify: {:?}", report.errors);
         prop_assert_eq!(service.quarantined_count(), 0);
@@ -1105,17 +1108,17 @@ fn assert_replicas_converged(
     }
     for account in [CASH, OPENING] {
         prop_assert_eq!(
-            every_path(a.read_model(), account),
-            every_path(b.read_model(), account),
+            every_path(first_replica.read_model(), account),
+            every_path(second_replica.read_model(), account),
             "replicas disagree on {}",
             account
         );
     }
-    Ok(read_now(a.read_model(), CASH))
+    Ok(read_now(first_replica.read_model(), CASH))
 }
 
 proptest! {
-    #![proptest_config(config(12))]
+    #![proptest_config(configuration(12))]
 
     /// Enabled at HEAD. In-cap amounts arrive from a peer in two different
     /// orders on two replicas, each rebooting at random points: both converge
@@ -1130,16 +1133,16 @@ proptest! {
         reboots_b in any::<u64>(),
     ) {
         let directives = peer_transfers(&amounts);
-        let (a, path_a) = replica("peer-order-a", "replica-a");
-        let (b, path_b) = replica("peer-order-b", "replica-b");
-        let (a, refused_a) = stage_all(a, &path_a, "replica-a", &directives, reboots_a);
-        let (b, refused_b) = stage_all(b, &path_b, "replica-b", &shuffled(&directives, seed), reboots_b);
+        let (replica_a, path_a) = replica("peer-order-a", "replica-a");
+        let (replica_b, path_b) = replica("peer-order-b", "replica-b");
+        let (replica_a, refused_a) = stage_all(replica_a, &path_a, "replica-a", &directives, reboots_a);
+        let (replica_b, refused_b) = stage_all(replica_b, &path_b, "replica-b", &shuffled(&directives, seed), reboots_b);
         prop_assert!(refused_a.is_empty() && refused_b.is_empty(), "in-cap peer amounts refused: {:?} {:?}", refused_a, refused_b);
         let sum = ExactSum::of(&amounts);
-        assert_replicas_converged(&a, &b)?;
+        assert_replicas_converged(&replica_a, &replica_b)?;
         if let Expected::Exact(value) = sum.expected() {
-            assert_paths_equal(a.read_model(), value, "replica after reboots")?;
-            assert_assertions_are_exact(a.read_model(), &sum, value, "replica after reboots")?;
+            assert_paths_equal(replica_a.read_model(), value, "replica after reboots")?;
+            assert_assertions_are_exact(replica_a.read_model(), &sum, value, "replica after reboots")?;
         }
         remove_scratch(&path_a);
         remove_scratch(&path_b);
@@ -1171,14 +1174,14 @@ proptest! {
                 "the wire re-parse (validate_supply_entry's gate) refuses an in-cap body"
             );
         }
-        let (a, path_a) = replica("cap-a", "replica-a");
-        let (b, path_b) = replica("cap-b", "replica-b");
-        let (a, refused_a) = stage_all(a, &path_a, "replica-a", &directives, reboots_a);
-        let (b, refused_b) = stage_all(b, &path_b, "replica-b", &shuffled(&directives, seed), reboots_b);
+        let (replica_a, path_a) = replica("cap-a", "replica-a");
+        let (replica_b, path_b) = replica("cap-b", "replica-b");
+        let (replica_a, refused_a) = stage_all(replica_a, &path_a, "replica-a", &directives, reboots_a);
+        let (replica_b, refused_b) = stage_all(replica_b, &path_b, "replica-b", &shuffled(&directives, seed), reboots_b);
         prop_assert!(refused_a.is_empty() && refused_b.is_empty(), "in-cap amounts refused: {:?} {:?}", refused_a, refused_b);
-        assert_replicas_converged(&a, &b)?;
-        assert_paths_equal(a.read_model(), value, "replica after reboots")?;
-        assert_assertions_are_exact(a.read_model(), &sum, value, "replica after reboots")?;
+        assert_replicas_converged(&replica_a, &replica_b)?;
+        assert_paths_equal(replica_a.read_model(), value, "replica after reboots")?;
+        assert_assertions_are_exact(replica_a.read_model(), &sum, value, "replica after reboots")?;
         remove_scratch(&path_a);
         remove_scratch(&path_b);
     }
@@ -1194,7 +1197,7 @@ proptest! {
         over in over_cap_amount(),
     ) {
         // Local API.
-        let (mut local, local_path) = crypto_ledger("over-local", "author");
+        let (mut local, local_path) = cryptocurrency_ledger("over-local", "author");
         let error = local.append_transaction(plain_input(over)).expect_err("local append");
         prop_assert_eq!(error.error_code(), "INVALID_POSTING");
         remove_scratch(&local_path);
@@ -1269,8 +1272,8 @@ const PRE_UPGRADE_BEAN: &str = r#"2024-01-01 open Assets:Cash
 2024-01-05 balance Assets:Cash 1000000000000000000014 USD
 "#;
 
-const X_ID: &str = "6fe3cf8e60a0a57d08e8cfeb8ffea404cf43a0e748c42abb027dd1133f7abcd3";
-const C_ID: &str = "53aba2c00f81056079896ce4c067f7ad43f72e1f42569cd6e7c4db640424d68e";
+const X_IDENTIFIER: &str = "6fe3cf8e60a0a57d08e8cfeb8ffea404cf43a0e748c42abb027dd1133f7abcd3";
+const C_IDENTIFIER: &str = "53aba2c00f81056079896ce4c067f7ad43f72e1f42569cd6e7c4db640424d68e";
 const PRE_UPGRADE_CASH: &str = "1000000000000000000014";
 
 /// Stage `directives` into `service` as a peer's supply would arrive, retrying
@@ -1278,7 +1281,7 @@ const PRE_UPGRADE_CASH: &str = "1000000000000000000014";
 /// and an `ACCOUNT_NOT_OPEN` one once its account's `open` lands (gl-node's
 /// account wait — a `balance` waits there since R-15).
 /// Every body must pass the wire's re-parse first. Returns what never landed.
-fn sync_from_served(service: &mut LedgerService, directives: Vec<Directive>) -> Vec<String> {
+fn synchronize_from_served(service: &mut LedgerService, directives: Vec<Directive>) -> Vec<String> {
     let mut pending = directives;
     let mut refused = Vec::new();
     loop {
@@ -1299,7 +1302,7 @@ fn sync_from_served(service: &mut LedgerService, directives: Vec<Directive>) -> 
                 }
                 Err(error) => refused.push(format!(
                     "{} refused [{}]: {error}",
-                    compute_content_id(&directive),
+                    compute_content_identifier(&directive),
                     error.error_code()
                 )),
             }
@@ -1309,11 +1312,12 @@ fn sync_from_served(service: &mut LedgerService, directives: Vec<Directive>) -> 
             break;
         }
     }
-    refused.extend(
-        pending
-            .iter()
-            .map(|directive| format!("{} never found its parent", compute_content_id(directive))),
-    );
+    refused.extend(pending.iter().map(|directive| {
+        format!(
+            "{} never found its parent",
+            compute_content_identifier(directive)
+        )
+    }));
     refused
 }
 
@@ -1336,10 +1340,13 @@ fn m50_a_pre_t65_history_with_a_22_digit_amount_boots_whole_and_a_fresh_replica_
         "a pre-T65 directive is quarantined"
     );
     assert!(
-        upgraded.contains_directive(X_ID),
+        upgraded.contains_directive(X_IDENTIFIER),
         "X (the 22-digit parent) is not in the DAG"
     );
-    assert!(upgraded.contains_directive(C_ID), "C is not in the DAG");
+    assert!(
+        upgraded.contains_directive(C_IDENTIFIER),
+        "C is not in the DAG"
+    );
     assert_eq!(
         read_now(upgraded.read_model(), CASH).as_deref(),
         Some(PRE_UPGRADE_CASH)
@@ -1353,11 +1360,11 @@ fn m50_a_pre_t65_history_with_a_22_digit_amount_boots_whole_and_a_fresh_replica_
     assert!(report.assertions.ok(), "{:?}", report.assertions.failures);
 
     // Nothing moves on a second boot (the ids and envelopes are the file's).
-    let ids = upgraded.all_directive_ids();
+    let identifiers = upgraded.all_directive_identifiers();
     let upgraded = reboot(upgraded, &path, "nodeA");
     assert_eq!(
-        upgraded.all_directive_ids(),
-        ids,
+        upgraded.all_directive_identifiers(),
+        identifiers,
         "a reboot changed the directive set"
     );
     assert_eq!(upgraded.quarantined_count(), 0);
@@ -1365,20 +1372,23 @@ fn m50_a_pre_t65_history_with_a_22_digit_amount_boots_whole_and_a_fresh_replica_
     // A fresh replica fed what the upgraded node serves — in reverse order, so
     // every child arrives before its parent — takes all of it and converges.
     let served: Vec<Directive> = upgraded
-        .sorted_directive_ids()
+        .sorted_directive_identifiers()
         .iter()
         .rev()
-        .map(|id| upgraded.get_directive(id).expect("served").clone())
+        .map(|identifier| upgraded.get_directive(identifier).expect("served").clone())
         .collect();
     let fresh_path = scratch_ledger("m50-fresh");
     let mut fresh = LedgerService::boot(&fresh_path, "fresh".to_owned()).expect("boot fresh");
-    let refused = sync_from_served(&mut fresh, served);
+    let refused = synchronize_from_served(&mut fresh, served);
     assert!(
         refused.is_empty(),
         "the fresh replica could not take the history: {refused:#?}"
     );
     let fresh = reboot(fresh, &fresh_path, "fresh");
-    assert_eq!(fresh.all_directive_ids(), upgraded.all_directive_ids());
+    assert_eq!(
+        fresh.all_directive_identifiers(),
+        upgraded.all_directive_identifiers()
+    );
     for account in [CASH, OPENING] {
         assert_eq!(
             every_path(fresh.read_model(), account),
@@ -1400,7 +1410,7 @@ fn m50_a_pre_t65_history_with_a_22_digit_amount_boots_whole_and_a_fresh_replica_
 
 // ─── Info: the trailing-zero purchase ────────────────────────────────────────
 
-fn crypto_ledger(label: &str, author: &str) -> (LedgerService, PathBuf) {
+fn cryptocurrency_ledger(label: &str, author: &str) -> (LedgerService, PathBuf) {
     let path = scratch_ledger(label);
     let mut service = LedgerService::boot(&path, author.to_owned()).expect("boot");
     for account in ["Assets:Crypto", CASH] {
@@ -1428,7 +1438,7 @@ fn purchase(units: &str, price: &str) -> TransactionInput {
                     currency: "BTC".to_owned(),
                 }),
                 cost: None,
-                price: Some(PriceSpec::Unit(Amount {
+                price: Some(PriceSpecification::Unit(Amount {
                     number: number(price),
                     currency: USD.to_owned(),
                 })),
@@ -1445,7 +1455,7 @@ fn purchase(units: &str, price: &str) -> TransactionInput {
 
 #[test]
 fn trailing_zero_purchase_is_accepted() {
-    let (mut author, path) = crypto_ledger("trailing-zero", "author");
+    let (mut author, path) = cryptocurrency_ledger("trailing-zero", "author");
     let outcome = author
         .append_transaction(purchase("1.00000000", "100000.00000000"))
         .expect("an ordinary 8-decimal purchase must be accepted: 100000 has 6 significant digits");
@@ -1453,7 +1463,10 @@ fn trailing_zero_purchase_is_accepted() {
     // The resolved leg is STORED as resolved — `-100000.0000000000000000`,
     // scale 16 — so the content id is the one every earlier build would
     // compute for this body; only the cap's digit count ignores the zeros.
-    let stored = author.get_directive(&outcome.txid).expect("stored").clone();
+    let stored = author
+        .get_directive(&outcome.transaction_identifier)
+        .expect("stored")
+        .clone();
     let Directive::Transaction(ref transaction) = stored else {
         panic!("not a transaction");
     };
@@ -1463,7 +1476,10 @@ fn trailing_zero_purchase_is_accepted() {
         .expect("resolved")
         .number;
     assert_eq!(leg.to_string(), "-100000.0000000000000000");
-    assert_eq!(compute_content_id(&stored), outcome.txid);
+    assert_eq!(
+        compute_content_identifier(&stored),
+        outcome.transaction_identifier
+    );
     assert_eq!(
         read_now(author.read_model(), CASH).as_deref(),
         Some("-100000.0000000000000000")
@@ -1471,8 +1487,8 @@ fn trailing_zero_purchase_is_accepted() {
 
     // A peer accepts what this node authored (H-12), through the wire's
     // re-parse and the peer staging path.
-    let (mut peer, peer_path) = crypto_ledger("trailing-zero-peer", "peer");
-    let refused = sync_from_served(&mut peer, vec![stored]);
+    let (mut peer, peer_path) = cryptocurrency_ledger("trailing-zero-peer", "peer");
+    let refused = synchronize_from_served(&mut peer, vec![stored]);
     assert!(
         refused.is_empty(),
         "a peer refuses the purchase: {refused:#?}"
@@ -1485,7 +1501,7 @@ fn trailing_zero_purchase_is_accepted() {
     // And it survives the author's reboot unquarantined.
     let author = reboot(author, &path, "author");
     assert_eq!(author.quarantined_count(), 0);
-    assert!(author.contains_directive(&outcome.txid));
+    assert!(author.contains_directive(&outcome.transaction_identifier));
 
     remove_scratch(&path);
     remove_scratch(&peer_path);
@@ -1550,16 +1566,16 @@ fn in_cap_extremes_are_exact_on_every_path_in_either_order_and_after_reboot() {
         sum.expected().spelled(),
         Expected::Exact(Decimal::from(7)).spelled()
     );
-    let (a, path_a) = replica("extremes-a", "replica-a");
-    let (b, path_b) = replica("extremes-b", "replica-b");
-    let (a, refused_a) = stage_all(a, &path_a, "replica-a", &directives, 0b010);
+    let (replica_a, path_a) = replica("extremes-a", "replica-a");
+    let (replica_b, path_b) = replica("extremes-b", "replica-b");
+    let (replica_a, refused_a) = stage_all(replica_a, &path_a, "replica-a", &directives, 0b010);
     let reversed: Vec<Directive> = directives.iter().rev().cloned().collect();
-    let (b, refused_b) = stage_all(b, &path_b, "replica-b", &reversed, 0);
+    let (replica_b, refused_b) = stage_all(replica_b, &path_b, "replica-b", &reversed, 0);
     assert!(refused_a.is_empty() && refused_b.is_empty());
-    assert_replicas_converged(&a, &b).expect("replicas converge");
-    assert_paths_equal(a.read_model(), Decimal::from(7), "extremes").expect("exact");
+    assert_replicas_converged(&replica_a, &replica_b).expect("replicas converge");
+    assert_paths_equal(replica_a.read_model(), Decimal::from(7), "extremes").expect("exact");
     assert_eq!(
-        assertion_verdicts(a.read_model(), &assertion(CASH, Decimal::from(7))),
+        assertion_verdicts(replica_a.read_model(), &assertion(CASH, Decimal::from(7))),
         (true, true)
     );
     remove_scratch(&path_a);
@@ -1602,13 +1618,15 @@ fn plain_input(amount: Decimal) -> TransactionInput {
 /// either spelling, is refused. The accepted amounts keep their spelling.
 #[test]
 fn the_cap_is_a_magnitude_inclusive_at_any_precision() {
-    let (mut service, path) = crypto_ledger("magnitude-cap", "author");
-    let d = |text: &str| Decimal::from_str_exact(text).expect("literal");
+    let (mut service, path) = cryptocurrency_ledger("magnitude-cap", "author");
+    let decimal = |text: &str| Decimal::from_str_exact(text).expect("literal");
     for inside in ["1000000000000000000000", "1000000000000000000000.0000000"] {
         let outcome = service
-            .append_transaction(plain_input(d(inside)))
+            .append_transaction(plain_input(decimal(inside)))
             .unwrap_or_else(|error| panic!("{inside} is inside the cap: {error}"));
-        let Some(Directive::Transaction(stored)) = service.get_directive(&outcome.txid) else {
+        let Some(Directive::Transaction(stored)) =
+            service.get_directive(&outcome.transaction_identifier)
+        else {
             panic!("stored");
         };
         let number = stored.postings[0].amount.as_ref().expect("amount").number;
@@ -1616,7 +1634,7 @@ fn the_cap_is_a_magnitude_inclusive_at_any_precision() {
     }
     for over in ["1000000000000000000001", "1000000000000000000000.0000001"] {
         let error = service
-            .append_transaction(plain_input(d(over)))
+            .append_transaction(plain_input(decimal(over)))
             .expect_err("past 10^21");
         assert_eq!(error.error_code(), "INVALID_POSTING", "{over}");
     }
@@ -1631,12 +1649,12 @@ fn the_cap_is_a_magnitude_inclusive_at_any_precision() {
 /// stored as resolved, taken by a peer, and it balances exactly.
 #[test]
 fn a_resolved_leg_with_22_significant_digits_is_accepted_and_balances_exactly() {
-    let (mut service, path) = crypto_ledger("product-leg", "author");
+    let (mut service, path) = cryptocurrency_ledger("product-leg", "author");
     let outcome = service
         .append_transaction(purchase("12.12345678", "45123.45678901"))
         .expect("a precise product far inside the magnitude cap");
     let stored = service
-        .get_directive(&outcome.txid)
+        .get_directive(&outcome.transaction_identifier)
         .expect("stored")
         .clone();
     let Directive::Transaction(ref transaction) = stored else {
@@ -1671,8 +1689,8 @@ fn a_resolved_leg_with_22_significant_digits_is_accepted_and_balances_exactly() 
         (false, false)
     );
 
-    let (mut peer, peer_path) = crypto_ledger("product-leg-peer", "peer");
-    let refused = sync_from_served(&mut peer, vec![stored]);
+    let (mut peer, peer_path) = cryptocurrency_ledger("product-leg-peer", "peer");
+    let refused = synchronize_from_served(&mut peer, vec![stored]);
     assert!(
         refused.is_empty(),
         "a peer refuses the purchase: {refused:#?}"
@@ -1683,7 +1701,7 @@ fn a_resolved_leg_with_22_significant_digits_is_accepted_and_balances_exactly() 
     );
     let service = reboot(service, &path, "author");
     assert_eq!(service.quarantined_count(), 0);
-    assert!(service.contains_directive(&outcome.txid));
+    assert!(service.contains_directive(&outcome.transaction_identifier));
     remove_scratch(&path);
     remove_scratch(&peer_path);
 }
@@ -1692,45 +1710,45 @@ fn a_resolved_leg_with_22_significant_digits_is_accepted_and_balances_exactly() 
 /// wrong implementation look right).
 #[test]
 fn oracle_self_check() {
-    let d = |text: &str| Decimal::from_str_exact(text).expect("literal");
+    let decimal = |text: &str| Decimal::from_str_exact(text).expect("literal");
     let spelled = |amounts: &[Decimal]| ExactSum::of(amounts).expected().spelled();
     assert_eq!(
-        spelled(&[d("1.50"), d("2.5")]),
-        Expected::Exact(d("4.00")).spelled()
+        spelled(&[decimal("1.50"), decimal("2.5")]),
+        Expected::Exact(decimal("4.00")).spelled()
     );
     assert_eq!(
-        spelled(&[d("2"), d("-1"), d("0.1"), d("-0.1")]),
-        Expected::Exact(d("1")).spelled()
+        spelled(&[decimal("2"), decimal("-1"), decimal("0.1"), decimal("-0.1")]),
+        Expected::Exact(decimal("1")).spelled()
     );
     assert_eq!(
-        spelled(&[d("1"), d("-1.0"), d("0.00")]),
-        Expected::Exact(d("0.00")).spelled()
+        spelled(&[decimal("1"), decimal("-1.0"), decimal("0.00")]),
+        Expected::Exact(decimal("0.00")).spelled()
     );
     assert_eq!(
-        spelled(&[d("1000"), Decimal::from_i128_with_scale(1, 28)]),
-        Expected::Rounded(d("1000.0000000000000000000000000")).spelled()
+        spelled(&[decimal("1000"), Decimal::from_i128_with_scale(1, 28)]),
+        Expected::Rounded(decimal("1000.0000000000000000000000000")).spelled()
     );
     // Half to even at the cut. `…334 + 0.5` needs 30 digits at scale 1, so it
     // is rounded to scale 0: the tie goes to the even neighbour, `…334`; the
     // tie on `…333.5` goes up to `…334`; `MAX + 0.5` would round up past
     // `MAX`, so no `Decimal` holds it.
-    let near_max =
-        |last: i128| Decimal::from_i128_with_scale(decimal_max_mantissa() - 335 + last, 0);
+    let near_maximum =
+        |last: i128| Decimal::from_i128_with_scale(decimal_maximum_mantissa() - 335 + last, 0);
     assert_eq!(
-        spelled(&[near_max(334), d("0.5")]),
-        Expected::Rounded(near_max(334)).spelled()
+        spelled(&[near_maximum(334), decimal("0.5")]),
+        Expected::Rounded(near_maximum(334)).spelled()
     );
     assert_eq!(
-        spelled(&[near_max(333), d("0.5")]),
-        Expected::Rounded(near_max(334)).spelled()
+        spelled(&[near_maximum(333), decimal("0.5")]),
+        Expected::Rounded(near_maximum(334)).spelled()
     );
     assert_eq!(
-        spelled(&[Decimal::MAX, d("0.5")]),
+        spelled(&[Decimal::MAX, decimal("0.5")]),
         Expected::OutOfRange.spelled()
     );
     assert_eq!(
-        spelled(&[Decimal::MAX, d("-0.5")]),
-        Expected::Rounded(near_max(334)).spelled()
+        spelled(&[Decimal::MAX, decimal("-0.5")]),
+        Expected::Rounded(near_maximum(334)).spelled()
     );
     assert_eq!(
         spelled(&[Decimal::MAX, Decimal::ONE]),
@@ -1740,8 +1758,11 @@ fn oracle_self_check() {
         spelled(&[Decimal::MAX, Decimal::MAX, -Decimal::MAX]),
         Expected::Exact(Decimal::MAX).spelled()
     );
-    assert!(!ExactSum::of(&[d("1000"), Decimal::from_i128_with_scale(1, 28)]).equals(d("1000")));
-    assert!(ExactSum::of(&[d("1.10"), d("-0.1")]).equals(d("1")));
+    assert!(
+        !ExactSum::of(&[decimal("1000"), Decimal::from_i128_with_scale(1, 28)])
+            .equals(decimal("1000"))
+    );
+    assert!(ExactSum::of(&[decimal("1.10"), decimal("-0.1")]).equals(decimal("1")));
 }
 
 /// The spelling rule on its edge cases, every path, every order: a zero
@@ -1750,7 +1771,7 @@ fn oracle_self_check() {
 /// read-time conversion cannot change how any existing balance prints.
 #[test]
 fn the_spelling_rule_is_pinned_on_its_edge_cases() {
-    let d = |text: &str| Decimal::from_str_exact(text).expect("literal");
+    let decimal = |text: &str| Decimal::from_str_exact(text).expect("literal");
     let cases: [(&[&str], &str); 10] = [
         (&["1.50", "2.5"], "4.00"),
         (&["2", "-1", "0.1", "-0.1"], "1"),
@@ -1764,17 +1785,17 @@ fn the_spelling_rule_is_pinned_on_its_edge_cases() {
         (&["0.1", "-0.1", "3", "0.001"], "3.001"),
     ];
     for (amounts, spelled) in cases {
-        let amounts: Vec<Decimal> = amounts.iter().map(|text| d(text)).collect();
+        let amounts: Vec<Decimal> = amounts.iter().map(|text| decimal(text)).collect();
         assert_eq!(
             ExactSum::of(&amounts).expected().spelled(),
-            Expected::Exact(d(spelled)).spelled(),
+            Expected::Exact(decimal(spelled)).spelled(),
             "oracle on {amounts:?}"
         );
-        assert_eq!(d(spelled).to_string(), spelled);
+        assert_eq!(decimal(spelled).to_string(), spelled);
         let directives = local_transfers(&amounts);
         for seed in 0..8 {
             for (order, model) in models_in_three_orders(&directives, seed) {
-                assert_paths_equal(&model, d(spelled), order)
+                assert_paths_equal(&model, decimal(spelled), order)
                     .unwrap_or_else(|error| panic!("{amounts:?}: {error}"));
             }
         }
@@ -1806,7 +1827,7 @@ fn generators_exercise_both_branches_of_the_rule() {
 
 // ─── A5 (0924 re-audit of T76): wide.rs against the base-10^9 oracle ─────────
 
-use ledger::service::MAX_LEDGER_FILE_BYTES;
+use ledger::service::MAXIMUM_LEDGER_FILE_BYTES;
 use ledger::validate::{check_amount_cap, validate_transaction, AccountState};
 use ledger::wide::I256;
 use oracle::Big;
@@ -1844,16 +1865,16 @@ fn fits_256_bits(value: &Big) -> bool {
 /// bound) and a power of ten to shift it by: `2^127 × 10^38 < 2^256`, so
 /// every operand fits and their sums reach past 2^255.
 fn i256_operand() -> impl Strategy<Value = (i128, u32)> {
-    let mantissa_max = decimal_max_mantissa();
+    let mantissa_maximum = decimal_maximum_mantissa();
     let mantissa = prop_oneof![
         Just(0i128),
         Just(1),
         Just(-1),
         Just(i128::MAX),
         Just(i128::MIN + 1),
-        Just(mantissa_max),
-        Just(-mantissa_max),
-        Just(mantissa_max + 1),
+        Just(mantissa_maximum),
+        Just(-mantissa_maximum),
+        Just(mantissa_maximum + 1),
         any::<i128>(),
         -1000i128..1000,
         any::<i128>().prop_map(|value| value / 1_000_000_000),
@@ -1862,7 +1883,7 @@ fn i256_operand() -> impl Strategy<Value = (i128, u32)> {
 }
 
 proptest! {
-    #![proptest_config(config(512))]
+    #![proptest_config(configuration(512))]
 
     /// A5 (0924): `wide::I256` as a new bignum, every operation against the
     /// base-10^9 oracle — `from_i128`, `× 10^k`, `checked_add` (both signs,
@@ -1873,39 +1894,39 @@ proptest! {
     /// bound. The read model's fold and Rule R stand on these.
     #[test]
     fn wide_i256_matches_the_base_ten_oracle(
-        (a, shift_a) in i256_operand(),
-        (b, shift_b) in i256_operand(),
+        (operand_a, shift_a) in i256_operand(),
+        (operand_b, shift_b) in i256_operand(),
         dropped in 0u32..=40,
     ) {
-        let x = I256::from_i128(a).checked_mul_pow10(shift_a).expect("2^127 × 10^38 < 2^256");
-        let y = I256::from_i128(b).checked_mul_pow10(shift_b).expect("fits");
-        let big_x = Big::from_i128(a).times_power_of_ten(shift_a);
-        let big_y = Big::from_i128(b).times_power_of_ten(shift_b);
-        prop_assert_eq!(i256_as_big(x), big_x.clone(), "from_i128 × 10^k");
-        prop_assert_eq!(i256_as_big(y), big_y.clone());
+        let wide_a = I256::from_i128(operand_a).checked_multiply_by_power_of_ten(shift_a).expect("2^127 × 10^38 < 2^256");
+        let wide_b = I256::from_i128(operand_b).checked_multiply_by_power_of_ten(shift_b).expect("fits");
+        let big_x = Big::from_i128(operand_a).times_power_of_ten(shift_a);
+        let big_y = Big::from_i128(operand_b).times_power_of_ten(shift_b);
+        prop_assert_eq!(i256_as_big(wide_a), big_x.clone(), "from_i128 × 10^k");
+        prop_assert_eq!(i256_as_big(wide_b), big_y.clone());
 
         // Addition: overflow exactly when the oracle's magnitude passes 2^256 − 1.
         let sum = big_x.add(&big_y);
-        match x.checked_add(y) {
+        match wide_a.checked_add(wide_b) {
             Some(total) => {
                 prop_assert_eq!(i256_as_big(total), sum.clone());
                 prop_assert!(fits_256_bits(&sum));
             }
             None => prop_assert!(!fits_256_bits(&sum), "spurious overflow"),
         }
-        prop_assert_eq!(x.checked_add(y), y.checked_add(x), "commutative");
-        prop_assert_eq!(x.checked_add(x.negated()), Some(I256::ZERO), "x + (−x)");
+        prop_assert_eq!(wide_a.checked_add(wide_b), wide_b.checked_add(wide_a), "commutative");
+        prop_assert_eq!(wide_a.checked_add(wide_a.negated()), Some(I256::ZERO), "x + (−x)");
 
         // Sign, zero and order.
-        prop_assert_eq!(i256_as_big(x.negated()), big_x.negated());
-        prop_assert!(!(x.is_zero() && x.is_negative()), "a negative zero");
-        prop_assert_eq!(x.is_negative(), big_x.is_negative());
-        prop_assert_eq!(x.is_zero(), big_x.is_zero());
-        prop_assert_eq!(x.cmp(&y), big_x.compare(&big_y));
+        prop_assert_eq!(i256_as_big(wide_a.negated()), big_x.negated());
+        prop_assert!(!(wide_a.is_zero() && wide_a.is_negative()), "a negative zero");
+        prop_assert_eq!(wide_a.is_negative(), big_x.is_negative());
+        prop_assert_eq!(wide_a.is_zero(), big_x.is_zero());
+        prop_assert_eq!(wide_a.cmp(&wide_b), big_x.compare(&big_y));
 
         // × 10^dropped, overflow exactly when the oracle says so.
         let product = big_x.times_power_of_ten(dropped);
-        match x.checked_mul_pow10(dropped) {
+        match wide_a.checked_multiply_by_power_of_ten(dropped) {
             Some(shifted) => {
                 prop_assert_eq!(i256_as_big(shifted), product.clone());
                 prop_assert!(fits_256_bits(&product));
@@ -1915,37 +1936,37 @@ proptest! {
 
         // ÷ 10^dropped: exactly, and rounded half to even on the magnitude.
         prop_assert_eq!(
-            x.div_pow10_exact(dropped).map(i256_as_big),
+            wide_a.div_pow10_exact(dropped).map(i256_as_big),
             big_x.divide_by_power_of_ten_exactly(dropped)
         );
         prop_assert_eq!(
-            i256_as_big(x.div_pow10_round_half_even(dropped)),
+            i256_as_big(wide_a.div_pow10_round_half_even(dropped)),
             big_x.divide_by_power_of_ten_half_even(dropped)
         );
 
         // An exact tie at `dropped` digits, in x's sign: x·10^d ± 5·10^(d−1)
         // rounds to x when x is even and one away from zero past it when odd.
         if dropped >= 1 {
-            let sign = if x.is_negative() { -5 } else { 5 };
-            let half = I256::from_i128(sign).checked_mul_pow10(dropped - 1).expect("fits");
-            if let Some(tie) = x.checked_mul_pow10(dropped).and_then(|shifted| shifted.checked_add(half)) {
+            let sign = if wide_a.is_negative() { -5 } else { 5 };
+            let half = I256::from_i128(sign).checked_multiply_by_power_of_ten(dropped - 1).expect("fits");
+            if let Some(tie) = wide_a.checked_multiply_by_power_of_ten(dropped).and_then(|shifted| shifted.checked_add(half)) {
                 let big_tie = i256_as_big(tie);
                 let rounded = tie.div_pow10_round_half_even(dropped);
                 prop_assert_eq!(i256_as_big(rounded), big_tie.divide_by_power_of_ten_half_even(dropped));
-                let odd = shift_a == 0 && a % 2 != 0;
+                let odd = shift_a == 0 && operand_a % 2 != 0;
                 let even_neighbour = if odd {
-                    let away = if x.is_negative() { -1 } else { 1 };
-                    x.checked_add(I256::from_i128(away)).expect("fits")
+                    let away = if wide_a.is_negative() { -1 } else { 1 };
+                    wide_a.checked_add(I256::from_i128(away)).expect("fits")
                 } else {
-                    x
+                    wide_a
                 };
                 prop_assert_eq!(rounded, even_neighbour, "tie → even, symmetric in the sign");
             }
         }
 
         // The Decimal mantissa bound.
-        let bound = u128::try_from(decimal_max_mantissa()).expect("positive");
-        prop_assert_eq!(x.to_i128_within(bound), big_x.to_decimal_mantissa());
+        let bound = u128::try_from(decimal_maximum_mantissa()).expect("positive");
+        prop_assert_eq!(wide_a.to_i128_within(bound), big_x.to_decimal_mantissa());
     }
 }
 
@@ -1954,17 +1975,17 @@ proptest! {
 /// Any `Decimal` at all — mantissa up to `±(2^96 − 1)` at scales 0–28 — the
 /// range a library caller (not an ingress) can feed the read model.
 fn any_decimal() -> impl Strategy<Value = Decimal> {
-    let max = decimal_max_mantissa();
+    let maximum = decimal_maximum_mantissa();
     let mantissa = prop_oneof![
         Just(0i128),
         Just(1),
         Just(-1),
-        Just(max),
-        Just(-max),
+        Just(maximum),
+        Just(-maximum),
         Just(cap()),
         Just(-cap()),
-        -max..=max,
-        (-max..=max).prop_map(|value| value / 1_000_000_000_000),
+        -maximum..=maximum,
+        (-maximum..=maximum).prop_map(|value| value / 1_000_000_000_000),
         -1000i128..1000,
     ];
     (mantissa, scale()).prop_map(|(mantissa, scale)| Decimal::from_i128_with_scale(mantissa, scale))
@@ -1983,7 +2004,7 @@ fn transfer_accounts() -> AccountState {
 }
 
 proptest! {
-    #![proptest_config(config(256))]
+    #![proptest_config(configuration(256))]
 
     /// A5 (0924): Rule R against the oracle on amounts NO ingress admits —
     /// up to `±Decimal::MAX` at any scale, in any order. Exact when it fits,
@@ -2072,7 +2093,7 @@ proptest! {
                     "posting {} re-reads differently", index
                 );
             }
-            prop_assert_eq!(compute_content_id(&directives[0]), compute_content_id(&stored));
+            prop_assert_eq!(compute_content_identifier(&directives[0]), compute_content_identifier(&stored));
         }
     }
 }
@@ -2086,14 +2107,29 @@ proptest! {
 /// paths agree on every one, and `actualExact` says which figure `actual` is.
 #[test]
 fn assertion_claims_at_other_scales_and_over_cancelling_partials_agree_on_both_paths() {
-    let d = |text: &str| Decimal::from_str_exact(text).expect("literal");
+    let decimal = |text: &str| Decimal::from_str_exact(text).expect("literal");
     let dust = Decimal::from_i128_with_scale(1, 28);
     let cases: [(&[Decimal], Decimal, bool, &str); 9] = [
-        (&[d("1000.00")], d("1000"), true, "1000.00"),
-        (&[d("1000")], d("1000.00"), true, "1000"),
-        (&[d("1.00"), d("-1.00"), d("7")], d("7.0000"), true, "7"),
-        (&[d("1000"), d("-1000.00")], d("0"), true, "0.00"),
-        (&[d("1000"), d("-1000.00")], d("-0.00"), true, "0.00"),
+        (&[decimal("1000.00")], decimal("1000"), true, "1000.00"),
+        (&[decimal("1000")], decimal("1000.00"), true, "1000"),
+        (
+            &[decimal("1.00"), decimal("-1.00"), decimal("7")],
+            decimal("7.0000"),
+            true,
+            "7",
+        ),
+        (
+            &[decimal("1000"), decimal("-1000.00")],
+            decimal("0"),
+            true,
+            "0.00",
+        ),
+        (
+            &[decimal("1000"), decimal("-1000.00")],
+            decimal("-0.00"),
+            true,
+            "0.00",
+        ),
         (
             &[Decimal::MAX],
             Decimal::MAX,
@@ -2107,7 +2143,7 @@ fn assertion_claims_at_other_scales_and_over_cancelling_partials_agree_on_both_p
             "79228162514264337593543950335",
         ),
         (&[dust], dust, true, "0.0000000000000000000000000001"),
-        (&[], d("0.00"), true, "0"),
+        (&[], decimal("0.00"), true, "0"),
     ];
     for (amounts, claim, holds, printed) in cases {
         let model = ReadModel::build(&local_transfers(amounts));
@@ -2136,16 +2172,16 @@ fn assertion_claims_at_other_scales_and_over_cancelling_partials_agree_on_both_p
 /// history"; a refusal here would be that regression.
 #[test]
 fn i1_accepts_an_exact_imbalance_below_the_28th_place_because_weights_are_rounded() {
-    let d = |text: &str| Decimal::from_str_exact(text).expect("literal");
+    let decimal = |text: &str| Decimal::from_str_exact(text).expect("literal");
     let priced = |number: &str, price: &str| Posting {
         account: "Assets:Crypto".to_owned(),
         amount: Some(Amount {
-            number: d(number),
+            number: decimal(number),
             currency: "BTC".to_owned(),
         }),
         cost: None,
-        price: Some(PriceSpec::Unit(Amount {
-            number: d(price),
+        price: Some(PriceSpecification::Unit(Amount {
+            number: decimal(price),
             currency: USD.to_owned(),
         })),
         metadata: BTreeMap::new(),
@@ -2175,7 +2211,7 @@ fn i1_accepts_an_exact_imbalance_below_the_28th_place_because_weights_are_rounde
     let three = transaction(vec![
         priced("3", "0.3333333333333333333333333333"),
         priced("0.1", "0.0000000000000000000000000001"),
-        posting(CASH, d("-0.9999999999999999999999999999"), USD),
+        posting(CASH, decimal("-0.9999999999999999999999999999"), USD),
     ]);
     validate_transaction(&three, &accounts).expect("accepted on rounded weights");
     // The bound: a 1e-28 imbalance that IS representable is refused.
@@ -2194,10 +2230,10 @@ fn i1_accepts_an_exact_imbalance_below_the_28th_place_because_weights_are_rounde
 /// inexact row. `exact: false` on the report is the only signal.
 #[test]
 fn an_inexact_trial_balance_total_differs_from_its_displayed_rows_by_the_rounding() {
-    let d = |text: &str| Decimal::from_str_exact(text).expect("literal");
+    let directive = |text: &str| Decimal::from_str_exact(text).expect("literal");
     let mut directives = Vec::new();
     for (index, account) in ["Assets:A", "Assets:B"].into_iter().enumerate() {
-        for (offset, amount) in [d("1000"), d("0.00000000000000000000000004")]
+        for (offset, amount) in [directive("1000"), directive("0.00000000000000000000000004")]
             .into_iter()
             .enumerate()
         {
@@ -2252,10 +2288,10 @@ fn an_inexact_trial_balance_total_differs_from_its_displayed_rows_by_the_roundin
 #[test]
 fn the_partial_posting_limit_is_unreachable_and_the_fold_fits_256_bits() {
     let partial_limit: u64 = 1 << 31; // read_model::PARTIAL_POSTING_LIMIT
-    let mantissa_max = Big::from_i128(decimal_max_mantissa());
+    let mantissa_maximum = Big::from_i128(decimal_maximum_mantissa());
     let mut partial = Big::zero();
     // 2^31 × (2^96 − 1) by 31 doublings.
-    partial = partial.add(&mantissa_max);
+    partial = partial.add(&mantissa_maximum);
     for _ in 0..31 {
         partial = partial.add(&partial);
     }
@@ -2283,7 +2319,7 @@ fn the_partial_posting_limit_is_unreachable_and_the_fold_fits_256_bits() {
     assert_eq!(transaction.postings.len(), 2);
     let bytes_per_posting = ("  Equity:A 1 XX\n".len()) as u64;
     assert_eq!(bytes_per_posting, 16);
-    let most_postings = 2 * MAX_LEDGER_FILE_BYTES / bytes_per_posting;
+    let most_postings = 2 * MAXIMUM_LEDGER_FILE_BYTES / bytes_per_posting;
     assert!(
         most_postings < partial_limit / 128,
         "{most_postings} postings from file + journal, limit {partial_limit}"
@@ -2309,8 +2345,8 @@ fn a_negative_zero_is_a_library_artifact_no_ingress_returns() {
     assert!(body.contains("-0.00 USD"), "{body}");
     let reread = parse_file(&body).expect("re-parses");
     assert_ne!(
-        compute_content_id(&reread[0]),
-        compute_content_id(&built),
+        compute_content_identifier(&reread[0]),
+        compute_content_identifier(&built),
         "the id covers the spelling, and the spelling does not survive"
     );
 }
@@ -2360,19 +2396,26 @@ fn over_cap_history_keeps_its_descendants_parents_resolvable_or_refuses_loudly()
                 ]),
             })
         };
-    let x = record(2, "X pre-upgrade", x_amount, "nodeA", 3, "");
-    let x_id = compute_content_id(&x);
-    let c = record(3, "C child", Decimal::from(5), "nodeA", 4, &x_id);
-    let c_id = compute_content_id(&c);
-    let g = record(4, "G grandchild", Decimal::from(9), "nodeB", 5, &c_id);
+    let record_x = record(2, "X pre-upgrade", x_amount, "nodeA", 3, "");
+    let x_identifier = compute_content_identifier(&record_x);
+    let record_c = record(3, "C child", Decimal::from(5), "nodeA", 4, &x_identifier);
+    let c_identifier = compute_content_identifier(&record_c);
+    let record_g = record(
+        4,
+        "G grandchild",
+        Decimal::from(9),
+        "nodeB",
+        5,
+        &c_identifier,
+    );
     let opens = [open(CASH, BTreeMap::new()), open(OPENING, BTreeMap::new())];
     let file = ledger::serialize::full_file_serialize(
         &[
             opens[0].clone(),
             opens[1].clone(),
-            x.clone(),
-            c.clone(),
-            g.clone(),
+            record_x.clone(),
+            record_c.clone(),
+            record_g.clone(),
         ],
         &[],
     );
@@ -2382,23 +2425,23 @@ fn over_cap_history_keeps_its_descendants_parents_resolvable_or_refuses_loudly()
     let upgraded = LedgerService::boot(&path, "nodeA".to_owned()).expect("boot");
     let report = verify_dag(upgraded.dag(), upgraded.read_model());
     let mut served: Vec<Directive> = upgraded
-        .sorted_directive_ids()
+        .sorted_directive_identifiers()
         .iter()
         .rev()
-        .map(|id| upgraded.get_directive(id).expect("served").clone())
+        .map(|identifier| upgraded.get_directive(identifier).expect("served").clone())
         .collect();
     // The two `open`s first (the served order is by id), then newest first.
     served.sort_by_key(|directive| !matches!(directive, Directive::Open(_)));
     let fresh_path = scratch_ledger("a5-1-fresh");
     let mut fresh = LedgerService::boot(&fresh_path, "fresh".to_owned()).expect("boot fresh");
-    let refused = sync_from_served(&mut fresh, served);
+    let refused = synchronize_from_served(&mut fresh, served);
     let outcome = format!(
         "upgraded: unparsable={} quarantined={} X in DAG={} C in DAG={} cash={:?} verify.ok={} errors={:?}; \
          fresh refused={refused:?}",
         upgraded.unparsable_block_count(),
         upgraded.quarantined_count(),
-        upgraded.contains_directive(&x_id),
-        upgraded.contains_directive(&c_id),
+        upgraded.contains_directive(&x_identifier),
+        upgraded.contains_directive(&c_identifier),
         upgraded
             .read_model()
             .account_balance(CASH, None)
@@ -2411,8 +2454,8 @@ fn over_cap_history_keeps_its_descendants_parents_resolvable_or_refuses_loudly()
     // Either the whole chain is history (X in the DAG, verify clean, a fresh
     // replica takes all of it) or none of it is served to a peer that cannot
     // take it. Serving C and G without X is neither.
-    let whole = upgraded.contains_directive(&x_id) && report.ok && refused.is_empty();
-    let withheld = !upgraded.contains_directive(&c_id) && refused.is_empty();
+    let whole = upgraded.contains_directive(&x_identifier) && report.ok && refused.is_empty();
+    let withheld = !upgraded.contains_directive(&c_identifier) && refused.is_empty();
     assert!(whole || withheld, "{outcome}");
 }
 
@@ -2430,7 +2473,7 @@ fn over_ceiling_open(account: &str, author: &str, lamport: u64) -> Directive {
     Directive::Open(Open {
         date: date(2024, 1, 2),
         account: account.to_owned(),
-        currencies: (0..=ledger::limits::MAX_CURRENCIES_PER_OPEN_LEGACY)
+        currencies: (0..=ledger::limits::MAXIMUM_CURRENCIES_PER_OPEN_LEGACY)
             .map(|index| format!("C{index:04}"))
             .collect(),
         metadata: BTreeMap::from([
@@ -2490,7 +2533,7 @@ fn upgraded_and_fresh(label: &str, file: &str) -> (LedgerService, LedgerService,
     });
     let fresh_path = scratch_ledger(&format!("a4-{label}-fresh"));
     let mut fresh = LedgerService::boot(&fresh_path, "fresh".to_owned()).expect("boot fresh");
-    let refused = sync_from_served(&mut fresh, served);
+    let refused = synchronize_from_served(&mut fresh, served);
     remove_scratch(&path);
     remove_scratch(&fresh_path);
     (upgraded, fresh, refused)
@@ -2551,7 +2594,7 @@ fn m51_the_closure_leaves_an_upgraded_node_with_a_fresh_replicas_balances() {
         ("nodeA", 11),
         "",
     );
-    let on_flood_id = compute_content_id(&on_flood);
+    let on_flood_identifier = compute_content_identifier(&on_flood);
     let child = history_record(
         6,
         "child",
@@ -2559,7 +2602,7 @@ fn m51_the_closure_leaves_an_upgraded_node_with_a_fresh_replicas_balances() {
         Decimal::from(7),
         USD,
         ("nodeA", 12),
-        &on_flood_id,
+        &on_flood_identifier,
     );
     let unrelated = history_record(
         7,
@@ -2588,8 +2631,8 @@ fn m51_the_closure_leaves_an_upgraded_node_with_a_fresh_replicas_balances() {
         Some("11"),
         "the unrelated amount alone"
     );
-    assert!(upgraded.contains_directive(&compute_content_id(&unrelated)));
-    assert!(!upgraded.contains_directive(&compute_content_id(&child)));
+    assert!(upgraded.contains_directive(&compute_content_identifier(&unrelated)));
+    assert!(!upgraded.contains_directive(&compute_content_identifier(&child)));
     assert_eq!(
         upgraded.quarantined_count(),
         3,
@@ -2608,8 +2651,8 @@ fn m51_the_closure_leaves_an_upgraded_node_with_a_fresh_replicas_balances() {
 #[test]
 fn m52_two_records_glued_into_one_text_block_are_identified_and_closured_together() {
     let over = Decimal::from_str_exact("50000000000000000000000").expect("5 × 10^22");
-    let r = history_record(2, "R fine", CASH, Decimal::from(3), USD, ("nodeA", 3), "");
-    let x = history_record(2, "X over", CASH, over, USD, ("nodeA", 4), "");
+    let record_r = history_record(2, "R fine", CASH, Decimal::from(3), USD, ("nodeA", 3), "");
+    let record_x = history_record(2, "X over", CASH, over, USD, ("nodeA", 4), "");
     let child_of_r = history_record(
         3,
         "child of R",
@@ -2617,7 +2660,7 @@ fn m52_two_records_glued_into_one_text_block_are_identified_and_closured_togethe
         Decimal::from(5),
         USD,
         ("nodeA", 5),
-        &compute_content_id(&r),
+        &compute_content_identifier(&record_r),
     );
     let child_of_x = history_record(
         3,
@@ -2626,7 +2669,7 @@ fn m52_two_records_glued_into_one_text_block_are_identified_and_closured_togethe
         Decimal::from(6),
         USD,
         ("nodeA", 6),
-        &compute_content_id(&x),
+        &compute_content_identifier(&record_x),
     );
     let unrelated = history_record(
         4,
@@ -2641,8 +2684,8 @@ fn m52_two_records_glued_into_one_text_block_are_identified_and_closured_togethe
         &[open(CASH, BTreeMap::new()), open(OPENING, BTreeMap::new())],
         &[],
     );
-    let r_block = ledger::serialize::full_file_serialize(std::slice::from_ref(&r), &[]);
-    let x_block = ledger::serialize::full_file_serialize(std::slice::from_ref(&x), &[]);
+    let r_block = ledger::serialize::full_file_serialize(std::slice::from_ref(&record_r), &[]);
+    let x_block = ledger::serialize::full_file_serialize(std::slice::from_ref(&record_x), &[]);
     let rest = ledger::serialize::full_file_serialize(
         &[child_of_r.clone(), child_of_x.clone(), unrelated],
         &[],
@@ -2659,8 +2702,8 @@ fn m52_two_records_glued_into_one_text_block_are_identified_and_closured_togethe
         1,
         "R and X held as one block"
     );
-    assert!(!upgraded.contains_directive(&compute_content_id(&child_of_r)));
-    assert!(!upgraded.contains_directive(&compute_content_id(&child_of_x)));
+    assert!(!upgraded.contains_directive(&compute_content_identifier(&child_of_r)));
+    assert!(!upgraded.contains_directive(&compute_content_identifier(&child_of_x)));
     assert_eq!(cash_in(&upgraded, USD).as_deref(), Some("11"));
 }
 
@@ -2705,7 +2748,7 @@ fn a4_1_a_surviving_open_that_does_not_admit_the_transaction_must_not_unstrand_i
         Decimal::from(7),
         USD,
         ("nodeA", 13),
-        &compute_content_id(&on_flood),
+        &compute_content_identifier(&on_flood),
     );
     let file = ledger::serialize::full_file_serialize(
         &[
@@ -2742,24 +2785,24 @@ fn a4_1_a_surviving_open_that_does_not_admit_the_transaction_must_not_unstrand_i
 fn a4_2_restating_a_past_cap_amount_must_not_leave_its_descendants_served_with_a_dangling_parent() {
     let wei = "WEI";
     let over = Decimal::from_str_exact("50000000000000000000000").expect("5 × 10^22");
-    let x = history_record(2, "X pre-upgrade", CASH, over, wei, ("nodeA", 3), "");
-    let c = history_record(
+    let record_x = history_record(2, "X pre-upgrade", CASH, over, wei, ("nodeA", 3), "");
+    let record_c = history_record(
         3,
         "C child",
         CASH,
         Decimal::from(5),
         wei,
         ("nodeA", 4),
-        &compute_content_id(&x),
+        &compute_content_identifier(&record_x),
     );
-    let g = history_record(
+    let record_g = history_record(
         4,
         "G grandchild",
         CASH,
         Decimal::from(9),
         wei,
         ("nodeB", 5),
-        &compute_content_id(&c),
+        &compute_content_identifier(&record_c),
     );
     // The operator's edit: the same record restated as 50,000 ETH.
     let restated = history_record(
@@ -2776,8 +2819,8 @@ fn a4_2_restating_a_past_cap_amount_must_not_leave_its_descendants_served_with_a
             open(CASH, BTreeMap::new()),
             open(OPENING, BTreeMap::new()),
             restated,
-            c,
-            g,
+            record_c,
+            record_g,
         ],
         &[],
     );
@@ -2812,7 +2855,7 @@ fn a4_2_deleting_a_refused_open_must_not_leave_the_transactions_on_its_account_s
         Decimal::from(7),
         USD,
         ("nodeA", 12),
-        &compute_content_id(&on_flood),
+        &compute_content_identifier(&on_flood),
     );
     // The file after the edit: the 4,097-currency open is gone.
     let file = ledger::serialize::full_file_serialize(
@@ -2839,7 +2882,7 @@ fn a4_2_deleting_a_refused_open_must_not_leave_the_transactions_on_its_account_s
 /// Passes since T84 (decision (15)): the rule needs no id from the text block —
 /// the children's parent is served nowhere.
 #[test]
-fn a4_3_a_text_held_block_without_an_id_must_not_leave_its_descendants_served() {
+fn a4_3_a_text_held_block_without_an_identifier_must_not_leave_its_descendants_served() {
     // The id a pre-T37 node stored for the Unicode record; only its absence matters.
     let parent = "1111111111111111111111111111111111111111111111111111111111111111";
     let unicode_block = "2024-01-02 * \"U pre-T37\"\n  openledger-author: \"nodeA\"\n  openledger-lamport: \"10\"\n  openledger-parents: \"\"\n  Assets:C\u{0430}sh 5 USD\n  Equity:Opening -5 USD\n";
@@ -2859,7 +2902,7 @@ fn a4_3_a_text_held_block_without_an_id_must_not_leave_its_descendants_served() 
         Decimal::from(2),
         USD,
         ("nodeB", 12),
-        &compute_content_id(&child),
+        &compute_content_identifier(&child),
     );
     let opens = ledger::serialize::full_file_serialize(
         &[open(CASH, BTreeMap::new()), open(OPENING, BTreeMap::new())],
@@ -2938,9 +2981,9 @@ fn capture_warnings<T>(body: impl FnOnce() -> T) -> (T, String) {
     struct Buffer(Arc<Mutex<Vec<u8>>>);
 
     impl std::io::Write for Buffer {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("log buffer").extend_from_slice(buf);
-            Ok(buf.len())
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("log buffer").extend_from_slice(buffer);
+            Ok(buffer.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
@@ -3045,8 +3088,8 @@ fn parents_resolve(service: &LedgerService) -> bool {
         .directives()
         .into_iter()
         .all(|directive| match directive {
-            Directive::Transaction(txn) => txn
-                .parent_ids()
+            Directive::Transaction(transaction) => transaction
+                .parent_identifiers()
                 .into_iter()
                 .all(|parent| service.dag().get(parent).is_some()),
             _ => true,
@@ -3067,7 +3110,7 @@ fn fresh_replica_cash(served: &LedgerService, label: &str) -> (Option<String>, V
     });
     let path = scratch_ledger(label);
     let mut fresh = LedgerService::boot(&path, "fresh".to_owned()).expect("boot fresh");
-    let refused = sync_from_served(&mut fresh, directives);
+    let refused = synchronize_from_served(&mut fresh, directives);
     let cash = read_now(fresh.read_model(), CASH);
     remove_scratch(&path);
     (cash, refused)
@@ -3154,7 +3197,7 @@ fn a3_m59_a_failed_write_that_a_hand_line_names_leaves_one_balance_running_resta
 /// exemption: the rebuild installed without the line and the node's balance
 /// fell below the replica's, for good on a node with no peer.
 ///
-/// Bug-catch: key the exemption in `committed_ids_missing_from` on the
+/// Bug-catch: key the exemption in `committed_identifiers_missing_from` on the
 /// signature again and the node reports 100 against the replica's 105.
 #[cfg(unix)]
 #[test]
@@ -3236,7 +3279,7 @@ fn write_owner_only(path: &Path, bytes: &[u8]) {
 #[test]
 fn a3_l105_an_acknowledged_record_over_an_append_torn_in_its_tag_is_never_a_quiet_balance_loss() {
     let path = scratch_ledger("a3-l105");
-    // Over `COMPACTION_MIN_CANONICAL_BYTES`, so the writes are journal appends.
+    // Over `COMPACTION_MINIMUM_CANONICAL_BYTES`, so the writes are journal appends.
     std::fs::write(&path, format!("; {}\n", "x".repeat(70_000))).expect("write");
     let mut service = LedgerService::boot(&path, "nodeA".to_owned()).expect("boot");
     for account in [CASH, OPENING] {
@@ -3297,7 +3340,7 @@ fn a3_l105_an_acknowledged_record_over_an_append_torn_in_its_tag_is_never_a_quie
 /// names), while the file on disk stays under it.
 fn node_near_the_cap_with_hand_lines_appended(label: &str) -> (LedgerService, PathBuf, usize) {
     let path = scratch_ledger(label);
-    let cap = MAX_LEDGER_FILE_BYTES as usize;
+    let cap = MAXIMUM_LEDGER_FILE_BYTES as usize;
     let line = format!("; {}\n", "x".repeat((1 << 20) - 3));
     let rest = cap - 4096 - line.len() * 63;
     let last = format!("; {}\n", "x".repeat(rest - 3));
@@ -3318,7 +3361,7 @@ fn node_near_the_cap_with_hand_lines_appended(label: &str) -> (LedgerService, Pa
         .map(|index| hand_line(&format!("typed while running {index:02}"), 5))
         .collect();
     append_to(&path, &hand);
-    assert!(std::fs::metadata(&path).expect("stat").len() <= MAX_LEDGER_FILE_BYTES);
+    assert!(std::fs::metadata(&path).expect("stat").len() <= MAXIMUM_LEDGER_FILE_BYTES);
     (service, path, count)
 }
 
@@ -3457,7 +3500,10 @@ fn lifecycle_open(
     Directive::Open(Open {
         date: on,
         account: account.to_owned(),
-        currencies: currencies.iter().map(|c| (*c).to_owned()).collect(),
+        currencies: currencies
+            .iter()
+            .map(|currency| (*currency).to_owned())
+            .collect(),
         metadata,
     })
 }
@@ -3517,14 +3563,20 @@ impl LifecycleOracle {
         if account != CASH {
             return;
         }
-        let id = compute_content_id(directive);
-        if self.events.iter().any(|event| event.3 == id) {
+        let identifier = compute_content_identifier(directive);
+        if self.events.iter().any(|event| event.3 == identifier) {
             return;
         }
         let lamport = directive.lamport_clock().unwrap_or(0);
         let event = match directive {
-            Directive::Open(open) => (open.date, 0, lamport, id, Some(open.currencies.clone())),
-            Directive::Close(close) => (close.date, 9, lamport, id, None),
+            Directive::Open(open) => (
+                open.date,
+                0,
+                lamport,
+                identifier,
+                Some(open.currencies.clone()),
+            ),
+            Directive::Close(close) => (close.date, 9, lamport, identifier, None),
             _ => return,
         };
         self.events.push(event);
@@ -3543,10 +3595,12 @@ impl LifecycleOracle {
     /// whatever `close` follows it; I9 is the union as in [`Self::admits`].
     fn admits_as_data(&self, on: NaiveDate, currency: &str) -> bool {
         self.visible(on).any(|event| {
-            event
-                .4
-                .as_ref()
-                .is_some_and(|list| list.is_empty() || list.iter().any(|c| c == currency))
+            event.4.as_ref().is_some_and(|list| {
+                list.is_empty()
+                    || list
+                        .iter()
+                        .any(|listed_currency| listed_currency == currency)
+            })
         })
     }
 
@@ -3560,10 +3614,12 @@ impl LifecycleOracle {
     fn admits(&self, on: NaiveDate, currency: &str) -> bool {
         self.open_at(on)
             && self.visible(on).any(|event| {
-                event
-                    .4
-                    .as_ref()
-                    .is_some_and(|list| list.is_empty() || list.iter().any(|c| c == currency))
+                event.4.as_ref().is_some_and(|list| {
+                    list.is_empty()
+                        || list
+                            .iter()
+                            .any(|listed_currency| listed_currency == currency)
+                })
             })
     }
 }
@@ -3594,7 +3650,7 @@ fn stage_until_settled(service: &mut LedgerService, directives: &[Directive]) ->
             break;
         }
     }
-    pending.iter().map(compute_content_id).collect()
+    pending.iter().map(compute_content_identifier).collect()
 }
 
 fn lifecycle_events() -> impl Strategy<Value = Vec<(bool, u32, u64, Vec<&'static str>)>> {
@@ -3614,7 +3670,7 @@ fn lifecycle_postings() -> impl Strategy<Value = Vec<(u32, bool, i64)>> {
 }
 
 proptest! {
-    #![proptest_config(config(64))]
+    #![proptest_config(configuration(64))]
 
     /// T91 / M-63, decision (37), through the peer path: with `open`s only,
     /// every transaction's verdict is the oracle's union verdict whatever the
@@ -3654,18 +3710,18 @@ proptest! {
         for directive in &lifecycle {
             oracle.add(directive);
         }
-        let mut expected_ids = BTreeSet::new();
+        let mut expected_identifiers = BTreeSet::new();
         let mut expected_cash: BTreeMap<String, Decimal> = BTreeMap::new();
         for directive in &transactions {
-            let Directive::Transaction(txn) = directive else { unreachable!() };
-            let amount = txn.postings[0].amount.as_ref().expect("amount");
-            if oracle.admits(txn.date, &amount.currency) {
-                expected_ids.insert(compute_content_id(directive));
+            let Directive::Transaction(transaction) = directive else { unreachable!() };
+            let amount = transaction.postings[0].amount.as_ref().expect("amount");
+            if oracle.admits(transaction.date, &amount.currency) {
+                expected_identifiers.insert(compute_content_identifier(directive));
                 *expected_cash.entry(amount.currency.clone()).or_default() += amount.number;
             }
         }
         let expected_cash: BTreeMap<String, String> =
-            expected_cash.into_iter().map(|(c, n)| (c, n.to_string())).collect();
+            expected_cash.into_iter().map(|(currency, amount)| (currency, amount.to_string())).collect();
 
         let everything: Vec<Directive> = lifecycle.iter().chain(&transactions).cloned().collect();
         let mut reversed = transactions.clone();
@@ -3681,23 +3737,23 @@ proptest! {
             stage_until_settled(&mut service, &order);
             let held: BTreeSet<String> = transactions
                 .iter()
-                .map(compute_content_id)
-                .filter(|id| service.contains_directive(id))
+                .map(compute_content_identifier)
+                .filter(|identifier| service.contains_directive(identifier))
                 .collect();
             let running_cash = cash_by_currency(service.read_model());
             let restarted = reboot(service, &path, "nodeA");
             let held_after: BTreeSet<String> = transactions
                 .iter()
-                .map(compute_content_id)
-                .filter(|id| restarted.contains_directive(id))
+                .map(compute_content_identifier)
+                .filter(|identifier| restarted.contains_directive(identifier))
                 .collect();
-            let quarantined = restarted.quarantined_ids().len();
+            let quarantined = restarted.quarantined_identifiers().len();
             let restarted_cash = cash_by_currency(restarted.read_model());
             drop(restarted);
             remove_scratch(&path);
-            prop_assert_eq!(&held, &expected_ids, "{}: held set is not the oracle's", label);
+            prop_assert_eq!(&held, &expected_identifiers, "{}: held set is not the oracle's", label);
             prop_assert_eq!(&running_cash, &expected_cash, "{}: running balance", label);
-            prop_assert_eq!(&held_after, &expected_ids, "{}: the restart changed the held set", label);
+            prop_assert_eq!(&held_after, &expected_identifiers, "{}: the restart changed the held set", label);
             prop_assert_eq!(quarantined, 0, "{}: the restart quarantined history", label);
             prop_assert_eq!(&restarted_cash, &expected_cash, "{}: balance after the restart", label);
         }
@@ -3746,12 +3802,12 @@ proptest! {
         for directive in &lifecycle {
             oracle.add(directive);
         }
-        let mut expected: BTreeSet<String> = lifecycle.iter().map(compute_content_id).collect();
+        let mut expected: BTreeSet<String> = lifecycle.iter().map(compute_content_identifier).collect();
         for directive in &transactions {
-            let Directive::Transaction(txn) = directive else { unreachable!() };
-            let currency = &txn.postings[0].amount.as_ref().expect("amount").currency;
-            if oracle.admits_as_data(txn.date, currency) {
-                expected.insert(compute_content_id(directive));
+            let Directive::Transaction(transaction) = directive else { unreachable!() };
+            let currency = &transaction.postings[0].amount.as_ref().expect("amount").currency;
+            if oracle.admits_as_data(transaction.date, currency) {
+                expected.insert(compute_content_identifier(directive));
             }
         }
         let everything: Vec<Directive> = lifecycle.iter().chain(&transactions).cloned().collect();
@@ -3767,17 +3823,17 @@ proptest! {
             stage_until_settled(&mut service, &order);
             let held: BTreeSet<String> = everything
                 .iter()
-                .map(compute_content_id)
-                .filter(|id| service.contains_directive(id))
+                .map(compute_content_identifier)
+                .filter(|identifier| service.contains_directive(identifier))
                 .collect();
             let running_cash = cash_by_currency(service.read_model());
             let restarted = reboot(service, &path, "nodeA");
             let held_after: BTreeSet<String> = everything
                 .iter()
-                .map(compute_content_id)
-                .filter(|id| restarted.contains_directive(id))
+                .map(compute_content_identifier)
+                .filter(|identifier| restarted.contains_directive(identifier))
                 .collect();
-            let quarantined = restarted.quarantined_ids().len();
+            let quarantined = restarted.quarantined_identifiers().len();
             let restarted_cash = cash_by_currency(restarted.read_model());
             drop(restarted);
             remove_scratch(&path);
@@ -3801,7 +3857,7 @@ fn a2_0927_a_long_reopen_history_in_many_currencies_keeps_the_union_across_a_res
     let path = scratch_ledger("a2-0927-reopens");
     let mut service = LedgerService::boot(&path, "nodeA".to_owned()).expect("boot");
     let pairs = 300u32;
-    let currencies: Vec<String> = (0..=pairs).map(|n| format!("C{n:04}")).collect();
+    let currencies: Vec<String> = (0..=pairs).map(|number| format!("C{number:04}")).collect();
     let mut lamport = 1u64;
     let mut next = || {
         lamport += 1;
@@ -3854,7 +3910,7 @@ fn a2_0927_a_long_reopen_history_in_many_currencies_keeps_the_union_across_a_res
     let running = cash_by_currency(service.read_model());
     let restarted = reboot(service, &path, "nodeA");
     let after = cash_by_currency(restarted.read_model());
-    let quarantined = restarted.quarantined_ids().len();
+    let quarantined = restarted.quarantined_identifiers().len();
     drop(restarted);
     remove_scratch(&path);
     assert_eq!(
@@ -3908,7 +3964,7 @@ fn a2_0927_1_one_peers_close_and_posting_in_opposite_orders_leave_two_replicas_c
     let mut late = envelope("mallory", 6);
     late.insert(
         "openledger-parents".to_owned(),
-        compute_content_id(&base[3]),
+        compute_content_identifier(&base[3]),
     );
     let posting_after = posting_on(1, CASH, date(2024, 2, 15), Decimal::new(100, 2), USD, late);
 
@@ -3935,10 +3991,12 @@ fn a2_0927_1_one_peers_close_and_posting_in_opposite_orders_leave_two_replicas_c
             .expect("an ordinary write on Bank");
     }
     let served = |service: &LedgerService| -> Vec<Directive> {
-        let mut ids: Vec<String> = service.all_directive_ids().into_iter().collect();
-        ids.sort();
-        ids.iter()
-            .filter_map(|id| service.served_directive(id).cloned())
+        let mut identifiers: Vec<String> =
+            service.all_directive_identifiers().into_iter().collect();
+        identifiers.sort();
+        identifiers
+            .iter()
+            .filter_map(|identifier| service.served_directive(identifier).cloned())
             .collect()
     };
     for _round in 0..2 {
@@ -3948,7 +4006,10 @@ fn a2_0927_1_one_peers_close_and_posting_in_opposite_orders_leave_two_replicas_c
         r1 = reboot(r1, &path1, "r1");
         r2 = reboot(r2, &path2, "r2");
     }
-    let (ids1, ids2) = (r1.all_directive_ids(), r2.all_directive_ids());
+    let (identifiers_1, identifiers_2) = (
+        r1.all_directive_identifiers(),
+        r2.all_directive_identifiers(),
+    );
     let (cash1, cash2) = (
         read_now(r1.read_model(), CASH),
         read_now(r2.read_model(), CASH),
@@ -3956,8 +4017,8 @@ fn a2_0927_1_one_peers_close_and_posting_in_opposite_orders_leave_two_replicas_c
     drop((r1, r2));
     remove_scratch(&path1);
     remove_scratch(&path2);
-    let only_r1: BTreeSet<&String> = ids1.difference(&ids2).collect();
-    let only_r2: BTreeSet<&String> = ids2.difference(&ids1).collect();
+    let only_r1: BTreeSet<&String> = identifiers_1.difference(&identifiers_2).collect();
+    let only_r2: BTreeSet<&String> = identifiers_2.difference(&identifiers_1).collect();
     assert!(
         only_r1.is_empty() && only_r2.is_empty(),
         "same available set, different DAGs for good: only R1 {only_r1:?}, only R2 {only_r2:?}; \
@@ -4042,7 +4103,7 @@ fn x3_0927_2_a_close_over_a_locally_held_record_does_not_outlive_the_remedy() {
     let later = service
         .append_transaction(cash_input("later", 5, 10))
         .expect("later")
-        .txid;
+        .transaction_identifier;
     service.compact().expect("compact");
     drop(service);
     let original = std::fs::read_to_string(&path).expect("read");

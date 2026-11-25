@@ -15,8 +15,8 @@ use tracing::{info, warn};
 /// It takes precedence over a non-empty value in the config file: an operator
 /// rotating a key reaches for the environment, and the file is the thing that
 /// tends to be stale (baked into an image, checked into a repository, mounted
-/// read-only). See [`NodeConfig::load_from_path`].
-const API_KEY_ENV_VAR: &str = "GL_NODE_API_KEY";
+/// read-only). See [`NodeConfiguration::load_from_path`].
+const API_KEY_ENVIRONMENT_VARIABLE: &str = "GL_NODE_API_KEY";
 
 /// Documented sample key. Boot fails if this value is used (H-5).
 pub const FORBIDDEN_SAMPLE_API_KEY: &str = "change-me-docker-api-key";
@@ -33,7 +33,7 @@ pub const FORBIDDEN_SAMPLE_API_KEY: &str = "change-me-docker-api-key";
 ///
 /// Matching is exact (not substring): `"secret"` is refused, while a real key
 /// that happens to contain the word is not. A denylist is not a strength test —
-/// [`MIN_API_KEY_BYTES`] is — it is a guard against *published* values, where
+/// [`MINIMUM_API_KEY_BYTES`] is — it is a guard against *published* values, where
 /// length is no defence at all because the attacker has the string.
 const FORBIDDEN_API_KEYS: &[&str] = &[
     FORBIDDEN_SAMPLE_API_KEY,
@@ -54,7 +54,7 @@ const FORBIDDEN_API_KEYS: &[&str] = &[
 /// 16 bytes is the low end of "not guessable", and it is deliberately below
 /// anything a generator would emit — the point is to refuse hand-typed keys
 /// like `"hunter2"`, not to dictate a format.
-const MIN_API_KEY_BYTES: usize = 16;
+const MINIMUM_API_KEY_BYTES: usize = 16;
 
 /// Whether `api_key` can be sent, and matched, as an `X-Api-Key` value (L-50).
 fn is_header_safe_api_key(api_key: &str) -> bool {
@@ -88,9 +88,9 @@ pub(crate) fn check_api_key(api_key: &str) -> Result<(), String> {
         ));
     }
 
-    if api_key.len() < MIN_API_KEY_BYTES {
+    if api_key.len() < MINIMUM_API_KEY_BYTES {
         return Err(format!(
-            "auth.apiKey must be at least {MIN_API_KEY_BYTES} bytes, got {}; \
+            "auth.apiKey must be at least {MINIMUM_API_KEY_BYTES} bytes, got {}; \
              it is the only credential guarding the writable GraphQL mutations",
             api_key.len()
         ));
@@ -122,7 +122,7 @@ pub(crate) fn check_api_key(api_key: &str) -> Result<(), String> {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-pub struct NodeConfig {
+pub struct NodeConfiguration {
     /// Path to the single `.bean` file. Created if missing (§3.3).
     pub ledger_path: String,
 
@@ -167,7 +167,7 @@ pub struct NodeConfig {
 
     /// CORS origin allowlist. Empty (default) denies browser cross-origin access.
     #[serde(default)]
-    pub cors: CorsConfig,
+    pub cors: CorsConfiguration,
 
     /// Extra `Host` header values the request guard accepts (H-01), beyond the
     /// built-in loopback set (`localhost`, `127.0.0.1`, `::1`) and the bind
@@ -195,33 +195,36 @@ pub struct NodeConfig {
 
     /// Authentication configuration.
     #[serde(default)]
-    pub auth: AuthConfig,
+    #[serde(rename = "auth")]
+    pub authentication: AuthenticationConfiguration,
 
     /// Transaction signing configuration.
     #[serde(default)]
     #[allow(dead_code)] // Read when signing is wired (Phase 2).
-    pub signing: SigningConfig,
+    pub signing: SigningConfiguration,
 
     /// TLS policy for the GraphQL HTTP bind (M-13).
     #[serde(default)]
-    pub tls: TlsConfig,
+    pub tls: TlsConfiguration,
 
     /// Format v2 (T45): what this node emits, flipped mesh-wide; every node
     /// accepts both formats whatever this says.
     #[serde(default)]
-    pub format: FormatConfig,
+    pub format: FormatConfiguration,
 
     /// Where this node's other ledgers live (`docs/build-log/003-multi-ledger-node`):
     /// one folder per ledger, named for it, holding its `ledger.json` beside
     /// its files. Default `./data/ledgers`; a missing folder means none. The
     /// config file's own ledger is the one named `default`.
-    #[serde(default = "default_ledgers_dir")]
-    pub ledgers_dir: String,
+    #[serde(default = "default_ledgers_directory")]
+    #[serde(rename = "ledgersDir")]
+    pub ledgers_directory: String,
 
     /// The most ledgers this node serves, its own included (003). Default and
-    /// ceiling [`MAX_LEDGERS`].
-    #[serde(default = "default_max_ledgers")]
-    pub max_ledgers: usize,
+    /// ceiling [`MAXIMUM_LEDGERS`].
+    #[serde(default = "default_maximum_ledgers")]
+    #[serde(rename = "maxLedgers")]
+    pub maximum_ledgers: usize,
 
     /// Connection-level HTTP hardening knobs (M-13).
     ///
@@ -230,15 +233,16 @@ pub struct NodeConfig {
     /// field's serde default is read straight off
     /// [`HttpServerSettings::default`].
     #[serde(default)]
-    pub http: HttpConfig,
+    pub http: HttpConfiguration,
 
     /// Peer-to-peer replication configuration.
     #[serde(default)]
-    pub p2p: P2pConfig,
+    #[serde(rename = "p2p")]
+    pub peer_to_peer: PeerToPeerConfiguration,
 
     /// Bank connections through Plaid for the config file's own ledger (007).
     #[serde(default)]
-    pub plaid: PlaidConfig,
+    pub plaid: PlaidConfiguration,
 }
 
 /// Connection-level HTTP limits (M-13), tunable per deployment.
@@ -252,7 +256,7 @@ pub struct NodeConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-pub struct HttpConfig {
+pub struct HttpConfiguration {
     /// Seconds a client gets to deliver a complete request head. Re-armed
     /// before every head, so it also bounds idle keep-alive.
     #[serde(default = "default_header_read_timeout_seconds")]
@@ -264,32 +268,35 @@ pub struct HttpConfig {
     pub request_timeout_seconds: u64,
 
     /// Ceiling on concurrently served connections.
-    #[serde(default = "default_max_connections")]
-    pub max_connections: usize,
+    #[serde(default = "default_maximum_connections")]
+    #[serde(rename = "maxConnections")]
+    pub maximum_connections: usize,
 
     /// Ceiling on concurrently served connections from one client address —
     /// an IPv4 address or an IPv6 /64 (M-33). Addresses in `trustedProxies`
     /// are exempt: a terminator carries every client through one address.
     /// Values above `maxConnections` behave as `maxConnections`.
-    #[serde(default = "default_max_connections_per_ip")]
-    pub max_connections_per_ip: usize,
+    #[serde(default = "default_maximum_connections_per_ip")]
+    #[serde(rename = "maxConnectionsPerIp")]
+    pub maximum_connections_per_ip: usize,
 
     /// GraphQL requests one ledger serves at once (003): past it the ledger
     /// answers 503 `LEDGER_BUSY`, and the node's other ledgers are untouched.
     /// Counted after the key check, so only callers the ledger accepts use a
     /// slot.
-    #[serde(default = "default_max_requests_per_ledger")]
-    pub max_requests_per_ledger: usize,
+    #[serde(default = "default_maximum_requests_per_ledger")]
+    #[serde(rename = "maxRequestsPerLedger")]
+    pub maximum_requests_per_ledger: usize,
 }
 
-impl Default for HttpConfig {
+impl Default for HttpConfiguration {
     fn default() -> Self {
         Self {
             header_read_timeout_seconds: default_header_read_timeout_seconds(),
             request_timeout_seconds: default_request_timeout_seconds(),
-            max_connections: default_max_connections(),
-            max_connections_per_ip: default_max_connections_per_ip(),
-            max_requests_per_ledger: default_max_requests_per_ledger(),
+            maximum_connections: default_maximum_connections(),
+            maximum_connections_per_ip: default_maximum_connections_per_ip(),
+            maximum_requests_per_ledger: default_maximum_requests_per_ledger(),
         }
     }
 }
@@ -305,7 +312,7 @@ impl Default for HttpConfig {
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-pub struct FormatConfig {
+pub struct FormatConfiguration {
     /// Dial anti-entropy and gossip in the wire-v2 encoding (Facet C): the
     /// `openledger/anti-entropy/2` ALPN and the `<swarmTopic>/2` gossip topic.
     /// Both ALPNs are served regardless.
@@ -320,7 +327,7 @@ pub struct FormatConfig {
     pub idv2: bool,
 }
 
-impl Default for FormatConfig {
+impl Default for FormatConfiguration {
     fn default() -> Self {
         Self {
             wire2: default_format_v2(),
@@ -333,7 +340,7 @@ fn default_format_v2() -> bool {
     true
 }
 
-impl FormatConfig {
+impl FormatConfiguration {
     /// The format of the records this node writes.
     pub fn record_format(&self) -> ledger::hash::RecordFormat {
         if self.idv2 {
@@ -360,11 +367,11 @@ impl FormatConfig {
 /// twice and no token is held twice. Never carried by an invitation.
 ///
 /// The Plaid credentials and the secret-store key are the node's, from the
-/// environment (`crate::plaid::PlaidEnv`): never in a config file.
+/// environment (`crate::plaid::PlaidEnvironment`): never in a config file.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-pub struct PlaidConfig {
+pub struct PlaidConfiguration {
     /// Hold this ledger's bank connections on this node. Default `false`.
     #[serde(default)]
     pub enabled: bool,
@@ -421,7 +428,7 @@ pub enum WebhookImport {
     Entries,
 }
 
-impl Default for PlaidConfig {
+impl Default for PlaidConfiguration {
     fn default() -> Self {
         Self {
             enabled: false,
@@ -471,18 +478,22 @@ impl PlaidEnvironment {
     }
 }
 
-impl PlaidConfig {
-    fn validate(&self) -> Result<(), ConfigError> {
+impl PlaidConfiguration {
+    fn validate(&self) -> Result<(), ConfigurationError> {
         let length = self.client_name.chars().count();
         if !(1..=30).contains(&length) || self.client_name.chars().any(char::is_control) {
-            return Err(ConfigError::Validation(
+            return Err(ConfigurationError::Validation(
                 "plaid.clientName must be 1 to 30 characters, without control characters"
                     .to_owned(),
             ));
         }
         let account = &self.suspense_account;
-        if !account.contains(':') || account.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(ConfigError::Validation(
+        if !account.contains(':')
+            || account
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(ConfigurationError::Validation(
                 "plaid.suspenseAccount must be an account name, such as Expenses:Uncategorized"
                     .to_owned(),
             ));
@@ -491,9 +502,11 @@ impl PlaidConfig {
             let fine = url.starts_with("https://")
                 && url.len() > "https://".len()
                 && url.len() <= 2_000
-                && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+                && !url
+                    .chars()
+                    .any(|character| character.is_whitespace() || character.is_control());
             if !fine {
-                return Err(ConfigError::Validation(
+                return Err(ConfigurationError::Validation(
                     "plaid.webhookUrl must be an https:// address of at most 2,000 characters"
                         .to_owned(),
                 ));
@@ -508,11 +521,13 @@ impl PlaidConfig {
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']));
             let fine = (local || (uri.starts_with("https://") && uri.len() > "https://".len()))
                 && uri.len() <= 2_000
-                && !uri
-                    .chars()
-                    .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '@'));
+                && !uri.chars().any(|character| {
+                    character.is_whitespace()
+                        || character.is_control()
+                        || matches!(character, '?' | '#' | '@')
+                });
             if !fine {
-                return Err(ConfigError::Validation(
+                return Err(ConfigurationError::Validation(
                     "plaid.redirectUri must be an https:// address of at most 2,000 bytes, without ?, # or @ (in the sandbox, http://localhost also)"
                         .to_owned(),
                 ));
@@ -526,14 +541,14 @@ impl PlaidConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-pub struct AuthConfig {
+pub struct AuthenticationConfiguration {
     /// Whether `X-Api-Key` is required on GraphQL endpoints. On by default
     /// (H-01): before, a loopback node served its mutations to anything that
     /// could reach the port — another program, another account on the
     /// machine, or a browser page past a hole in the request guard. Turning it
     /// off is allowed only on a node that is not public (`is_public`), and
     /// WARNs at every boot.
-    #[serde(default = "default_auth_enabled")]
+    #[serde(default = "default_authentication_enabled")]
     pub enabled: bool,
 
     /// The API key value. Required on a public node (`is_public`); on any
@@ -558,9 +573,9 @@ pub struct AuthConfig {
 
 /// `auth.adminNodes` as the node ids access records carry: each entry parsed
 /// as an `EndpointId` and written back in its canonical form.
-fn admin_node_ids(
+fn admin_node_identifiers(
     nodes: Option<&[String]>,
-) -> Result<Option<std::collections::HashSet<String>>, ConfigError> {
+) -> Result<Option<std::collections::HashSet<String>>, ConfigurationError> {
     let Some(nodes) = nodes else {
         return Ok(None);
     };
@@ -568,9 +583,9 @@ fn admin_node_ids(
         .iter()
         .map(|raw| {
             raw.parse::<iroh::EndpointId>()
-                .map(|id| id.to_string())
+                .map(|identifier| identifier.to_string())
                 .map_err(|error| {
-                    ConfigError::Validation(format!(
+                    ConfigurationError::Validation(format!(
                         "auth.adminNodes entry \"{raw}\" is not an EndpointId: {error}"
                     ))
                 })
@@ -582,89 +597,92 @@ fn admin_node_ids(
 /// The settings that belong to one ledger rather than to the node
 /// (`docs/build-log/003-multi-ledger-node`): its file, the watcher, signing,
 /// Format, its mesh, and whose access records count. Today every node has one,
-/// read from the config file ([`NodeConfig::ledger_config`]).
+/// read from the config file ([`NodeConfiguration::ledger_configuration`]).
 #[derive(Debug, Clone)]
-pub struct LedgerConfig {
+pub struct LedgerConfiguration {
     pub ledger_path: String,
     pub watch_ledger_file: bool,
-    pub signing: SigningConfig,
-    pub format: FormatConfig,
-    pub p2p: P2pConfig,
+    pub signing: SigningConfiguration,
+    pub format: FormatConfiguration,
+    pub peer_to_peer: PeerToPeerConfiguration,
     /// `auth.adminNodes`.
     pub admin_nodes: Option<Vec<String>>,
     /// `plaid` (007).
-    pub plaid: PlaidConfig,
+    pub plaid: PlaidConfiguration,
 }
 
-impl LedgerConfig {
+impl LedgerConfiguration {
     /// Load and validate the ledger folder `folder` (003): its `ledger.json`,
     /// read like the config file (L-73: bounded, a regular file), and its
     /// files — `ledger.bean`, `iroh.secret` — always inside it.
-    pub fn load_folder(folder: &Path) -> Result<LedgerConfig, ConfigError> {
+    pub fn load_folder(folder: &Path) -> Result<LedgerConfiguration, ConfigurationError> {
         let path = folder.join(LEDGER_FILE);
-        let (_file, content) = read_config_file(&path)?;
-        reject_removed_config_keys(&content)?;
+        let (_file, content) = read_configuration_file(&path)?;
+        reject_removed_configuration_keys(&content)?;
         let value: serde_json::Value =
-            serde_json::from_str(&content).map_err(ConfigError::Parse)?;
+            serde_json::from_str(&content).map_err(ConfigurationError::Parse)?;
         if value.pointer("/p2p/secretKeyPath").is_some() {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "{}: p2p.secretKeyPath is not set in a ledger folder; the ledger's key is always {}",
                 path.display(),
                 folder.join("iroh.secret").display()
             )));
         }
-        let file: LedgerFile = serde_json::from_value(value).map_err(ConfigError::Parse)?;
-        let mut p2p = file.p2p;
-        p2p.secret_key_path = folder.join("iroh.secret").to_string_lossy().into_owned();
-        let config = LedgerConfig {
+        let file: LedgerFile = serde_json::from_value(value).map_err(ConfigurationError::Parse)?;
+        let mut peer_to_peer = file.peer_to_peer;
+        peer_to_peer.secret_key_path = folder.join("iroh.secret").to_string_lossy().into_owned();
+        let configuration = LedgerConfiguration {
             ledger_path: folder.join("ledger.bean").to_string_lossy().into_owned(),
             watch_ledger_file: file.watch_ledger_file,
             signing: file.signing,
             format: file.format,
-            p2p,
-            admin_nodes: file.auth.admin_nodes,
+            peer_to_peer,
+            admin_nodes: file.authentication.admin_nodes,
             plaid: file.plaid,
         };
-        config
-            .validate()
-            .map_err(|error| ConfigError::Validation(format!("{}: {error}", path.display())))?;
-        Ok(config)
+        configuration.validate().map_err(|error| {
+            ConfigurationError::Validation(format!("{}: {error}", path.display()))
+        })?;
+        Ok(configuration)
     }
 
     /// Validate the ledger's own boot-time invariants (§3.11): the rules a node
     /// applies to its config file's ledger, and to every ledger folder
     /// (`docs/build-log/003-multi-ledger-node`).
-    pub fn validate(&self) -> Result<(), ConfigError> {
-        NodeConfig::validate_ledger_path(&self.ledger_path)?;
+    pub fn validate(&self) -> Result<(), ConfigurationError> {
+        NodeConfiguration::validate_ledger_path(&self.ledger_path)?;
         self.plaid.validate()?;
 
-        if self.p2p.enabled && self.p2p.secret_key_path.is_empty() {
-            return Err(ConfigError::Validation(
+        if self.peer_to_peer.enabled && self.peer_to_peer.secret_key_path.is_empty() {
+            return Err(ConfigurationError::Validation(
                 "p2p.secretKeyPath is required when p2p.enabled is true".to_owned(),
             ));
         }
 
-        if self.p2p.enabled {
-            let allowlist =
-                match p2p::allowlist::PeerAllowlist::parse(&self.p2p.bootstrap_endpoint_ids) {
-                    Ok(allowlist) => allowlist,
-                    Err(error) => return Err(ConfigError::Validation(error)),
-                };
+        if self.peer_to_peer.enabled {
+            let allowlist = match p2p::allowlist::PeerAllowlist::parse(
+                &self.peer_to_peer.bootstrap_endpoint_identifiers,
+            ) {
+                Ok(allowlist) => allowlist,
+                Err(error) => return Err(ConfigurationError::Validation(error)),
+            };
             // H-19: the join peer is trusted with this node's first history,
             // so it must be a peer this node accepts at all.
-            if let Some(join_from) = &self.p2p.join_from {
+            if let Some(join_from) = &self.peer_to_peer.join_from {
                 let peer = p2p::allowlist::PeerAllowlist::parse(std::slice::from_ref(join_from))
-                    .map_err(|error| ConfigError::Validation(format!("p2p.joinFrom: {error}")))?
+                    .map_err(|error| {
+                        ConfigurationError::Validation(format!("p2p.joinFrom: {error}"))
+                    })?
                     .bootstrap_peers();
                 if !peer.first().is_some_and(|peer| allowlist.admits(*peer)) {
-                    return Err(ConfigError::Validation(
+                    return Err(ConfigurationError::Validation(
                         "p2p.joinFrom must be one of p2p.bootstrapEndpointIds".to_owned(),
                     ));
                 }
             }
             self.validate_peer_addresses(&allowlist)?;
-            if self.p2p.swarm_topic == default_swarm_topic() {
-                return Err(ConfigError::Validation(
+            if self.peer_to_peer.swarm_topic == default_swarm_topic() {
+                return Err(ConfigurationError::Validation(
                     "p2p.swarmTopic must not be the public default \"openledger/transactions\" when p2p.enabled is true".to_owned(),
                 ));
             }
@@ -675,7 +693,7 @@ impl LedgerConfig {
             // any other peer. Require signing so remote directives carry a verifiable
             // Ed25519 signature from the claimed author's key.
             if !self.signing.enabled {
-                return Err(ConfigError::Validation(
+                return Err(ConfigurationError::Validation(
                     "signing.enabled must be true when p2p.enabled is true; unsigned remote directives allow author spoofing across the peer allowlist".to_owned(),
                 ));
             }
@@ -706,10 +724,10 @@ impl LedgerConfig {
         // or without p2p. A malformed value here is not a boot failure at the
         // point of use — it is a silent mesh-wide verification failure that
         // presents as "the other node's key is wrong".
-        NodeConfig::validate_signature_domain(
+        NodeConfiguration::validate_signature_domain(
             "p2p.swarmTopic",
-            &self.p2p.swarm_topic,
-            if self.p2p.mesh_id.is_some() {
+            &self.peer_to_peer.swarm_topic,
+            if self.peer_to_peer.mesh_identifier.is_some() {
                 "it is the gossip join credential, hashed byte-for-byte into the TopicId every \
                  peer must agree on, and it becomes this node's signature domain again the \
                  moment p2p.meshId is removed"
@@ -718,10 +736,10 @@ impl LedgerConfig {
                  byte-for-byte on both sides of every signature"
             },
         )?;
-        if let Some(mesh_id) = &self.p2p.mesh_id {
-            NodeConfig::validate_signature_domain(
+        if let Some(mesh_identifier) = &self.peer_to_peer.mesh_identifier {
+            NodeConfiguration::validate_signature_domain(
                 "p2p.meshId",
-                mesh_id,
+                mesh_identifier,
                 "the value is compared byte-for-byte on both sides of every signature",
             )?;
         } else if self.signing.enabled {
@@ -731,7 +749,7 @@ impl LedgerConfig {
             // that picked the same topic accepted each other's records. The
             // refusal leads with the one value that keeps an existing mesh's
             // signatures verifying, and never prints the topic (M-32, L-56).
-            return Err(ConfigError::Validation(
+            return Err(ConfigurationError::Validation(
                 "p2p.meshId is required when signing.enabled is true. For an existing mesh, \
                  set it to your current p2p.swarmTopic, copied byte for byte on every node — \
                  any other value invalidates every signature already in the mesh; after that \
@@ -741,9 +759,9 @@ impl LedgerConfig {
             ));
         }
         debug_assert!(
-            NodeConfig::validate_signature_domain(
-                self.p2p.signature_domain_source(),
-                self.p2p.signature_domain(),
+            NodeConfiguration::validate_signature_domain(
+                self.peer_to_peer.signature_domain_source(),
+                self.peer_to_peer.signature_domain(),
                 "resolved domain",
             )
             .is_ok(),
@@ -753,11 +771,13 @@ impl LedgerConfig {
         // L-22: validated unconditionally, not only when `p2p.enabled` — the
         // value is a boot-time typo either way, and catching it before the
         // operator flips `enabled` is the whole point of boot validation.
-        if self.p2p.anti_entropy_interval_milliseconds < MIN_ANTI_ENTROPY_INTERVAL_MILLISECONDS {
-            return Err(ConfigError::Validation(format!(
-                "p2p.antiEntropyIntervalMilliseconds must be at least {MIN_ANTI_ENTROPY_INTERVAL_MILLISECONDS} ms, got {}; \
-                 0 panics the replication task at runtime and sub-{MIN_ANTI_ENTROPY_INTERVAL_MILLISECONDS}ms cadences flood every allowlisted peer",
-                self.p2p.anti_entropy_interval_milliseconds
+        if self.peer_to_peer.anti_entropy_interval_milliseconds
+            < MINIMUM_ANTI_ENTROPY_INTERVAL_MILLISECONDS
+        {
+            return Err(ConfigurationError::Validation(format!(
+                "p2p.antiEntropyIntervalMilliseconds must be at least {MINIMUM_ANTI_ENTROPY_INTERVAL_MILLISECONDS} ms, got {}; \
+                 0 panics the replication task at runtime and sub-{MINIMUM_ANTI_ENTROPY_INTERVAL_MILLISECONDS}ms cadences flood every allowlisted peer",
+                self.peer_to_peer.anti_entropy_interval_milliseconds
             )));
         }
 
@@ -769,22 +789,22 @@ impl LedgerConfig {
         // be no node at all — every access record would then be ignored.
         if let Some(nodes) = &self.admin_nodes {
             if !self.signing.enabled {
-                return Err(ConfigError::Validation(
+                return Err(ConfigurationError::Validation(
                     "auth.adminNodes needs signing.enabled: without signatures a record's author is only what it says, and people's keys are not honoured".to_owned(),
                 ));
             }
             if nodes.is_empty() {
-                return Err(ConfigError::Validation(
+                return Err(ConfigurationError::Validation(
                     "auth.adminNodes is empty: leave it out to let every mesh node change access, or list the nodes that may".to_owned(),
                 ));
             }
-            self.admin_node_ids()?;
+            self.admin_node_identifiers()?;
         }
 
-        match self.p2p.relay_mode.as_str() {
+        match self.peer_to_peer.relay_mode.as_str() {
             "n0" | "disabled" | "custom" => {}
             other => {
-                return Err(ConfigError::Validation(format!(
+                return Err(ConfigurationError::Validation(format!(
                     "p2p.relayMode must be \"n0\", \"disabled\" or \"custom\", got \"{other}\""
                 )));
             }
@@ -792,20 +812,21 @@ impl LedgerConfig {
         // 001-peer-discovery: a relay URL means the mesh's own relay, which only
         // "custom" uses — refused elsewhere rather than silently ignored — and
         // "custom" with neither a relay nor an address reaches no peer.
-        if let Some(relay_url) = &self.p2p.relay_url {
-            if self.p2p.relay_mode != "custom" {
-                return Err(ConfigError::Validation(format!(
+        if let Some(relay_url) = &self.peer_to_peer.relay_url {
+            if self.peer_to_peer.relay_mode != "custom" {
+                return Err(ConfigurationError::Validation(format!(
                     "p2p.relayUrl is set but p2p.relayMode is \"{}\"; a relay URL is used only with relayMode \"custom\"",
-                    self.p2p.relay_mode
+                    self.peer_to_peer.relay_mode
                 )));
             }
-            crate::peer_addresses::parse_relay_url(relay_url).map_err(ConfigError::Validation)?;
+            crate::peer_addresses::parse_relay_url(relay_url)
+                .map_err(ConfigurationError::Validation)?;
         }
-        if self.p2p.relay_mode == "custom"
-            && self.p2p.relay_url.is_none()
-            && self.p2p.peer_addresses.is_empty()
+        if self.peer_to_peer.relay_mode == "custom"
+            && self.peer_to_peer.relay_url.is_none()
+            && self.peer_to_peer.peer_addresses.is_empty()
         {
-            return Err(ConfigError::Validation(
+            return Err(ConfigurationError::Validation(
                 "p2p.relayMode \"custom\" needs the mesh's own relay (p2p.relayUrl) or peers' addresses (p2p.peerAddresses), or both; with neither this node reaches no peer, and nothing goes to n0".to_owned(),
             ));
         }
@@ -815,15 +836,20 @@ impl LedgerConfig {
     /// `p2p.peerAddresses` (`docs/build-log/001-peer-discovery`): every key is a
     /// peer `bootstrapEndpointIds` admits — an address says where an admitted
     /// peer is, it never admits one — and every value is 1 to
-    /// [`crate::peer_addresses::MAX_ADDRESSES_PER_PEER`] `host:port` addresses.
+    /// [`crate::peer_addresses::MAXIMUM_ADDRESSES_PER_PEER`] `host:port` addresses.
     fn validate_peer_addresses(
         &self,
         allowlist: &p2p::allowlist::PeerAllowlist,
-    ) -> Result<(), ConfigError> {
-        let peers = crate::peer_addresses::PeerAddresses::from_config(&self.p2p.peer_addresses)
-            .map_err(ConfigError::Validation)?;
-        if let Some(stranger) = peers.peer_ids().find(|peer| !allowlist.admits(**peer)) {
-            return Err(ConfigError::Validation(format!(
+    ) -> Result<(), ConfigurationError> {
+        let peers = crate::peer_addresses::PeerAddresses::from_configuration(
+            &self.peer_to_peer.peer_addresses,
+        )
+        .map_err(ConfigurationError::Validation)?;
+        if let Some(stranger) = peers
+            .peer_identifiers()
+            .find(|peer| !allowlist.admits(**peer))
+        {
+            return Err(ConfigurationError::Validation(format!(
                 "p2p.peerAddresses names {stranger}, which is not one of p2p.bootstrapEndpointIds — an address only says where an admitted peer is; add the peer to bootstrapEndpointIds first"
             )));
         }
@@ -832,78 +858,78 @@ impl LedgerConfig {
 
     /// Refuse any anti-entropy session bound outside its floor and ceiling
     /// (R-7); see the `MIN_`/`MAX_ANTI_ENTROPY_*` constants for each pair.
-    fn validate_anti_entropy_bounds(&self) -> Result<(), ConfigError> {
-        let p2p = &self.p2p;
+    fn validate_anti_entropy_bounds(&self) -> Result<(), ConfigurationError> {
+        let peer_to_peer = &self.peer_to_peer;
         let bounds: [(&str, u64, u64, u64, &str); 8] = [
             (
                 "p2p.antiEntropySessionSeconds",
-                p2p.anti_entropy_session_seconds,
-                MIN_ANTI_ENTROPY_SESSION_SECONDS,
-                MAX_ANTI_ENTROPY_SESSION_SECONDS,
+                peer_to_peer.anti_entropy_session_seconds,
+                MINIMUM_ANTI_ENTROPY_SESSION_SECONDS,
+                MAXIMUM_ANTI_ENTROPY_SESSION_SECONDS,
                 "below the floor an honest catch-up is cut off every tick; above the \
                  ceiling one peer may pin an inbound connection slot for that long",
             ),
             (
                 "p2p.antiEntropyMaxAdvertPages",
-                p2p.anti_entropy_max_advert_pages as u64,
-                MIN_ANTI_ENTROPY_MAX_ADVERT_PAGES as u64,
-                MAX_ANTI_ENTROPY_MAX_ADVERT_PAGES as u64,
+                peer_to_peer.anti_entropy_maximum_advert_pages as u64,
+                MINIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_PAGES as u64,
+                MAXIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_PAGES as u64,
                 "below the floor an honest advert at the id-count cap cannot finish; \
                  above the ceiling a peer may stream pages for free",
             ),
             (
                 "p2p.antiEntropyMaxAdvertIdBytes",
-                p2p.anti_entropy_max_advert_id_bytes as u64,
-                MIN_ANTI_ENTROPY_MAX_ADVERT_ID_BYTES as u64,
-                MAX_ANTI_ENTROPY_MAX_ADVERT_ID_BYTES as u64,
+                peer_to_peer.anti_entropy_maximum_advert_identifier_bytes as u64,
+                MINIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_IDENTIFIER_BYTES as u64,
+                MAXIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_IDENTIFIER_BYTES as u64,
                 "below the floor an honest advert of a full ledger is refused; above \
                  the ceiling the id-count cap binds first and only memory grows",
             ),
             (
                 "p2p.antiEntropyMaxSessionFrames",
-                p2p.anti_entropy_max_session_frames as u64,
-                MIN_ANTI_ENTROPY_MAX_SESSION_FRAMES as u64,
-                MAX_ANTI_ENTROPY_MAX_SESSION_FRAMES as u64,
+                peer_to_peer.anti_entropy_maximum_session_frames as u64,
+                MINIMUM_ANTI_ENTROPY_MAXIMUM_SESSION_FRAMES as u64,
+                MAXIMUM_ANTI_ENTROPY_MAXIMUM_SESSION_FRAMES as u64,
                 "below the floor an honest full catch-up runs out of frames; above the \
                  ceiling one connection may do unbounded work",
             ),
             (
                 "p2p.antiEntropyAcceptBurst",
-                u64::from(p2p.anti_entropy_accept_burst),
-                u64::from(MIN_ANTI_ENTROPY_ACCEPT_BURST),
-                u64::from(MAX_ANTI_ENTROPY_ACCEPT_BURST),
+                u64::from(peer_to_peer.anti_entropy_accept_burst),
+                u64::from(MINIMUM_ANTI_ENTROPY_ACCEPT_BURST),
+                u64::from(MAXIMUM_ANTI_ENTROPY_ACCEPT_BURST),
                 "below the floor a pooled connection's re-dial is refused; above the \
                  ceiling the burst exceeds every inbound slot and bounds nothing",
             ),
             (
                 "p2p.antiEntropyAcceptRefillMilliseconds",
-                p2p.anti_entropy_accept_refill_milliseconds,
-                MIN_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS,
-                MAX_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS,
+                peer_to_peer.anti_entropy_accept_refill_milliseconds,
+                MINIMUM_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS,
+                MAXIMUM_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS,
                 "below the floor a reconnect loop is admitted at a rate no honest peer \
                  needs; above the ceiling an honest peer's re-dials are rationed",
             ),
             (
                 "p2p.antiEntropyMaxConcurrentExchanges",
-                p2p.anti_entropy_max_concurrent_exchanges as u64,
-                MIN_ANTI_ENTROPY_MAX_CONCURRENT_EXCHANGES as u64,
-                MAX_ANTI_ENTROPY_MAX_CONCURRENT_EXCHANGES as u64,
+                peer_to_peer.anti_entropy_maximum_concurrent_exchanges as u64,
+                MINIMUM_ANTI_ENTROPY_MAXIMUM_CONCURRENT_EXCHANGES as u64,
+                MAXIMUM_ANTI_ENTROPY_MAXIMUM_CONCURRENT_EXCHANGES as u64,
                 "0 stops outbound replication; above the ceiling hostile peers may each \
                  hold an exchange's worst-case memory at once",
             ),
             (
                 "p2p.antiEntropySupplyBackoffSeconds",
-                p2p.anti_entropy_supply_backoff_seconds,
-                MIN_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS,
-                MAX_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS,
+                peer_to_peer.anti_entropy_supply_backoff_seconds,
+                MINIMUM_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS,
+                MAXIMUM_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS,
                 "below the floor a node at its size cap re-pulls the same batch every \
                  tick; above the ceiling it sits out a peer long after room was made",
             ),
         ];
-        for (field, value, min, max, why) in bounds {
-            if !(min..=max).contains(&value) {
-                return Err(ConfigError::Validation(format!(
-                    "{field} must be between {min} and {max}, got {value}; {why}"
+        for (field, value, minimum, maximum, why) in bounds {
+            if !(minimum..=maximum).contains(&value) {
+                return Err(ConfigurationError::Validation(format!(
+                    "{field} must be between {minimum} and {maximum}, got {value}; {why}"
                 )));
             }
         }
@@ -913,15 +939,17 @@ impl LedgerConfig {
     /// `auth.adminNodes` as the node ids access records carry in
     /// `openledger-author` (one canonical spelling, whatever form the config
     /// used), or `None` when unset.
-    pub fn admin_node_ids(&self) -> Result<Option<std::collections::HashSet<String>>, ConfigError> {
-        admin_node_ids(self.admin_nodes.as_deref())
+    pub fn admin_node_identifiers(
+        &self,
+    ) -> Result<Option<std::collections::HashSet<String>>, ConfigurationError> {
+        admin_node_identifiers(self.admin_nodes.as_deref())
     }
 }
 
-impl Default for AuthConfig {
+impl Default for AuthenticationConfiguration {
     fn default() -> Self {
         Self {
-            enabled: default_auth_enabled(),
+            enabled: default_authentication_enabled(),
             api_key: String::new(),
             api_key_path: default_api_key_path(),
             admin_nodes: None,
@@ -929,7 +957,7 @@ impl Default for AuthConfig {
     }
 }
 
-fn default_auth_enabled() -> bool {
+fn default_authentication_enabled() -> bool {
     true
 }
 
@@ -938,10 +966,10 @@ fn default_api_key_path() -> String {
 }
 
 /// Hand-written so the API key is never printed (T41) — see
-/// [`crate::auth::AuthState`]'s impl for why. `NodeConfig` derives `Debug` and
+/// [`crate::auth::AuthState`]'s impl for why. `NodeConfiguration` derives `Debug` and
 /// this type is a field of it, so the derived impl here put the key into any
 /// `{:?}` of the whole config.
-impl std::fmt::Debug for AuthConfig {
+impl std::fmt::Debug for AuthenticationConfiguration {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("AuthConfig")
@@ -957,7 +985,7 @@ impl std::fmt::Debug for AuthConfig {
 #[derive(Debug, Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-pub struct SigningConfig {
+pub struct SigningConfiguration {
     /// Whether Ed25519 signing is enabled.
     #[serde(default)]
     #[allow(dead_code)] // Read when signing is wired (Phase 2).
@@ -975,7 +1003,7 @@ pub struct SigningConfig {
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-pub struct P2pConfig {
+pub struct PeerToPeerConfiguration {
     /// Whether the Iroh mesh is enabled.
     #[serde(default)]
     pub enabled: bool,
@@ -986,7 +1014,8 @@ pub struct P2pConfig {
 
     /// Bootstrap peer `EndpointId`s.
     #[serde(default)]
-    pub bootstrap_endpoint_ids: Vec<String>,
+    #[serde(rename = "bootstrapEndpointIds")]
+    pub bootstrap_endpoint_identifiers: Vec<String>,
 
     /// The peer this node joins from (H-19): one of
     /// [`bootstrap_endpoint_ids`](Self::bootstrap_endpoint_ids). While the
@@ -1013,7 +1042,7 @@ pub struct P2pConfig {
     /// `TopicId` every peer must derive identically to meet on the overlay; as
     /// the fallback domain it is interpolated into every signed message. It is
     /// therefore held to the same rules as `mesh_id`
-    /// ([`NodeConfig::validate_signature_domain`]) rather than the single
+    /// ([`NodeConfiguration::validate_signature_domain`]) rather than the single
     /// uniqueness check it used to get: a trailing space here is not a cosmetic
     /// difference, it is a different mesh.
     #[serde(default = "default_swarm_topic")]
@@ -1039,7 +1068,8 @@ pub struct P2pConfig {
     /// topic string accepted each other's signed directives. A random UUID here
     /// separates identity from reachability.
     #[serde(default)]
-    pub mesh_id: Option<String>,
+    #[serde(rename = "meshId")]
+    pub mesh_identifier: Option<String>,
 
     /// Iroh relay/discovery profile: `"n0"` (n0's public relays and
     /// discovery), `"disabled"` (direct addresses only) or `"custom"` (the
@@ -1085,18 +1115,21 @@ pub struct P2pConfig {
     pub anti_entropy_session_seconds: u64,
 
     /// Pages one peer's `HaveHeads` advert may span (H-10, M-26).
-    #[serde(default = "default_anti_entropy_max_advert_pages")]
-    pub anti_entropy_max_advert_pages: usize,
+    #[serde(default = "default_anti_entropy_maximum_advert_pages")]
+    #[serde(rename = "antiEntropyMaxAdvertPages")]
+    pub anti_entropy_maximum_advert_pages: usize,
 
     /// Distinct advertised id bytes one exchange may retain (M-26).
-    #[serde(default = "default_anti_entropy_max_advert_id_bytes")]
-    pub anti_entropy_max_advert_id_bytes: usize,
+    #[serde(default = "default_anti_entropy_maximum_advert_identifier_bytes")]
+    #[serde(rename = "antiEntropyMaxAdvertIdBytes")]
+    pub anti_entropy_maximum_advert_identifier_bytes: usize,
 
     /// Frames one anti-entropy session may cost, on either side (T24, L-01,
     /// M-28). One key for both, so the client's budget keeps mirroring the
     /// server's by construction.
-    #[serde(default = "default_anti_entropy_max_session_frames")]
-    pub anti_entropy_max_session_frames: usize,
+    #[serde(default = "default_anti_entropy_maximum_session_frames")]
+    #[serde(rename = "antiEntropyMaxSessionFrames")]
+    pub anti_entropy_maximum_session_frames: usize,
 
     /// New inbound anti-entropy connections one peer may open back to back
     /// (M-40): its accept bucket's capacity.
@@ -1110,8 +1143,9 @@ pub struct P2pConfig {
     /// Outbound anti-entropy exchanges this node runs at once, across all
     /// peers (R-5, T69; config surface T71). Past it, peers queue FIFO for the
     /// next free slot.
-    #[serde(default = "default_anti_entropy_max_concurrent_exchanges")]
-    pub anti_entropy_max_concurrent_exchanges: usize,
+    #[serde(default = "default_anti_entropy_maximum_concurrent_exchanges")]
+    #[serde(rename = "antiEntropyMaxConcurrentExchanges")]
+    pub anti_entropy_maximum_concurrent_exchanges: usize,
 
     /// Seconds a peer's `Supply` stays deferred after one of its batches did
     /// not fit under the ledger's size cap (M-39, T69; config surface T71).
@@ -1130,13 +1164,16 @@ pub struct P2pConfig {
 /// makes `{:?}` agree with that choice instead of quietly undoing it.
 ///
 /// Everything else is ordinary operational config and stays visible.
-impl std::fmt::Debug for P2pConfig {
+impl std::fmt::Debug for PeerToPeerConfiguration {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("P2pConfig")
             .field("enabled", &self.enabled)
             .field("secret_key_path", &self.secret_key_path)
-            .field("bootstrap_endpoint_ids", &self.bootstrap_endpoint_ids)
+            .field(
+                "bootstrap_endpoint_ids",
+                &self.bootstrap_endpoint_identifiers,
+            )
             .field(
                 "gossip_interval_milliseconds",
                 &self.gossip_interval_milliseconds,
@@ -1146,7 +1183,10 @@ impl std::fmt::Debug for P2pConfig {
                 &self.anti_entropy_interval_milliseconds,
             )
             .field("swarm_topic", &crate::auth::redact(&self.swarm_topic))
-            .field("mesh_id", &self.mesh_id.as_deref().map(crate::auth::redact))
+            .field(
+                "mesh_id",
+                &self.mesh_identifier.as_deref().map(crate::auth::redact),
+            )
             .field("relay_mode", &self.relay_mode)
             .field("relay_url", &self.relay_url)
             .field("peer_addresses", &self.peer_addresses)
@@ -1157,15 +1197,15 @@ impl std::fmt::Debug for P2pConfig {
             )
             .field(
                 "anti_entropy_max_advert_pages",
-                &self.anti_entropy_max_advert_pages,
+                &self.anti_entropy_maximum_advert_pages,
             )
             .field(
                 "anti_entropy_max_advert_id_bytes",
-                &self.anti_entropy_max_advert_id_bytes,
+                &self.anti_entropy_maximum_advert_identifier_bytes,
             )
             .field(
                 "anti_entropy_max_session_frames",
-                &self.anti_entropy_max_session_frames,
+                &self.anti_entropy_maximum_session_frames,
             )
             .field("anti_entropy_accept_burst", &self.anti_entropy_accept_burst)
             .field(
@@ -1174,7 +1214,7 @@ impl std::fmt::Debug for P2pConfig {
             )
             .field(
                 "anti_entropy_max_concurrent_exchanges",
-                &self.anti_entropy_max_concurrent_exchanges,
+                &self.anti_entropy_maximum_concurrent_exchanges,
             )
             .field(
                 "anti_entropy_supply_backoff_seconds",
@@ -1184,7 +1224,7 @@ impl std::fmt::Debug for P2pConfig {
     }
 }
 
-impl P2pConfig {
+impl PeerToPeerConfiguration {
     /// Log which field the signature domain resolved from (L-23).
     ///
     /// Until `meshId` was required, a signing node without one WARNed here with
@@ -1218,12 +1258,12 @@ impl P2pConfig {
     /// disagree.
     ///
     /// Whichever arm it takes, the value returned has passed
-    /// [`NodeConfig::validate_signature_domain`] (M-31) — the fallback arm is
+    /// [`NodeConfiguration::validate_signature_domain`] (M-31) — the fallback arm is
     /// the default path in every shipped config, so validating only `mesh_id`
     /// validated nothing that actually shipped.
     pub fn signature_domain(&self) -> &str {
-        match self.mesh_id.as_deref() {
-            Some(mesh_id) => mesh_id,
+        match self.mesh_identifier.as_deref() {
+            Some(mesh_identifier) => mesh_identifier,
             // Pre-L-23 behaviour, preserved on purpose: see `mesh_id`.
             None => &self.swarm_topic,
         }
@@ -1237,9 +1277,9 @@ impl P2pConfig {
     pub fn anti_entropy_timeouts(&self) -> AntiEntropyTimeouts {
         AntiEntropyTimeouts {
             session: Duration::from_secs(self.anti_entropy_session_seconds),
-            max_advert_pages: self.anti_entropy_max_advert_pages,
-            max_advert_id_bytes: self.anti_entropy_max_advert_id_bytes,
-            max_session_frames: self.anti_entropy_max_session_frames,
+            maximum_advert_pages: self.anti_entropy_maximum_advert_pages,
+            maximum_advert_identifier_bytes: self.anti_entropy_maximum_advert_identifier_bytes,
+            maximum_session_frames: self.anti_entropy_maximum_session_frames,
             supply_backoff: Duration::from_secs(self.anti_entropy_supply_backoff_seconds),
             ..AntiEntropyTimeouts::default()
         }
@@ -1253,19 +1293,19 @@ impl P2pConfig {
     /// budget and the client's per-session frame budget are one limit (M-28).
     pub fn anti_entropy_limits(&self) -> AntiEntropyLimits {
         AntiEntropyLimits {
-            max_requests_per_connection: self.anti_entropy_max_session_frames,
+            maximum_requests_per_connection: self.anti_entropy_maximum_session_frames,
             accept_burst: self.anti_entropy_accept_burst,
             accept_refill_interval: Duration::from_millis(
                 self.anti_entropy_accept_refill_milliseconds,
             ),
-            max_concurrent_outbound_exchanges: self.anti_entropy_max_concurrent_exchanges,
+            maximum_concurrent_outbound_exchanges: self.anti_entropy_maximum_concurrent_exchanges,
             ..AntiEntropyLimits::default()
         }
     }
 
     /// Which config field [`Self::signature_domain`] came from, for the boot log.
     pub fn signature_domain_source(&self) -> &'static str {
-        match self.mesh_id {
+        match self.mesh_identifier {
             Some(_) => "p2p.meshId",
             None => "p2p.swarmTopic (meshId unset)",
         }
@@ -1277,14 +1317,14 @@ impl P2pConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-pub struct TlsConfig {
+pub struct TlsConfiguration {
     /// `"disabled"` (loopback only) or `"terminated"` (TLS at the host/proxy,
-    /// which makes the node public whatever its bind: `NodeConfig::is_public`).
+    /// which makes the node public whatever its bind: `NodeConfiguration::is_public`).
     #[serde(default = "default_tls_mode")]
     pub mode: String,
 }
 
-impl Default for TlsConfig {
+impl Default for TlsConfiguration {
     fn default() -> Self {
         Self {
             mode: default_tls_mode(),
@@ -1296,35 +1336,37 @@ impl Default for TlsConfig {
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-pub struct CorsConfig {
+pub struct CorsConfiguration {
     /// Explicit origins such as `"http://localhost:3000"`. `"*"` is rejected.
     #[serde(default)]
     pub allowed_origins: Vec<String>,
 }
 
-impl Default for P2pConfig {
+impl Default for PeerToPeerConfiguration {
     fn default() -> Self {
         Self {
             enabled: false,
             secret_key_path: default_secret_key_path(),
-            bootstrap_endpoint_ids: Vec::new(),
+            bootstrap_endpoint_identifiers: Vec::new(),
             join_from: None,
             gossip_interval_milliseconds: default_gossip_interval(),
             anti_entropy_interval_milliseconds: default_anti_entropy_interval(),
             swarm_topic: default_swarm_topic(),
-            mesh_id: None,
+            mesh_identifier: None,
             relay_mode: default_relay_mode(),
             relay_url: None,
             peer_addresses: std::collections::BTreeMap::new(),
             listen_port: 0,
             anti_entropy_session_seconds: default_anti_entropy_session_seconds(),
-            anti_entropy_max_advert_pages: default_anti_entropy_max_advert_pages(),
-            anti_entropy_max_advert_id_bytes: default_anti_entropy_max_advert_id_bytes(),
-            anti_entropy_max_session_frames: default_anti_entropy_max_session_frames(),
+            anti_entropy_maximum_advert_pages: default_anti_entropy_maximum_advert_pages(),
+            anti_entropy_maximum_advert_identifier_bytes:
+                default_anti_entropy_maximum_advert_identifier_bytes(),
+            anti_entropy_maximum_session_frames: default_anti_entropy_maximum_session_frames(),
             anti_entropy_accept_burst: default_anti_entropy_accept_burst(),
             anti_entropy_accept_refill_milliseconds:
                 default_anti_entropy_accept_refill_milliseconds(),
-            anti_entropy_max_concurrent_exchanges: default_anti_entropy_max_concurrent_exchanges(),
+            anti_entropy_maximum_concurrent_exchanges:
+                default_anti_entropy_maximum_concurrent_exchanges(),
             anti_entropy_supply_backoff_seconds: default_anti_entropy_supply_backoff_seconds(),
         }
     }
@@ -1340,23 +1382,23 @@ fn default_port() -> u16 {
     4000
 }
 
-fn default_ledgers_dir() -> String {
+fn default_ledgers_directory() -> String {
     "./data/ledgers".to_owned()
 }
 
-fn default_max_ledgers() -> usize {
-    MAX_LEDGERS
+fn default_maximum_ledgers() -> usize {
+    MAXIMUM_LEDGERS
 }
 
 /// The most ledgers one node serves (003, decision 4: up to about 100 — the
 /// scale the design is measured at).
-pub const MAX_LEDGERS: usize = 100;
+pub const MAXIMUM_LEDGERS: usize = 100;
 
 /// The name of the config file's own ledger, served at `/graphql` as before.
 pub const DEFAULT_LEDGER: &str = "default";
 
 /// Where the public-node rules apply, as their refusals say it
-/// ([`NodeConfig::is_public`]).
+/// ([`NodeConfiguration::is_public`]).
 const ON_A_PUBLIC_NODE: &str =
     "on a public node (a non-loopback bind, or behind a proxy: tls.mode \"terminated\" or trustedProxies set)";
 
@@ -1370,7 +1412,7 @@ pub fn is_valid_ledger_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// A ledger folder's `ledger.json` (003): the [`LedgerConfig`] fields a folder
+/// A ledger folder's `ledger.json` (003): the [`LedgerConfiguration`] fields a folder
 /// may set. Its file, key and lock are always in the folder, so `ledgerPath`
 /// is unknown here and `p2p.secretKeyPath` is refused.
 #[derive(Deserialize)]
@@ -1380,22 +1422,24 @@ struct LedgerFile {
     #[serde(default)]
     watch_ledger_file: bool,
     #[serde(default)]
-    signing: SigningConfig,
+    signing: SigningConfiguration,
     #[serde(default)]
-    format: FormatConfig,
+    format: FormatConfiguration,
     #[serde(default)]
-    p2p: P2pConfig,
+    #[serde(rename = "p2p")]
+    peer_to_peer: PeerToPeerConfiguration,
     #[serde(default)]
-    auth: LedgerAuthFile,
+    #[serde(rename = "auth")]
+    authentication: LedgerAuthenticationFile,
     #[serde(default)]
-    plaid: PlaidConfig,
+    plaid: PlaidConfiguration,
 }
 
 /// The `auth` section of a `ledger.json`: whose access records count.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-struct LedgerAuthFile {
+struct LedgerAuthenticationFile {
     #[serde(default)]
     admin_nodes: Option<Vec<String>>,
 }
@@ -1406,19 +1450,19 @@ pub const LEDGER_FILE: &str = "ledger.json";
 /// A ledger folder: its name, and its path or why it is not a ledger.
 pub type LedgerFolder = (String, Result<PathBuf, String>);
 
-/// The ledger folders under `ledgers_dir`, by name, sorted: each a valid
+/// The ledger folders under `ledgers_directory`, by name, sorted: each a valid
 /// name, or the reason it is not served. Entries starting with `.` (such as
 /// `.removed`) and files (a stray note or backup) are not ledgers and are
 /// skipped; a missing directory holds none.
-pub fn ledger_folders(ledgers_dir: &Path) -> Result<Vec<LedgerFolder>, ConfigError> {
-    let entries = match std::fs::read_dir(ledgers_dir) {
+pub fn ledger_folders(ledgers_directory: &Path) -> Result<Vec<LedgerFolder>, ConfigurationError> {
+    let entries = match std::fs::read_dir(ledgers_directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(ConfigError::FileRead(error)),
+        Err(error) => return Err(ConfigurationError::FileRead(error)),
     };
     let mut folders = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(ConfigError::FileRead)?;
+        let entry = entry.map_err(ConfigurationError::FileRead)?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -1439,7 +1483,7 @@ pub fn ledger_folders(ledgers_dir: &Path) -> Result<Vec<LedgerFolder>, ConfigErr
         };
         folders.push((name, verdict));
     }
-    folders.sort_by(|a, b| a.0.cmp(&b.0));
+    folders.sort_by(|first, second| first.0.cmp(&second.0));
     Ok(folders)
 }
 
@@ -1448,10 +1492,10 @@ pub fn ledger_folders(ledgers_dir: &Path) -> Result<Vec<LedgerFolder>, ConfigErr
 /// in one mesh (the same signature domain), on one gossip topic, or on one
 /// P2P port; a Plaid ledger in another Plaid environment than the first
 /// one's (007 step 6e: the node holds one Plaid secret, and a secret is one
-/// environment's); and any past `max_ledgers`.
+/// environment's); and any past `maximum_ledgers`.
 pub fn ledgers_in_conflict(
-    ledgers: &[(&str, &LedgerConfig)],
-    max_ledgers: usize,
+    ledgers: &[(&str, &LedgerConfiguration)],
+    maximum_ledgers: usize,
 ) -> Vec<(String, String)> {
     let mut refused = Vec::new();
     let mut domains = std::collections::HashMap::new();
@@ -1459,37 +1503,40 @@ pub fn ledgers_in_conflict(
     let mut ports = std::collections::HashMap::new();
     let mut plaid: Option<(PlaidEnvironment, &str)> = None;
     let mut served = 0usize;
-    for (name, config) in ledgers {
-        let conflict = if config.signing.enabled
-            && domains.contains_key(config.p2p.signature_domain())
+    for (name, configuration) in ledgers {
+        let conflict = if configuration.signing.enabled
+            && domains.contains_key(configuration.peer_to_peer.signature_domain())
         {
             Some(format!(
                 "ledger \"{}\" is already in this mesh (the same p2p.meshId); one node serves a mesh once",
-                domains[config.p2p.signature_domain()]
+                domains[configuration.peer_to_peer.signature_domain()]
             ))
-        } else if config.p2p.enabled && topics.contains_key(config.p2p.swarm_topic.as_str()) {
+        } else if configuration.peer_to_peer.enabled
+            && topics.contains_key(configuration.peer_to_peer.swarm_topic.as_str())
+        {
             Some(format!(
                 "ledger \"{}\" already uses this p2p.swarmTopic",
-                topics[config.p2p.swarm_topic.as_str()]
+                topics[configuration.peer_to_peer.swarm_topic.as_str()]
             ))
-        } else if config.p2p.enabled
-            && config.p2p.listen_port != 0
-            && ports.contains_key(&config.p2p.listen_port)
+        } else if configuration.peer_to_peer.enabled
+            && configuration.peer_to_peer.listen_port != 0
+            && ports.contains_key(&configuration.peer_to_peer.listen_port)
         {
             Some(format!(
                 "ledger \"{}\" already listens on p2p.listenPort {}",
-                ports[&config.p2p.listen_port], config.p2p.listen_port
+                ports[&configuration.peer_to_peer.listen_port],
+                configuration.peer_to_peer.listen_port
             ))
         } else if let Some((environment, first)) = plaid.filter(|(environment, _)| {
-            config.plaid.enabled && *environment != config.plaid.environment
+            configuration.plaid.enabled && *environment != configuration.plaid.environment
         }) {
             Some(format!(
                 "ledger \"{first}\" uses Plaid's {} environment; the node holds one Plaid secret, so its Plaid ledgers share one plaid.environment",
                 environment.name()
             ))
-        } else if served >= max_ledgers {
+        } else if served >= maximum_ledgers {
             Some(format!(
-                "this node serves at most maxLedgers ({max_ledgers}) ledgers"
+                "this node serves at most maxLedgers ({maximum_ledgers}) ledgers"
             ))
         } else {
             None
@@ -1498,16 +1545,16 @@ pub fn ledgers_in_conflict(
             Some(reason) => refused.push(((*name).to_owned(), reason)),
             None => {
                 served += 1;
-                if config.signing.enabled {
-                    domains.insert(config.p2p.signature_domain(), *name);
+                if configuration.signing.enabled {
+                    domains.insert(configuration.peer_to_peer.signature_domain(), *name);
                 }
-                if config.plaid.enabled && plaid.is_none() {
-                    plaid = Some((config.plaid.environment, *name));
+                if configuration.plaid.enabled && plaid.is_none() {
+                    plaid = Some((configuration.plaid.environment, *name));
                 }
-                if config.p2p.enabled {
-                    topics.insert(config.p2p.swarm_topic.as_str(), *name);
-                    if config.p2p.listen_port != 0 {
-                        ports.insert(config.p2p.listen_port, *name);
+                if configuration.peer_to_peer.enabled {
+                    topics.insert(configuration.peer_to_peer.swarm_topic.as_str(), *name);
+                    if configuration.peer_to_peer.listen_port != 0 {
+                        ports.insert(configuration.peer_to_peer.listen_port, *name);
                     }
                 }
             }
@@ -1540,7 +1587,7 @@ fn default_anti_entropy_interval() -> u64 {
 /// healthy. Anything in the low tens of milliseconds is a self-inflicted flood
 /// of the whole peer allowlist besides, so the floor is set where a cadence
 /// stops being plausible rather than at 1.
-const MIN_ANTI_ENTROPY_INTERVAL_MILLISECONDS: u64 = 100;
+const MINIMUM_ANTI_ENTROPY_INTERVAL_MILLISECONDS: u64 = 100;
 
 // — Anti-entropy session bounds (R-7) —
 //
@@ -1552,16 +1599,16 @@ fn default_anti_entropy_session_seconds() -> u64 {
     AntiEntropyTimeouts::default().session.as_secs()
 }
 
-fn default_anti_entropy_max_advert_pages() -> usize {
-    AntiEntropyTimeouts::default().max_advert_pages
+fn default_anti_entropy_maximum_advert_pages() -> usize {
+    AntiEntropyTimeouts::default().maximum_advert_pages
 }
 
-fn default_anti_entropy_max_advert_id_bytes() -> usize {
-    AntiEntropyTimeouts::default().max_advert_id_bytes
+fn default_anti_entropy_maximum_advert_identifier_bytes() -> usize {
+    AntiEntropyTimeouts::default().maximum_advert_identifier_bytes
 }
 
-fn default_anti_entropy_max_session_frames() -> usize {
-    AntiEntropyTimeouts::default().max_session_frames
+fn default_anti_entropy_maximum_session_frames() -> usize {
+    AntiEntropyTimeouts::default().maximum_session_frames
 }
 
 fn default_anti_entropy_accept_burst() -> u32 {
@@ -1577,8 +1624,8 @@ fn default_anti_entropy_accept_refill_milliseconds() -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-fn default_anti_entropy_max_concurrent_exchanges() -> usize {
-    AntiEntropyLimits::default().max_concurrent_outbound_exchanges
+fn default_anti_entropy_maximum_concurrent_exchanges() -> usize {
+    AntiEntropyLimits::default().maximum_concurrent_outbound_exchanges
 }
 
 fn default_anti_entropy_supply_backoff_seconds() -> u64 {
@@ -1594,8 +1641,8 @@ fn default_anti_entropy_supply_backoff_seconds() -> u64 {
 /// one peer pinning an inbound slot indefinitely (M-40); at an hour, eight
 /// colluding peers still pin every slot for an hour per connection, and past
 /// that the bound stops meaning anything.
-const MIN_ANTI_ENTROPY_SESSION_SECONDS: u64 = 30;
-const MAX_ANTI_ENTROPY_SESSION_SECONDS: u64 = 3_600;
+const MINIMUM_ANTI_ENTROPY_SESSION_SECONDS: u64 = 30;
+const MAXIMUM_ANTI_ENTROPY_SESSION_SECONDS: u64 = 3_600;
 
 /// Bounds on `p2p.antiEntropyMaxAdvertPages` (M-26, R-7).
 ///
@@ -1604,8 +1651,8 @@ const MAX_ANTI_ENTROPY_SESSION_SECONDS: u64 = 3_600;
 /// its advert. The default (512) is twice that for a sender that pages less
 /// tightly than ours. Ceiling: 1,024, four times the floor; every page is a
 /// frame the peer sends for free, so past that the cap is a flood allowance.
-const MIN_ANTI_ENTROPY_MAX_ADVERT_PAGES: usize = 256;
-const MAX_ANTI_ENTROPY_MAX_ADVERT_PAGES: usize = 1_024;
+const MINIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_PAGES: usize = 256;
+const MAXIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_PAGES: usize = 1_024;
 
 /// Bounds on `p2p.antiEntropyMaxAdvertIdBytes` (M-26, R-7).
 ///
@@ -1615,8 +1662,8 @@ const MAX_ANTI_ENTROPY_MAX_ADVERT_PAGES: usize = 1_024;
 /// ids, so 2^20 of them (the count cap) is exactly 64 MiB and a larger value
 /// buys nothing but a bigger R-5 worst case per exchange. Lowering it is the
 /// supported direction: it trades catch-up headroom for resident memory.
-const MIN_ANTI_ENTROPY_MAX_ADVERT_ID_BYTES: usize = 16 * 1024 * 1024;
-const MAX_ANTI_ENTROPY_MAX_ADVERT_ID_BYTES: usize = 64 * 1024 * 1024;
+const MINIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_IDENTIFIER_BYTES: usize = 16 * 1024 * 1024;
+const MAXIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_IDENTIFIER_BYTES: usize = 64 * 1024 * 1024;
 
 /// Bounds on `p2p.antiEntropyMaxSessionFrames` (T24, L-01, M-28, R-7).
 ///
@@ -1626,16 +1673,16 @@ const MAX_ANTI_ENTROPY_MAX_ADVERT_ID_BYTES: usize = 64 * 1024 * 1024;
 /// deadline is now the primary bound on a long session (M-40); this one stops a
 /// fast peer from doing unbounded work inside it, and a million frames of
 /// full-advert replies is already far past anything that bounds.
-const MIN_ANTI_ENTROPY_MAX_SESSION_FRAMES: usize = 10_000;
-const MAX_ANTI_ENTROPY_MAX_SESSION_FRAMES: usize = 1_000_000;
+const MINIMUM_ANTI_ENTROPY_MAXIMUM_SESSION_FRAMES: usize = 10_000;
+const MAXIMUM_ANTI_ENTROPY_MAXIMUM_SESSION_FRAMES: usize = 1_000_000;
 
 /// Bounds on `p2p.antiEntropyAcceptBurst` (M-40, R-7).
 ///
 /// Floor: 2 — a stale pooled connection's one re-dial plus the dial behind it,
 /// the smallest honest burst (T42). Ceiling: 256, the default global connection
 /// cap; a burst larger than every slot on the node bounds nothing.
-const MIN_ANTI_ENTROPY_ACCEPT_BURST: u32 = 2;
-const MAX_ANTI_ENTROPY_ACCEPT_BURST: u32 = 256;
+const MINIMUM_ANTI_ENTROPY_ACCEPT_BURST: u32 = 2;
+const MAXIMUM_ANTI_ENTROPY_ACCEPT_BURST: u32 = 256;
 
 /// Bounds on `p2p.antiEntropyAcceptRefillMilliseconds` (M-40, R-7).
 ///
@@ -1644,8 +1691,8 @@ const MAX_ANTI_ENTROPY_ACCEPT_BURST: u32 = 256;
 /// a rate no honest peer approaches. Ceiling: 30 s, the per-frame `io`: an
 /// honest peer's steady redial rate is at most one per server idle close, which
 /// happens once per `io`, so a slower refill would ration honest traffic.
-const MIN_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS: u64 = 100;
-const MAX_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS: u64 = 30_000;
+const MINIMUM_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS: u64 = 100;
+const MAXIMUM_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS: u64 = 30_000;
 
 /// Bounds on `p2p.antiEntropyMaxConcurrentExchanges` (R-5, T69 → T71).
 ///
@@ -1655,8 +1702,8 @@ const MAX_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS: u64 = 30_000;
 /// hostile peer can hold ≈ 130–150 MiB resident at worst, so 64 is ≈ 8–10 GiB —
 /// already past what the bound exists to prevent; beyond it the allowlist size
 /// is the only limit again, which is the pre-R-5 state.
-const MIN_ANTI_ENTROPY_MAX_CONCURRENT_EXCHANGES: usize = 1;
-const MAX_ANTI_ENTROPY_MAX_CONCURRENT_EXCHANGES: usize = 64;
+const MINIMUM_ANTI_ENTROPY_MAXIMUM_CONCURRENT_EXCHANGES: usize = 1;
+const MAXIMUM_ANTI_ENTROPY_MAXIMUM_CONCURRENT_EXCHANGES: usize = 64;
 
 /// Bounds on `p2p.antiEntropySupplyBackoffSeconds` (M-39, T69 → T71).
 ///
@@ -1666,8 +1713,8 @@ const MAX_ANTI_ENTROPY_MAX_CONCURRENT_EXCHANGES: usize = 64;
 /// next tick and is no backoff at all. Ceiling: one hour, the session ceiling's
 /// reasoning in the other direction — a node an operator has already made room
 /// on should not sit out replication from a peer for longer than that.
-const MIN_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS: u64 = 5;
-const MAX_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS: u64 = 3_600;
+const MINIMUM_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS: u64 = 5;
+const MAXIMUM_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS: u64 = 3_600;
 
 fn default_swarm_topic() -> String {
     "openledger/transactions".to_owned()
@@ -1683,7 +1730,7 @@ fn default_swarm_topic() -> String {
 /// Applied to the topic too as of M-31: `meshId` is opt-in, so on every shipped
 /// config the *topic* is the domain, and a bound that only guards the field
 /// nobody sets is not a bound.
-const MAX_SIGNATURE_DOMAIN_BYTES: usize = 128;
+const MAXIMUM_SIGNATURE_DOMAIN_BYTES: usize = 128;
 
 /// Characters `p2p.meshId` and `p2p.swarmTopic` may contain (L-23, M-31).
 ///
@@ -1727,16 +1774,16 @@ fn default_request_timeout_seconds() -> u64 {
     HttpServerSettings::default().request_timeout.as_secs()
 }
 
-fn default_max_connections() -> usize {
-    HttpServerSettings::default().max_connections
+fn default_maximum_connections() -> usize {
+    HttpServerSettings::default().maximum_connections
 }
 
-pub(crate) fn default_max_requests_per_ledger() -> usize {
+pub(crate) fn default_maximum_requests_per_ledger() -> usize {
     64
 }
 
-fn default_max_connections_per_ip() -> usize {
-    HttpServerSettings::default().max_connections_per_ip
+fn default_maximum_connections_per_ip() -> usize {
+    HttpServerSettings::default().maximum_connections_per_ip
 }
 
 /// Floor on both `http` timeouts, in seconds (M-13, L-22 style).
@@ -1747,7 +1794,7 @@ fn default_max_connections_per_ip() -> usize {
 /// timeout off" to someone writing the config, and neither does that — they
 /// disable the *server*. One second is the smallest value that is still a
 /// timeout rather than a denial of service against yourself.
-const MIN_HTTP_TIMEOUT_SECONDS: u64 = 1;
+const MINIMUM_HTTP_TIMEOUT_SECONDS: u64 = 1;
 
 /// Ceiling on both `http` timeouts, in seconds (M-13).
 ///
@@ -1757,7 +1804,7 @@ const MIN_HTTP_TIMEOUT_SECONDS: u64 = 1;
 /// GraphQL request against this node (the body limit is 2 MiB and the query
 /// complexity is capped), so a larger value is not a tuning choice — it is the
 /// control being switched off.
-const MAX_HTTP_TIMEOUT_SECONDS: u64 = 300;
+const MAXIMUM_HTTP_TIMEOUT_SECONDS: u64 = 300;
 
 /// Floor on `http.maxConnections` (M-13).
 ///
@@ -1766,7 +1813,7 @@ const MAX_HTTP_TIMEOUT_SECONDS: u64 = 300;
 /// connection stalls every other client, which is a self-inflicted outage
 /// wearing the costume of a hardening setting. Eight is enough for the health
 /// probe, a proxy's connection pool and a human with a browser open.
-const MIN_MAX_CONNECTIONS: usize = 8;
+const MINIMUM_MAXIMUM_CONNECTIONS: usize = 8;
 
 /// Ceiling on `http.maxConnections` (M-13).
 ///
@@ -1774,14 +1821,14 @@ const MIN_MAX_CONNECTIONS: usize = 8;
 /// concurrent connections already exceeds the file-descriptor limit of any
 /// default-configured host, so anything beyond it is a number chosen to mean
 /// "unlimited".
-const MAX_MAX_CONNECTIONS: usize = 65_536;
+const MAXIMUM_MAXIMUM_CONNECTIONS: usize = 65_536;
 
 /// Floor on `http.maxConnectionsPerIp` (M-33).
 ///
 /// A browser opens up to six connections per host, and GraphiQL on a loopback
 /// node is a browser; below that the operator's own tab starts getting its
 /// connections closed.
-const MIN_MAX_CONNECTIONS_PER_IP: usize = 8;
+const MINIMUM_MAXIMUM_CONNECTIONS_PER_IP: usize = 8;
 
 fn default_relay_mode() -> String {
     "n0".to_owned()
@@ -1800,7 +1847,7 @@ fn default_tls_mode() -> String {
 /// where the node knows exactly what the operator meant, so it says so. The
 /// node still fails closed: a config carrying a key that no longer means what
 /// it says is not silently ignored.
-const REMOVED_CONFIG_KEYS: [(&str, &str); 1] = [(
+const REMOVED_CONFIGURATION_KEYS: [(&str, &str); 1] = [(
     "externalFileEdits",
     "it never controlled whether hand edits to the .bean were adopted — adoption \
      is unconditional by design, because the only alternative is destroying the \
@@ -1814,14 +1861,14 @@ const REMOVED_CONFIG_KEYS: [(&str, &str); 1] = [(
 /// Runs before the typed parse, so the removed key wins over serde's generic
 /// unknown-field complaint. Anything that is not a JSON object is left to the
 /// typed parse, whose error carries a line and column.
-fn reject_removed_config_keys(content: &str) -> Result<(), ConfigError> {
+fn reject_removed_configuration_keys(content: &str) -> Result<(), ConfigurationError> {
     let Ok(serde_json::Value::Object(keys)) = serde_json::from_str::<serde_json::Value>(content)
     else {
         return Ok(());
     };
-    for (key, guidance) in REMOVED_CONFIG_KEYS {
+    for (key, guidance) in REMOVED_CONFIGURATION_KEYS {
         if keys.contains_key(key) {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "{key} is no longer a configuration key: {guidance}"
             )));
         }
@@ -1831,7 +1878,7 @@ fn reject_removed_config_keys(content: &str) -> Result<(), ConfigError> {
 
 /// Errors that can occur during configuration loading or validation.
 #[derive(Debug)]
-pub enum ConfigError {
+pub enum ConfigurationError {
     /// The config file could not be read from disk.
     FileRead(std::io::Error),
     /// The config file contained invalid JSON or unknown keys.
@@ -1840,39 +1887,39 @@ pub enum ConfigError {
     Validation(String),
 }
 
-impl std::fmt::Display for ConfigError {
+impl std::fmt::Display for ConfigurationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ConfigError::FileRead(error) => {
+            ConfigurationError::FileRead(error) => {
                 write!(formatter, "failed to read config file: {error}")
             }
-            ConfigError::Parse(error) => {
+            ConfigurationError::Parse(error) => {
                 write!(formatter, "failed to parse config file: {error}")
             }
-            ConfigError::Validation(message) => {
+            ConfigurationError::Validation(message) => {
                 write!(formatter, "config validation failed: {message}")
             }
         }
     }
 }
 
-impl std::error::Error for ConfigError {}
+impl std::error::Error for ConfigurationError {}
 
-/// Largest config file [`NodeConfig::load_from_path`] reads (T77 / L-73).
+/// Largest config file [`NodeConfiguration::load_from_path`] reads (T77 / L-73).
 ///
 /// Every shipped config is a few KiB; the largest honest one — every key set,
 /// a long allowlist and origin list — is well under 100 KiB. One MiB is an
 /// order of magnitude past that and small enough that a wrong path (a log, a
 /// ledger, a disk image) is refused in one bounded read instead of being
 /// loaded, parsed and reported as JSON noise.
-pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAXIMUM_CONFIGURATION_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Open and read the config file the way every other operator file is opened
 /// (T77 / L-73): through [`ledger::journal::open_checked`] with
-/// [`ledger::journal::FileTrust::OperatorConfig`] — a symlink followed to a
+/// [`ledger::journal::FileTrust::OperatorConfiguration`] — a symlink followed to a
 /// regular file, anything else (a FIFO, a device, a directory, a dangling
 /// link) refused before a byte is read and without blocking — and read with
-/// [`ledger::journal::read_to_end_capped`] at [`MAX_CONFIG_FILE_BYTES`].
+/// [`ledger::journal::read_to_end_capped`] at [`MAXIMUM_CONFIGURATION_FILE_BYTES`].
 ///
 /// Before this the config was the one operator file opened with a plain,
 /// blocking `File::open` and read without a cap: a FIFO at `GL_NODE_CONFIG`
@@ -1881,43 +1928,45 @@ pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
 ///
 /// Returns the handle as well as the text, so the permission check describes
 /// the inode whose bytes were read (the L-04 rule).
-pub(crate) fn read_config_file(config_path: &Path) -> Result<(File, String), ConfigError> {
+pub(crate) fn read_configuration_file(
+    configuration_path: &Path,
+) -> Result<(File, String), ConfigurationError> {
     let checked = ledger::journal::open_checked(
-        config_path,
+        configuration_path,
         std::fs::OpenOptions::new().read(true),
-        ledger::journal::FileTrust::OperatorConfig,
+        ledger::journal::FileTrust::OperatorConfiguration,
         "config file",
     )
-    .map_err(ConfigError::FileRead)?;
+    .map_err(ConfigurationError::FileRead)?;
     let bytes = ledger::journal::read_to_end_capped(
         &checked.file,
         checked.metadata.len(),
-        MAX_CONFIG_FILE_BYTES,
+        MAXIMUM_CONFIGURATION_FILE_BYTES,
     )
     .map_err(|error| {
         if error.kind() == std::io::ErrorKind::FileTooLarge {
-            ConfigError::FileRead(std::io::Error::new(
+            ConfigurationError::FileRead(std::io::Error::new(
                 std::io::ErrorKind::FileTooLarge,
                 format!(
-                    "{} is larger than {MAX_CONFIG_FILE_BYTES} bytes; refusing to load it as \
+                    "{} is larger than {MAXIMUM_CONFIGURATION_FILE_BYTES} bytes; refusing to load it as \
                      a config file (L-73)",
-                    config_path.display()
+                    configuration_path.display()
                 ),
             ))
         } else {
-            ConfigError::FileRead(error)
+            ConfigurationError::FileRead(error)
         }
     })?;
     let content = String::from_utf8(bytes).map_err(|error| {
-        ConfigError::FileRead(std::io::Error::new(
+        ConfigurationError::FileRead(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("{} is not UTF-8: {error}", config_path.display()),
+            format!("{} is not UTF-8: {error}", configuration_path.display()),
         ))
     })?;
     Ok((checked.file, content))
 }
 
-impl NodeConfig {
+impl NodeConfiguration {
     /// Load configuration from the given path, applying defaults and validating.
     ///
     /// **`GL_NODE_API_KEY` beats a non-empty `auth.apiKey` in the file.** It used
@@ -1937,8 +1986,11 @@ impl NodeConfig {
     // is forwarded to a `&Path` seam immediately below, so the lint is correct
     // and simply not worth acting on here.
     #[allow(clippy::ptr_arg)]
-    pub fn load_from_path(config_path: &PathBuf) -> Result<Self, ConfigError> {
-        Self::load_from_path_with_env_api_key(config_path, std::env::var(API_KEY_ENV_VAR).ok())
+    pub fn load_from_path(configuration_path: &PathBuf) -> Result<Self, ConfigurationError> {
+        Self::load_from_path_with_environment_api_key(
+            configuration_path,
+            std::env::var(API_KEY_ENVIRONMENT_VARIABLE).ok(),
+        )
     }
 
     /// [`Self::load_from_path`] with the environment supplied explicitly.
@@ -1948,41 +2000,42 @@ impl NodeConfig {
     /// `GL_NODE_API_KEY` would be changing the input of every other test in
     /// this module at the same time. Passing the value in keeps the precedence
     /// rule deterministic to test; `load_from_path` is the one place that reads
-    /// the process environment, and [`API_KEY_ENV_VAR`] is the one place the
+    /// the process environment, and [`API_KEY_ENVIRONMENT_VARIABLE`] is the one place the
     /// name is spelled. `gl-node init` uses it too, to check the config it
     /// wrote with a key of its own choosing (`node_init`).
-    pub(crate) fn load_from_path_with_env_api_key(
-        config_path: &Path,
-        env_api_key: Option<String>,
-    ) -> Result<Self, ConfigError> {
+    pub(crate) fn load_from_path_with_environment_api_key(
+        configuration_path: &Path,
+        environment_api_key: Option<String>,
+    ) -> Result<Self, ConfigurationError> {
         // Opened once and read from the handle, so the permission warning below
         // describes the inode whose bytes became the key rather than whatever
         // happens to sit at the path a moment later (the L-04 rule).
-        let (file, content) = read_config_file(config_path)?;
-        reject_removed_config_keys(&content)?;
-        let mut config: NodeConfig = serde_json::from_str(&content).map_err(ConfigError::Parse)?;
+        let (file, content) = read_configuration_file(configuration_path)?;
+        reject_removed_configuration_keys(&content)?;
+        let mut configuration: NodeConfiguration =
+            serde_json::from_str(&content).map_err(ConfigurationError::Parse)?;
 
-        let file_api_key_set = !config.auth.api_key.is_empty();
+        let file_api_key_set = !configuration.authentication.api_key.is_empty();
         if file_api_key_set {
-            warn_if_config_file_is_readable_by_others(&file, config_path);
+            warn_if_configuration_file_is_readable_by_others(&file, configuration_path);
         }
 
-        if let Some(env_api_key) = env_api_key.filter(|key| !key.is_empty()) {
+        if let Some(environment_api_key) = environment_api_key.filter(|key| !key.is_empty()) {
             if file_api_key_set {
                 // Warned whenever both are set, not only when they differ: two
                 // sources of truth for one credential is the condition worth
                 // reporting, and they agree only until the next rotation —
                 // which is precisely the moment the old precedence went wrong.
                 warn!(
-                    path = %config_path.display(),
-                    env_var = API_KEY_ENV_VAR,
+                    path = %configuration_path.display(),
+                    env_var = API_KEY_ENVIRONMENT_VARIABLE,
                     "auth.apiKey is set in both the config file and the environment; the \
                      ENVIRONMENT value wins. Remove one so there is a single source of truth — \
                      under the previous precedence the file value won silently, so a rotated \
                      environment key left the node still accepting the stale one"
                 );
             }
-            if !config.auth.enabled {
+            if !configuration.authentication.enabled {
                 // 0922-v2 §5: the environment key used to be discarded in
                 // silence when auth is off, so an operator who exported it
                 // believed the node was guarded. A public bind is refused
@@ -1990,44 +2043,44 @@ impl NodeConfig {
                 // where the mutations are then open to anything local. The
                 // value is never echoed.
                 warn!(
-                    env_var = API_KEY_ENV_VAR,
+                    env_var = API_KEY_ENVIRONMENT_VARIABLE,
                     "GL_NODE_API_KEY is set but auth.enabled is false, so the key is IGNORED and \
                      every GraphQL request, mutations included, is served without one; remove \
                      \"enabled\": false from the auth section (auth is on by default) to \
                      require it, or unset the variable"
                 );
             }
-            config.auth.api_key = env_api_key;
+            configuration.authentication.api_key = environment_api_key;
         }
 
-        config.validate()?;
-        Ok(config)
+        configuration.validate()?;
+        Ok(configuration)
     }
 
     /// Validate boot-time invariants per §3.11.
-    fn validate(&self) -> Result<(), ConfigError> {
+    fn validate(&self) -> Result<(), ConfigurationError> {
         // 003: the ledger's own rules, shared with every ledger folder.
-        self.ledger_config().validate()?;
-        Self::validate_path_under_cwd("ledgersDir", &self.ledgers_dir)?;
-        if !(1..=MAX_LEDGERS).contains(&self.max_ledgers) {
-            return Err(ConfigError::Validation(format!(
-                "maxLedgers must be between 1 and {MAX_LEDGERS}, got {}",
-                self.max_ledgers
+        self.ledger_configuration().validate()?;
+        Self::validate_path_under_current_directory("ledgersDir", &self.ledgers_directory)?;
+        if !(1..=MAXIMUM_LEDGERS).contains(&self.maximum_ledgers) {
+            return Err(ConfigurationError::Validation(format!(
+                "maxLedgers must be between 1 and {MAXIMUM_LEDGERS}, got {}",
+                self.maximum_ledgers
             )));
         }
-        let cwd = std::env::current_dir().map_err(|error| {
-            ConfigError::Validation(format!("failed to read working directory: {error}"))
+        let current_directory = std::env::current_dir().map_err(|error| {
+            ConfigurationError::Validation(format!("failed to read working directory: {error}"))
         })?;
-        if lexical_normalize(&cwd.join(&self.ledger_path))
-            .starts_with(lexical_normalize(&cwd.join(&self.ledgers_dir)))
-        {
-            return Err(ConfigError::Validation(
+        if lexical_normalize(&current_directory.join(&self.ledger_path)).starts_with(
+            lexical_normalize(&current_directory.join(&self.ledgers_directory)),
+        ) {
+            return Err(ConfigurationError::Validation(
                 "ledgerPath must not be inside ledgersDir: that folder holds the node's other ledgers, one folder each".to_owned(),
             ));
         }
 
         if self.graphiql && self.is_public() {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "graphiql must be false {ON_A_PUBLIC_NODE}"
             )));
         }
@@ -2035,8 +2088,11 @@ impl NodeConfig {
         // H-01: a loopback node with no key configured uses the key file
         // (`main` loads or generates it). A public bind is checked below,
         // after M-2.
-        if self.uses_api_key_file() && !self.is_public() && self.auth.api_key_path.is_empty() {
-            return Err(ConfigError::Validation(
+        if self.uses_api_key_file()
+            && !self.is_public()
+            && self.authentication.api_key_path.is_empty()
+        {
+            return Err(ConfigurationError::Validation(
                 "auth.apiKeyPath is required when auth is enabled and no auth.apiKey is set"
                     .to_owned(),
             ));
@@ -2050,18 +2106,18 @@ impl NodeConfig {
         // fail-closed reading, and the right one — `bindAddress` is one edit away
         // from `0.0.0.0`, and a key that was never a secret does not become one
         // because today's listener is loopback.
-        if self.auth.enabled && !self.uses_api_key_file() {
-            check_api_key(&self.auth.api_key).map_err(ConfigError::Validation)?;
+        if self.authentication.enabled && !self.uses_api_key_file() {
+            check_api_key(&self.authentication.api_key).map_err(ConfigurationError::Validation)?;
         }
 
         for origin in &self.cors.allowed_origins {
             if origin == "*" {
-                return Err(ConfigError::Validation(
+                return Err(ConfigurationError::Validation(
                     "cors.allowedOrigins must not include \"*\"; list explicit origins".to_owned(),
                 ));
             }
             if origin.is_empty() || HeaderValue::from_str(origin).is_err() {
-                return Err(ConfigError::Validation(format!(
+                return Err(ConfigurationError::Validation(format!(
                     "cors.allowedOrigins contains invalid origin: {origin}"
                 )));
             }
@@ -2071,7 +2127,7 @@ impl NodeConfig {
             // The request guard refuses it regardless; refusing it here too
             // means the config cannot claim a trust the node will not honour.
             if origin.eq_ignore_ascii_case("null") {
-                return Err(ConfigError::Validation(
+                return Err(ConfigurationError::Validation(
                     "cors.allowedOrigins must not include \"null\"; it is the shared origin of \
                      every sandboxed iframe, data: and file: document, and is never a trusted caller"
                         .to_owned(),
@@ -2081,22 +2137,22 @@ impl NodeConfig {
 
         for host in &self.allowed_hosts {
             if host.is_empty() {
-                return Err(ConfigError::Validation(
+                return Err(ConfigurationError::Validation(
                     "allowedHosts must not contain empty entries".to_owned(),
                 ));
             }
             if host.contains("://") {
-                return Err(ConfigError::Validation(format!(
+                return Err(ConfigurationError::Validation(format!(
                     "allowedHosts entries are hostnames or IP literals without a scheme or port, got \"{host}\""
                 )));
             }
             if host.contains('/') || host.chars().any(char::is_whitespace) {
-                return Err(ConfigError::Validation(format!(
+                return Err(ConfigurationError::Validation(format!(
                     "allowedHosts entries must not contain \"/\" or whitespace, got \"{host}\""
                 )));
             }
             if HeaderValue::from_str(host).is_err() {
-                return Err(ConfigError::Validation(format!(
+                return Err(ConfigurationError::Validation(format!(
                     "allowedHosts contains invalid host: {host}"
                 )));
             }
@@ -2119,35 +2175,37 @@ impl NodeConfig {
             self.http.request_timeout_seconds,
             "this is the only wall-clock bound on a stalled body and on GraphQL execution",
         )?;
-        if !(MIN_MAX_CONNECTIONS..=MAX_MAX_CONNECTIONS).contains(&self.http.max_connections) {
-            return Err(ConfigError::Validation(format!(
-                "http.maxConnections must be between {MIN_MAX_CONNECTIONS} and \
-                 {MAX_MAX_CONNECTIONS}, got {}; below the floor the node stalls itself, above \
+        if !(MINIMUM_MAXIMUM_CONNECTIONS..=MAXIMUM_MAXIMUM_CONNECTIONS)
+            .contains(&self.http.maximum_connections)
+        {
+            return Err(ConfigurationError::Validation(format!(
+                "http.maxConnections must be between {MINIMUM_MAXIMUM_CONNECTIONS} and \
+                 {MAXIMUM_MAXIMUM_CONNECTIONS}, got {}; below the floor the node stalls itself, above \
                  the ceiling there is no cap left to exhaust before the file-descriptor limit \
                  does",
-                self.http.max_connections
+                self.http.maximum_connections
             )));
         }
         // M-33: the per-IP share. Only a floor and the same absolute ceiling —
         // a value above `maxConnections` is clamped to it at serve time rather
         // than refused, so lowering the global cap never bricks a config that
         // left this at its default.
-        if !(MIN_MAX_CONNECTIONS_PER_IP..=MAX_MAX_CONNECTIONS)
-            .contains(&self.http.max_connections_per_ip)
+        if !(MINIMUM_MAXIMUM_CONNECTIONS_PER_IP..=MAXIMUM_MAXIMUM_CONNECTIONS)
+            .contains(&self.http.maximum_connections_per_ip)
         {
-            return Err(ConfigError::Validation(format!(
-                "http.maxConnectionsPerIp must be between {MIN_MAX_CONNECTIONS_PER_IP} and \
-                 {MAX_MAX_CONNECTIONS}, got {}; below the floor a browser's normal parallel \
+            return Err(ConfigurationError::Validation(format!(
+                "http.maxConnectionsPerIp must be between {MINIMUM_MAXIMUM_CONNECTIONS_PER_IP} and \
+                 {MAXIMUM_MAXIMUM_CONNECTIONS}, got {}; below the floor a browser's normal parallel \
                  connections are refused",
-                self.http.max_connections_per_ip
+                self.http.maximum_connections_per_ip
             )));
         }
 
         // 003: one ledger's share of the node's request slots.
-        if !(1..=MAX_MAX_CONNECTIONS).contains(&self.http.max_requests_per_ledger) {
-            return Err(ConfigError::Validation(format!(
-                "http.maxRequestsPerLedger must be between 1 and {MAX_MAX_CONNECTIONS}, got {}",
-                self.http.max_requests_per_ledger
+        if !(1..=MAXIMUM_MAXIMUM_CONNECTIONS).contains(&self.http.maximum_requests_per_ledger) {
+            return Err(ConfigurationError::Validation(format!(
+                "http.maxRequestsPerLedger must be between 1 and {MAXIMUM_MAXIMUM_CONNECTIONS}, got {}",
+                self.http.maximum_requests_per_ledger
             )));
         }
 
@@ -2157,7 +2215,7 @@ impl NodeConfig {
         // proxy's single bucket. Refuse to boot instead.
         for proxy in &self.trusted_proxies {
             if proxy.parse::<IpAddr>().is_err() {
-                return Err(ConfigError::Validation(format!(
+                return Err(ConfigurationError::Validation(format!(
                     "trustedProxies entries must be IP literals without a port or prefix length, got \"{proxy}\""
                 )));
             }
@@ -2166,14 +2224,14 @@ impl NodeConfig {
         match self.tls.mode.as_str() {
             "disabled" | "terminated" => {}
             other => {
-                return Err(ConfigError::Validation(format!(
+                return Err(ConfigurationError::Validation(format!(
                     "tls.mode must be \"disabled\" or \"terminated\", got \"{other}\""
                 )));
             }
         }
 
         if self.binds_non_loopback() && self.tls.mode != "terminated" {
-            return Err(ConfigError::Validation(
+            return Err(ConfigurationError::Validation(
                 "tls.mode must be \"terminated\" when binding a non-loopback address (TLS at the host or proxy; in-process TLS is not implemented)".to_owned(),
             ));
         }
@@ -2182,8 +2240,8 @@ impl NodeConfig {
         // unauthenticated GraphQL — including the appendTransaction/openAccount/
         // closeAccount mutations — to the whole network. Refuse to boot rather
         // than only warning.
-        if self.is_public() && !self.auth.enabled {
-            return Err(ConfigError::Validation(format!(
+        if self.is_public() && !self.authentication.enabled {
+            return Err(ConfigurationError::Validation(format!(
                 "auth.enabled must be true {ON_A_PUBLIC_NODE}; an unauthenticated public node exposes writable GraphQL mutations"
             )));
         }
@@ -2191,7 +2249,7 @@ impl NodeConfig {
         // H-01: a public node needs a key its clients were given on purpose,
         // never one generated into a file on the server.
         if self.is_public() && self.uses_api_key_file() {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "auth.apiKey (or GL_NODE_API_KEY) is required {ON_A_PUBLIC_NODE}"
             )));
         }
@@ -2201,7 +2259,7 @@ impl NodeConfig {
         // must say which hostname(s)/IP(s) clients use — otherwise every request
         // through a proxy or DNS name is rejected with 403 at runtime.
         if self.is_public() && self.allowed_hosts.is_empty() {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "allowedHosts must list the hostname(s) or IP(s) clients use to reach this node {ON_A_PUBLIC_NODE}; otherwise the Host guard rejects every request"
             )));
         }
@@ -2229,9 +2287,13 @@ impl NodeConfig {
     /// loud boot failure into a silent mesh partition that surfaces much later
     /// as `InvalidSignature`, which reads as a key problem and sends the
     /// operator hunting in the wrong place entirely.
-    fn validate_signature_domain(field: &str, value: &str, why: &str) -> Result<(), ConfigError> {
+    fn validate_signature_domain(
+        field: &str,
+        value: &str,
+        why: &str,
+    ) -> Result<(), ConfigurationError> {
         if value.trim().is_empty() {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "{field} must not be empty or whitespace; {why}, so it must name something (a \
                  random UUID is the recommendation)"
             )));
@@ -2248,22 +2310,25 @@ impl NodeConfig {
             } else {
                 value.trim_end().len()
             };
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "{field} must not have leading or trailing whitespace, got {} with whitespace at \
                  byte {offset}; {why} — refused rather than trimmed, because trimming it here \
                  would turn a loud boot failure into a silent partition",
                 crate::auth::redact(value)
             )));
         }
-        if value.len() > MAX_SIGNATURE_DOMAIN_BYTES {
-            return Err(ConfigError::Validation(format!(
-                "{field} must be at most {MAX_SIGNATURE_DOMAIN_BYTES} bytes, got {}; it is an \
+        if value.len() > MAXIMUM_SIGNATURE_DOMAIN_BYTES {
+            return Err(ConfigurationError::Validation(format!(
+                "{field} must be at most {MAXIMUM_SIGNATURE_DOMAIN_BYTES} bytes, got {}; it is an \
                  identifier (a random UUID is the recommendation), not a payload",
                 value.len()
             )));
         }
-        if let Some(character) = value.chars().find(|c| !is_signature_domain_character(*c)) {
-            return Err(ConfigError::Validation(format!(
+        if let Some(character) = value
+            .chars()
+            .find(|candidate| !is_signature_domain_character(*candidate))
+        {
+            return Err(ConfigurationError::Validation(format!(
                 "{field} contains invalid character {character:?} (U+{:04X}); allowed are ASCII \
                  letters, digits and - _ . : / (a random UUID is the recommendation). \"|\" in \
                  particular is the field separator of the v3 signature message, which is \
@@ -2292,10 +2357,10 @@ impl NodeConfig {
     ///
     /// Echoing the entry is fine here: a host name is not a credential, and
     /// the neighbouring `allowedHosts` errors already name it.
-    fn validate_allowed_host_form(host: &str) -> Result<(), ConfigError> {
+    fn validate_allowed_host_form(host: &str) -> Result<(), ConfigurationError> {
         let (bare, port) = crate::request_guard::split_authority(host);
         if let Some(port) = port {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "allowedHosts entries are hostnames or IP literals without a port, got \"{host}\"; \
                  the Host guard strips the port (:{port}) from every request before the lookup, \
                  so this entry could never match and every request through it would get 403 — \
@@ -2303,14 +2368,14 @@ impl NodeConfig {
             )));
         }
         if bare != host {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "allowedHosts entries must not be bracketed, got \"{host}\"; the Host guard \
                  strips IPv6 brackets before the lookup, so this entry could never match — \
                  list \"{bare}\" instead"
             )));
         }
         if host.len() > 1 && host.ends_with('.') {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "allowedHosts entries must not end with a dot, got \"{host}\"; clients send the \
                  name without the trailing dot and the Host guard compares it byte for byte, so \
                  this entry would match nothing and every request would get 403 — list \"{}\" \
@@ -2322,11 +2387,15 @@ impl NodeConfig {
     }
 
     /// One bounds check for both `http` timeouts, so they cannot drift apart.
-    fn validate_http_timeout(field: &str, seconds: u64, why: &str) -> Result<(), ConfigError> {
-        if !(MIN_HTTP_TIMEOUT_SECONDS..=MAX_HTTP_TIMEOUT_SECONDS).contains(&seconds) {
-            return Err(ConfigError::Validation(format!(
-                "{field} must be between {MIN_HTTP_TIMEOUT_SECONDS} and \
-                 {MAX_HTTP_TIMEOUT_SECONDS} seconds, got {seconds}; {why}, so 0 disables the \
+    fn validate_http_timeout(
+        field: &str,
+        seconds: u64,
+        why: &str,
+    ) -> Result<(), ConfigurationError> {
+        if !(MINIMUM_HTTP_TIMEOUT_SECONDS..=MAXIMUM_HTTP_TIMEOUT_SECONDS).contains(&seconds) {
+            return Err(ConfigurationError::Validation(format!(
+                "{field} must be between {MINIMUM_HTTP_TIMEOUT_SECONDS} and \
+                 {MAXIMUM_HTTP_TIMEOUT_SECONDS} seconds, got {seconds}; {why}, so 0 disables the \
                  server and a very large value disables the protection"
             )));
         }
@@ -2342,8 +2411,8 @@ impl NodeConfig {
         HttpServerSettings {
             header_read_timeout: Duration::from_secs(self.http.header_read_timeout_seconds),
             request_timeout: Duration::from_secs(self.http.request_timeout_seconds),
-            max_connections: self.http.max_connections,
-            max_connections_per_ip: self.http.max_connections_per_ip,
+            maximum_connections: self.http.maximum_connections,
+            maximum_connections_per_ip: self.http.maximum_connections_per_ip,
         }
     }
 
@@ -2351,7 +2420,7 @@ impl NodeConfig {
     /// neither the config file nor `GL_NODE_API_KEY` supplied one. Validation
     /// admits that only on a node that is not public (`is_public`).
     pub fn uses_api_key_file(&self) -> bool {
-        self.auth.enabled && self.auth.api_key.is_empty()
+        self.authentication.enabled && self.authentication.api_key.is_empty()
     }
 
     /// True when the HTTP bind address is not loopback (I-1 / H-5 warning).
@@ -2380,14 +2449,14 @@ impl NodeConfig {
     }
 
     /// This node's one ledger's settings, as the config file gives them.
-    pub fn ledger_config(&self) -> LedgerConfig {
-        LedgerConfig {
+    pub fn ledger_configuration(&self) -> LedgerConfiguration {
+        LedgerConfiguration {
             ledger_path: self.ledger_path.clone(),
             watch_ledger_file: self.watch_ledger_file,
             signing: self.signing.clone(),
             format: self.format,
-            p2p: self.p2p.clone(),
-            admin_nodes: self.auth.admin_nodes.clone(),
+            peer_to_peer: self.peer_to_peer.clone(),
+            admin_nodes: self.authentication.admin_nodes.clone(),
             plaid: self.plaid.clone(),
         }
     }
@@ -2450,20 +2519,23 @@ impl NodeConfig {
             ])
     }
 
-    fn validate_ledger_path(ledger_path: &str) -> Result<(), ConfigError> {
-        Self::validate_path_under_cwd("ledgerPath", ledger_path)
+    fn validate_ledger_path(ledger_path: &str) -> Result<(), ConfigurationError> {
+        Self::validate_path_under_current_directory("ledgerPath", ledger_path)
     }
 
     /// A path the node writes under (`ledgerPath`, `ledgersDir`): not empty, no
     /// NUL, no `..`, and resolving under the process working directory.
-    fn validate_path_under_cwd(field: &str, ledger_path: &str) -> Result<(), ConfigError> {
+    fn validate_path_under_current_directory(
+        field: &str,
+        ledger_path: &str,
+    ) -> Result<(), ConfigurationError> {
         if ledger_path.is_empty() {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "{field} is required and must not be empty"
             )));
         }
         if ledger_path.contains('\0') {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "{field} must not contain NUL"
             )));
         }
@@ -2472,22 +2544,22 @@ impl NodeConfig {
             .components()
             .any(|component| matches!(component, Component::ParentDir))
         {
-            return Err(ConfigError::Validation(format!(
+            return Err(ConfigurationError::Validation(format!(
                 "{field} must not contain \"..\""
             )));
         }
-        let cwd = std::env::current_dir().map_err(|error| {
-            ConfigError::Validation(format!("failed to read working directory: {error}"))
+        let current_directory = std::env::current_dir().map_err(|error| {
+            ConfigurationError::Validation(format!("failed to read working directory: {error}"))
         })?;
         let resolved = if configured.is_absolute() {
             configured.to_path_buf()
         } else {
-            cwd.join(configured)
+            current_directory.join(configured)
         };
-        let cwd_normalized = lexical_normalize(&cwd);
+        let current_directory_normalized = lexical_normalize(&current_directory);
         let resolved_normalized = lexical_normalize(&resolved);
-        if !resolved_normalized.starts_with(&cwd_normalized) {
-            return Err(ConfigError::Validation(format!(
+        if !resolved_normalized.starts_with(&current_directory_normalized) {
+            return Err(ConfigurationError::Validation(format!(
                 "{field} must resolve under the process working directory"
             )));
         }
@@ -2511,7 +2583,7 @@ impl NodeConfig {
 /// path-based check reports on whatever is at the path at check time, which
 /// need not be the file that was read.
 #[cfg(unix)]
-fn warn_if_config_file_is_readable_by_others(file: &File, config_path: &Path) {
+fn warn_if_configuration_file_is_readable_by_others(file: &File, configuration_path: &Path) {
     use std::os::unix::fs::PermissionsExt;
 
     // A mode we cannot read is not worth failing a boot over; the key itself
@@ -2522,9 +2594,9 @@ fn warn_if_config_file_is_readable_by_others(file: &File, config_path: &Path) {
     let mode = metadata.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
         warn!(
-            path = %config_path.display(),
+            path = %configuration_path.display(),
             mode = format_args!("{mode:04o}"),
-            env_var = API_KEY_ENV_VAR,
+            env_var = API_KEY_ENVIRONMENT_VARIABLE,
             "config file carries auth.apiKey and is readable by group or other; that key is the \
              only credential guarding the writable GraphQL mutations — restrict the file \
              (`chmod 600`), or move the key out of it into the environment variable"
@@ -2538,9 +2610,9 @@ fn warn_if_config_file_is_readable_by_others(file: &File, config_path: &Path) {
 /// exact trap L-05 closed on the secret-key path. Gated on the file actually
 /// carrying a key, so it is not a warning every node prints at every boot.
 #[cfg(not(unix))]
-fn warn_if_config_file_is_readable_by_others(_file: &File, config_path: &Path) {
+fn warn_if_configuration_file_is_readable_by_others(_file: &File, configuration_path: &Path) {
     warn!(
-        path = %config_path.display(),
+        path = %configuration_path.display(),
         "config file carries auth.apiKey, but file permissions are NOT verified on this platform \
          (non-Unix) — restrict access to it with the platform's own ACLs, as the key is the only \
          credential guarding the writable GraphQL mutations"
@@ -2567,7 +2639,7 @@ mod tests {
     use std::io::Write;
     use tempfile::NamedTempFile;
 
-    fn write_temp_config(content: &str) -> NamedTempFile {
+    fn write_temporary_configuration(content: &str) -> NamedTempFile {
         let mut file = NamedTempFile::new().expect("failed to create temp file");
         file.write_all(content.as_bytes())
             .expect("failed to write temp config");
@@ -2575,29 +2647,33 @@ mod tests {
     }
 
     #[test]
-    fn test_minimal_config_loads() {
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert_eq!(config.ledger_path, "./data/ledger.bean");
-        assert_eq!(config.bind_address, "127.0.0.1");
-        assert_eq!(config.port, 4000);
+    fn test_minimal_configuration_loads() {
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert_eq!(configuration.ledger_path, "./data/ledger.bean");
+        assert_eq!(configuration.bind_address, "127.0.0.1");
+        assert_eq!(configuration.port, 4000);
         assert!(
-            !config.watch_ledger_file,
+            !configuration.watch_ledger_file,
             "the file watcher is off by default (M-19)"
         );
-        assert!(!config.graphiql, "GraphiQL off by default");
-        assert!(config.cors.allowed_origins.is_empty());
-        assert!(config.auth.enabled, "auth is on by default (H-01)");
-        assert!(config.uses_api_key_file());
-        assert_eq!(config.auth.api_key_path, "./data/api.key");
-        assert!(!config.signing.enabled);
-        assert!(!config.p2p.enabled);
-        assert_eq!(config.tls.mode, "disabled");
-        assert_eq!(config.p2p.relay_mode, "n0");
+        assert!(!configuration.graphiql, "GraphiQL off by default");
+        assert!(configuration.cors.allowed_origins.is_empty());
+        assert!(
+            configuration.authentication.enabled,
+            "auth is on by default (H-01)"
+        );
+        assert!(configuration.uses_api_key_file());
+        assert_eq!(configuration.authentication.api_key_path, "./data/api.key");
+        assert!(!configuration.signing.enabled);
+        assert!(!configuration.peer_to_peer.enabled);
+        assert_eq!(configuration.tls.mode, "disabled");
+        assert_eq!(configuration.peer_to_peer.relay_mode, "n0");
     }
 
     #[test]
-    fn test_full_config_loads() {
+    fn test_full_configuration_loads() {
         let peer_a = iroh::SecretKey::generate().public().to_string();
         let peer_b = iroh::SecretKey::generate().public().to_string();
         let content = format!(
@@ -2624,33 +2700,50 @@ mod tests {
             }}
         }}"#
         );
-        let file = write_temp_config(&content);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert_eq!(config.bind_address, "0.0.0.0");
-        assert_eq!(config.port, 8080);
-        assert!(config.watch_ledger_file);
-        assert_eq!(config.cors.allowed_origins, vec!["http://localhost:8080"]);
-        assert_eq!(config.allowed_hosts, vec!["ledger.example.com"]);
-        assert_eq!(config.trusted_proxies, vec!["10.0.0.1"]);
-        assert!(config.auth.enabled);
-        assert_eq!(config.auth.api_key, "unit-test-api-key-0123456789abcd");
-        assert!(config.signing.enabled);
-        assert!(config.p2p.enabled);
-        assert_eq!(config.p2p.bootstrap_endpoint_ids.len(), 2);
-        assert_eq!(config.p2p.gossip_interval_milliseconds, 3000);
-        assert_eq!(config.tls.mode, "terminated");
-        assert_eq!(config.p2p.relay_mode, "disabled");
+        let file = write_temporary_configuration(&content);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert_eq!(configuration.bind_address, "0.0.0.0");
+        assert_eq!(configuration.port, 8080);
+        assert!(configuration.watch_ledger_file);
+        assert_eq!(
+            configuration.cors.allowed_origins,
+            vec!["http://localhost:8080"]
+        );
+        assert_eq!(configuration.allowed_hosts, vec!["ledger.example.com"]);
+        assert_eq!(configuration.trusted_proxies, vec!["10.0.0.1"]);
+        assert!(configuration.authentication.enabled);
+        assert_eq!(
+            configuration.authentication.api_key,
+            "unit-test-api-key-0123456789abcd"
+        );
+        assert!(configuration.signing.enabled);
+        assert!(configuration.peer_to_peer.enabled);
+        assert_eq!(
+            configuration
+                .peer_to_peer
+                .bootstrap_endpoint_identifiers
+                .len(),
+            2
+        );
+        assert_eq!(
+            configuration.peer_to_peer.gossip_interval_milliseconds,
+            3000
+        );
+        assert_eq!(configuration.tls.mode, "terminated");
+        assert_eq!(configuration.peer_to_peer.relay_mode, "disabled");
         assert!(
-            !config.graphiql_enabled(),
+            !configuration.graphiql_enabled(),
             "GraphiQL stays off on public bind unless explicitly enabled (which is rejected)"
         );
     }
 
     #[test]
     fn test_unknown_key_rejected() {
-        let file =
-            write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean", "unknownKey": true }"#);
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let file = write_temporary_configuration(
+            r#"{ "ledgerPath": "./data/ledger.bean", "unknownKey": true }"#,
+        );
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("parse"));
@@ -2658,8 +2751,8 @@ mod tests {
 
     #[test]
     fn test_empty_ledger_path_rejected() {
-        let file = write_temp_config(r#"{ "ledgerPath": "" }"#);
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "" }"#);
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("ledgerPath"));
@@ -2668,24 +2761,25 @@ mod tests {
     /// H-01: auth with no key configured takes the key file on a loopback
     /// bind and is refused on a public one.
     #[test]
-    fn test_auth_enabled_without_key_uses_the_key_file_on_loopback_only() {
-        let file = write_temp_config(
+    fn test_authentication_enabled_without_key_uses_the_key_file_on_loopback_only() {
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "auth": { "enabled": true, "apiKey": "" } }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("loopback");
-        assert!(config.uses_api_key_file());
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("loopback");
+        assert!(configuration.uses_api_key_file());
 
-        let public = write_temp_config(
+        let public = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "bindAddress": "0.0.0.0", "tls": { "mode": "terminated" }, "allowedHosts": ["ledger.example.com"] }"#,
         );
-        let result = NodeConfig::load_from_path(&public.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&public.path().to_path_buf());
         let error_message = format!("{}", result.expect_err("a public bind needs a key"));
         assert!(error_message.contains("auth.apiKey"), "{error_message}");
 
-        let no_path = write_temp_config(
+        let no_path = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "auth": { "apiKeyPath": "" } }"#,
         );
-        let result = NodeConfig::load_from_path(&no_path.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&no_path.path().to_path_buf());
         let error_message = format!("{}", result.expect_err("no key and nowhere to keep one"));
         assert!(error_message.contains("auth.apiKeyPath"), "{error_message}");
     }
@@ -2695,10 +2789,10 @@ mod tests {
     #[test]
     fn m19_removed_external_file_edits_key_is_refused_with_guidance() {
         for value in ["\"disabled\"", "\"enabled\"", "\"maybe\"", "true"] {
-            let file = write_temp_config(&format!(
+            let file = write_temporary_configuration(&format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean", "externalFileEdits": {value} }}"#
             ));
-            let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+            let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
             let error_message = format!(
                 "{}",
                 result.expect_err("a config carrying the removed key must not boot")
@@ -2721,18 +2815,20 @@ mod tests {
     /// M-19: and the setting really is gone — it is not merely undocumented.
     #[test]
     fn m19_the_watcher_switch_is_the_only_file_edit_setting() {
-        let file =
-            write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean", "watchLedgerFile": true }"#);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert!(config.watch_ledger_file);
+        let file = write_temporary_configuration(
+            r#"{ "ledgerPath": "./data/ledger.bean", "watchLedgerFile": true }"#,
+        );
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert!(configuration.watch_ledger_file);
     }
 
     #[test]
     fn test_wildcard_cors_origin_rejected() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "cors": { "allowedOrigins": ["*"] } }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("allowedOrigins"));
@@ -2741,49 +2837,52 @@ mod tests {
     #[test]
     fn test_graphiql_explicit_false_disables_playground() {
         // A public bind now requires auth (M-2), so include it here.
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "bindAddress": "0.0.0.0", "graphiql": false, "tls": { "mode": "terminated" }, "auth": { "enabled": true, "apiKey": "unit-test-api-key-0123456789abcd" }, "allowedHosts": ["ledger.example.com"] }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert!(!config.graphiql_enabled());
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert!(!configuration.graphiql_enabled());
     }
 
     #[test]
-    fn test_public_bind_without_auth_rejected() {
+    fn test_public_bind_without_authentication_rejected() {
         // M-2: a non-loopback bind with auth off must fail closed, even when TLS
         // is terminated (otherwise an unauthenticated writable ledger is served).
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "bindAddress": "0.0.0.0", "tls": { "mode": "terminated" }, "auth": { "enabled": false } }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("auth.enabled must be true"));
     }
 
     #[test]
-    fn test_public_bind_with_auth_accepted() {
+    fn test_public_bind_with_authentication_accepted() {
         // The same public bind loads once auth is enabled (and the Host
         // allowlist is populated, per H-01).
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "bindAddress": "0.0.0.0", "tls": { "mode": "terminated" }, "auth": { "enabled": true, "apiKey": "unit-test-api-key-0123456789abcd" }, "allowedHosts": ["ledger.example.com"] }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert!(config.binds_non_loopback());
-        assert!(config.auth.enabled);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert!(configuration.binds_non_loopback());
+        assert!(configuration.authentication.enabled);
     }
 
     #[test]
-    fn test_loopback_bind_without_auth_still_allowed() {
+    fn test_loopback_bind_without_authentication_still_allowed() {
         // H-01: a loopback bind may still turn auth off, but only by saying so
         // (boot WARNs); with the auth section absent, auth is on.
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "auth": { "enabled": false } }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert!(!config.binds_non_loopback());
-        assert!(!config.auth.enabled);
-        assert!(!config.uses_api_key_file());
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert!(!configuration.binds_non_loopback());
+        assert!(!configuration.authentication.enabled);
+        assert!(!configuration.uses_api_key_file());
     }
 
     /// 005 step 2: a loopback node behind a TLS proxy (`tls.mode:
@@ -2797,10 +2896,13 @@ mod tests {
     #[test]
     fn a_loopback_node_behind_a_proxy_is_held_to_the_public_rules() {
         let load = |body: &str, key: Option<&str>| {
-            let file = write_temp_config(&format!(
+            let file = write_temporary_configuration(&format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean", "tls": {{ "mode": "terminated" }}{body} }}"#
             ));
-            NodeConfig::load_from_path_with_env_api_key(file.path(), key.map(str::to_owned))
+            NodeConfiguration::load_from_path_with_environment_api_key(
+                file.path(),
+                key.map(str::to_owned),
+            )
         };
         let key = Some("unit-test-api-key-0123456789abcd");
         let hosts = r#", "allowedHosts": ["ledger.example.com"]"#;
@@ -2823,32 +2925,35 @@ mod tests {
                 "{refused_for}: {message}"
             );
         }
-        let config = load(hosts, key).expect("with every rule kept it loads");
-        assert!(config.is_public() && !config.binds_non_loopback());
+        let configuration = load(hosts, key).expect("with every rule kept it loads");
+        assert!(configuration.is_public() && !configuration.binds_non_loopback());
 
         // A proxy named in trustedProxies is a proxy, `tls.mode` or not.
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "trustedProxies": ["127.0.0.1"], "graphiql": true }"#,
         );
-        let Err(error) =
-            NodeConfig::load_from_path_with_env_api_key(file.path(), key.map(str::to_owned))
-        else {
+        let Err(error) = NodeConfiguration::load_from_path_with_environment_api_key(
+            file.path(),
+            key.map(str::to_owned),
+        ) else {
             panic!("a node with a trusted proxy served GraphiQL");
         };
         assert!(error.to_string().contains("graphiql"), "{error}");
 
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean", "graphiql": true }"#);
-        let local = NodeConfig::load_from_path_with_env_api_key(file.path(), None)
+        let file = write_temporary_configuration(
+            r#"{ "ledgerPath": "./data/ledger.bean", "graphiql": true }"#,
+        );
+        let local = NodeConfiguration::load_from_path_with_environment_api_key(file.path(), None)
             .expect("a loopback node without a proxy keeps GraphiQL and its key file");
         assert!(!local.is_public());
     }
 
     #[test]
     fn test_graphiql_true_rejected_on_public_bind() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "bindAddress": "0.0.0.0", "graphiql": true }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("graphiql"));
@@ -2856,9 +2961,12 @@ mod tests {
 
     #[test]
     fn test_graphiql_true_allowed_on_loopback() {
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean", "graphiql": true }"#);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert!(config.graphiql_enabled());
+        let file = write_temporary_configuration(
+            r#"{ "ledgerPath": "./data/ledger.bean", "graphiql": true }"#,
+        );
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert!(configuration.graphiql_enabled());
     }
 
     /// Format v2: the `format` section defaults to v1 everywhere and refuses
@@ -2871,50 +2979,72 @@ mod tests {
             r#"{ "ledgerPath": "./data/ledger.bean" }"#,
             r#"{ "ledgerPath": "./data/ledger.bean", "format": {} }"#,
         ] {
-            let file = write_temp_config(content);
-            let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("load");
-            assert_eq!(config.format.wire_codec(), p2p::protocol::WireCodec::V2);
+            let file = write_temporary_configuration(content);
+            let configuration =
+                NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("load");
             assert_eq!(
-                config.format.record_format(),
+                configuration.format.wire_codec(),
+                p2p::protocol::WireCodec::V2
+            );
+            assert_eq!(
+                configuration.format.record_format(),
                 ledger::hash::RecordFormat::V2
             );
         }
         // Each switch turns off on its own.
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "format": { "wire2": false } }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("load");
-        assert_eq!(config.format.wire_codec(), p2p::protocol::WireCodec::V1);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("load");
         assert_eq!(
-            config.format.record_format(),
+            configuration.format.wire_codec(),
+            p2p::protocol::WireCodec::V1
+        );
+        assert_eq!(
+            configuration.format.record_format(),
             ledger::hash::RecordFormat::V2
         );
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "format": { "idv2": false } }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("load");
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("load");
         assert_eq!(
-            config.format.record_format(),
+            configuration.format.record_format(),
             ledger::hash::RecordFormat::V1
         );
-        assert_eq!(config.format.wire_codec(), p2p::protocol::WireCodec::V2);
-        let file = write_temp_config(
+        assert_eq!(
+            configuration.format.wire_codec(),
+            p2p::protocol::WireCodec::V2
+        );
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "format": { "wire3": true } }"#,
         );
-        assert!(NodeConfig::load_from_path(&file.path().to_path_buf()).is_err());
+        assert!(NodeConfiguration::load_from_path(&file.path().to_path_buf()).is_err());
     }
 
     /// L-114: the write override is off unless set.
     #[test]
     fn test_allow_writes_when_every_signature_fails_defaults_off() {
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert!(!config.signing.allow_writes_when_every_signature_fails);
-        let file = write_temp_config(
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert!(
+            !configuration
+                .signing
+                .allow_writes_when_every_signature_fails
+        );
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "signing": { "enabled": true, "allowWritesWhenEverySignatureFails": true }, "p2p": { "meshId": "3f2504e0-4f89-41d3-9a0c-0305e82c3301" } }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert!(config.signing.allow_writes_when_every_signature_fails);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert!(
+            configuration
+                .signing
+                .allow_writes_when_every_signature_fails
+        );
     }
 
     /// H-19: `p2p.joinFrom` must name a peer this node accepts at all — it is
@@ -2923,7 +3053,7 @@ mod tests {
     fn test_join_from_must_be_an_allowlisted_peer() {
         let peer_a = iroh::SecretKey::generate().public().to_string();
         let stranger = iroh::SecretKey::generate().public().to_string();
-        let config_with = |join_from: &str| {
+        let configuration_with = |join_from: &str| {
             format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean", "signing": {{ "enabled": true }},
                 "p2p": {{ "enabled": true, "bootstrapEndpointIds": ["{peer_a}"],
@@ -2931,12 +3061,16 @@ mod tests {
                 "joinFrom": "{join_from}" }} }}"#
             )
         };
-        let file = write_temp_config(&config_with(&peer_a));
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert_eq!(config.p2p.join_from.as_deref(), Some(peer_a.as_str()));
+        let file = write_temporary_configuration(&configuration_with(&peer_a));
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert_eq!(
+            configuration.peer_to_peer.join_from.as_deref(),
+            Some(peer_a.as_str())
+        );
         for bad in [stranger.as_str(), "not-an-id"] {
-            let file = write_temp_config(&config_with(bad));
-            let Err(error) = NodeConfig::load_from_path(&file.path().to_path_buf()) else {
+            let file = write_temporary_configuration(&configuration_with(bad));
+            let Err(error) = NodeConfiguration::load_from_path(&file.path().to_path_buf()) else {
                 panic!("{bad}: refused");
             };
             assert!(format!("{error}").contains("p2p.joinFrom"), "{error}");
@@ -2955,7 +3089,7 @@ mod tests {
     fn test_peer_addresses_only_for_allowlisted_peers_and_well_formed() {
         let peer_a = iroh::SecretKey::generate().public().to_string();
         let stranger = iroh::SecretKey::generate().public().to_string();
-        let config_with = |addresses: &str| {
+        let configuration_with = |addresses: &str| {
             format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean", "signing": {{ "enabled": true }},
                 "p2p": {{ "enabled": true, "bootstrapEndpointIds": ["{peer_a}"],
@@ -2964,9 +3098,10 @@ mod tests {
             )
         };
         let good = format!(r#"{{ "{peer_a}": ["ledger.example.com:4433", "203.0.113.7:4433"] }}"#);
-        let file = write_temp_config(&config_with(&good));
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert_eq!(config.p2p.peer_addresses[&peer_a].len(), 2);
+        let file = write_temporary_configuration(&configuration_with(&good));
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert_eq!(configuration.peer_to_peer.peer_addresses[&peer_a].len(), 2);
 
         for (bad, expected) in [
             (
@@ -2983,8 +3118,8 @@ mod tests {
                 "is not an EndpointId",
             ),
         ] {
-            let file = write_temp_config(&config_with(&bad));
-            let Err(error) = NodeConfig::load_from_path(&file.path().to_path_buf()) else {
+            let file = write_temporary_configuration(&configuration_with(&bad));
+            let Err(error) = NodeConfiguration::load_from_path(&file.path().to_path_buf()) else {
                 panic!("{bad}: refused");
             };
             let message = format!("{error}");
@@ -3010,19 +3145,19 @@ mod tests {
     #[test]
     fn test_relay_url_only_with_custom_and_only_plain_https() {
         let peer = iroh::SecretKey::generate().public().to_string();
-        let config_with = |p2p_extra: &str| {
+        let configuration_with = |peer_to_peer_extra: &str| {
             format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean", "signing": {{ "enabled": true }},
                 "p2p": {{ "enabled": true, "bootstrapEndpointIds": ["{peer}"],
-                "swarmTopic": "my-org/ledger", "meshId": "my-org/ledger", {p2p_extra} }} }}"#
+                "swarmTopic": "my-org/ledger", "meshId": "my-org/ledger", {peer_to_peer_extra} }} }}"#
             )
         };
         for good in [
             r#""relayMode": "custom", "relayUrl": "https://relay.example.com""#,
             r#""relayMode": "custom", "relayUrl": "https://relay.example.com:8443/""#,
         ] {
-            let file = write_temp_config(&config_with(good));
-            NodeConfig::load_from_path(&file.path().to_path_buf())
+            let file = write_temporary_configuration(&configuration_with(good));
+            NodeConfiguration::load_from_path(&file.path().to_path_buf())
                 .unwrap_or_else(|error| panic!("{good}: {error}"));
         }
         for (bad, expected) in [
@@ -3053,8 +3188,8 @@ mod tests {
             ),
             (r#""relayMode": "mine""#, "\"custom\", got \"mine\""),
         ] {
-            let file = write_temp_config(&config_with(bad));
-            let Err(error) = NodeConfig::load_from_path(&file.path().to_path_buf()) else {
+            let file = write_temporary_configuration(&configuration_with(bad));
+            let Err(error) = NodeConfiguration::load_from_path(&file.path().to_path_buf()) else {
                 panic!("{bad}: refused");
             };
             let message = format!("{error}");
@@ -3094,7 +3229,7 @@ mod tests {
 
     /// A temporary folder under the working directory, where a ledger's paths
     /// must resolve (`ledgerPath` rule).
-    fn temp_dir_here() -> tempfile::TempDir {
+    fn temporary_directory_here() -> tempfile::TempDir {
         tempfile::Builder::new()
             .prefix(".test-ledgers-")
             .tempdir_in(".")
@@ -3110,57 +3245,63 @@ mod tests {
     /// Plaid refuses at the first link token, long after boot said it was fine.
     #[test]
     fn a_ledgers_plaid_section_is_checked() {
-        let dir = temp_dir_here();
-        let folder = dir.path().join("acme");
+        let directory = temporary_directory_here();
+        let folder = directory.path().join("acme");
         std::fs::create_dir(&folder).expect("folder");
         let write = |json: &str| std::fs::write(folder.join(LEDGER_FILE), json).expect("write");
 
         write("{}");
-        let config = LedgerConfig::load_folder(&folder).expect("loads");
-        assert_eq!(config.plaid, PlaidConfig::default());
-        assert!(!config.plaid.enabled);
-        assert_eq!(config.plaid.environment, PlaidEnvironment::Sandbox);
+        let configuration = LedgerConfiguration::load_folder(&folder).expect("loads");
+        assert_eq!(configuration.plaid, PlaidConfiguration::default());
+        assert!(!configuration.plaid.enabled);
+        assert_eq!(configuration.plaid.environment, PlaidEnvironment::Sandbox);
 
         write(
             r#"{ "plaid": { "enabled": true, "environment": "production", "clientName": "Acme Books" } }"#,
         );
-        let config = LedgerConfig::load_folder(&folder).expect("loads");
-        assert!(config.plaid.enabled);
+        let configuration = LedgerConfiguration::load_folder(&folder).expect("loads");
+        assert!(configuration.plaid.enabled);
         assert_eq!(
-            config.plaid.environment.base_url(),
+            configuration.plaid.environment.base_url(),
             "https://production.plaid.com"
         );
-        assert_eq!(config.plaid.client_name, "Acme Books");
+        assert_eq!(configuration.plaid.client_name, "Acme Books");
 
         write(r#"{ "plaid": { "environment": "https://example.com" } }"#);
-        assert!(LedgerConfig::load_folder(&folder).is_err(), "no address");
+        assert!(
+            LedgerConfiguration::load_folder(&folder).is_err(),
+            "no address"
+        );
         write(r#"{ "plaid": { "baseUrl": "https://example.com" } }"#);
-        assert!(LedgerConfig::load_folder(&folder).is_err(), "unknown key");
+        assert!(
+            LedgerConfiguration::load_folder(&folder).is_err(),
+            "unknown key"
+        );
         let long = "x".repeat(31);
         write(&format!(r#"{{ "plaid": {{ "clientName": "{long}" }} }}"#));
-        let error = LedgerConfig::load_folder(&folder).expect_err("too long");
+        let error = LedgerConfiguration::load_folder(&folder).expect_err("too long");
         assert!(format!("{error}").contains("plaid.clientName"), "{error}");
         write(
             r#"{ "plaid": { "webhookUrl": "https://ledger.example.com/ledgers/acme/plaid/webhook" } }"#,
         );
-        let config = LedgerConfig::load_folder(&folder).expect("loads");
-        assert!(config.plaid.webhook_url.is_some());
+        let configuration = LedgerConfiguration::load_folder(&folder).expect("loads");
+        assert!(configuration.plaid.webhook_url.is_some());
         for bad in ["http://ledger.example.com/hook", "https://", "https://a b"] {
             write(&format!(r#"{{ "plaid": {{ "webhookUrl": "{bad}" }} }}"#));
-            let error = LedgerConfig::load_folder(&folder).expect_err(bad);
+            let error = LedgerConfiguration::load_folder(&folder).expect_err(bad);
             assert!(format!("{error}").contains("plaid.webhookUrl"), "{error}");
         }
         assert_eq!(
-            config.plaid.webhook_import,
+            configuration.plaid.webhook_import,
             WebhookImport::Inbox,
             "the default"
         );
         write(r#"{ "plaid": { "webhookImport": "entries" } }"#);
-        let config = LedgerConfig::load_folder(&folder).expect("loads");
-        assert_eq!(config.plaid.webhook_import, WebhookImport::Entries);
+        let configuration = LedgerConfiguration::load_folder(&folder).expect("loads");
+        assert_eq!(configuration.plaid.webhook_import, WebhookImport::Entries);
         write(r#"{ "plaid": { "webhookImport": "books" } }"#);
         assert!(
-            LedgerConfig::load_folder(&folder).is_err(),
+            LedgerConfiguration::load_folder(&folder).is_err(),
             "inbox or entries only"
         );
         for good in [
@@ -3168,8 +3309,8 @@ mod tests {
             r#"{ "plaid": { "redirectUri": "http://localhost:3000/oauth" } }"#,
         ] {
             write(good);
-            let config = LedgerConfig::load_folder(&folder).expect(good);
-            assert!(config.plaid.redirect_uri.is_some());
+            let configuration = LedgerConfiguration::load_folder(&folder).expect(good);
+            assert!(configuration.plaid.redirect_uri.is_some());
         }
         for bad in [
             r#"{ "plaid": { "redirectUri": "http://app.example.com/oauth" } }"#,
@@ -3182,7 +3323,7 @@ mod tests {
             r#"{ "plaid": { "redirectUri": "http://127.0.0.1:3000" } }"#,
         ] {
             write(bad);
-            let error = LedgerConfig::load_folder(&folder).expect_err(bad);
+            let error = LedgerConfiguration::load_folder(&folder).expect_err(bad);
             assert!(format!("{error}").contains("plaid.redirectUri"), "{error}");
         }
     }
@@ -3196,31 +3337,37 @@ mod tests {
     /// key — one identity in two meshes, which decision 1 rules out.
     #[test]
     fn a_ledger_folder_holds_its_own_files_and_settings() {
-        let dir = temp_dir_here();
-        let folder = dir.path().join("acme");
+        let directory = temporary_directory_here();
+        let folder = directory.path().join("acme");
         std::fs::create_dir(&folder).expect("folder");
         let write = |json: &str| std::fs::write(folder.join(LEDGER_FILE), json).expect("write");
 
         write(r#"{ "signing": { "enabled": true }, "p2p": { "meshId": "acme-mesh" } }"#);
-        let config = LedgerConfig::load_folder(&folder).expect("loads");
-        assert_eq!(Path::new(&config.ledger_path), folder.join("ledger.bean"));
+        let configuration = LedgerConfiguration::load_folder(&folder).expect("loads");
         assert_eq!(
-            Path::new(&config.p2p.secret_key_path),
+            Path::new(&configuration.ledger_path),
+            folder.join("ledger.bean")
+        );
+        assert_eq!(
+            Path::new(&configuration.peer_to_peer.secret_key_path),
             folder.join("iroh.secret")
         );
         assert_eq!(
-            config.format.record_format(),
+            configuration.format.record_format(),
             ledger::hash::RecordFormat::V2
         );
-        assert!(config.signing.enabled && config.admin_nodes.is_none());
+        assert!(configuration.signing.enabled && configuration.admin_nodes.is_none());
 
         write(r#"{ "p2p": { "secretKeyPath": "./data/iroh.secret" } }"#);
-        let error = LedgerConfig::load_folder(&folder).expect_err("refused");
+        let error = LedgerConfiguration::load_folder(&folder).expect_err("refused");
         assert!(format!("{error}").contains("iroh.secret"), "{error}");
         write(r#"{ "ledgerPath": "elsewhere.bean" }"#);
-        assert!(LedgerConfig::load_folder(&folder).is_err(), "unknown key");
+        assert!(
+            LedgerConfiguration::load_folder(&folder).is_err(),
+            "unknown key"
+        );
         write(r#"{ "signing": { "enabled": true } }"#);
-        let error = LedgerConfig::load_folder(&folder).expect_err("no meshId");
+        let error = LedgerConfiguration::load_folder(&folder).expect_err("no meshId");
         let text = format!("{error}");
         assert!(
             text.contains("ledger.json") && text.contains("meshId"),
@@ -3237,12 +3384,12 @@ mod tests {
     /// config file's ledger at `/graphql`.
     #[test]
     fn ledger_folders_lists_ledgers_and_refuses_what_is_not_one() {
-        let dir = temp_dir_here();
+        let directory = temporary_directory_here();
         for folder in ["acme", "default", "Bad_Name", ".removed"] {
-            std::fs::create_dir(dir.path().join(folder)).expect("folder");
+            std::fs::create_dir(directory.path().join(folder)).expect("folder");
         }
-        std::fs::write(dir.path().join("notes.txt"), "").expect("file");
-        let listed = ledger_folders(dir.path()).expect("listed");
+        std::fs::write(directory.path().join("notes.txt"), "").expect("file");
+        let listed = ledger_folders(directory.path()).expect("listed");
         let verdicts: Vec<(&str, bool)> = listed
             .iter()
             .map(|(name, verdict)| (name.as_str(), verdict.is_ok()))
@@ -3251,14 +3398,14 @@ mod tests {
             verdicts,
             vec![("Bad_Name", false), ("acme", true), ("default", false)]
         );
-        assert!(ledger_folders(&dir.path().join("missing"))
+        assert!(ledger_folders(&directory.path().join("missing"))
             .expect("none")
             .is_empty());
     }
 
-    fn ledger_with(mesh: &str, topic: &str, port: u16) -> LedgerConfig {
-        let mut config = NodeConfig::load_from_path(
-            &write_temp_config(&format!(
+    fn ledger_with(mesh: &str, topic: &str, port: u16) -> LedgerConfiguration {
+        let mut configuration = NodeConfiguration::load_from_path(
+            &write_temporary_configuration(&format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean", "signing": {{ "enabled": true }},
                 "p2p": {{ "enabled": true, "meshId": "{mesh}", "swarmTopic": "{topic}",
                 "relayMode": "disabled" }} }}"#
@@ -3267,9 +3414,9 @@ mod tests {
             .to_path_buf(),
         )
         .expect("config")
-        .ledger_config();
-        config.p2p.listen_port = port;
-        config
+        .ledger_configuration();
+        configuration.peer_to_peer.listen_port = port;
+        configuration
     }
 
     /// 003: one node serves a mesh once — a second ledger with the same
@@ -3290,9 +3437,9 @@ mod tests {
             ("f", ledger_with("mesh-f", "topic/f", 0)),
             ("g", ledger_with("mesh-g", "topic/g", 0)),
         ];
-        let named: Vec<(&str, &LedgerConfig)> = ledgers
+        let named: Vec<(&str, &LedgerConfiguration)> = ledgers
             .iter()
-            .map(|(name, config)| (*name, config))
+            .map(|(name, configuration)| (*name, configuration))
             .collect();
         let refused: Vec<String> = ledgers_in_conflict(&named, 3)
             .into_iter()
@@ -3303,7 +3450,7 @@ mod tests {
             ["b", "c", "e", "g"],
             "a, d and f are served; g is the fourth"
         );
-        assert!(ledgers_in_conflict(&named[..1], MAX_LEDGERS).is_empty());
+        assert!(ledgers_in_conflict(&named[..1], MAXIMUM_LEDGERS).is_empty());
     }
 
     /// 007 step 6e: a node's Plaid ledgers share one Plaid environment — the
@@ -3316,10 +3463,10 @@ mod tests {
     #[test]
     fn a_nodes_plaid_ledgers_share_one_environment() {
         let with = |mesh: &str, enabled: bool, environment: PlaidEnvironment| {
-            let mut config = ledger_with(mesh, &format!("topic/{mesh}"), 0);
-            config.plaid.enabled = enabled;
-            config.plaid.environment = environment;
-            config
+            let mut configuration = ledger_with(mesh, &format!("topic/{mesh}"), 0);
+            configuration.plaid.enabled = enabled;
+            configuration.plaid.environment = environment;
+            configuration
         };
         let ledgers = [
             ("a", with("a", false, PlaidEnvironment::Production)),
@@ -3328,11 +3475,11 @@ mod tests {
             ("d", with("d", false, PlaidEnvironment::Production)),
             ("e", with("e", true, PlaidEnvironment::Sandbox)),
         ];
-        let named: Vec<(&str, &LedgerConfig)> = ledgers
+        let named: Vec<(&str, &LedgerConfiguration)> = ledgers
             .iter()
-            .map(|(name, config)| (*name, config))
+            .map(|(name, configuration)| (*name, configuration))
             .collect();
-        let refused = ledgers_in_conflict(&named, MAX_LEDGERS);
+        let refused = ledgers_in_conflict(&named, MAXIMUM_LEDGERS);
         assert_eq!(refused.len(), 1, "{refused:?}");
         assert_eq!(refused[0].0, "c");
         assert!(
@@ -3346,13 +3493,13 @@ mod tests {
 
     /// 003: `ledgersDir` is held to the `ledgerPath` rule (no `..`, under the
     /// working directory), the config file's ledger may not sit inside it,
-    /// `maxLedgers` is 1 to [`MAX_LEDGERS`], and `http.maxRequestsPerLedger`
+    /// `maxLedgers` is 1 to [`MAXIMUM_LEDGERS`], and `http.maxRequestsPerLedger`
     /// (default 64) is at least 1.
     ///
     /// Bug-catch: let `ledgerPath` sit in `ledgersDir` and a folder named for
     /// its directory is the same ledger twice.
     #[test]
-    fn ledgers_dir_and_max_ledgers_are_checked() {
+    fn ledgers_directory_and_maximum_ledgers_are_checked() {
         for (fields, expected) in [
             (
                 r#""ledgersDir": "../elsewhere""#,
@@ -3373,21 +3520,25 @@ mod tests {
                 "http.maxRequestsPerLedger must be between",
             ),
         ] {
-            let file = write_temp_config(&format!(
+            let file = write_temporary_configuration(&format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean", {fields} }}"#
             ));
-            let Err(error) = NodeConfig::load_from_path(&file.path().to_path_buf()) else {
+            let Err(error) = NodeConfiguration::load_from_path(&file.path().to_path_buf()) else {
                 panic!("{fields}: refused");
             };
             assert!(format!("{error}").contains(expected), "{fields}: {error}");
         }
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("defaults");
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("defaults");
         assert_eq!(
-            (config.ledgers_dir.as_str(), config.max_ledgers),
+            (
+                configuration.ledgers_directory.as_str(),
+                configuration.maximum_ledgers
+            ),
             ("./data/ledgers", 100)
         );
-        assert_eq!(config.http.max_requests_per_ledger, 64);
+        assert_eq!(configuration.http.maximum_requests_per_ledger, 64);
     }
 
     /// `auth.adminNodes` (002-users-and-roles): EndpointIds, loaded in the
@@ -3398,35 +3549,39 @@ mod tests {
     /// Bug-catch: accept an unparsable entry and it matches no node, so every
     /// grant is silently ignored.
     #[test]
-    fn test_admin_nodes_are_endpoint_ids() {
+    fn test_admin_nodes_are_endpoint_identifiers() {
         let node = iroh::SecretKey::generate().public().to_string();
-        let config_with = |nodes: &str| {
+        let configuration_with = |nodes: &str| {
             format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean", "signing": {{ "enabled": true }},
                 "p2p": {{ "meshId": "my-org/ledger" }}, "auth": {{ "adminNodes": {nodes} }} }}"#
             )
         };
-        let file = write_temp_config(&config_with(&format!(r#"["{node}"]"#)));
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("loads");
+        let file = write_temporary_configuration(&configuration_with(&format!(r#"["{node}"]"#)));
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("loads");
         assert_eq!(
-            config.ledger_config().admin_node_ids().expect("ids"),
+            configuration
+                .ledger_configuration()
+                .admin_node_identifiers()
+                .expect("ids"),
             Some([node.clone()].into())
         );
         for (bad, expected) in [
             (r#"["not-a-node"]"#, "is not an EndpointId"),
             ("[]", "auth.adminNodes is empty"),
         ] {
-            let file = write_temp_config(&config_with(bad));
-            let Err(error) = NodeConfig::load_from_path(&file.path().to_path_buf()) else {
+            let file = write_temporary_configuration(&configuration_with(bad));
+            let Err(error) = NodeConfiguration::load_from_path(&file.path().to_path_buf()) else {
                 panic!("{bad}: refused");
             };
             assert!(format!("{error}").contains(expected), "{bad}: {error}");
         }
         // Without signing nothing proves a record's author (review I-2).
-        let file = write_temp_config(&format!(
+        let file = write_temporary_configuration(&format!(
             r#"{{ "ledgerPath": "./data/ledger.bean", "auth": {{ "adminNodes": ["{node}"] }} }}"#
         ));
-        let Err(error) = NodeConfig::load_from_path(&file.path().to_path_buf()) else {
+        let Err(error) = NodeConfiguration::load_from_path(&file.path().to_path_buf()) else {
             panic!("adminNodes without signing: refused");
         };
         assert!(
@@ -3436,11 +3591,11 @@ mod tests {
     }
 
     #[test]
-    fn test_invalid_bootstrap_endpoint_id_rejected() {
-        let file = write_temp_config(
+    fn test_invalid_bootstrap_endpoint_identifier_rejected() {
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "p2p": { "enabled": true, "bootstrapEndpointIds": ["not-an-id"], "swarmTopic": "my-org/ledger" } }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("bootstrapEndpointIds"));
@@ -3448,10 +3603,10 @@ mod tests {
 
     #[test]
     fn test_default_swarm_topic_rejected_on_public_bind() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "bindAddress": "0.0.0.0", "p2p": { "enabled": true } }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("swarmTopic"));
@@ -3459,45 +3614,45 @@ mod tests {
 
     #[test]
     fn test_default_swarm_topic_rejected_on_loopback() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "p2p": { "enabled": true } }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("swarmTopic"));
     }
 
     #[test]
-    fn test_p2p_without_signing_rejected() {
+    fn test_peer_to_peer_without_signing_rejected() {
         // H3: a valid P2P config (non-default swarm topic, valid bootstrap) must
         // still be refused when signing is off, closing the author-spoofing hole.
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "p2p": { "enabled": true, "swarmTopic": "my-org/ledger" }, "signing": { "enabled": false } }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("signing.enabled must be true"));
     }
 
     #[test]
-    fn test_p2p_with_signing_accepted() {
+    fn test_peer_to_peer_with_signing_accepted() {
         // The same config with signing on must load.
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "p2p": { "enabled": true, "swarmTopic": "my-org/ledger", "meshId": "my-org/ledger" }, "signing": { "enabled": true } }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).unwrap();
-        assert!(config.p2p.enabled);
-        assert!(config.signing.enabled);
+        let configuration = NodeConfiguration::load_from_path(&file.path().to_path_buf()).unwrap();
+        assert!(configuration.peer_to_peer.enabled);
+        assert!(configuration.signing.enabled);
     }
 
     #[test]
     fn test_sample_api_key_rejected() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "auth": { "enabled": true, "apiKey": "change-me-docker-api-key" } }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("change-me-docker-api-key"));
@@ -3510,7 +3665,10 @@ mod tests {
     /// `public_bind` picks between the two shapes that reach the key checks: a
     /// non-loopback bind (which also needs `tls.mode` and `allowedHosts` to get
     /// past the M-2 / H-01 rules) and the default loopback bind.
-    fn load_with_api_key(api_key: &str, public_bind: bool) -> Result<NodeConfig, ConfigError> {
+    fn load_with_api_key(
+        api_key: &str,
+        public_bind: bool,
+    ) -> Result<NodeConfiguration, ConfigurationError> {
         let body = if public_bind {
             format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean", "bindAddress": "0.0.0.0", "tls": {{ "mode": "terminated" }}, "allowedHosts": ["ledger.example.com"], "auth": {{ "enabled": true, "apiKey": "{api_key}" }} }}"#
@@ -3520,8 +3678,8 @@ mod tests {
                 r#"{{ "ledgerPath": "./data/ledger.bean", "auth": {{ "enabled": true, "apiKey": "{api_key}" }} }}"#
             )
         };
-        let file = write_temp_config(&body);
-        NodeConfig::load_from_path(&file.path().to_path_buf())
+        let file = write_temporary_configuration(&body);
+        NodeConfiguration::load_from_path(&file.path().to_path_buf())
     }
 
     /// Every sample or placeholder on the denylist is refused on a public bind,
@@ -3589,10 +3747,11 @@ mod tests {
     #[test]
     fn test_api_key_at_minimum_length_accepted() {
         let sixteen = "abcdefghijklmnop";
-        assert_eq!(sixteen.len(), MIN_API_KEY_BYTES);
+        assert_eq!(sixteen.len(), MINIMUM_API_KEY_BYTES);
 
-        let config = load_with_api_key(sixteen, true).expect("16 bytes is exactly the floor");
-        assert_eq!(config.auth.api_key, sixteen);
+        let configuration =
+            load_with_api_key(sixteen, true).expect("16 bytes is exactly the floor");
+        assert_eq!(configuration.authentication.api_key, sixteen);
     }
 
     /// A realistic generated key boots a public node unchanged.
@@ -3601,8 +3760,8 @@ mod tests {
         let strong = "7f3a9c1e5b08d24617ae9f0c3b5d8e21";
         assert_eq!(strong.len(), 32);
 
-        let config = load_with_api_key(strong, true).expect("a 32-byte key must boot");
-        assert_eq!(config.auth.api_key, strong);
+        let configuration = load_with_api_key(strong, true).expect("a 32-byte key must boot");
+        assert_eq!(configuration.authentication.api_key, strong);
     }
 
     /// House-rule gating: both checks hang off `auth.enabled`, with no bind
@@ -3627,11 +3786,11 @@ mod tests {
     /// With auth off there is no key to judge, so neither rule fires — otherwise
     /// a `"test"` left in a disabled `auth` block would block boot for nothing.
     #[test]
-    fn test_api_key_rules_do_not_fire_when_auth_is_disabled() {
-        let file = write_temp_config(
+    fn test_api_key_rules_do_not_fire_when_authentication_is_disabled() {
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "auth": { "enabled": false, "apiKey": "test" } }"#,
         );
-        NodeConfig::load_from_path(&file.path().to_path_buf())
+        NodeConfiguration::load_from_path(&file.path().to_path_buf())
             .expect("auth disabled means the key is inert");
     }
 
@@ -3682,8 +3841,8 @@ mod tests {
                 "ledgerPath": "./data/ledger.bean",
                 "auth": { "enabled": true, "apiKey": key }
             });
-            let file = write_temp_config(&json.to_string());
-            let error = NodeConfig::load_from_path(&file.path().to_path_buf())
+            let file = write_temporary_configuration(&json.to_string());
+            let error = NodeConfiguration::load_from_path(&file.path().to_path_buf())
                 .expect_err(&format!("a {label} key must be refused at boot (L-50)"));
             let message = format!("{error}");
             assert!(message.contains("auth.apiKey"), "{label}: {message}");
@@ -3706,30 +3865,30 @@ mod tests {
     #[test]
     fn test_null_cors_origin_rejected() {
         for spelling in ["null", "NULL"] {
-            let file = write_temp_config(&format!(
+            let file = write_temporary_configuration(&format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean", "cors": {{ "allowedOrigins": ["{spelling}"] }} }}"#
             ));
-            let error = NodeConfig::load_from_path(&file.path().to_path_buf())
+            let error = NodeConfiguration::load_from_path(&file.path().to_path_buf())
                 .expect_err("Origin null must not be configurable (L-52)");
             assert!(format!("{error}").contains("\"null\""), "{error}");
         }
     }
 
     #[test]
-    fn test_parent_dir_ledger_path_rejected() {
-        let file = write_temp_config(r#"{ "ledgerPath": "../outside.bean" }"#);
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+    fn test_parent_directory_ledger_path_rejected() {
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "../outside.bean" }"#);
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("ledgerPath"));
     }
 
     #[test]
-    fn test_absolute_ledger_path_outside_cwd_rejected() {
-        let file = write_temp_config(r#"{ "ledgerPath": "/etc/passwd" }"#);
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+    fn test_absolute_ledger_path_outside_current_directory_rejected() {
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "/etc/passwd" }"#);
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         if std::env::current_dir()
-            .map(|cwd| cwd == std::path::Path::new("/"))
+            .map(|current_directory| current_directory == std::path::Path::new("/"))
             .unwrap_or(false)
         {
             return;
@@ -3741,10 +3900,10 @@ mod tests {
 
     #[test]
     fn test_public_bind_without_tls_rejected() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "bindAddress": "0.0.0.0" }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("tls.mode"));
@@ -3752,26 +3911,31 @@ mod tests {
 
     #[test]
     fn test_allowed_hosts_defaults_to_empty() {
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert!(config.allowed_hosts.is_empty());
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert!(configuration.allowed_hosts.is_empty());
     }
 
     #[test]
     fn test_allowed_hosts_accepted() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "allowedHosts": ["ledger.example.com", "10.0.0.7"] }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert_eq!(config.allowed_hosts, vec!["ledger.example.com", "10.0.0.7"]);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert_eq!(
+            configuration.allowed_hosts,
+            vec!["ledger.example.com", "10.0.0.7"]
+        );
     }
 
     #[test]
     fn test_allowed_hosts_with_scheme_rejected() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "allowedHosts": ["https://x"] }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("without a scheme or port"));
@@ -3779,27 +3943,27 @@ mod tests {
 
     #[test]
     fn test_allowed_hosts_with_slash_rejected() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "allowedHosts": ["example.com/graphql"] }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("allowedHosts"));
     }
 
     /// A config listing `hosts` in `allowedHosts`.
-    fn load_with_allowed_hosts(hosts: &[&str]) -> Result<NodeConfig, ConfigError> {
-        let file = write_temp_config(&format!(
+    fn load_with_allowed_hosts(hosts: &[&str]) -> Result<NodeConfiguration, ConfigurationError> {
+        let file = write_temporary_configuration(&format!(
             r#"{{ "ledgerPath": "./data/ledger.bean", "allowedHosts": {} }}"#,
             serde_json::json!(hosts)
         ));
-        NodeConfig::load_from_path(&file.path().to_path_buf())
+        NodeConfiguration::load_from_path(&file.path().to_path_buf())
     }
 
     /// 0922-v2 §5: an entry with a port, IPv6 brackets or a trailing dot used
     /// to boot and then 403 every request through that name. Each is now a
-    /// `ConfigError::Validation` that says why and names the spelling to use.
+    /// `ConfigurationError::Validation` that says why and names the spelling to use.
     #[test]
     fn test_allowed_hosts_entries_the_guard_cannot_match_are_refused() {
         for (entry, says, instead) in [
@@ -3821,7 +3985,7 @@ mod tests {
                 .map(|_| ())
                 .expect_err(&format!("{entry} must be refused at boot"));
             assert!(
-                matches!(error, ConfigError::Validation(_)),
+                matches!(error, ConfigurationError::Validation(_)),
                 "{entry}: {error}"
             );
             let message = error.to_string();
@@ -3838,16 +4002,18 @@ mod tests {
     /// literals included (every colon of a bare literal belongs to it).
     #[test]
     fn test_allowed_hosts_bare_names_and_literals_still_load() {
-        let config = load_with_allowed_hosts(&["ledger.example.com", "10.0.0.7", "2001:db8::7"])
-            .expect("bare hosts are the documented form");
-        assert_eq!(config.allowed_hosts.len(), 3);
+        let configuration =
+            load_with_allowed_hosts(&["ledger.example.com", "10.0.0.7", "2001:db8::7"])
+                .expect("bare hosts are the documented form");
+        assert_eq!(configuration.allowed_hosts.len(), 3);
     }
 
     #[test]
     fn test_allowed_hosts_empty_entry_rejected() {
-        let file =
-            write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean", "allowedHosts": [""] }"#);
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let file = write_temporary_configuration(
+            r#"{ "ledgerPath": "./data/ledger.bean", "allowedHosts": [""] }"#,
+        );
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("empty entries"));
@@ -3857,10 +4023,10 @@ mod tests {
     fn test_public_bind_without_allowed_hosts_rejected() {
         // H-01: a non-loopback bind with no Host allowlist would 403 every
         // request, so it must fail closed at boot instead.
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "bindAddress": "0.0.0.0", "tls": { "mode": "terminated" }, "auth": { "enabled": true, "apiKey": "unit-test-api-key-0123456789abcd" } }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("allowedHosts must list the hostname(s)"));
@@ -3868,18 +4034,20 @@ mod tests {
 
     #[test]
     fn test_public_bind_with_allowed_hosts_accepted() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "bindAddress": "0.0.0.0", "tls": { "mode": "terminated" }, "auth": { "enabled": true, "apiKey": "unit-test-api-key-0123456789abcd" }, "allowedHosts": ["ledger.example.com"] }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert_eq!(config.allowed_hosts, vec!["ledger.example.com"]);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert_eq!(configuration.allowed_hosts, vec!["ledger.example.com"]);
     }
 
     #[test]
     fn test_allowed_host_set_default_loopback() {
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        let hosts = config.allowed_host_set();
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        let hosts = configuration.allowed_host_set();
         assert!(hosts.contains("localhost"));
         assert!(hosts.contains("127.0.0.1"));
         assert!(hosts.contains("::1"));
@@ -3887,11 +4055,12 @@ mod tests {
 
     #[test]
     fn test_allowed_host_set_includes_bind_address_and_entries() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "bindAddress": "127.0.0.1", "allowedHosts": ["Ledger.Example.COM"] }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        let hosts = config.allowed_host_set();
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        let hosts = configuration.allowed_host_set();
         assert!(hosts.contains("127.0.0.1"));
         assert!(
             hosts.contains("ledger.example.com"),
@@ -3901,11 +4070,12 @@ mod tests {
 
     #[test]
     fn test_allowed_host_set_omits_wildcard_bind() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "bindAddress": "0.0.0.0", "tls": { "mode": "terminated" }, "auth": { "enabled": true, "apiKey": "unit-test-api-key-0123456789abcd" }, "allowedHosts": ["ledger.example.com"] }"#,
         );
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        let hosts = config.allowed_host_set();
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        let hosts = configuration.allowed_host_set();
         assert!(
             !hosts.contains("0.0.0.0"),
             "a wildcard bind names no host a client could send: {hosts:?}"
@@ -3918,25 +4088,29 @@ mod tests {
     #[test]
     fn test_trusted_proxies_defaults_to_empty() {
         // Fail closed: with no entry, X-Forwarded-For is trusted from nobody.
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert!(config.trusted_proxies.is_empty());
-        assert!(config.trusted_proxy_set().is_empty());
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert!(configuration.trusted_proxies.is_empty());
+        assert!(configuration.trusted_proxy_set().is_empty());
     }
 
     #[test]
     fn test_trusted_proxies_accepted() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             // A node with a proxy in front is public (005): its key and host.
             r#"{ "ledgerPath": "./data/ledger.bean", "trustedProxies": ["10.0.0.1", "2001:db8::1"], "allowedHosts": ["ledger.example.com"] }"#,
         );
-        let config = NodeConfig::load_from_path_with_env_api_key(
+        let configuration = NodeConfiguration::load_from_path_with_environment_api_key(
             file.path(),
             Some("unit-test-api-key-0123456789abcd".to_owned()),
         )
         .expect("should load");
-        assert_eq!(config.trusted_proxies, vec!["10.0.0.1", "2001:db8::1"]);
-        let trusted = config.trusted_proxy_set();
+        assert_eq!(
+            configuration.trusted_proxies,
+            vec!["10.0.0.1", "2001:db8::1"]
+        );
+        let trusted = configuration.trusted_proxy_set();
         assert_eq!(trusted.len(), 2);
         assert!(trusted.contains(&"10.0.0.1".parse::<IpAddr>().unwrap()));
         assert!(trusted.contains(&"2001:db8::1".parse::<IpAddr>().unwrap()));
@@ -3944,10 +4118,10 @@ mod tests {
 
     #[test]
     fn test_invalid_trusted_proxy_rejected() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "trustedProxies": ["not-an-ip"] }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(
@@ -3960,10 +4134,10 @@ mod tests {
     fn test_trusted_proxy_with_port_rejected() {
         // A "host:port" entry never matches a peer address, so it would trust
         // nothing while looking configured.
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "trustedProxies": ["10.0.0.1:8080"] }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("trustedProxies"));
@@ -3971,10 +4145,10 @@ mod tests {
 
     #[test]
     fn test_trusted_proxy_cidr_rejected() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "trustedProxies": ["10.0.0.0/8"] }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("trustedProxies"));
@@ -3982,10 +4156,10 @@ mod tests {
 
     #[test]
     fn test_invalid_relay_mode_rejected() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "p2p": { "relayMode": "mdns" } }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(result.is_err());
         let error_message = format!("{}", result.unwrap_err());
         assert!(error_message.contains("relayMode"));
@@ -3993,11 +4167,13 @@ mod tests {
 
     // ── L-22: anti-entropy interval floor ────────────────────────────────
 
-    fn load_with_anti_entropy_interval(interval: u64) -> Result<NodeConfig, ConfigError> {
-        let file = write_temp_config(&format!(
+    fn load_with_anti_entropy_interval(
+        interval: u64,
+    ) -> Result<NodeConfiguration, ConfigurationError> {
+        let file = write_temporary_configuration(&format!(
             r#"{{ "ledgerPath": "./data/ledger.bean", "p2p": {{ "antiEntropyIntervalMilliseconds": {interval} }} }}"#
         ));
-        NodeConfig::load_from_path(&file.path().to_path_buf())
+        NodeConfiguration::load_from_path(&file.path().to_path_buf())
     }
 
     #[test]
@@ -4035,19 +4211,31 @@ mod tests {
 
     #[test]
     fn test_anti_entropy_interval_at_floor_accepted() {
-        let config = load_with_anti_entropy_interval(100).expect("100 ms is exactly the floor");
-        assert_eq!(config.p2p.anti_entropy_interval_milliseconds, 100);
+        let configuration =
+            load_with_anti_entropy_interval(100).expect("100 ms is exactly the floor");
+        assert_eq!(
+            configuration
+                .peer_to_peer
+                .anti_entropy_interval_milliseconds,
+            100
+        );
     }
 
     #[test]
     fn test_anti_entropy_interval_default_is_above_the_floor() {
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert_eq!(config.p2p.anti_entropy_interval_milliseconds, 5000);
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert_eq!(
+            configuration
+                .peer_to_peer
+                .anti_entropy_interval_milliseconds,
+            5000
+        );
     }
 
     #[test]
-    fn test_shipped_sample_configs_still_validate() {
+    fn test_shipped_sample_configurations_still_validate() {
         // The floor must not brick the configs in `config/` or `deploy/`, which
         // are the copy-paste starting points every operator uses.
         let repository_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -4058,16 +4246,18 @@ mod tests {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
                     continue;
                 }
-                let config: NodeConfig = serde_json::from_str(
+                let configuration: NodeConfiguration = serde_json::from_str(
                     &std::fs::read_to_string(&path).expect("sample config must be readable"),
                 )
                 .unwrap_or_else(|error| panic!("{} does not parse: {error}", path.display()));
                 assert!(
-                    config.p2p.anti_entropy_interval_milliseconds
-                        >= MIN_ANTI_ENTROPY_INTERVAL_MILLISECONDS,
+                    configuration
+                        .peer_to_peer
+                        .anti_entropy_interval_milliseconds
+                        >= MINIMUM_ANTI_ENTROPY_INTERVAL_MILLISECONDS,
                     "{} sets antiEntropyIntervalMilliseconds below the floor",
                     path.display()
                 );
@@ -4079,31 +4269,32 @@ mod tests {
                 for (field, seconds) in [
                     (
                         "http.headerReadTimeoutSeconds",
-                        config.http.header_read_timeout_seconds,
+                        configuration.http.header_read_timeout_seconds,
                     ),
                     (
                         "http.requestTimeoutSeconds",
-                        config.http.request_timeout_seconds,
+                        configuration.http.request_timeout_seconds,
                     ),
                 ] {
                     assert!(
-                        (MIN_HTTP_TIMEOUT_SECONDS..=MAX_HTTP_TIMEOUT_SECONDS).contains(&seconds),
+                        (MINIMUM_HTTP_TIMEOUT_SECONDS..=MAXIMUM_HTTP_TIMEOUT_SECONDS)
+                            .contains(&seconds),
                         "{} sets {field} to {seconds}, outside \
-                         {MIN_HTTP_TIMEOUT_SECONDS}..={MAX_HTTP_TIMEOUT_SECONDS}",
+                         {MINIMUM_HTTP_TIMEOUT_SECONDS}..={MAXIMUM_HTTP_TIMEOUT_SECONDS}",
                         path.display()
                     );
                 }
                 assert!(
-                    (MIN_MAX_CONNECTIONS..=MAX_MAX_CONNECTIONS)
-                        .contains(&config.http.max_connections),
+                    (MINIMUM_MAXIMUM_CONNECTIONS..=MAXIMUM_MAXIMUM_CONNECTIONS)
+                        .contains(&configuration.http.maximum_connections),
                     "{} sets http.maxConnections to {}, outside \
-                     {MIN_MAX_CONNECTIONS}..={MAX_MAX_CONNECTIONS}",
+                     {MINIMUM_MAXIMUM_CONNECTIONS}..={MAXIMUM_MAXIMUM_CONNECTIONS}",
                     path.display(),
-                    config.http.max_connections
+                    configuration.http.maximum_connections
                 );
                 // R-7: the anti-entropy bounds, the newest validation surface.
-                config
-                    .ledger_config()
+                configuration
+                    .ledger_configuration()
                     .validate_anti_entropy_bounds()
                     .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
                 checked += 1;
@@ -4135,8 +4326,8 @@ mod tests {
         template["p2p"]["swarmTopic"] = "openledger/production-test".into();
         template["p2p"]["meshId"] = "8a4f2c1e-0d3b-4c5a-9e7f-1b2d3c4e5f60".into();
         let load = |template: &serde_json::Value| {
-            let file = write_temp_config(&template.to_string());
-            NodeConfig::load_from_path_with_env_api_key(
+            let file = write_temporary_configuration(&template.to_string());
+            NodeConfiguration::load_from_path_with_environment_api_key(
                 file.path(),
                 Some("unit-test-api-key-0123456789abcd".to_owned()),
             )
@@ -4164,18 +4355,18 @@ mod tests {
     /// image refuses to boot — or, mounted elsewhere, a container rebuilt
     /// loses every company but the first.
     #[test]
-    fn the_image_configs_keep_their_ledgers_in_the_volume() {
+    fn the_image_configurations_keep_their_ledgers_in_the_volume() {
         for file in ["gl-node.production.json", "gl-node.docker.json"] {
             let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../deploy")
                 .join(file);
-            let config: NodeConfig =
+            let configuration: NodeConfiguration =
                 serde_json::from_str(&std::fs::read_to_string(&path).expect("shipped config"))
                     .expect("shipped config parses");
-            let ledgers_dir = Path::new(&config.ledgers_dir);
-            assert_eq!(ledgers_dir, Path::new("/data/ledgers"), "{file}");
+            let ledgers_directory = Path::new(&configuration.ledgers_directory);
+            assert_eq!(ledgers_directory, Path::new("/data/ledgers"), "{file}");
             assert!(
-                !Path::new(&config.ledger_path).starts_with(ledgers_dir),
+                !Path::new(&configuration.ledger_path).starts_with(ledgers_directory),
                 "{file}: ledgerPath inside ledgersDir"
             );
         }
@@ -4312,36 +4503,47 @@ mod tests {
     /// byte for byte — the only value that keeps the stack's already-signed
     /// history verifying — and both pass the signature-domain rules.
     #[test]
-    fn test_docker_config_pins_mesh_id_to_its_swarm_topic() {
+    fn test_docker_configuration_pins_mesh_identifier_to_its_swarm_topic() {
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/gl-node.docker.json");
-        let config: NodeConfig =
+        let configuration: NodeConfiguration =
             serde_json::from_str(&std::fs::read_to_string(&path).expect("docker config"))
                 .expect("docker config parses");
         assert_eq!(
-            config.p2p.mesh_id.as_deref(),
-            Some(config.p2p.swarm_topic.as_str()),
+            configuration.peer_to_peer.mesh_identifier.as_deref(),
+            Some(configuration.peer_to_peer.swarm_topic.as_str()),
             "meshId must equal swarmTopic verbatim, or the stack's signatures stop verifying"
         );
-        assert_eq!(config.p2p.signature_domain(), "openledger/docker-dev");
-        NodeConfig::validate_signature_domain("p2p.meshId", config.p2p.signature_domain(), "")
-            .expect("the shipped meshId is a well-formed domain");
+        assert_eq!(
+            configuration.peer_to_peer.signature_domain(),
+            "openledger/docker-dev"
+        );
+        NodeConfiguration::validate_signature_domain(
+            "p2p.meshId",
+            configuration.peer_to_peer.signature_domain(),
+            "",
+        )
+        .expect("the shipped meshId is a well-formed domain");
     }
 
     // ── L-23 / R-9: meshId on a signing node ──────────────────────────
 
     /// A signing node on a fixed topic, with or without a `meshId`.
-    fn signing_config(topic: &str, mesh_id: Option<&str>, signing: bool) -> NodeConfig {
-        let mesh_field = match mesh_id {
+    fn signing_configuration(
+        topic: &str,
+        mesh_identifier: Option<&str>,
+        signing: bool,
+    ) -> NodeConfiguration {
+        let mesh_field = match mesh_identifier {
             Some(value) => format!(r#", "meshId": {}"#, serde_json::json!(value)),
             None => String::new(),
         };
-        let file = write_temp_config(&format!(
+        let file = write_temporary_configuration(&format!(
             r#"{{ "ledgerPath": "./data/ledger.bean", "signing": {{ "enabled": {signing} }},
                   "p2p": {{ "swarmTopic": {}{mesh_field} }} }}"#,
             serde_json::json!(topic)
         ));
-        NodeConfig::load_from_path(&file.path().to_path_buf()).expect("valid config")
+        NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("valid config")
     }
 
     /// L-23: `meshId` unset on a signing node is refused at boot, and the
@@ -4352,14 +4554,14 @@ mod tests {
     /// Bug-catch: drop the refusal and the signing node boots on the topic
     /// fallback.
     #[test]
-    fn test_mesh_id_unset_on_a_signing_node_is_refused_with_the_verbatim_remedy() {
+    fn test_mesh_identifier_unset_on_a_signing_node_is_refused_with_the_verbatim_remedy() {
         let topic = "acme/secret-join-topic-77";
-        let file = write_temp_config(&format!(
+        let file = write_temporary_configuration(&format!(
             r#"{{ "ledgerPath": "./data/ledger.bean", "signing": {{ "enabled": true }},
                   "p2p": {{ "swarmTopic": {} }} }}"#,
             serde_json::json!(topic)
         ));
-        let error = NodeConfig::load_from_path(&file.path().to_path_buf())
+        let error = NodeConfiguration::load_from_path(&file.path().to_path_buf())
             .expect_err("a signing node must name its mesh");
         let message = error.to_string();
         assert!(message.contains("p2p.meshId is required"), "{message}");
@@ -4372,20 +4574,21 @@ mod tests {
         );
         assert!(!message.contains(topic), "the topic was printed: {message}");
         // A node that does not sign has no domain to name.
-        signing_config(topic, None, false);
+        signing_configuration(topic, None, false);
     }
 
     /// No warning once `meshId` is set (any value — the verbatim one included),
     /// and none on a node that does not sign (it has no signatures to lose).
     #[test]
-    fn test_mesh_id_set_or_signing_off_does_not_warn() {
+    fn test_mesh_identifier_set_or_signing_off_does_not_warn() {
         let topic = "acme/secret-join-topic-77";
-        for config in [
-            signing_config(topic, Some(topic), true),
-            signing_config(topic, Some("3f2504e0-4f89-41d3-9a0c-0305e82c3301"), true),
-            signing_config(topic, None, false),
+        for configuration in [
+            signing_configuration(topic, Some(topic), true),
+            signing_configuration(topic, Some("3f2504e0-4f89-41d3-9a0c-0305e82c3301"), true),
+            signing_configuration(topic, None, false),
         ] {
-            let ((), logged) = capture_warnings(|| config.p2p.log_signature_domain());
+            let ((), logged) =
+                capture_warnings(|| configuration.peer_to_peer.log_signature_domain());
             assert!(logged.is_empty(), "unexpected warning: {logged}");
         }
     }
@@ -4393,11 +4596,14 @@ mod tests {
     // ── R-7: anti-entropy session bounds ───────────────────────────────
 
     /// A config setting one `p2p` anti-entropy key to `value`.
-    fn load_with_p2p_key(key: &str, value: u64) -> Result<NodeConfig, ConfigError> {
-        let file = write_temp_config(&format!(
+    fn load_with_peer_to_peer_key(
+        key: &str,
+        value: u64,
+    ) -> Result<NodeConfiguration, ConfigurationError> {
+        let file = write_temporary_configuration(&format!(
             r#"{{ "ledgerPath": "./data/ledger.bean", "p2p": {{ "{key}": {value} }} }}"#
         ));
-        NodeConfig::load_from_path(&file.path().to_path_buf())
+        NodeConfiguration::load_from_path(&file.path().to_path_buf())
     }
 
     /// Every R-7 key with its floor and ceiling.
@@ -4405,43 +4611,43 @@ mod tests {
         [
             (
                 "antiEntropySessionSeconds",
-                MIN_ANTI_ENTROPY_SESSION_SECONDS,
-                MAX_ANTI_ENTROPY_SESSION_SECONDS,
+                MINIMUM_ANTI_ENTROPY_SESSION_SECONDS,
+                MAXIMUM_ANTI_ENTROPY_SESSION_SECONDS,
             ),
             (
                 "antiEntropyMaxAdvertPages",
-                MIN_ANTI_ENTROPY_MAX_ADVERT_PAGES as u64,
-                MAX_ANTI_ENTROPY_MAX_ADVERT_PAGES as u64,
+                MINIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_PAGES as u64,
+                MAXIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_PAGES as u64,
             ),
             (
                 "antiEntropyMaxAdvertIdBytes",
-                MIN_ANTI_ENTROPY_MAX_ADVERT_ID_BYTES as u64,
-                MAX_ANTI_ENTROPY_MAX_ADVERT_ID_BYTES as u64,
+                MINIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_IDENTIFIER_BYTES as u64,
+                MAXIMUM_ANTI_ENTROPY_MAXIMUM_ADVERT_IDENTIFIER_BYTES as u64,
             ),
             (
                 "antiEntropyMaxSessionFrames",
-                MIN_ANTI_ENTROPY_MAX_SESSION_FRAMES as u64,
-                MAX_ANTI_ENTROPY_MAX_SESSION_FRAMES as u64,
+                MINIMUM_ANTI_ENTROPY_MAXIMUM_SESSION_FRAMES as u64,
+                MAXIMUM_ANTI_ENTROPY_MAXIMUM_SESSION_FRAMES as u64,
             ),
             (
                 "antiEntropyAcceptBurst",
-                u64::from(MIN_ANTI_ENTROPY_ACCEPT_BURST),
-                u64::from(MAX_ANTI_ENTROPY_ACCEPT_BURST),
+                u64::from(MINIMUM_ANTI_ENTROPY_ACCEPT_BURST),
+                u64::from(MAXIMUM_ANTI_ENTROPY_ACCEPT_BURST),
             ),
             (
                 "antiEntropyAcceptRefillMilliseconds",
-                MIN_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS,
-                MAX_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS,
+                MINIMUM_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS,
+                MAXIMUM_ANTI_ENTROPY_ACCEPT_REFILL_MILLISECONDS,
             ),
             (
                 "antiEntropyMaxConcurrentExchanges",
-                MIN_ANTI_ENTROPY_MAX_CONCURRENT_EXCHANGES as u64,
-                MAX_ANTI_ENTROPY_MAX_CONCURRENT_EXCHANGES as u64,
+                MINIMUM_ANTI_ENTROPY_MAXIMUM_CONCURRENT_EXCHANGES as u64,
+                MAXIMUM_ANTI_ENTROPY_MAXIMUM_CONCURRENT_EXCHANGES as u64,
             ),
             (
                 "antiEntropySupplyBackoffSeconds",
-                MIN_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS,
-                MAX_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS,
+                MINIMUM_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS,
+                MAXIMUM_ANTI_ENTROPY_SUPPLY_BACKOFF_SECONDS,
             ),
         ]
     }
@@ -4451,9 +4657,9 @@ mod tests {
     /// bounds.
     #[test]
     fn test_anti_entropy_bounds_refused_outside_floor_and_ceiling() {
-        for (key, min, max) in anti_entropy_keys() {
-            for bad in [0, min - 1, max + 1] {
-                let error = load_with_p2p_key(key, bad)
+        for (key, minimum, maximum) in anti_entropy_keys() {
+            for bad in [0, minimum - 1, maximum + 1] {
+                let error = load_with_peer_to_peer_key(key, bad)
                     .map(|_| ())
                     .expect_err(&format!("{key} = {bad} must be refused at boot"));
                 let message = error.to_string();
@@ -4462,8 +4668,8 @@ mod tests {
                     "the refusal must name the key: {message}"
                 );
             }
-            for good in [min, max] {
-                load_with_p2p_key(key, good)
+            for good in [minimum, maximum] {
+                load_with_peer_to_peer_key(key, good)
                     .unwrap_or_else(|error| panic!("{key} = {good} must be accepted: {error}"));
             }
         }
@@ -4473,22 +4679,28 @@ mod tests {
     /// equal the serve layer's own defaults, which lie inside their bounds.
     #[test]
     fn test_anti_entropy_defaults_are_todays_constants() {
-        let config = NodeConfig::load_from_path(
-            &write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#)
+        let configuration = NodeConfiguration::load_from_path(
+            &write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#)
                 .path()
                 .to_path_buf(),
         )
         .expect("defaults validate");
-        let timeouts = config.p2p.anti_entropy_timeouts();
+        let timeouts = configuration.peer_to_peer.anti_entropy_timeouts();
         let expected = AntiEntropyTimeouts::default();
         assert_eq!(timeouts.session, expected.session);
         assert_eq!(timeouts.session, Duration::from_secs(300));
         assert_eq!(timeouts.io, expected.io);
         assert_eq!(timeouts.connect, expected.connect);
         assert_eq!(timeouts.open_stream, expected.open_stream);
-        assert_eq!(timeouts.max_advert_pages, expected.max_advert_pages);
-        assert_eq!(timeouts.max_advert_id_bytes, expected.max_advert_id_bytes);
-        assert_eq!(timeouts.max_session_frames, expected.max_session_frames);
+        assert_eq!(timeouts.maximum_advert_pages, expected.maximum_advert_pages);
+        assert_eq!(
+            timeouts.maximum_advert_identifier_bytes,
+            expected.maximum_advert_identifier_bytes
+        );
+        assert_eq!(
+            timeouts.maximum_session_frames,
+            expected.maximum_session_frames
+        );
         // T71: the two keys routed here by T69 default to its constants.
         assert_eq!(timeouts.supply_backoff, expected.supply_backoff);
         assert_eq!(
@@ -4497,16 +4709,19 @@ mod tests {
         );
         assert_eq!(timeouts.supply_backoff, Duration::from_secs(60));
 
-        let limits = config.p2p.anti_entropy_limits();
+        let limits = configuration.peer_to_peer.anti_entropy_limits();
         let expected = AntiEntropyLimits::default();
         assert_eq!(
-            limits.max_requests_per_connection,
-            expected.max_requests_per_connection
+            limits.maximum_requests_per_connection,
+            expected.maximum_requests_per_connection
         );
-        assert_eq!(limits.max_total_connections, expected.max_total_connections);
         assert_eq!(
-            limits.max_connections_per_peer,
-            expected.max_connections_per_peer
+            limits.maximum_total_connections,
+            expected.maximum_total_connections
+        );
+        assert_eq!(
+            limits.maximum_connections_per_peer,
+            expected.maximum_connections_per_peer
         );
         assert_eq!(limits.accept_burst, expected.accept_burst);
         assert_eq!(
@@ -4514,17 +4729,17 @@ mod tests {
             expected.accept_refill_interval
         );
         assert_eq!(
-            limits.max_concurrent_outbound_exchanges,
-            crate::connection_limiter::DEFAULT_MAX_CONCURRENT_OUTBOUND_EXCHANGES
+            limits.maximum_concurrent_outbound_exchanges,
+            crate::connection_limiter::DEFAULT_MAXIMUM_CONCURRENT_OUTBOUND_EXCHANGES
         );
-        assert_eq!(limits.max_concurrent_outbound_exchanges, 8);
+        assert_eq!(limits.maximum_concurrent_outbound_exchanges, 8);
     }
 
     /// R-7: a set key reaches the settings the handler is built from, and the
     /// frame key reaches BOTH sides' budgets (M-28's mirror).
     #[test]
     fn test_anti_entropy_keys_reach_the_built_settings() {
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "p2p": {
                 "antiEntropySessionSeconds": 120,
                 "antiEntropyMaxAdvertPages": 300,
@@ -4535,70 +4750,79 @@ mod tests {
                 "antiEntropyMaxConcurrentExchanges": 3,
                 "antiEntropySupplyBackoffSeconds": 90 } }"#,
         );
-        let config =
-            NodeConfig::load_from_path(&file.path().to_path_buf()).expect("in-bounds values");
-        let timeouts = config.p2p.anti_entropy_timeouts();
+        let configuration = NodeConfiguration::load_from_path(&file.path().to_path_buf())
+            .expect("in-bounds values");
+        let timeouts = configuration.peer_to_peer.anti_entropy_timeouts();
         assert_eq!(timeouts.session, Duration::from_secs(120));
-        assert_eq!(timeouts.max_advert_pages, 300);
-        assert_eq!(timeouts.max_advert_id_bytes, 32 * 1024 * 1024);
-        assert_eq!(timeouts.max_session_frames, 20_000);
-        let limits = config.p2p.anti_entropy_limits();
-        assert_eq!(limits.max_requests_per_connection, 20_000);
+        assert_eq!(timeouts.maximum_advert_pages, 300);
+        assert_eq!(timeouts.maximum_advert_identifier_bytes, 32 * 1024 * 1024);
+        assert_eq!(timeouts.maximum_session_frames, 20_000);
+        let limits = configuration.peer_to_peer.anti_entropy_limits();
+        assert_eq!(limits.maximum_requests_per_connection, 20_000);
         assert_eq!(limits.accept_burst, 4);
         assert_eq!(limits.accept_refill_interval, Duration::from_secs(5));
-        assert_eq!(limits.max_concurrent_outbound_exchanges, 3);
+        assert_eq!(limits.maximum_concurrent_outbound_exchanges, 3);
         assert_eq!(timeouts.supply_backoff, Duration::from_secs(90));
     }
 
     // ── L-23: p2p.meshId ─────────────────────────────────────────────────
 
     /// A config carrying `meshId` (or not, when `None`) on a fixed topic.
-    fn load_with_mesh_id(mesh_id: Option<&str>) -> Result<NodeConfig, ConfigError> {
-        let mesh_field = match mesh_id {
+    fn load_with_mesh_identifier(
+        mesh_identifier: Option<&str>,
+    ) -> Result<NodeConfiguration, ConfigurationError> {
+        let mesh_field = match mesh_identifier {
             Some(value) => format!(r#", "meshId": {}"#, serde_json::json!(value)),
             None => String::new(),
         };
-        let file = write_temp_config(&format!(
+        let file = write_temporary_configuration(&format!(
             r#"{{ "ledgerPath": "./data/ledger.bean", "p2p": {{ "swarmTopic": "my-org/ledger"{mesh_field} }} }}"#
         ));
-        NodeConfig::load_from_path(&file.path().to_path_buf())
+        NodeConfiguration::load_from_path(&file.path().to_path_buf())
     }
 
     #[test]
-    fn test_mesh_id_accepted_and_becomes_the_signature_domain() {
-        let config = load_with_mesh_id(Some("3f2504e0-4f89-41d3-9a0c-0305e82c3301"))
+    fn test_mesh_identifier_accepted_and_becomes_the_signature_domain() {
+        let configuration = load_with_mesh_identifier(Some("3f2504e0-4f89-41d3-9a0c-0305e82c3301"))
             .expect("a UUID meshId must load");
         assert_eq!(
-            config.p2p.signature_domain(),
+            configuration.peer_to_peer.signature_domain(),
             "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
         );
-        assert_eq!(config.p2p.signature_domain_source(), "p2p.meshId");
+        assert_eq!(
+            configuration.peer_to_peer.signature_domain_source(),
+            "p2p.meshId"
+        );
         assert_ne!(
-            config.p2p.signature_domain(),
-            config.p2p.swarm_topic,
+            configuration.peer_to_peer.signature_domain(),
+            configuration.peer_to_peer.swarm_topic,
             "a configured meshId must displace the topic as the domain"
         );
     }
 
     #[test]
-    fn test_absent_mesh_id_falls_back_to_the_swarm_topic() {
+    fn test_absent_mesh_identifier_falls_back_to_the_swarm_topic() {
         // The compatibility constraint: unset must behave exactly as it did
         // before the field existed, or every already-persisted signature on
         // the deployment stops verifying.
-        let config = load_with_mesh_id(None).expect("an absent meshId is the default");
-        assert!(config.p2p.mesh_id.is_none());
-        assert_eq!(config.p2p.signature_domain(), "my-org/ledger");
+        let configuration =
+            load_with_mesh_identifier(None).expect("an absent meshId is the default");
+        assert!(configuration.peer_to_peer.mesh_identifier.is_none());
         assert_eq!(
-            config.p2p.signature_domain_source(),
+            configuration.peer_to_peer.signature_domain(),
+            "my-org/ledger"
+        );
+        assert_eq!(
+            configuration.peer_to_peer.signature_domain_source(),
             "p2p.swarmTopic (meshId unset)"
         );
     }
 
     #[test]
-    fn test_empty_mesh_id_rejected() {
+    fn test_empty_mesh_identifier_rejected() {
         let error_message = format!(
             "{}",
-            load_with_mesh_id(Some("")).expect_err("an empty meshId must be refused")
+            load_with_mesh_identifier(Some("")).expect_err("an empty meshId must be refused")
         );
         assert!(error_message.contains("p2p.meshId"), "{error_message}");
         assert!(
@@ -4608,31 +4832,32 @@ mod tests {
     }
 
     #[test]
-    fn test_whitespace_only_mesh_id_rejected() {
+    fn test_whitespace_only_mesh_identifier_rejected() {
         let error_message = format!(
             "{}",
-            load_with_mesh_id(Some("   ")).expect_err("a blank meshId must be refused")
+            load_with_mesh_identifier(Some("   ")).expect_err("a blank meshId must be refused")
         );
         assert!(error_message.contains("p2p.meshId"), "{error_message}");
     }
 
     #[test]
-    fn test_mesh_id_with_surrounding_whitespace_rejected() {
+    fn test_mesh_identifier_with_surrounding_whitespace_rejected() {
         // Refused rather than trimmed: the value is compared byte-for-byte on
         // both sides of a signature, so silently trimming here would make two
         // nodes disagree about the domain depending on how each was edited.
         let error_message = format!(
             "{}",
-            load_with_mesh_id(Some(" mesh-a ")).expect_err("padded meshId must be refused")
+            load_with_mesh_identifier(Some(" mesh-a ")).expect_err("padded meshId must be refused")
         );
         assert!(error_message.contains("whitespace"), "{error_message}");
     }
 
     #[test]
-    fn test_mesh_id_with_invalid_characters_rejected() {
+    fn test_mesh_identifier_with_invalid_characters_rejected() {
         let error_message = format!(
             "{}",
-            load_with_mesh_id(Some("mesh a")).expect_err("a space inside meshId must be refused")
+            load_with_mesh_identifier(Some("mesh a"))
+                .expect_err("a space inside meshId must be refused")
         );
         assert!(error_message.contains("p2p.meshId"), "{error_message}");
         assert!(
@@ -4642,34 +4867,35 @@ mod tests {
 
         for rejected in ["mesh\u{0}a", "mesh\na", "mesh\u{00e9}", "mesh#a"] {
             assert!(
-                load_with_mesh_id(Some(rejected)).is_err(),
+                load_with_mesh_identifier(Some(rejected)).is_err(),
                 "meshId {rejected:?} must be refused"
             );
         }
     }
 
     #[test]
-    fn test_mesh_id_length_bound() {
-        let at_bound = "a".repeat(MAX_SIGNATURE_DOMAIN_BYTES);
+    fn test_mesh_identifier_length_bound() {
+        let at_bound = "a".repeat(MAXIMUM_SIGNATURE_DOMAIN_BYTES);
         assert!(
-            load_with_mesh_id(Some(&at_bound)).is_ok(),
+            load_with_mesh_identifier(Some(&at_bound)).is_ok(),
             "exactly the bound must be accepted"
         );
 
-        let over_bound = "a".repeat(MAX_SIGNATURE_DOMAIN_BYTES + 1);
+        let over_bound = "a".repeat(MAXIMUM_SIGNATURE_DOMAIN_BYTES + 1);
         let error_message = format!(
             "{}",
-            load_with_mesh_id(Some(&over_bound)).expect_err("over the bound must be refused")
+            load_with_mesh_identifier(Some(&over_bound))
+                .expect_err("over the bound must be refused")
         );
         assert!(error_message.contains("p2p.meshId"), "{error_message}");
         assert!(
-            error_message.contains(&MAX_SIGNATURE_DOMAIN_BYTES.to_string()),
+            error_message.contains(&MAXIMUM_SIGNATURE_DOMAIN_BYTES.to_string()),
             "the error must name the bound: {error_message}"
         );
     }
 
     #[test]
-    fn test_mesh_id_accepts_non_uuid_identifiers() {
+    fn test_mesh_identifier_accepts_non_uuid_identifiers() {
         // A UUID is the recommendation, not a requirement — an operator with an
         // existing naming scheme must not be forced to abandon it.
         for accepted in [
@@ -4679,21 +4905,21 @@ mod tests {
             "MESH_A",
         ] {
             assert!(
-                load_with_mesh_id(Some(accepted)).is_ok(),
+                load_with_mesh_identifier(Some(accepted)).is_ok(),
                 "meshId {accepted:?} must be accepted"
             );
         }
     }
 
     #[test]
-    fn test_mesh_id_validated_even_with_p2p_disabled() {
+    fn test_mesh_identifier_validated_even_with_peer_to_peer_disabled() {
         // Same reasoning as the L-22 interval floor: it is a boot-time typo
         // either way, and the domain is consumed whenever signing is enabled —
         // with or without p2p.
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "p2p": { "enabled": false, "meshId": "bad mesh" } }"#,
         );
-        let result = NodeConfig::load_from_path(&file.path().to_path_buf());
+        let result = NodeConfiguration::load_from_path(&file.path().to_path_buf());
         assert!(
             result.is_err(),
             "a malformed meshId must be refused even with p2p disabled"
@@ -4709,17 +4935,17 @@ mod tests {
     /// gets its own test below.
     fn load_with_swarm_topic(
         swarm_topic: &str,
-        mesh_id: Option<&str>,
-    ) -> Result<NodeConfig, ConfigError> {
-        let mesh_field = match mesh_id {
+        mesh_identifier: Option<&str>,
+    ) -> Result<NodeConfiguration, ConfigurationError> {
+        let mesh_field = match mesh_identifier {
             Some(value) => format!(r#", "meshId": {}"#, serde_json::json!(value)),
             None => String::new(),
         };
-        let file = write_temp_config(&format!(
+        let file = write_temporary_configuration(&format!(
             r#"{{ "ledgerPath": "./data/ledger.bean", "p2p": {{ "swarmTopic": {}{mesh_field} }} }}"#,
             serde_json::json!(swarm_topic)
         ));
-        NodeConfig::load_from_path(&file.path().to_path_buf())
+        NodeConfiguration::load_from_path(&file.path().to_path_buf())
     }
 
     /// Values no signature domain may take, with the reason each is refused.
@@ -4746,7 +4972,7 @@ mod tests {
             ("my-org/ledger\u{0}".to_owned(), "NUL"),
             ("my-org/l\u{00e9}dger".to_owned(), "non-ASCII"),
             (
-                "a".repeat(MAX_SIGNATURE_DOMAIN_BYTES + 1),
+                "a".repeat(MAXIMUM_SIGNATURE_DOMAIN_BYTES + 1),
                 "over the length cap",
             ),
         ]
@@ -4799,7 +5025,7 @@ mod tests {
                 message.contains(&format!("{} bytes", padded.len())),
                 "the redacted shape names the length: {message}"
             );
-            let mesh_message = load_with_mesh_id(Some(&padded))
+            let mesh_message = load_with_mesh_identifier(Some(&padded))
                 .expect_err("a padded meshId must be refused")
                 .to_string();
             assert!(
@@ -4837,7 +5063,7 @@ mod tests {
         // `signature_domain()` resolves to, the same list applies.
         for (value, reason) in malformed_domain_values() {
             assert!(
-                load_with_mesh_id(Some(&value)).is_err(),
+                load_with_mesh_identifier(Some(&value)).is_err(),
                 "meshId {value:?} ({reason}) must be refused — it is the resolved domain"
             );
             assert!(
@@ -4870,7 +5096,7 @@ mod tests {
             "acme.prod/ledger-01",
             "MESH_A",
             "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
-            &"a".repeat(MAX_SIGNATURE_DOMAIN_BYTES), // exactly at the bound
+            &"a".repeat(MAXIMUM_SIGNATURE_DOMAIN_BYTES), // exactly at the bound
         ] {
             assert!(
                 load_with_swarm_topic(accepted, None).is_ok(),
@@ -4880,17 +5106,17 @@ mod tests {
     }
 
     #[test]
-    fn test_malformed_swarm_topic_refused_on_a_live_p2p_node() {
+    fn test_malformed_swarm_topic_refused_on_a_live_peer_to_peer_node() {
         // The shape an actual mesh runs in: p2p on, signing on, a unique topic
         // — and a trailing space. This is the config that used to boot.
-        let file = write_temp_config(
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean",
                   "signing": { "enabled": true },
                   "p2p": { "enabled": true, "swarmTopic": "my-org/ledger " } }"#,
         );
         let message = format!(
             "{}",
-            NodeConfig::load_from_path(&file.path().to_path_buf())
+            NodeConfiguration::load_from_path(&file.path().to_path_buf())
                 .expect_err("a padded topic must not boot a p2p node")
         );
         assert!(message.contains("p2p.swarmTopic"), "{message}");
@@ -4898,7 +5124,7 @@ mod tests {
     }
 
     #[test]
-    fn test_signature_domain_charset_excludes_the_v3_field_separator() {
+    fn test_signature_domain_charset_excludes_the_version_three_field_separator() {
         // L-06 / T45 Facet B: `openledger-sig-v3|…|mesh|{mesh_id}` is injective
         // only because no interpolated field can spell `|`. `parents` is
         // hex-CSV and `lamport` is decimal by M-01; the domain was the last
@@ -4907,7 +5133,7 @@ mod tests {
         // running code and not only of the opt-in path.
         assert!(!is_signature_domain_character('|'));
         for field in ["p2p.swarmTopic", "p2p.meshId"] {
-            let error = NodeConfig::validate_signature_domain(field, "mesh|a", "under test")
+            let error = NodeConfiguration::validate_signature_domain(field, "mesh|a", "under test")
                 .expect_err("a pipe must be refused");
             let message = format!("{error}");
             assert!(message.contains("L-06"), "{message}");
@@ -4919,39 +5145,43 @@ mod tests {
     /// A 32-byte key that passes the L-08 denylist and length floor.
     const TEST_FILE_API_KEY: &str = "file-key-0123456789abcdef0123456";
     /// A different one, so "which value won" is observable.
-    const TEST_ENV_API_KEY: &str = "env-key-0123456789abcdef01234567";
+    const TEST_ENVIRONMENT_API_KEY: &str = "env-key-0123456789abcdef01234567";
 
     /// A loopback config whose `auth.apiKey` is `file_api_key` (empty = unset).
-    /// T41: `NodeConfig` derives `Debug`, so one `{:?}` of the whole config used
+    /// T41: `NodeConfiguration` derives `Debug`, so one `{:?}` of the whole config used
     /// to print the API key in the clear — and, through `P2pConfig`, the swarm
     /// topic that doubles as the gossip join credential and the mesh id that is
     /// the signature domain (L-23).
     #[test]
-    fn node_config_debug_redacts_every_credential() {
+    fn node_configuration_debug_redacts_every_credential() {
         let api_key = "s3cr3t-key-value-0123456789abcdef";
         let swarm_topic = "acme/private/ledger-topic-2026";
-        let mesh_id = "9f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f";
-        let file = write_temp_config(&format!(
+        let mesh_identifier = "9f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f";
+        let file = write_temporary_configuration(&format!(
             r#"{{ "ledgerPath": "./data/ledger.bean",
                   "auth": {{ "enabled": true, "apiKey": {} }},
                   "signing": {{ "enabled": true }},
                   "p2p": {{ "enabled": true, "swarmTopic": {}, "meshId": {} }} }}"#,
             serde_json::json!(api_key),
             serde_json::json!(swarm_topic),
-            serde_json::json!(mesh_id),
+            serde_json::json!(mesh_identifier),
         ));
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("valid config");
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("valid config");
 
-        let rendered = format!("{config:?}");
-        for secret in [api_key, swarm_topic, mesh_id] {
+        let rendered = format!("{configuration:?}");
+        for secret in [api_key, swarm_topic, mesh_identifier] {
             assert!(
                 !rendered.contains(secret),
                 "Debug output must not carry {secret}: {rendered}"
             );
         }
         // The values are still *there* — only the rendering is redacted.
-        assert_eq!(config.auth.api_key, api_key);
-        assert_eq!(config.p2p.signature_domain(), mesh_id);
+        assert_eq!(configuration.authentication.api_key, api_key);
+        assert_eq!(
+            configuration.peer_to_peer.signature_domain(),
+            mesh_identifier
+        );
         // And enough survives to triage with.
         assert!(rendered.contains("<redacted"), "{rendered}");
         assert!(
@@ -4960,8 +5190,8 @@ mod tests {
         );
     }
 
-    fn write_config_with_api_key(file_api_key: &str) -> NamedTempFile {
-        write_temp_config(&format!(
+    fn write_configuration_with_api_key(file_api_key: &str) -> NamedTempFile {
+        write_temporary_configuration(&format!(
             r#"{{ "ledgerPath": "./data/ledger.bean",
                   "auth": {{ "enabled": true, "apiKey": {} }} }}"#,
             serde_json::json!(file_api_key)
@@ -4982,9 +5212,9 @@ mod tests {
         struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
 
         impl std::io::Write for SharedBuffer {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buffer);
+                Ok(buffer.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())
@@ -5012,39 +5242,40 @@ mod tests {
     /// 0922-v2 §5: an environment key with auth disabled is not silently
     /// discarded — boot warns, names the variable, and never prints the key.
     #[test]
-    fn test_environment_api_key_with_auth_disabled_warns_without_echoing_it() {
-        let file = write_temp_config(
+    fn test_environment_api_key_with_authentication_disabled_warns_without_echoing_it() {
+        let file = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "auth": { "enabled": false } }"#,
         );
-        let (config, logged) = capture_warnings(|| {
-            NodeConfig::load_from_path_with_env_api_key(
+        let (configuration, logged) = capture_warnings(|| {
+            NodeConfiguration::load_from_path_with_environment_api_key(
                 file.path(),
-                Some(TEST_ENV_API_KEY.to_owned()),
+                Some(TEST_ENVIRONMENT_API_KEY.to_owned()),
             )
             .expect("auth disabled on loopback still boots")
         });
-        assert!(!config.auth.enabled);
+        assert!(!configuration.authentication.enabled);
         assert!(
             logged.contains("GL_NODE_API_KEY is set but auth.enabled is false"),
             "the ignored key must be reported: {logged}"
         );
         assert!(
-            !logged.contains(TEST_ENV_API_KEY),
+            !logged.contains(TEST_ENVIRONMENT_API_KEY),
             "the warning must not print the key: {logged}"
         );
 
         // Auth on, or no environment key: no such warning.
         let (_, quiet) = capture_warnings(|| {
-            NodeConfig::load_from_path_with_env_api_key(file.path(), None).expect("loads")
+            NodeConfiguration::load_from_path_with_environment_api_key(file.path(), None)
+                .expect("loads")
         });
         assert!(!quiet.contains("GL_NODE_API_KEY is set"), "{quiet}");
-        let enabled = write_temp_config(
+        let enabled = write_temporary_configuration(
             r#"{ "ledgerPath": "./data/ledger.bean", "auth": { "enabled": true } }"#,
         );
         let (_, quiet) = capture_warnings(|| {
-            NodeConfig::load_from_path_with_env_api_key(
+            NodeConfiguration::load_from_path_with_environment_api_key(
                 enabled.path(),
-                Some(TEST_ENV_API_KEY.to_owned()),
+                Some(TEST_ENVIRONMENT_API_KEY.to_owned()),
             )
             .expect("the environment supplies the required key")
         });
@@ -5055,21 +5286,21 @@ mod tests {
     /// error message; pin it so a rename has to be deliberate.
     #[test]
     fn test_api_key_environment_variable_name_is_the_documented_one() {
-        assert_eq!(API_KEY_ENV_VAR, "GL_NODE_API_KEY");
+        assert_eq!(API_KEY_ENVIRONMENT_VARIABLE, "GL_NODE_API_KEY");
     }
 
     /// The finding itself: a rotated environment key must not lose to a stale
     /// file key.
     #[test]
     fn test_environment_api_key_wins_over_a_non_empty_file_key() {
-        let file = write_config_with_api_key(TEST_FILE_API_KEY);
-        let config = NodeConfig::load_from_path_with_env_api_key(
+        let file = write_configuration_with_api_key(TEST_FILE_API_KEY);
+        let configuration = NodeConfiguration::load_from_path_with_environment_api_key(
             file.path(),
-            Some(TEST_ENV_API_KEY.to_owned()),
+            Some(TEST_ENVIRONMENT_API_KEY.to_owned()),
         )
         .expect("both keys are valid, so this must load");
         assert_eq!(
-            config.auth.api_key, TEST_ENV_API_KEY,
+            configuration.authentication.api_key, TEST_ENVIRONMENT_API_KEY,
             "the environment must take precedence over the config file"
         );
     }
@@ -5078,16 +5309,19 @@ mod tests {
     /// conflict in silence.
     #[test]
     fn test_both_api_key_sources_set_warns_and_names_the_winner() {
-        let file = write_config_with_api_key(TEST_FILE_API_KEY);
-        let (config, logged) = capture_warnings(|| {
-            NodeConfig::load_from_path_with_env_api_key(
+        let file = write_configuration_with_api_key(TEST_FILE_API_KEY);
+        let (configuration, logged) = capture_warnings(|| {
+            NodeConfiguration::load_from_path_with_environment_api_key(
                 file.path(),
-                Some(TEST_ENV_API_KEY.to_owned()),
+                Some(TEST_ENVIRONMENT_API_KEY.to_owned()),
             )
             .expect("must load")
         });
 
-        assert_eq!(config.auth.api_key, TEST_ENV_API_KEY);
+        assert_eq!(
+            configuration.authentication.api_key,
+            TEST_ENVIRONMENT_API_KEY
+        );
         assert!(
             logged.contains("auth.apiKey is set in both"),
             "a config with two key sources must warn: {logged}"
@@ -5097,7 +5331,7 @@ mod tests {
             "the warning must name which source won: {logged}"
         );
         assert!(
-            !logged.contains(TEST_ENV_API_KEY) && !logged.contains(TEST_FILE_API_KEY),
+            !logged.contains(TEST_ENVIRONMENT_API_KEY) && !logged.contains(TEST_FILE_API_KEY),
             "the warning must not print either key value: {logged}"
         );
     }
@@ -5105,11 +5339,12 @@ mod tests {
     /// File-only: unchanged behaviour, and no conflict to report.
     #[test]
     fn test_file_api_key_is_used_when_the_environment_is_unset() {
-        let file = write_config_with_api_key(TEST_FILE_API_KEY);
-        let (config, logged) = capture_warnings(|| {
-            NodeConfig::load_from_path_with_env_api_key(file.path(), None).expect("must load")
+        let file = write_configuration_with_api_key(TEST_FILE_API_KEY);
+        let (configuration, logged) = capture_warnings(|| {
+            NodeConfiguration::load_from_path_with_environment_api_key(file.path(), None)
+                .expect("must load")
         });
-        assert_eq!(config.auth.api_key, TEST_FILE_API_KEY);
+        assert_eq!(configuration.authentication.api_key, TEST_FILE_API_KEY);
         assert!(
             !logged.contains("auth.apiKey is set in both"),
             "one source is not a conflict: {logged}"
@@ -5120,15 +5355,18 @@ mod tests {
     /// worked), and still no conflict to report.
     #[test]
     fn test_environment_api_key_is_used_when_the_file_value_is_empty() {
-        let file = write_config_with_api_key("");
-        let (config, logged) = capture_warnings(|| {
-            NodeConfig::load_from_path_with_env_api_key(
+        let file = write_configuration_with_api_key("");
+        let (configuration, logged) = capture_warnings(|| {
+            NodeConfiguration::load_from_path_with_environment_api_key(
                 file.path(),
-                Some(TEST_ENV_API_KEY.to_owned()),
+                Some(TEST_ENVIRONMENT_API_KEY.to_owned()),
             )
             .expect("must load")
         });
-        assert_eq!(config.auth.api_key, TEST_ENV_API_KEY);
+        assert_eq!(
+            configuration.authentication.api_key,
+            TEST_ENVIRONMENT_API_KEY
+        );
         assert!(
             !logged.contains("auth.apiKey is set in both"),
             "one source is not a conflict: {logged}"
@@ -5140,25 +5378,34 @@ mod tests {
     /// a boot failure on a node that is perfectly well configured by file.
     #[test]
     fn test_empty_environment_api_key_does_not_displace_the_file_key() {
-        let file = write_config_with_api_key(TEST_FILE_API_KEY);
-        let config = NodeConfig::load_from_path_with_env_api_key(file.path(), Some(String::new()))
-            .expect("must load");
-        assert_eq!(config.auth.api_key, TEST_FILE_API_KEY);
+        let file = write_configuration_with_api_key(TEST_FILE_API_KEY);
+        let configuration = NodeConfiguration::load_from_path_with_environment_api_key(
+            file.path(),
+            Some(String::new()),
+        )
+        .expect("must load");
+        assert_eq!(configuration.authentication.api_key, TEST_FILE_API_KEY);
     }
 
     /// The environment key is subject to every rule the file value is: it is
     /// the same credential whichever door it came through.
     #[test]
     fn test_environment_api_key_is_held_to_the_denylist_and_length_floor() {
-        let file = write_config_with_api_key(TEST_FILE_API_KEY);
+        let file = write_configuration_with_api_key(TEST_FILE_API_KEY);
         assert!(
-            NodeConfig::load_from_path_with_env_api_key(file.path(), Some("changeme".to_owned()))
-                .is_err(),
+            NodeConfiguration::load_from_path_with_environment_api_key(
+                file.path(),
+                Some("changeme".to_owned())
+            )
+            .is_err(),
             "a denylisted environment key must be refused, not smuggled past the file value"
         );
         assert!(
-            NodeConfig::load_from_path_with_env_api_key(file.path(), Some("short".to_owned()))
-                .is_err(),
+            NodeConfiguration::load_from_path_with_environment_api_key(
+                file.path(),
+                Some("short".to_owned())
+            )
+            .is_err(),
             "an environment key below the length floor must be refused"
         );
     }
@@ -5175,16 +5422,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn test_group_readable_config_carrying_an_api_key_warns() {
-        let file = write_config_with_api_key(TEST_FILE_API_KEY);
+    fn test_group_readable_configuration_carrying_an_api_key_warns() {
+        let file = write_configuration_with_api_key(TEST_FILE_API_KEY);
         set_mode(&file, 0o644);
 
-        let (config, logged) = capture_warnings(|| {
-            NodeConfig::load_from_path_with_env_api_key(file.path(), None).expect("must load")
+        let (configuration, logged) = capture_warnings(|| {
+            NodeConfiguration::load_from_path_with_environment_api_key(file.path(), None)
+                .expect("must load")
         });
 
         assert_eq!(
-            config.auth.api_key, TEST_FILE_API_KEY,
+            configuration.authentication.api_key, TEST_FILE_API_KEY,
             "boot is not blocked"
         );
         assert!(
@@ -5204,12 +5452,13 @@ mod tests {
     /// Control: the mode the check wants produces no noise.
     #[cfg(unix)]
     #[test]
-    fn test_owner_only_config_carrying_an_api_key_does_not_warn() {
-        let file = write_config_with_api_key(TEST_FILE_API_KEY);
+    fn test_owner_only_configuration_carrying_an_api_key_does_not_warn() {
+        let file = write_configuration_with_api_key(TEST_FILE_API_KEY);
         set_mode(&file, 0o600);
 
-        let (_config, logged) = capture_warnings(|| {
-            NodeConfig::load_from_path_with_env_api_key(file.path(), None).expect("must load")
+        let (_configuration, logged) = capture_warnings(|| {
+            NodeConfiguration::load_from_path_with_environment_api_key(file.path(), None)
+                .expect("must load")
         });
 
         assert!(
@@ -5224,12 +5473,13 @@ mod tests {
     /// would warn at every boot and the signal would be worthless.
     #[cfg(unix)]
     #[test]
-    fn test_group_readable_config_without_an_api_key_does_not_warn() {
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
+    fn test_group_readable_configuration_without_an_api_key_does_not_warn() {
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
         set_mode(&file, 0o644);
 
-        let (_config, logged) = capture_warnings(|| {
-            NodeConfig::load_from_path_with_env_api_key(file.path(), None).expect("must load")
+        let (_configuration, logged) = capture_warnings(|| {
+            NodeConfiguration::load_from_path_with_environment_api_key(file.path(), None)
+                .expect("must load")
         });
 
         assert!(
@@ -5242,19 +5492,22 @@ mod tests {
     /// file does not hold it, so the file's mode says nothing about it.
     #[cfg(unix)]
     #[test]
-    fn test_group_readable_config_with_only_an_environment_key_does_not_warn() {
-        let file = write_config_with_api_key("");
+    fn test_group_readable_configuration_with_only_an_environment_key_does_not_warn() {
+        let file = write_configuration_with_api_key("");
         set_mode(&file, 0o644);
 
-        let (config, logged) = capture_warnings(|| {
-            NodeConfig::load_from_path_with_env_api_key(
+        let (configuration, logged) = capture_warnings(|| {
+            NodeConfiguration::load_from_path_with_environment_api_key(
                 file.path(),
-                Some(TEST_ENV_API_KEY.to_owned()),
+                Some(TEST_ENVIRONMENT_API_KEY.to_owned()),
             )
             .expect("must load")
         });
 
-        assert_eq!(config.auth.api_key, TEST_ENV_API_KEY);
+        assert_eq!(
+            configuration.authentication.api_key,
+            TEST_ENVIRONMENT_API_KEY
+        );
         assert!(
             !logged.contains("readable by group or other"),
             "the key came from the environment, not this file: {logged}"
@@ -5264,11 +5517,11 @@ mod tests {
     // ── The optional `http` section (M-13 / T22) ─────────────────────────────
 
     /// A loopback config carrying the given raw `http` object.
-    fn load_with_http_section(http_json: &str) -> Result<NodeConfig, ConfigError> {
-        let file = write_temp_config(&format!(
+    fn load_with_http_section(http_json: &str) -> Result<NodeConfiguration, ConfigurationError> {
+        let file = write_temporary_configuration(&format!(
             r#"{{ "ledgerPath": "./data/ledger.bean", "http": {http_json} }}"#
         ));
-        NodeConfig::load_from_path(&file.path().to_path_buf())
+        NodeConfiguration::load_from_path(&file.path().to_path_buf())
     }
 
     /// The compatibility guarantee: no `http` section means exactly the numbers
@@ -5277,13 +5530,14 @@ mod tests {
     /// would pass even if someone changed both sides at once.
     #[test]
     fn test_absent_http_section_yields_the_shipped_serve_defaults() {
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
 
-        let settings = config.http_server_settings();
+        let settings = configuration.http_server_settings();
         assert_eq!(settings.header_read_timeout, Duration::from_secs(30));
         assert_eq!(settings.request_timeout, Duration::from_secs(30));
-        assert_eq!(settings.max_connections, 1024);
+        assert_eq!(settings.maximum_connections, 1024);
         assert_eq!(
             settings,
             HttpServerSettings::default(),
@@ -5295,34 +5549,34 @@ mod tests {
     /// `serve_hardened` actually reads.
     #[test]
     fn test_http_section_values_reach_the_server_settings() {
-        let config = load_with_http_section(
+        let configuration = load_with_http_section(
             r#"{ "headerReadTimeoutSeconds": 5, "requestTimeoutSeconds": 12, "maxConnections": 64 }"#,
         )
         .expect("in-bounds values must load");
 
-        assert_eq!(config.http.header_read_timeout_seconds, 5);
-        assert_eq!(config.http.request_timeout_seconds, 12);
-        assert_eq!(config.http.max_connections, 64);
+        assert_eq!(configuration.http.header_read_timeout_seconds, 5);
+        assert_eq!(configuration.http.request_timeout_seconds, 12);
+        assert_eq!(configuration.http.maximum_connections, 64);
 
-        let settings = config.http_server_settings();
+        let settings = configuration.http_server_settings();
         assert_eq!(settings.header_read_timeout, Duration::from_secs(5));
         assert_eq!(settings.request_timeout, Duration::from_secs(12));
-        assert_eq!(settings.max_connections, 64);
+        assert_eq!(settings.maximum_connections, 64);
     }
 
     /// Each field defaults independently, so tuning one knob does not silently
     /// reset the other two.
     #[test]
     fn test_partial_http_section_keeps_the_remaining_defaults() {
-        let config =
+        let configuration =
             load_with_http_section(r#"{ "maxConnections": 32 }"#).expect("partial must load");
-        assert_eq!(config.http.max_connections, 32);
+        assert_eq!(configuration.http.maximum_connections, 32);
         assert_eq!(
-            config.http.header_read_timeout_seconds,
+            configuration.http.header_read_timeout_seconds,
             HttpServerSettings::default().header_read_timeout.as_secs()
         );
         assert_eq!(
-            config.http.request_timeout_seconds,
+            configuration.http.request_timeout_seconds,
             HttpServerSettings::default().request_timeout.as_secs()
         );
     }
@@ -5379,7 +5633,7 @@ mod tests {
                 load_with_http_section(http_json).expect_err("a day-long timeout must be refused")
             );
             assert!(
-                error_message.contains(&MAX_HTTP_TIMEOUT_SECONDS.to_string()),
+                error_message.contains(&MAXIMUM_HTTP_TIMEOUT_SECONDS.to_string()),
                 "the error must name the ceiling: {error_message}"
             );
         }
@@ -5388,18 +5642,18 @@ mod tests {
     #[test]
     fn test_http_timeout_bounds_are_inclusive() {
         let at_floor = load_with_http_section(&format!(
-            r#"{{ "headerReadTimeoutSeconds": {MIN_HTTP_TIMEOUT_SECONDS},
-                   "requestTimeoutSeconds": {MIN_HTTP_TIMEOUT_SECONDS} }}"#
+            r#"{{ "headerReadTimeoutSeconds": {MINIMUM_HTTP_TIMEOUT_SECONDS},
+                   "requestTimeoutSeconds": {MINIMUM_HTTP_TIMEOUT_SECONDS} }}"#
         ))
         .expect("exactly the floor must be accepted");
         assert_eq!(
             at_floor.http_server_settings().header_read_timeout,
-            Duration::from_secs(MIN_HTTP_TIMEOUT_SECONDS)
+            Duration::from_secs(MINIMUM_HTTP_TIMEOUT_SECONDS)
         );
 
         load_with_http_section(&format!(
-            r#"{{ "headerReadTimeoutSeconds": {MAX_HTTP_TIMEOUT_SECONDS},
-                   "requestTimeoutSeconds": {MAX_HTTP_TIMEOUT_SECONDS} }}"#
+            r#"{{ "headerReadTimeoutSeconds": {MAXIMUM_HTTP_TIMEOUT_SECONDS},
+                   "requestTimeoutSeconds": {MAXIMUM_HTTP_TIMEOUT_SECONDS} }}"#
         ))
         .expect("exactly the ceiling must be accepted");
     }
@@ -5408,7 +5662,7 @@ mod tests {
     /// time" (one held keep-alive connection is then a full outage), and
     /// `usize::MAX` means the cap is not a cap.
     #[test]
-    fn test_max_connections_outside_its_bounds_rejected() {
+    fn test_maximum_connections_outside_its_bounds_rejected() {
         for value in ["0", "1", "7", "65537", "18446744073709551615"] {
             let Err(error) = load_with_http_section(&format!(r#"{{ "maxConnections": {value} }}"#))
             else {
@@ -5429,19 +5683,30 @@ mod tests {
     // ── M-33: http.maxConnectionsPerIp ───────────────────────────────────────
 
     #[test]
-    fn test_max_connections_per_ip_defaults_and_wires_through() {
-        let file = write_temp_config(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
-        let config = NodeConfig::load_from_path(&file.path().to_path_buf()).expect("should load");
-        assert_eq!(config.http.max_connections_per_ip, 64);
-        assert_eq!(config.http_server_settings().max_connections_per_ip, 64);
+    fn test_maximum_connections_per_ip_defaults_and_wires_through() {
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        assert_eq!(configuration.http.maximum_connections_per_ip, 64);
+        assert_eq!(
+            configuration
+                .http_server_settings()
+                .maximum_connections_per_ip,
+            64
+        );
 
-        let config = load_with_http_section(r#"{ "maxConnectionsPerIp": 16 }"#)
+        let configuration = load_with_http_section(r#"{ "maxConnectionsPerIp": 16 }"#)
             .expect("an in-bounds per-IP cap must load");
-        assert_eq!(config.http_server_settings().max_connections_per_ip, 16);
+        assert_eq!(
+            configuration
+                .http_server_settings()
+                .maximum_connections_per_ip,
+            16
+        );
     }
 
     #[test]
-    fn test_max_connections_per_ip_floor_is_enforced() {
+    fn test_maximum_connections_per_ip_floor_is_enforced() {
         for value in ["0", "1", "7"] {
             let Err(error) =
                 load_with_http_section(&format!(r#"{{ "maxConnectionsPerIp": {value} }}"#))
@@ -5453,13 +5718,13 @@ mod tests {
             assert!(message.contains(&format!("got {value}")), "{message}");
         }
         load_with_http_section(&format!(
-            r#"{{ "maxConnectionsPerIp": {MIN_MAX_CONNECTIONS_PER_IP} }}"#
+            r#"{{ "maxConnectionsPerIp": {MINIMUM_MAXIMUM_CONNECTIONS_PER_IP} }}"#
         ))
         .expect("exactly the floor must be accepted");
     }
 
     #[test]
-    fn test_lowering_max_connections_alone_does_not_brick_the_per_ip_default() {
+    fn test_lowering_maximum_connections_alone_does_not_brick_the_per_ip_default() {
         // The default per-IP share (64) is above a lowered global cap; that is
         // clamped at serve time, never refused at boot.
         load_with_http_section(r#"{ "maxConnections": 32 }"#)
@@ -5467,23 +5732,31 @@ mod tests {
     }
 
     #[test]
-    fn test_max_connections_bounds_are_inclusive() {
-        let at_floor =
-            load_with_http_section(&format!(r#"{{ "maxConnections": {MIN_MAX_CONNECTIONS} }}"#))
-                .expect("exactly the floor must be accepted");
-        assert_eq!(at_floor.http.max_connections, MIN_MAX_CONNECTIONS);
+    fn test_maximum_connections_bounds_are_inclusive() {
+        let at_floor = load_with_http_section(&format!(
+            r#"{{ "maxConnections": {MINIMUM_MAXIMUM_CONNECTIONS} }}"#
+        ))
+        .expect("exactly the floor must be accepted");
+        assert_eq!(
+            at_floor.http.maximum_connections,
+            MINIMUM_MAXIMUM_CONNECTIONS
+        );
 
-        let at_ceiling =
-            load_with_http_section(&format!(r#"{{ "maxConnections": {MAX_MAX_CONNECTIONS} }}"#))
-                .expect("exactly the ceiling must be accepted");
-        assert_eq!(at_ceiling.http.max_connections, MAX_MAX_CONNECTIONS);
+        let at_ceiling = load_with_http_section(&format!(
+            r#"{{ "maxConnections": {MAXIMUM_MAXIMUM_CONNECTIONS} }}"#
+        ))
+        .expect("exactly the ceiling must be accepted");
+        assert_eq!(
+            at_ceiling.http.maximum_connections,
+            MAXIMUM_MAXIMUM_CONNECTIONS
+        );
     }
 
     // ── T77 / L-73: the config file is opened like every other operator file ─
 
     /// A config body padded with trailing JSON whitespace to exactly `total`
     /// bytes — still valid JSON, so only the size decides.
-    fn padded_config(total: usize) -> String {
+    fn padded_configuration(total: usize) -> String {
         let mut body = r#"{ "ledgerPath": "./data/ledger.bean" }"#.to_owned();
         assert!(body.len() <= total);
         body.push_str(&" ".repeat(total - body.len()));
@@ -5499,9 +5772,9 @@ mod tests {
     /// returns — the 10 s receive times out.
     #[cfg(unix)]
     #[test]
-    fn l73_a_fifo_config_is_refused_without_blocking() {
-        let dir = tempfile::tempdir().unwrap();
-        let fifo = dir.path().join("gl-node.config.json");
+    fn l73_a_fifo_configuration_is_refused_without_blocking() {
+        let directory = tempfile::tempdir().unwrap();
+        let fifo = directory.path().join("gl-node.config.json");
         let made = std::process::Command::new("mkfifo")
             .arg(&fifo)
             .status()
@@ -5511,7 +5784,7 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let path = fifo.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(NodeConfig::load_from_path(&path).map(|_| ()));
+            let _ = sender.send(NodeConfiguration::load_from_path(&path).map(|_| ()));
         });
         let outcome = receiver
             .recv_timeout(std::time::Duration::from_secs(10))
@@ -5521,29 +5794,31 @@ mod tests {
         assert!(message.contains("config file"), "{message}");
     }
 
-    /// L-73: the read is capped at `MAX_CONFIG_FILE_BYTES`; a 2 MiB config —
+    /// L-73: the read is capped at `MAXIMUM_CONFIGURATION_FILE_BYTES`; a 2 MiB config —
     /// valid JSON, padded — is refused rather than loaded, and one exactly at
     /// the cap still loads.
     ///
     /// Bug-catch: restore the uncapped `read_to_string` and the 2 MiB file
     /// loads.
     #[test]
-    fn l73_a_config_over_the_cap_is_refused() {
-        let oversized = write_temp_config(&padded_config(2 * 1024 * 1024));
+    fn l73_a_configuration_over_the_cap_is_refused() {
+        let oversized = write_temporary_configuration(&padded_configuration(2 * 1024 * 1024));
         let message = format!(
             "{}",
-            NodeConfig::load_from_path(&oversized.path().to_path_buf())
+            NodeConfiguration::load_from_path(&oversized.path().to_path_buf())
                 .expect_err("a 2 MiB config must be refused")
         );
         assert!(
-            message.contains(&format!("larger than {MAX_CONFIG_FILE_BYTES} bytes")),
+            message.contains(&format!(
+                "larger than {MAXIMUM_CONFIGURATION_FILE_BYTES} bytes"
+            )),
             "{message}"
         );
 
-        let at_cap = write_temp_config(&padded_config(
-            usize::try_from(MAX_CONFIG_FILE_BYTES).unwrap(),
+        let at_cap = write_temporary_configuration(&padded_configuration(
+            usize::try_from(MAXIMUM_CONFIGURATION_FILE_BYTES).unwrap(),
         ));
-        NodeConfig::load_from_path(&at_cap.path().to_path_buf())
+        NodeConfiguration::load_from_path(&at_cap.path().to_path_buf())
             .expect("a config exactly at the cap loads");
     }
 
@@ -5551,25 +5826,25 @@ mod tests {
     /// dangling link or a directory is refused as not a regular file.
     #[cfg(unix)]
     #[test]
-    fn l73_a_symlinked_config_is_followed_and_non_files_are_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("real.json");
+    fn l73_a_symlinked_configuration_is_followed_and_non_files_are_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("real.json");
         std::fs::write(&target, r#"{ "ledgerPath": "./data/ledger.bean" }"#).unwrap();
-        let link = dir.path().join("gl-node.config.json");
+        let link = directory.path().join("gl-node.config.json");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        NodeConfig::load_from_path(&link).expect("a symlinked config is followed");
+        NodeConfiguration::load_from_path(&link).expect("a symlinked config is followed");
 
-        let dangling = dir.path().join("dangling.json");
-        std::os::unix::fs::symlink(dir.path().join("absent.json"), &dangling).unwrap();
+        let dangling = directory.path().join("dangling.json");
+        std::os::unix::fs::symlink(directory.path().join("absent.json"), &dangling).unwrap();
         let message = format!(
             "{}",
-            NodeConfig::load_from_path(&dangling).expect_err("a dangling link is refused")
+            NodeConfiguration::load_from_path(&dangling).expect_err("a dangling link is refused")
         );
         assert!(message.contains("symbolic link"), "{message}");
 
         let message = format!(
             "{}",
-            NodeConfig::load_from_path(&dir.path().to_path_buf())
+            NodeConfiguration::load_from_path(&directory.path().to_path_buf())
                 .expect_err("a directory is refused")
         );
         assert!(message.contains("directory"), "{message}");

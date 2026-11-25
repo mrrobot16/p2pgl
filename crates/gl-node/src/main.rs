@@ -31,10 +31,10 @@ mod test_support;
 mod user_cli;
 
 #[cfg(test)]
-use auth::AuthState;
-use config::NodeConfig;
+use auth::AuthenticationState;
+use config::NodeConfiguration;
 #[cfg(test)]
-use graphql::AppSchema;
+use graphql::ApplicationSchema;
 use health::probe_local_health;
 #[cfg(test)]
 use health::HealthState;
@@ -60,7 +60,7 @@ use tracing::{error, info, warn};
 /// opt-in — it only inserts an extension that cooperating extractors consult —
 /// and async-graphql's `GraphQLRequest` extractor reads the raw body stream via
 /// `into_data_stream()`, so the cap never binds and bodies buffer unbounded.
-const GRAPHQL_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+const GRAPHQL_MAXIMUM_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 /// The log filter a node runs under when `RUST_LOG` is unset (T77 / L-72).
 ///
@@ -108,11 +108,12 @@ fn claim_ledger_path(configured: &Path) -> Result<(PathBuf, ledger_lock::LedgerL
 /// its key file, generating it on the first boot, and serves with that key; one
 /// with auth turned off WARNs, since it serves its mutations to anything that
 /// can reach the port.
-fn resolve_api_key(config: &mut NodeConfig) -> Result<(), String> {
-    if config.uses_api_key_file() {
-        config.auth.api_key = auth::load_or_create_api_key(Path::new(&config.auth.api_key_path))
-            .map_err(|error| error.to_string())?;
-    } else if !config.auth.enabled {
+fn resolve_api_key(configuration: &mut NodeConfiguration) -> Result<(), String> {
+    if configuration.uses_api_key_file() {
+        configuration.authentication.api_key =
+            auth::load_or_create_api_key(Path::new(&configuration.authentication.api_key_path))
+                .map_err(|error| error.to_string())?;
+    } else if !configuration.authentication.enabled {
         warn!(
             "auth.enabled is false: every GraphQL request, mutations included, is served without \
              an API key to any program or account on this machine that can reach the port. \
@@ -167,13 +168,13 @@ enum CliAction {
     Version,
     HealthCheck,
     /// `--node-id` and what follows it (`--ledger NAME`).
-    NodeId(Vec<String>),
+    NodeIdentifier(Vec<String>),
     /// `gl-node user …` and its arguments (`user_cli`).
     User(Vec<String>),
     /// `gl-node ledger …` and its arguments (`ledger_cli`).
     Ledger(Vec<String>),
     /// `gl-node init …` and its arguments (`node_init`).
-    Init(Vec<String>),
+    Initialize(Vec<String>),
     Usage(String),
 }
 
@@ -181,15 +182,15 @@ const USAGE: &str =
     "Usage: gl-node [--health-check | --node-id [--ledger NAME] | --version | user … | ledger … | init …]";
 
 fn parse_cli() -> CliAction {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
+    let mut arguments = std::env::args().skip(1);
+    match arguments.next().as_deref() {
         None => CliAction::Serve,
         Some("--version") | Some("-V") => CliAction::Version,
         Some("--health-check") => CliAction::HealthCheck,
-        Some("--node-id") => CliAction::NodeId(args.collect()),
-        Some("user") => CliAction::User(args.collect()),
-        Some("ledger") => CliAction::Ledger(args.collect()),
-        Some("init") => CliAction::Init(args.collect()),
+        Some("--node-id") => CliAction::NodeIdentifier(arguments.collect()),
+        Some("user") => CliAction::User(arguments.collect()),
+        Some("ledger") => CliAction::Ledger(arguments.collect()),
+        Some("init") => CliAction::Initialize(arguments.collect()),
         Some("--help") | Some("-h") => CliAction::Usage(format!(
             "{USAGE}\n{}\n{}\n{}",
             user_cli::USAGE,
@@ -247,16 +248,17 @@ async fn poll_ledger_file(
 }
 
 fn run_health_check() -> ! {
-    let config_path =
+    let configuration_path =
         std::env::var("GL_NODE_CONFIG").unwrap_or_else(|_| "gl-node.config.json".to_owned());
-    let config = match NodeConfig::load_from_path(&PathBuf::from(&config_path)) {
-        Ok(config) => config,
+    let configuration = match NodeConfiguration::load_from_path(&PathBuf::from(&configuration_path))
+    {
+        Ok(configuration) => configuration,
         Err(error) => {
             eprintln!("health-check: failed to load config: {error}");
             std::process::exit(1);
         }
     };
-    match probe_local_health(&config.bind_address, config.port) {
+    match probe_local_health(&configuration.bind_address, configuration.port) {
         Ok(()) => std::process::exit(0),
         Err(error) => {
             eprintln!("health-check: {error}");
@@ -271,7 +273,7 @@ fn run_health_check() -> ! {
 /// rule boot applies (below): created on first use when P2P is on (CAP-4),
 /// required to exist when only signing is on, none at all otherwise. So the
 /// id printed is the id the node will have, before it ever starts.
-fn run_node_id(args: &[String]) -> ! {
+fn run_node_identifier(arguments: &[String]) -> ! {
     // Warnings to stderr — stdout carries only the id — so a key the loader
     // had to regenerate (an empty key file, L-32: a new identity peers must
     // be told) is said, not silent.
@@ -279,10 +281,11 @@ fn run_node_id(args: &[String]) -> ! {
         .with_writer(std::io::stderr)
         .with_env_filter(tracing_subscriber::EnvFilter::new("warn"))
         .init();
-    let config_path =
+    let configuration_path =
         std::env::var("GL_NODE_CONFIG").unwrap_or_else(|_| "gl-node.config.json".to_owned());
-    let config = match NodeConfig::load_from_path(&PathBuf::from(&config_path)) {
-        Ok(config) => config,
+    let configuration = match NodeConfiguration::load_from_path(&PathBuf::from(&configuration_path))
+    {
+        Ok(configuration) => configuration,
         Err(error) => {
             eprintln!("node-id: failed to load config: {error}");
             std::process::exit(1);
@@ -290,7 +293,7 @@ fn run_node_id(args: &[String]) -> ! {
     };
     // 003: `--ledger NAME` for one of the node's other ledgers, whose key is
     // in its folder; none for the config file's own.
-    let ledger = match user_cli::take_ledger(args) {
+    let ledger = match user_cli::take_ledger(arguments) {
         Ok((ledger, rest)) if rest.is_empty() => ledger,
         Ok((_, rest)) => {
             eprintln!("node-id: unknown argument {}\n{USAGE}", rest[0]);
@@ -301,21 +304,23 @@ fn run_node_id(args: &[String]) -> ! {
             std::process::exit(2);
         }
     };
-    let config = if ledger == config::DEFAULT_LEDGER {
-        config.ledger_config()
+    let configuration = if ledger == config::DEFAULT_LEDGER {
+        configuration.ledger_configuration()
     } else {
-        match config::LedgerConfig::load_folder(&Path::new(&config.ledgers_dir).join(&ledger)) {
-            Ok(config) => config,
+        match config::LedgerConfiguration::load_folder(
+            &Path::new(&configuration.ledgers_directory).join(&ledger),
+        ) {
+            Ok(configuration) => configuration,
             Err(error) => {
                 eprintln!("node-id: ledger {ledger:?}: {error}");
                 std::process::exit(1);
             }
         }
     };
-    let path = PathBuf::from(&config.p2p.secret_key_path);
-    let key = if config.p2p.enabled {
+    let path = PathBuf::from(&configuration.peer_to_peer.secret_key_path);
+    let key = if configuration.peer_to_peer.enabled {
         p2p_service::load_or_create_secret_key(&path)
-    } else if config.signing.enabled {
+    } else if configuration.signing.enabled {
         p2p_service::load_secret_key(&path)
     } else {
         eprintln!("node-id: this node has no key — p2p.enabled and signing.enabled are both off");
@@ -346,17 +351,17 @@ async fn main() {
         CliAction::HealthCheck => {
             run_health_check();
         }
-        CliAction::NodeId(args) => {
-            run_node_id(&args);
+        CliAction::NodeIdentifier(arguments) => {
+            run_node_identifier(&arguments);
         }
-        CliAction::User(args) => {
-            user_cli::run(&args);
+        CliAction::User(arguments) => {
+            user_cli::run(&arguments);
         }
-        CliAction::Ledger(args) => {
-            ledger_cli::run(&args);
+        CliAction::Ledger(arguments) => {
+            ledger_cli::run(&arguments);
         }
-        CliAction::Init(args) => {
-            node_init::run(&args);
+        CliAction::Initialize(arguments) => {
+            node_init::run(&arguments);
         }
         CliAction::Usage(message) => {
             eprintln!("{message}");
@@ -378,22 +383,22 @@ async fn main() {
         .init();
 
     // Determine config path from env or default.
-    let config_path =
+    let configuration_path =
         std::env::var("GL_NODE_CONFIG").unwrap_or_else(|_| "gl-node.config.json".to_owned());
-    let config_path = PathBuf::from(&config_path);
+    let configuration_path = PathBuf::from(&configuration_path);
 
-    info!(path = %config_path.display(), "loading configuration");
+    info!(path = %configuration_path.display(), "loading configuration");
 
-    let mut config = match NodeConfig::load_from_path(&config_path) {
-        Ok(config) => config,
+    let mut configuration = match NodeConfiguration::load_from_path(&configuration_path) {
+        Ok(configuration) => configuration,
         Err(error) => {
             error!(%error, "failed to load configuration — aborting");
             std::process::exit(1);
         }
     };
 
-    if let Err(error) = resolve_api_key(&mut config) {
-        error!(%error, path = %config.auth.api_key_path, "failed to load or create the API key — aborting");
+    if let Err(error) = resolve_api_key(&mut configuration) {
+        error!(%error, path = %configuration.authentication.api_key_path, "failed to load or create the API key — aborting");
         std::process::exit(1);
     }
 
@@ -404,20 +409,20 @@ async fn main() {
     // ledger (`default`), then every folder in `ledgersDir`.
     // 007: the Plaid credentials and the secret-store key, read once; a ledger
     // with `plaid.enabled` refuses to start without them.
-    let plaid_env = match plaid::PlaidEnv::from_env() {
-        Ok(env) => std::sync::Arc::new(env),
+    let plaid_environment = match plaid::PlaidNodeEnvironment::from_environment() {
+        Ok(environment) => std::sync::Arc::new(environment),
         Err(error) => {
             error!(%error, "the Plaid settings in the environment are unusable — aborting");
             std::process::exit(1);
         }
     };
     let node_settings = ledger_runtime::NodeSettings {
-        auth_enabled: config.auth.enabled,
-        operator_key: config.auth.api_key.clone(),
-        graphiql: config.graphiql_enabled(),
-        public_bind: config.is_public(),
-        node_ids: ledger_runtime::NodeIds::default(),
-        plaid: plaid_env,
+        authentication_enabled: configuration.authentication.enabled,
+        operator_key: configuration.authentication.api_key.clone(),
+        graphiql: configuration.graphiql_enabled(),
+        public_bind: configuration.is_public(),
+        node_identifiers: ledger_runtime::NodeIdentifiers::default(),
+        plaid: plaid_environment,
     };
     // Rate limiter keyed on the real client (M-04). With no trusted proxy the
     // key is the TCP peer, which behind a terminator is the proxy itself — one
@@ -432,12 +437,12 @@ async fn main() {
     // the config does not declare — is caught at runtime by the limiter
     // itself, the first time an untrusted peer sends X-Forwarded-For
     // (`RateLimiter::note_untrusted_forwarder`).
-    let trusted_proxies = config.trusted_proxy_set();
+    let trusted_proxies = configuration.trusted_proxy_set();
     if trusted_proxies.is_empty() {
-        if config.is_public() {
+        if configuration.is_public() {
             warn!(
-                tls_mode = %config.tls.mode,
-                public_bind = config.binds_non_loopback(),
+                tls_mode = %configuration.tls.mode,
+                public_bind = configuration.binds_non_loopback(),
                 "trustedProxies is empty on a node that sits behind a reverse proxy — every client behind the proxy shares one rate-limit bucket (M-04), and the proxy is subject to the per-IP connection cap like any single client (M-33); list the proxy address(es) in trustedProxies"
             );
         }
@@ -450,12 +455,12 @@ async fn main() {
     let rate_limiter = RateLimiter::graphql().with_trusted_proxies(trusted_proxies.clone());
 
     let served_ledgers = ledgers::Ledgers::new(
-        config.auth.enabled,
-        config.auth.api_key.clone(),
-        config.http.max_requests_per_ledger,
+        configuration.authentication.enabled,
+        configuration.authentication.api_key.clone(),
+        configuration.http.maximum_requests_per_ledger,
         rate_limiter.clone(),
     );
-    start_ledgers(&config, &node_settings, &served_ledgers).await;
+    start_ledgers(&configuration, &node_settings, &served_ledgers).await;
     // A node with nothing to serve stops, as a one-ledger node whose ledger
     // could not start always has; one healthy ledger is enough to serve.
     if served_ledgers.running_count().await == 0 {
@@ -465,15 +470,15 @@ async fn main() {
 
     // Host / Content-Type / Origin guard state (H-01).
     let guard_state = RequestGuardState {
-        allowed_hosts: Arc::new(config.allowed_host_set()),
-        allowed_origins: Arc::new(config.cors.allowed_origins.iter().cloned().collect()),
+        allowed_hosts: Arc::new(configuration.allowed_host_set()),
+        allowed_origins: Arc::new(configuration.cors.allowed_origins.iter().cloned().collect()),
         // L-51: behind a terminator the node's public origin is https.
-        tls_terminated: config.tls.mode == "terminated",
+        tls_terminated: configuration.tls.mode == "terminated",
     };
 
     // A non-loopback bind with auth disabled is rejected at config validation
     // (M-2), so by this point a public bind always has auth enabled.
-    if config.tls.mode == "terminated" {
+    if configuration.tls.mode == "terminated" {
         info!("TLS assumed terminated at the host or reverse proxy (in-process TLS is not implemented)");
     }
 
@@ -481,24 +486,24 @@ async fn main() {
     // ledgers while the node runs.
     let node_admin = Arc::new(ledger_admin::NodeAdmin::new(
         served_ledgers.clone(),
-        PathBuf::from(&config.ledgers_dir),
+        PathBuf::from(&configuration.ledgers_directory),
         node_settings.clone(),
-        config.max_ledgers,
+        configuration.maximum_ledgers,
     ));
     let application = build_application_with_limiter(
         served_ledgers.clone(),
         guard_state,
-        config.cors_layer(),
-        config.graphiql_enabled(),
+        configuration.cors_layer(),
+        configuration.graphiql_enabled(),
         rate_limiter,
         Some(ledger_admin::node_schema(
             Arc::clone(&node_admin),
-            config.graphiql_enabled(),
+            configuration.graphiql_enabled(),
         )),
     );
 
     // Bind and serve.
-    let bind_address = format!("{}:{}", config.bind_address, config.port);
+    let bind_address = format!("{}:{}", configuration.bind_address, configuration.port);
     let listener = match TcpListener::bind(&bind_address).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -510,10 +515,10 @@ async fn main() {
     info!(
         address = %bind_address,
         version = env!("CARGO_PKG_VERSION"),
-        ledger = %config.ledger_path,
-        auth_enabled = config.auth.enabled,
-        p2p_enabled = config.p2p.enabled,
-        graphiql = config.graphiql_enabled(),
+        ledger = %configuration.ledger_path,
+        auth_enabled = configuration.authentication.enabled,
+        p2p_enabled = configuration.peer_to_peer.enabled,
+        graphiql = configuration.graphiql_enabled(),
         "gl-node starting"
     );
 
@@ -530,7 +535,7 @@ async fn main() {
     let server = http_server::serve_hardened(
         listener,
         application,
-        config.http_server_settings(),
+        configuration.http_server_settings(),
         trusted_proxies,
         shutdown_signal(),
     );
@@ -551,39 +556,45 @@ async fn main() {
 /// and a ledger that fails to start are each logged and recorded as refused;
 /// the rest are served.
 async fn start_ledgers(
-    config: &NodeConfig,
+    configuration: &NodeConfiguration,
     node: &ledger_runtime::NodeSettings,
     served: &ledgers::Ledgers,
 ) {
-    let mut found: Vec<(String, Result<config::LedgerConfig, String>)> = vec![(
+    let mut found: Vec<(String, Result<config::LedgerConfiguration, String>)> = vec![(
         config::DEFAULT_LEDGER.to_owned(),
-        Ok(config.ledger_config()),
+        Ok(configuration.ledger_configuration()),
     )];
-    match config::ledger_folders(Path::new(&config.ledgers_dir)) {
+    match config::ledger_folders(Path::new(&configuration.ledgers_directory)) {
         Ok(folders) => {
             for (name, folder) in folders {
                 // Review I-1: `default` is the config file's ledger, never a
                 // folder's — it is already first in `found`.
                 if name == config::DEFAULT_LEDGER {
-                    error!(dir = %config.ledgers_dir, "a folder or file named \"default\" in ledgersDir is ignored: \"default\" is the config file's own ledger");
+                    error!(dir = %configuration.ledgers_directory, "a folder or file named \"default\" in ledgersDir is ignored: \"default\" is the config file's own ledger");
                     continue;
                 }
                 let loaded = folder.and_then(|path| {
-                    config::LedgerConfig::load_folder(&path).map_err(|error| error.to_string())
+                    config::LedgerConfiguration::load_folder(&path)
+                        .map_err(|error| error.to_string())
                 });
                 found.push((name, loaded));
             }
         }
         Err(error) => {
-            error!(%error, dir = %config.ledgers_dir, "could not read ledgersDir; its ledgers are not served");
+            error!(%error, dir = %configuration.ledgers_directory, "could not read ledgersDir; its ledgers are not served");
         }
     }
-    let candidates: Vec<(&str, &config::LedgerConfig)> = found
+    let candidates: Vec<(&str, &config::LedgerConfiguration)> = found
         .iter()
-        .filter_map(|(name, loaded)| loaded.as_ref().ok().map(|config| (name.as_str(), config)))
+        .filter_map(|(name, loaded)| {
+            loaded
+                .as_ref()
+                .ok()
+                .map(|configuration| (name.as_str(), configuration))
+        })
         .collect();
     let conflicts: std::collections::HashMap<String, String> =
-        config::ledgers_in_conflict(&candidates, config.max_ledgers)
+        config::ledgers_in_conflict(&candidates, configuration.maximum_ledgers)
             .into_iter()
             .collect();
     // 003 step 3: the config file's ledger first — it wins any conflict, a
@@ -607,41 +618,41 @@ async fn start_ledgers(
                 );
                 served.insert_failed(&name, reason).await;
             }
-            (None, Ok(ledger_config)) => queue.push((name, ledger_config)),
+            (None, Ok(ledger_configuration)) => queue.push((name, ledger_configuration)),
             (None, Err(_)) => {}
         }
     }
     // Review: the node ids, settled in order before anything boots in parallel.
     let shared_keys: std::collections::HashMap<String, String> =
-        ledger_runtime::settle_node_keys(&queue, &node.node_ids)
+        ledger_runtime::settle_node_keys(&queue, &node.node_identifiers)
             .into_iter()
             .collect();
     let mut kept = Vec::new();
-    for (name, ledger_config) in queue {
+    for (name, ledger_configuration) in queue {
         match shared_keys.get(&name) {
             Some(reason) => {
                 error!(ledger = %name, %reason, "ledger not served");
                 served.insert_failed(&name, reason.clone()).await;
             }
-            None => kept.push((name, ledger_config)),
+            None => kept.push((name, ledger_configuration)),
         }
     }
     let mut queue = kept.into_iter();
-    if let Some((name, ledger_config)) = queue.next() {
-        let started = ledger_runtime::start(&name, &ledger_config, node).await;
+    if let Some((name, ledger_configuration)) = queue.next() {
+        let started = ledger_runtime::start(&name, &ledger_configuration, node).await;
         serve_started(served, &name, started, node.graphiql).await;
     }
     let parallel = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
     let gate = Arc::new(tokio::sync::Semaphore::new(parallel));
     let mut starting = tokio::task::JoinSet::new();
-    for (name, ledger_config) in queue {
+    for (name, ledger_configuration) in queue {
         let (gate, node) = (Arc::clone(&gate), node.clone());
         starting.spawn(async move {
             let _turn = gate
                 .acquire_owned()
                 .await
                 .expect("the boot gate is never closed");
-            let started = ledger_runtime::start(&name, &ledger_config, &node).await;
+            let started = ledger_runtime::start(&name, &ledger_configuration, &node).await;
             (name, started)
         });
     }
@@ -691,8 +702,8 @@ async fn serve_started(
 /// built from `trustedProxies`.
 #[cfg(test)]
 pub(crate) fn build_application(
-    schema: AppSchema,
-    auth_state: AuthState,
+    schema: ApplicationSchema,
+    authentication_state: AuthenticationState,
     health_state: HealthState,
     guard_state: RequestGuardState,
     cors: CorsLayer,
@@ -700,15 +711,15 @@ pub(crate) fn build_application(
 ) -> Router {
     // 003: the node serving this one ledger as its `default`.
     let ledgers = ledgers::Ledgers::new(
-        auth_state.enabled,
-        auth_state.api_key.clone(),
-        config::default_max_requests_per_ledger(),
+        authentication_state.enabled,
+        authentication_state.api_key.clone(),
+        config::default_maximum_requests_per_ledger(),
         RateLimiter::graphql(),
     );
     ledgers.insert_parts(
         config::DEFAULT_LEDGER,
         schema,
-        auth_state,
+        authentication_state,
         health_state,
         graphiql,
     );
@@ -856,7 +867,7 @@ pub(crate) fn application_routes(
         .merge(webhook_routes)
         .merge(graphql_routes)
         .merge(node_routes)
-        .layer(RequestBodyLimitLayer::new(GRAPHQL_MAX_BODY_BYTES))
+        .layer(RequestBodyLimitLayer::new(GRAPHQL_MAXIMUM_BODY_BYTES))
         .layer(cors)
 }
 
@@ -871,11 +882,11 @@ pub(crate) fn application_routes(
 /// from (L-23), for the same reason: the signer and the ALPN verifier must bind
 /// the *same* domain, so this function must not be able to derive its own.
 fn build_signature_provider(
-    config: &config::LedgerConfig,
+    configuration: &config::LedgerConfiguration,
     node_secret_key: Option<&p2p_service::NodeSecretKey>,
-    mesh_id: &str,
+    mesh_identifier: &str,
 ) -> Option<Arc<dyn security::signing::SignatureProvider>> {
-    if config.signing.enabled {
+    if configuration.signing.enabled {
         let Some(secret_key) = node_secret_key else {
             // 003: an error for this ledger, not an exit of the node.
             error!("signing enabled but no secret key was loaded; this ledger is not served");
@@ -887,16 +898,16 @@ fn build_signature_provider(
         // own format, so the provider signs them in that format's message.
         let provider = security::signing::PeerKeySignatureProvider::from_bytes(
             secret_key.bytes(),
-            mesh_id.to_owned(),
+            mesh_identifier.to_owned(),
         )
         .with_version(p2p::union_merge::signature_version(
-            config.format.record_format(),
+            configuration.format.record_format(),
         ));
-        info!(public_key = %provider.public_key_hex(), "signing enabled");
+        info!(public_key = %provider.public_key_hexadecimal(), "signing enabled");
         Some(Arc::new(provider))
     } else {
         info!("signing disabled");
-        Some(Arc::new(security::signing::NoopSignatureProvider))
+        Some(Arc::new(security::signing::DisabledSignatureProvider))
     }
 }
 
@@ -990,30 +1001,33 @@ mod tests {
     fn h01_a_default_loopback_node_serves_with_its_key_file() {
         let directory = tempfile::tempdir().expect("temp dir");
         let key_path = directory.path().join("api.key");
-        let load = |auth: &str| {
+        let load = |authentication: &str| {
             let mut file = tempfile::NamedTempFile::new().expect("temp config file");
             std::io::Write::write_all(
                 &mut file,
-                format!(r#"{{ "ledgerPath": "./data/ledger.bean"{auth} }}"#).as_bytes(),
+                format!(r#"{{ "ledgerPath": "./data/ledger.bean"{authentication} }}"#).as_bytes(),
             )
             .expect("write config");
-            NodeConfig::load_from_path(&file.path().to_path_buf()).expect("loads")
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("loads")
         };
         let key_setting = format!(
             r#", "auth": {{ "apiKeyPath": {} }}"#,
             serde_json::to_string(key_path.to_str().expect("utf-8 path")).expect("json")
         );
-        let mut config = load(&key_setting);
-        resolve_api_key(&mut config).expect("resolved");
-        assert!(config.auth.enabled);
-        assert_eq!(config.auth.api_key.len(), 64);
+        let mut configuration = load(&key_setting);
+        resolve_api_key(&mut configuration).expect("resolved");
+        assert!(configuration.authentication.enabled);
+        assert_eq!(configuration.authentication.api_key.len(), 64);
         assert_eq!(
             std::fs::read_to_string(&key_path).expect("the key file"),
-            config.auth.api_key
+            configuration.authentication.api_key
         );
         let mut restarted = load(&key_setting);
         resolve_api_key(&mut restarted).expect("resolved");
-        assert_eq!(restarted.auth.api_key, config.auth.api_key);
+        assert_eq!(
+            restarted.authentication.api_key,
+            configuration.authentication.api_key
+        );
 
         std::fs::remove_file(&key_path).expect("remove");
         let disabled = format!(
@@ -1022,7 +1036,7 @@ mod tests {
         );
         let mut off = load(&disabled);
         resolve_api_key(&mut off).expect("resolved");
-        assert!(off.auth.api_key.is_empty());
+        assert!(off.authentication.api_key.is_empty());
         assert!(!key_path.exists(), "auth off generates no key");
     }
 
@@ -1156,9 +1170,9 @@ mod tests {
     fn ledger_created_on_boot_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
 
-        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
         // A nested directory, so the parent-directory step is exercised too.
-        let ledger_path = temp_dir.path().join("nested").join("fresh.bean");
+        let ledger_path = temporary_directory.path().join("nested").join("fresh.bean");
 
         // SAFETY: `umask` is process-global. Forced to 0 so a permissive
         // developer umask cannot mask the bug, and restored immediately.
@@ -1200,8 +1214,12 @@ mod tests {
     /// Preparing the ledger path is directory-only and idempotent.
     #[test]
     fn ensure_ledger_parent_directory_creates_only_directories() {
-        let temp_dir = tempfile::tempdir().expect("temp dir");
-        let ledger_path = temp_dir.path().join("a").join("b").join("ledger.bean");
+        let temporary_directory = tempfile::tempdir().expect("temp dir");
+        let ledger_path = temporary_directory
+            .path()
+            .join("a")
+            .join("b")
+            .join("ledger.bean");
 
         ensure_ledger_parent_directory(&ledger_path).expect("first call");
         ensure_ledger_parent_directory(&ledger_path).expect("second call is a no-op");
@@ -1245,20 +1263,20 @@ mod tests {
         use std::collections::BTreeMap;
 
         /// Parse and validate a config exactly as boot does.
-        fn load_config(json: &str) -> NodeConfig {
+        fn load_configuration(json: &str) -> NodeConfiguration {
             use std::io::Write;
             let mut file = tempfile::NamedTempFile::new().expect("temp config file");
             file.write_all(json.as_bytes()).expect("write temp config");
-            NodeConfig::load_from_path(&file.path().to_path_buf()).expect("config must load")
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("config must load")
         }
 
         /// A signing-enabled config on `topic`, with `mesh_id` set or not.
-        fn config_for(topic: &str, mesh_id: Option<&str>) -> NodeConfig {
-            let mesh_field = match mesh_id {
+        fn configuration_for(topic: &str, mesh_identifier: Option<&str>) -> NodeConfiguration {
+            let mesh_field = match mesh_identifier {
                 Some(value) => format!(r#", "meshId": "{value}""#),
                 None => String::new(),
             };
-            load_config(&format!(
+            load_configuration(&format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean",
                       "signing": {{ "enabled": true }},
                       "p2p": {{ "swarmTopic": "{topic}"{mesh_field} }} }}"#
@@ -1266,23 +1284,25 @@ mod tests {
         }
 
         /// A node's key material, created once per test in a temp directory.
-        fn node_key(dir: &std::path::Path) -> p2p_service::NodeSecretKey {
-            p2p_service::load_or_create_secret_key(&dir.join("node.secret")).expect("create key")
+        fn node_key(directory: &std::path::Path) -> p2p_service::NodeSecretKey {
+            p2p_service::load_or_create_secret_key(&directory.join("node.secret"))
+                .expect("create key")
         }
 
-        fn author_hex(key: &p2p_service::NodeSecretKey) -> String {
+        fn author_hexadecimal(key: &p2p_service::NodeSecretKey) -> String {
             security::signing::PeerKeySignatureProvider::from_bytes(key.bytes(), String::new())
-                .public_key_hex()
+                .public_key_hexadecimal()
         }
 
         /// The exact resolve-then-pass `main` performs — no site may re-derive
         /// the domain from `swarm_topic` on its own.
         fn signer_for(
-            config: &NodeConfig,
+            configuration: &NodeConfiguration,
             key: &p2p_service::NodeSecretKey,
         ) -> Arc<dyn SignatureProvider> {
-            let domain = config.p2p.signature_domain().to_owned();
-            build_signature_provider(&config.ledger_config(), Some(key), &domain).expect("a signer")
+            let domain = configuration.peer_to_peer.signature_domain().to_owned();
+            build_signature_provider(&configuration.ledger_configuration(), Some(key), &domain)
+                .expect("a signer")
         }
 
         /// A signed transaction as it arrives over ALPN: economic body plus the
@@ -1326,7 +1346,7 @@ mod tests {
                 metadata: BTreeMap::new(),
             };
             let record = Directive::Transaction(transaction.clone());
-            let content_id = ledger::hash::compute_content_id(&record);
+            let record_content_identifier = ledger::hash::compute_content_identifier(&record);
             // Signed in the record's own format, as the node's signer callback
             // signs every record — not in the provider's default version,
             // which is v4 on a node writing Format v2 (the default) while this
@@ -1335,7 +1355,7 @@ mod tests {
                 .sign_in(
                     p2p::union_merge::signature_version(ledger::hash::RecordFormat::of(&record)),
                     &SignableMessage {
-                        content_id: &content_id,
+                        content_identifier: &record_content_identifier,
                         is_transaction: true,
                         parents: "",
                         lamport: "1",
@@ -1363,26 +1383,28 @@ mod tests {
         /// "one operator runs nodes on two meshes, or a key is allowlisted on
         /// both" case, where nothing but the domain separates them.
         #[test]
-        fn mesh_id_domains_refuse_cross_mesh_replay() {
-            let dir = tempfile::tempdir().expect("temp dir");
-            let key = node_key(dir.path());
-            let author = author_hex(&key);
+        fn mesh_identifier_domains_refuse_cross_mesh_replay() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let key = node_key(directory.path());
+            let author = author_hexadecimal(&key);
 
             let shared_topic = "my-org/ledger";
-            let config_a = config_for(shared_topic, Some("11111111-1111-4111-8111-111111111111"));
-            let config_b = config_for(shared_topic, Some("22222222-2222-4222-8222-222222222222"));
+            let configuration_a =
+                configuration_for(shared_topic, Some("11111111-1111-4111-8111-111111111111"));
+            let configuration_b =
+                configuration_for(shared_topic, Some("22222222-2222-4222-8222-222222222222"));
             assert_eq!(
-                config_a.p2p.swarm_topic, config_b.p2p.swarm_topic,
+                configuration_a.peer_to_peer.swarm_topic, configuration_b.peer_to_peer.swarm_topic,
                 "the whole point is that the topic is shared"
             );
 
-            let directive = signed_directive(signer_for(&config_a, &key).as_ref(), &author);
+            let directive = signed_directive(signer_for(&configuration_a, &key).as_ref(), &author);
 
             // Mesh A — the mesh it was signed for — accepts it.
             p2p::union_merge::verify_remote_signature(
                 &directive,
                 true,
-                config_a.p2p.signature_domain(),
+                configuration_a.peer_to_peer.signature_domain(),
             )
             .expect("a directive must verify on the mesh it was signed for");
 
@@ -1390,7 +1412,7 @@ mod tests {
             let error = p2p::union_merge::verify_remote_signature(
                 &directive,
                 true,
-                config_b.p2p.signature_domain(),
+                configuration_b.peer_to_peer.signature_domain(),
             )
             .expect_err(
                 "REPLAY ACCEPTED: a directive signed for mesh A verified on mesh B — the two \
@@ -1405,8 +1427,8 @@ mod tests {
             // Stated last so the behavioural assertions above are what fails if
             // the domain ever collapses back onto the topic.
             assert_ne!(
-                config_a.p2p.signature_domain(),
-                config_b.p2p.signature_domain(),
+                configuration_a.peer_to_peer.signature_domain(),
+                configuration_b.peer_to_peer.signature_domain(),
                 "distinct mesh ids must resolve to distinct signature domains"
             );
         }
@@ -1419,10 +1441,10 @@ mod tests {
         /// A signature is checked by *reconstructing* the signed message, so
         /// any other value would invalidate every signature the mesh holds.
         #[test]
-        fn a_mesh_id_set_to_the_old_topic_keeps_a_pre_l23_history_verifying() {
-            let dir = tempfile::tempdir().expect("temp dir");
-            let key = node_key(dir.path());
-            let author = author_hex(&key);
+        fn a_mesh_identifier_set_to_the_old_topic_keeps_a_pre_l23_history_verifying() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let key = node_key(directory.path());
+            let author = author_hexadecimal(&key);
 
             // Signed as a pre-L-23 node did: under the topic string itself.
             let pre_l23: Arc<dyn SignatureProvider> =
@@ -1432,22 +1454,25 @@ mod tests {
                 ));
             let directive = signed_directive(pre_l23.as_ref(), &author);
 
-            let remedied = config_for("my-org/ledger", Some("my-org/ledger"));
-            assert_eq!(remedied.p2p.signature_domain_source(), "p2p.meshId");
+            let remedied = configuration_for("my-org/ledger", Some("my-org/ledger"));
+            assert_eq!(
+                remedied.peer_to_peer.signature_domain_source(),
+                "p2p.meshId"
+            );
             p2p::union_merge::verify_remote_signature(
                 &directive,
                 true,
-                remedied.p2p.signature_domain(),
+                remedied.peer_to_peer.signature_domain(),
             )
             .expect("meshId = the old topic must keep the history verifying");
-            let fresh = config_for(
+            let fresh = configuration_for(
                 "my-org/ledger",
                 Some("44444444-4444-4444-8444-444444444444"),
             );
             p2p::union_merge::verify_remote_signature(
                 &directive,
                 true,
-                fresh.p2p.signature_domain(),
+                fresh.peer_to_peer.signature_domain(),
             )
             .expect_err("any other meshId is a new domain");
         }
@@ -1457,21 +1482,24 @@ mod tests {
         /// under the topic itself, the same change breaks verification, which
         /// is the coupling L-23 removes.
         #[test]
-        fn mesh_id_survives_a_swarm_topic_change() {
-            let dir = tempfile::tempdir().expect("temp dir");
-            let key = node_key(dir.path());
-            let author = author_hex(&key);
+        fn mesh_identifier_survives_a_swarm_topic_change() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let key = node_key(directory.path());
+            let author = author_hexadecimal(&key);
             let mesh = "33333333-3333-4333-8333-333333333333";
 
-            let before = config_for("my-org/ledger", Some(mesh));
-            let after = config_for("my-org/ledger-renamed", Some(mesh));
-            assert_ne!(before.p2p.swarm_topic, after.p2p.swarm_topic);
+            let before = configuration_for("my-org/ledger", Some(mesh));
+            let after = configuration_for("my-org/ledger-renamed", Some(mesh));
+            assert_ne!(
+                before.peer_to_peer.swarm_topic,
+                after.peer_to_peer.swarm_topic
+            );
 
             let directive = signed_directive(signer_for(&before, &key).as_ref(), &author);
             p2p::union_merge::verify_remote_signature(
                 &directive,
                 true,
-                after.p2p.signature_domain(),
+                after.peer_to_peer.signature_domain(),
             )
             .expect("a mesh id must outlive the gossip topic it was once tied to");
 
@@ -1492,23 +1520,26 @@ mod tests {
         /// value — neither reads `swarm_topic` for itself.
         #[test]
         fn resolved_domain_reaches_both_the_signer_and_the_alpn_verifier() {
-            let dir = tempfile::tempdir().expect("temp dir");
-            let key = node_key(dir.path());
-            let author = author_hex(&key);
-            let config = config_for(
+            let directory = tempfile::tempdir().expect("temp dir");
+            let key = node_key(directory.path());
+            let author = author_hexadecimal(&key);
+            let configuration = configuration_for(
                 "my-org/ledger",
                 Some("44444444-4444-4444-8444-444444444444"),
             );
 
             // What `main` computes once and hands to both consumers.
-            let domain = config.p2p.signature_domain().to_owned();
+            let domain = configuration.peer_to_peer.signature_domain().to_owned();
             assert_eq!(domain, "44444444-4444-4444-8444-444444444444");
-            assert_eq!(config.p2p.signature_domain_source(), "p2p.meshId");
+            assert_eq!(
+                configuration.peer_to_peer.signature_domain_source(),
+                "p2p.meshId"
+            );
 
             let handler_domain = anti_entropy_alpn::AntiEntropyHandler {
                 ledger: Arc::new(RwLock::new(
                     ledger::service::LedgerService::boot(
-                        dir.path().join("ledger.bean"),
+                        directory.path().join("ledger.bean"),
                         "local".to_owned(),
                     )
                     .expect("boot ledger"),
@@ -1517,7 +1548,7 @@ mod tests {
                 orphan_buffer: Arc::new(RwLock::new(OrphanBuffer::new())),
                 allowlist: p2p::allowlist::PeerAllowlist::parse(&[]).expect("allowlist"),
                 signing_enabled: true,
-                mesh_id: domain.clone(),
+                mesh_identifier: domain.clone(),
                 timeouts: anti_entropy_alpn::AntiEntropyTimeouts::default(),
                 limits: connection_limiter::AntiEntropyLimits::default(),
                 limiter: connection_limiter::ConnectionLimiter::new(
@@ -1528,17 +1559,17 @@ mod tests {
                 join_peer: None,
                 wire_codec: p2p::protocol::WireCodec::V1,
             }
-            .mesh_id;
+            .mesh_identifier;
             assert_eq!(
                 handler_domain, domain,
                 "the ALPN handler must carry the resolved domain, not the topic"
             );
             assert_ne!(
-                handler_domain, config.p2p.swarm_topic,
+                handler_domain, configuration.peer_to_peer.swarm_topic,
                 "and it must not be the swarm topic when a mesh id is configured"
             );
 
-            let directive = signed_directive(signer_for(&config, &key).as_ref(), &author);
+            let directive = signed_directive(signer_for(&configuration, &key).as_ref(), &author);
             p2p::union_merge::verify_remote_signature(&directive, true, &handler_domain)
                 .expect("the signer's domain and the handler's domain must be the same value");
         }

@@ -64,7 +64,7 @@ const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Concurrent connections this process will hold open.
-const DEFAULT_MAX_CONNECTIONS: usize = 1024;
+const DEFAULT_MAXIMUM_CONNECTIONS: usize = 1024;
 
 /// Concurrent connections one client address may hold (M-33).
 ///
@@ -81,7 +81,7 @@ const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 /// the rate limiter's M-04b rule, so rotating inside one allocation buys
 /// nothing. But IPv6 is routed in larger blocks than that: one routed /48 is
 /// 65,536 distinct /64 keys, each with its own 64 slots, far past the global
-/// [`DEFAULT_MAX_CONNECTIONS`] of 1,024. So this cap stops a single IPv4
+/// [`DEFAULT_MAXIMUM_CONNECTIONS`] of 1,024. So this cap stops a single IPv4
 /// address or a single /64 from taking every slot, and nothing wider; an
 /// attacker holding a /48 meets only the global cap, exactly as before M-33.
 /// Bounding per-prefix fan-in beyond a /64 is the upstream proxy's or the
@@ -91,7 +91,7 @@ const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 /// nothing and spawns nothing, and what a reconnect loop costs is the kernel's
 /// accept-and-close, which a user-space cooldown cannot avoid (L-61 residual,
 /// see `docs/audits/OUTSTANDING_TASKS_09_22_v2.md` T71).
-const DEFAULT_MAX_CONNECTIONS_PER_IP: usize = 64;
+const DEFAULT_MAXIMUM_CONNECTIONS_PER_IP: usize = 64;
 
 /// Minimum gap between "per-IP cap reached" warnings, so a client hammering
 /// the cap costs one log line per interval rather than one per connection.
@@ -118,9 +118,9 @@ const PER_IP_REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10);
 /// ~1.75× this value (114,688 bytes here) before the `len >= max` check runs
 /// — measured: a 100 KiB `Host` parses, a 200 KiB one is 431'd. What bounds
 /// the LOG LINE is therefore the guard's 128-character excerpt
-/// (`request_guard::MAX_ECHOED_HEADER_CHARS`); this bounds what the guard can
+/// (`request_guard::MAXIMUM_ECHOED_HEADER_CHARS`); this bounds what the guard can
 /// ever be handed, and what an idle connection can make hyper hold.
-pub(crate) const HTTP1_MAX_BUF_SIZE: usize = 64 * 1024;
+pub(crate) const HTTP1_MAXIMUM_BUFFER_SIZE: usize = 64 * 1024;
 
 /// How long graceful shutdown waits for in-flight connections to drain.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -131,7 +131,7 @@ const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 /// Connection-level limits applied by [`serve_hardened`] (M-13).
 ///
 /// Populated from the optional `http` config section; see
-/// `NodeConfig::http_server_settings`. [`Default`] is the single source of the
+/// `NodeConfiguration::http_server_settings`. [`Default`] is the single source of the
 /// shipped values, so an absent config section and this struct cannot disagree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HttpServerSettings {
@@ -141,10 +141,10 @@ pub struct HttpServerSettings {
     /// Time a single request gets end to end, including body read and execution.
     pub request_timeout: Duration,
     /// Ceiling on concurrently served connections.
-    pub max_connections: usize,
+    pub maximum_connections: usize,
     /// Ceiling on concurrently served connections from one client address
     /// (M-33). Effective value is `min(this, max_connections)`.
-    pub max_connections_per_ip: usize,
+    pub maximum_connections_per_ip: usize,
 }
 
 impl Default for HttpServerSettings {
@@ -152,8 +152,8 @@ impl Default for HttpServerSettings {
         Self {
             header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
-            max_connections: DEFAULT_MAX_CONNECTIONS,
-            max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP,
+            maximum_connections: DEFAULT_MAXIMUM_CONNECTIONS,
+            maximum_connections_per_ip: DEFAULT_MAXIMUM_CONNECTIONS_PER_IP,
         }
     }
 }
@@ -166,10 +166,10 @@ impl Default for HttpServerSettings {
 /// spellings folded in, M-30) or an IPv6 /64. Rotating addresses inside one
 /// allocation does not buy extra slots — but a routed /48 is 65,536 such keys,
 /// so this bounds one address or one /64, not one network (L-61; see
-/// [`DEFAULT_MAX_CONNECTIONS_PER_IP`]).
+/// [`DEFAULT_MAXIMUM_CONNECTIONS_PER_IP`]).
 struct PerIpConnections {
     counts: Mutex<HashMap<IpAddr, usize>>,
-    max_per_ip: usize,
+    maximum_per_ip: usize,
     /// Canonical addresses never counted: the configured trusted proxies.
     exempt: HashSet<IpAddr>,
     /// When the last refusal was logged at `warn`.
@@ -184,10 +184,10 @@ struct PerIpSlot {
 }
 
 impl PerIpConnections {
-    fn new(max_per_ip: usize, exempt: HashSet<IpAddr>) -> Arc<Self> {
+    fn new(maximum_per_ip: usize, exempt: HashSet<IpAddr>) -> Arc<Self> {
         Arc::new(Self {
             counts: Mutex::new(HashMap::new()),
-            max_per_ip: max_per_ip.max(1),
+            maximum_per_ip: maximum_per_ip.max(1),
             exempt: exempt
                 .into_iter()
                 .map(crate::rate_limit::canonical_ip)
@@ -197,7 +197,7 @@ impl PerIpConnections {
     }
 
     /// Admit one connection from `peer`, or `None` when its address already
-    /// holds `max_per_ip`. A refusal changes nothing.
+    /// holds `maximum_per_ip`. A refusal changes nothing.
     fn try_admit(self: &Arc<Self>, peer: IpAddr) -> Option<PerIpSlot> {
         if self.exempt.contains(&crate::rate_limit::canonical_ip(peer)) {
             return Some(PerIpSlot {
@@ -211,7 +211,7 @@ impl PerIpConnections {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let current = counts.get(&key).copied().unwrap_or(0);
-        if current >= self.max_per_ip {
+        if current >= self.maximum_per_ip {
             return None;
         }
         counts.insert(key, current + 1);
@@ -291,10 +291,12 @@ where
     let mut make_service = application.into_make_service_with_connect_info::<SocketAddr>();
 
     // A zero cap would silently accept nothing; treat it as "one at a time".
-    let max_connections = settings.max_connections.max(1);
-    let connection_slots = Arc::new(Semaphore::new(max_connections));
-    let max_connections_per_ip = settings.max_connections_per_ip.clamp(1, max_connections);
-    let per_ip = PerIpConnections::new(max_connections_per_ip, per_ip_exempt);
+    let maximum_connections = settings.maximum_connections.max(1);
+    let connection_slots = Arc::new(Semaphore::new(maximum_connections));
+    let maximum_connections_per_ip = settings
+        .maximum_connections_per_ip
+        .clamp(1, maximum_connections);
+    let per_ip = PerIpConnections::new(maximum_connections_per_ip, per_ip_exempt);
     let graceful = GracefulShutdown::new();
 
     // M-22: HTTP/1.1 only, and — the part that actually does it — served with
@@ -327,15 +329,15 @@ where
         .http1()
         .timer(TokioTimer::new())
         .header_read_timeout(settings.header_read_timeout)
-        .max_buf_size(HTTP1_MAX_BUF_SIZE);
+        .max_buf_size(HTTP1_MAXIMUM_BUFFER_SIZE);
     // No `.http2()` configuration: with HTTP/2 unreachable (M-22) its
     // keep-alive probes would be dead settings that read as live protection.
 
     info!(
         header_read_timeout_ms = settings.header_read_timeout.as_millis(),
         request_timeout_ms = settings.request_timeout.as_millis(),
-        max_connections,
-        max_connections_per_ip,
+        max_connections = maximum_connections,
+        max_connections_per_ip = maximum_connections_per_ip,
         per_ip_exempt = per_ip.exempt.len(),
         "serving HTTP/1.1 with connection limits (M-13, M-22, M-33)"
     );
@@ -370,7 +372,7 @@ where
             if per_ip.should_log_refusal(Instant::now()) {
                 warn!(
                     peer = %remote_address,
-                    max_connections_per_ip,
+                    max_connections_per_ip = maximum_connections_per_ip,
                     "refusing connection: this client already holds its per-IP share of \
                      connections (M-33); further refusals are logged at most every 10s"
                 );
@@ -452,8 +454,8 @@ async fn accept_with_permit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::AuthState;
-    use crate::config::NodeConfig;
+    use crate::auth::AuthenticationState;
+    use crate::config::NodeConfiguration;
     use crate::graphql::broadcast::TransactionBroadcast;
     use crate::graphql::{build_schema_with_service, SharedLedger};
     use crate::health::HealthState;
@@ -491,8 +493,8 @@ mod tests {
         HttpServerSettings {
             header_read_timeout: HEADER_TIMEOUT,
             request_timeout: REQUEST_TIMEOUT,
-            max_connections: 8,
-            max_connections_per_ip: 8,
+            maximum_connections: 8,
+            maximum_connections_per_ip: 8,
         }
     }
 
@@ -720,7 +722,7 @@ mod tests {
     // — 1b. M-41: a request head hyper will not buffer —
 
     /// T66 / M-41: a 200 KiB `Host` value never reaches the request guard —
-    /// hyper refuses the head at `HTTP1_MAX_BUF_SIZE` with a 431 (or closes
+    /// hyper refuses the head at `HTTP1_MAXIMUM_BUFFER_SIZE` with a 431 (or closes
     /// the connection), so there is nothing for the guard to echo. Before
     /// `max_buf_size` was set, hyper buffered up to 417,792 bytes and the
     /// guard logged the whole value, once per request, outside every limiter.
@@ -734,7 +736,7 @@ mod tests {
 
         let mut stream = TcpStream::connect(server.address).await.expect("connect");
         let host = format!("evil.example.{}", "a".repeat(200 * 1024));
-        assert!(host.len() > 2 * HTTP1_MAX_BUF_SIZE && host.len() < 417_792);
+        assert!(host.len() > 2 * HTTP1_MAXIMUM_BUFFER_SIZE && host.len() < 417_792);
         let head = format!("GET /health HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
         // The server may close mid-write once it has seen enough; that is the
         // refusal, not a test failure.
@@ -829,8 +831,8 @@ mod tests {
         let settings = HttpServerSettings {
             header_read_timeout: capped_header_timeout,
             request_timeout: REQUEST_TIMEOUT,
-            max_connections: 2,
-            max_connections_per_ip: 2,
+            maximum_connections: 2,
+            maximum_connections_per_ip: 2,
         };
         let server = spawn_server(test_router(), settings).await;
 
@@ -879,8 +881,8 @@ mod tests {
             HttpServerSettings {
                 header_read_timeout: capped_header_timeout,
                 request_timeout: REQUEST_TIMEOUT,
-                max_connections: 64,
-                max_connections_per_ip: 64,
+                maximum_connections: 64,
+                maximum_connections_per_ip: 64,
             },
         )
         .await;
@@ -974,7 +976,7 @@ mod tests {
     // — ConnectInfo is still wired: the rate limiter keys on it (H-2) —
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn connect_info_carries_the_real_peer_address() {
+    async fn connect_information_carries_the_real_peer_address() {
         let _serialized = NET_TEST_LOCK.lock().await;
         let server = spawn_server(test_router(), short_settings()).await;
 
@@ -1234,7 +1236,7 @@ mod tests {
             );
             return;
         };
-        let second_source_is_v4 = victim_target.is_ipv4();
+        let second_source_is_version_four = victim_target.is_ipv4();
         let long_head_timeout = Duration::from_secs(8);
         warm_up_loopback().await;
         let server = spawn_on(
@@ -1243,8 +1245,8 @@ mod tests {
             HttpServerSettings {
                 header_read_timeout: long_head_timeout,
                 request_timeout: long_head_timeout,
-                max_connections: 4,
-                max_connections_per_ip: 2,
+                maximum_connections: 4,
+                maximum_connections_per_ip: 2,
             },
             HashSet::new(),
         );
@@ -1261,7 +1263,7 @@ mod tests {
         // The victim first: a second address is served at once, while the
         // attacker is still holding everything it was allowed to keep. Pre-T55
         // it would wait in the backlog until the attacker's 8s head timeout.
-        let mut victim = connect_from(victim_target, second_source_is_v4).await;
+        let mut victim = connect_from(victim_target, second_source_is_version_four).await;
         victim
             .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
             .await
@@ -1370,12 +1372,13 @@ mod tests {
     /// Assemble the real router the same way `main` does (mirrors the helper in
     /// `request_guard.rs` tests).
     fn build_real_application() -> (tempfile::TempDir, Router) {
-        let mut config_file = NamedTempFile::new().expect("temp config");
-        config_file
+        let mut configuration_file = NamedTempFile::new().expect("temp config");
+        configuration_file
             .write_all(br#"{ "ledgerPath": "./data/ledger.bean" }"#)
             .expect("write temp config");
-        let config = NodeConfig::load_from_path(&config_file.path().to_path_buf())
-            .expect("config should load");
+        let configuration =
+            NodeConfiguration::load_from_path(&configuration_file.path().to_path_buf())
+                .expect("config should load");
 
         let directory = tempfile::tempdir().expect("temp dir");
         let bean_path = directory.path().join("http_server.bean");
@@ -1388,13 +1391,13 @@ mod tests {
             shared.clone(),
             TransactionBroadcast::new(),
             peer_registry.clone(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
         let application = crate::build_application(
             schema,
-            AuthState {
+            AuthenticationState {
                 enabled: false,
                 api_key: String::new(),
                 access: None,
@@ -1403,15 +1406,17 @@ mod tests {
                 ledger: shared,
                 peer_registry,
                 public_bind: false,
-                auth: AuthState {
+                authentication: AuthenticationState {
                     enabled: false,
                     api_key: String::new(),
                     access: None,
                 },
             },
             RequestGuardState {
-                allowed_hosts: Arc::new(config.allowed_host_set()),
-                allowed_origins: Arc::new(config.cors.allowed_origins.iter().cloned().collect()),
+                allowed_hosts: Arc::new(configuration.allowed_host_set()),
+                allowed_origins: Arc::new(
+                    configuration.cors.allowed_origins.iter().cloned().collect(),
+                ),
                 tls_terminated: false,
             },
             CorsLayer::new(),

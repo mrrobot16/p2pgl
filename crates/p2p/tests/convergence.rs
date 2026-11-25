@@ -42,11 +42,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use chrono::NaiveDate;
-use ledger::hash::compute_content_id;
+use ledger::hash::compute_content_identifier;
 use ledger::model::{Amount, Directive, Flag, Open, Posting, Transaction};
 use ledger::service::{
     DirectiveSigner, LedgerService, PostingInput, RemoteSource, ServiceError, TransactionInput,
-    MAX_LAMPORT_ADVANCE, MAX_PARENTS,
+    MAXIMUM_LAMPORT_ADVANCE, MAXIMUM_PARENTS,
 };
 use ledger::validate::ValidationError;
 use p2p::allowlist::PeerAllowlist;
@@ -62,15 +62,15 @@ use rust_decimal::Decimal;
 use security::signing::{PeerKeySignatureProvider, SignableMessage, SignatureProvider};
 
 /// Every key in the harness signs for this mesh (L2 / L-23 binding).
-const MESH_ID: &str = "convergence-harness";
+const MESH_IDENTIFIER: &str = "convergence-harness";
 /// Signing is on: intake refuses an unsigned or mis-signed envelope.
 const SIGNING_ENABLED: bool = true;
 /// Bound on rounds to a fixed point. The DAG is monotone and the pool finite,
 /// so a mesh still changing after this many rounds is a harness bug.
-const MAX_ROUNDS: usize = 40;
+const MAXIMUM_ROUNDS: usize = 40;
 
-fn day(d: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(2024, 1, d).expect("valid date")
+fn day(day_number: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2024, 1, day_number).expect("valid date")
 }
 
 fn far_future() -> NaiveDate {
@@ -80,25 +80,25 @@ fn far_future() -> NaiveDate {
 // ─── Deterministic randomness (no `rand` dependency needed) ─────────────────
 
 /// xorshift64* — deterministic per seed, good enough to pick subsets and orders.
-struct Rng(u64);
+struct RandomGenerator(u64);
 
-impl Rng {
+impl RandomGenerator {
     fn new(seed: u64) -> Self {
-        Rng((seed ^ 0x9E37_79B9_7F4A_7C15) | 1)
+        RandomGenerator((seed ^ 0x9E37_79B9_7F4A_7C15) | 1)
     }
 
     fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.0 = x;
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        let mut state = self.0;
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        self.0 = state;
+        state.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
     /// Uniform in `0..n`; `n` must be non-zero.
-    fn below(&mut self, n: usize) -> usize {
-        usize::try_from(self.next_u64() % u64::try_from(n).expect("usize fits u64"))
+    fn below(&mut self, bound: usize) -> usize {
+        usize::try_from(self.next_u64() % u64::try_from(bound).expect("usize fits u64"))
             .expect("bounded by n")
     }
 
@@ -107,9 +107,9 @@ impl Rng {
     }
 
     fn shuffle<T>(&mut self, items: &mut [T]) {
-        for i in (1..items.len()).rev() {
-            let j = self.below(i + 1);
-            items.swap(i, j);
+        for index in (1..items.len()).rev() {
+            let other = self.below(index + 1);
+            items.swap(index, other);
         }
     }
 
@@ -124,12 +124,16 @@ impl Rng {
 fn key(seed: u8) -> Arc<PeerKeySignatureProvider> {
     let mut bytes = [0u8; 32];
     for (index, byte) in bytes.iter_mut().enumerate() {
-        let i = u8::try_from(index).expect("32 < 256");
-        *byte = seed.wrapping_mul(31).wrapping_add(i).wrapping_mul(7) ^ 0x5C;
+        let index_byte = u8::try_from(index).expect("32 < 256");
+        *byte = seed
+            .wrapping_mul(31)
+            .wrapping_add(index_byte)
+            .wrapping_mul(7)
+            ^ 0x5C;
     }
     Arc::new(PeerKeySignatureProvider::from_bytes(
         &bytes,
-        MESH_ID.to_owned(),
+        MESH_IDENTIFIER.to_owned(),
     ))
 }
 
@@ -142,11 +146,11 @@ fn sign(key: &PeerKeySignatureProvider, message: &SignableMessage<'_>) -> String
 fn signer(key: &Arc<PeerKeySignatureProvider>) -> DirectiveSigner {
     let key = Arc::clone(key);
     Arc::new(
-        move |content_id, is_transaction, parents, lamport, format| {
+        move |content_identifier, is_transaction, parents, lamport, format| {
             key.sign_in(
                 p2p::union_merge::signature_version(format),
                 &SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction,
                     parents,
                     lamport,
@@ -196,19 +200,19 @@ fn hand_open(key: &PeerKeySignatureProvider, account: &str, lamport: u64) -> Dir
         currencies: vec![],
         metadata: BTreeMap::new(),
     };
-    let content_id = compute_content_id(&Directive::Open(open.clone()));
+    let content_identifier = compute_content_identifier(&Directive::Open(open.clone()));
     let lamport = lamport.to_string();
     let signature = sign(
         key,
         &SignableMessage {
-            content_id: &content_id,
+            content_identifier: &content_identifier,
             is_transaction: false,
             parents: "",
             lamport: &lamport,
         },
     );
     open.metadata
-        .insert("openledger-author".to_owned(), key.public_key_hex());
+        .insert("openledger-author".to_owned(), key.public_key_hexadecimal());
     open.metadata
         .insert("openledger-lamport".to_owned(), lamport);
     open.metadata
@@ -228,27 +232,32 @@ fn hand_transaction(
     let mut parents: Vec<String> = parents.to_vec();
     parents.sort();
     let parents = parents.join(",");
-    let mut txn = transaction_body(narration, amount, "Assets:Cash");
-    let content_id = compute_content_id(&Directive::Transaction(txn.clone()));
+    let mut transaction = transaction_body(narration, amount, "Assets:Cash");
+    let content_identifier =
+        compute_content_identifier(&Directive::Transaction(transaction.clone()));
     let lamport = lamport.to_string();
     let signature = sign(
         key,
         &SignableMessage {
-            content_id: &content_id,
+            content_identifier: &content_identifier,
             is_transaction: true,
             parents: &parents,
             lamport: &lamport,
         },
     );
-    txn.metadata
-        .insert("openledger-author".to_owned(), key.public_key_hex());
-    txn.metadata
+    transaction
+        .metadata
+        .insert("openledger-author".to_owned(), key.public_key_hexadecimal());
+    transaction
+        .metadata
         .insert("openledger-lamport".to_owned(), lamport);
-    txn.metadata
+    transaction
+        .metadata
         .insert("openledger-parents".to_owned(), parents);
-    txn.metadata
+    transaction
+        .metadata
         .insert("openledger-signature".to_owned(), signature);
-    Directive::Transaction(txn)
+    Directive::Transaction(transaction)
 }
 
 // ─── Refusal classification (mirrors gl-node's private classifiers) ─────────
@@ -321,14 +330,14 @@ fn account_wait_target(error: &ServiceError) -> Option<String> {
 
 static FILE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-fn temp_bean(name: &str) -> PathBuf {
-    let n = FILE_COUNTER.fetch_add(1, Ordering::SeqCst);
+fn temporary_bean(name: &str) -> PathBuf {
+    let number = FILE_COUNTER.fetch_add(1, Ordering::SeqCst);
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock after epoch")
         .as_nanos();
     std::env::temp_dir().join(format!(
-        "ol-convergence-{}-{ts}-{n}-{name}.bean",
+        "ol-convergence-{}-{ts}-{number}-{name}.bean",
         std::process::id()
     ))
 }
@@ -348,7 +357,7 @@ struct Replica {
     name: String,
     key: Arc<PeerKeySignatureProvider>,
     path: PathBuf,
-    svc: LedgerService,
+    service: LedgerService,
     orphans: OrphanBuffer,
     /// L-34: ids refused for a content-determined reason, with the reason.
     permanent: BTreeMap<String, String>,
@@ -365,26 +374,26 @@ struct Replica {
 
 impl Replica {
     fn boot(name: &str, key: Arc<PeerKeySignatureProvider>) -> Self {
-        Self::boot_at(name, key, temp_bean(name))
+        Self::boot_at(name, key, temporary_bean(name))
     }
 
     /// The trusted-bootstrap join: copy a peer's `.bean` and boot on the copy
     /// under this replica's own key.
     fn boot_from_copy_of(name: &str, key: Arc<PeerKeySignatureProvider>, source: &Path) -> Self {
-        let path = temp_bean(name);
+        let path = temporary_bean(name);
         std::fs::copy(source, &path).expect("copy the peer's ledger file");
         Self::boot_at(name, key, path)
     }
 
     fn boot_at(name: &str, key: Arc<PeerKeySignatureProvider>, path: PathBuf) -> Self {
-        let mut svc = LedgerService::boot(path.clone(), key.public_key_hex())
+        let mut service = LedgerService::boot(path.clone(), key.public_key_hexadecimal())
             .unwrap_or_else(|error| panic!("{name}: boot: {error}"));
-        svc.set_signer(signer(&key));
+        service.set_signer(signer(&key));
         Replica {
             name: name.to_owned(),
             key,
             path,
-            svc,
+            service,
             orphans: OrphanBuffer::new(),
             permanent: BTreeMap::new(),
             retryable: BTreeMap::new(),
@@ -395,20 +404,20 @@ impl Replica {
     }
 
     fn author(&self) -> String {
-        self.key.public_key_hex()
+        self.key.public_key_hexadecimal()
     }
 
     fn open(&mut self, account: &str) -> Directive {
         let key = Arc::clone(&self.key);
-        let id = self
-            .svc
+        let identifier = self
+            .service
             .open_account_signing(
                 account.to_owned(),
                 day(1),
                 vec![],
-                |content_id, parents, lamport| {
+                |content_identifier, parents, lamport| {
                     key.sign(&SignableMessage {
-                        content_id,
+                        content_identifier,
                         is_transaction: false,
                         parents,
                         lamport,
@@ -416,7 +425,10 @@ impl Replica {
                 },
             )
             .unwrap_or_else(|error| panic!("{}: open {account}: {error}", self.name));
-        self.svc.get_directive(&id).expect("just opened").clone()
+        self.service
+            .get_directive(&identifier)
+            .expect("just opened")
+            .clone()
     }
 
     fn append(&mut self, narration: &str, amount: i64, account: &str) -> Directive {
@@ -444,10 +456,10 @@ impl Replica {
             ],
         };
         let outcome = self
-            .svc
-            .append_transaction_signing(input, |content_id, parents, lamport| {
+            .service
+            .append_transaction_signing(input, |content_identifier, parents, lamport| {
                 key.sign(&SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction: true,
                     parents,
                     lamport,
@@ -459,8 +471,8 @@ impl Replica {
             "{}: append {narration}: body already in the ledger (bodies must be distinct)",
             self.name
         );
-        self.svc
-            .get_directive(&outcome.txid)
+        self.service
+            .get_directive(&outcome.transaction_identifier)
             .expect("just appended")
             .clone()
     }
@@ -468,33 +480,33 @@ impl Replica {
     /// The two-phase durable commit the node layer drives (T44).
     fn commit(&mut self) {
         if let Some(pending) = self
-            .svc
+            .service
             .prepare_commit()
             .unwrap_or_else(|error| panic!("{}: prepare_commit: {error}", self.name))
         {
             let receipt = pending
                 .commit()
                 .unwrap_or_else(|error| panic!("{}: commit: {error}", self.name));
-            self.svc.finish_commit(receipt);
+            self.service.finish_commit(receipt);
         }
     }
 
-    fn note_intake_refusal(&mut self, id: &str, error: &MergeError) {
+    fn note_intake_refusal(&mut self, identifier: &str, error: &MergeError) {
         if intake_refusal_is_permanent(error) {
             self.permanent
-                .insert(id.to_owned(), format!("intake: {error}"));
+                .insert(identifier.to_owned(), format!("intake: {error}"));
         } else {
             self.retryable
-                .insert(id.to_owned(), format!("intake: {error}"));
+                .insert(identifier.to_owned(), format!("intake: {error}"));
         }
     }
 
-    fn note_stage_refusal(&mut self, id: &str, error: &ServiceError) {
+    fn note_stage_refusal(&mut self, identifier: &str, error: &ServiceError) {
         let reason = format!("{} ({error})", error.error_code());
         if stage_refusal_is_permanent(error) {
-            self.permanent.insert(id.to_owned(), reason);
+            self.permanent.insert(identifier.to_owned(), reason);
         } else {
-            self.retryable.insert(id.to_owned(), reason);
+            self.retryable.insert(identifier.to_owned(), reason);
         }
     }
 
@@ -524,31 +536,35 @@ impl Replica {
         // Phase 1 — dedup before validate (M-14), then the wire validators.
         let mut admitted: Vec<(String, Directive)> = Vec::new();
         for entry in entries {
-            if self.svc.contains_directive(&entry.id) || self.permanent.contains_key(&entry.id) {
+            if self.service.contains_directive(&entry.identifier)
+                || self.permanent.contains_key(&entry.identifier)
+            {
                 continue;
             }
             let directive = match validate_supply_entry(&entry) {
                 Ok(directive) => directive,
                 Err(error) => {
-                    self.note_intake_refusal(&entry.id, &error);
+                    self.note_intake_refusal(&entry.identifier, &error);
                     continue;
                 }
             };
             if let Err(error) = verify_author_allowlisted(&directive, allowlist) {
-                self.note_intake_refusal(&entry.id, &error);
+                self.note_intake_refusal(&entry.identifier, &error);
                 continue;
             }
-            if let Err(error) = verify_remote_signature(&directive, SIGNING_ENABLED, MESH_ID) {
-                self.note_intake_refusal(&entry.id, &error);
+            if let Err(error) =
+                verify_remote_signature(&directive, SIGNING_ENABLED, MESH_IDENTIFIER)
+            {
+                self.note_intake_refusal(&entry.identifier, &error);
                 continue;
             }
-            admitted.push((entry.id, directive));
+            admitted.push((entry.identifier, directive));
         }
 
         // Phase 2 — under the (notional) write lock, in arrival order.
         let mut staged = 0;
-        for (id, directive) in admitted {
-            if matches!(self.stage(&id, directive), Staged::Inserted) {
+        for (identifier, directive) in admitted {
+            if matches!(self.stage(&identifier, directive), Staged::Inserted) {
                 staged += 1;
             }
         }
@@ -562,8 +578,8 @@ impl Replica {
     /// `stage_and_commit_batch`'s per-entry body: missing parents → orphan
     /// buffer; stage; an account-lifecycle refusal → buffer awaiting the open
     /// (M-09); anything else → a refusal, permanent or retryable.
-    fn stage(&mut self, id: &str, directive: Directive) -> Staged {
-        if self.svc.contains_directive(id) {
+    fn stage(&mut self, identifier: &str, directive: Directive) -> Staged {
+        if self.service.contains_directive(identifier) {
             return Staged::Duplicate;
         }
         // H-19: the join peer's copies are buffered under its name, so a
@@ -579,14 +595,14 @@ impl Replica {
         } else {
             RemoteSource::Peer
         };
-        let missing = self.svc.missing_parent_ids(&directive);
+        let missing = self.service.missing_parent_identifiers(&directive);
         if let Some(first) = missing.first().cloned() {
             self.orphans
-                .insert(id.to_owned(), directive, missing, buffered_as);
+                .insert(identifier.to_owned(), directive, missing, buffered_as);
             return Staged::Buffered(format!("parent {first}"));
         }
         match self
-            .svc
+            .service
             .stage_remote_directive_from(directive.clone(), source)
         {
             Ok(Some(_)) => Staged::Inserted,
@@ -594,7 +610,7 @@ impl Replica {
             Err(error) => match account_wait_target(&error) {
                 Some(account) => {
                     self.orphans.insert_awaiting_accounts(
-                        id.to_owned(),
+                        identifier.to_owned(),
                         directive,
                         vec![account.clone()],
                         buffered_as,
@@ -602,7 +618,7 @@ impl Replica {
                     Staged::Buffered(format!("account {account}"))
                 }
                 None => {
-                    self.note_stage_refusal(id, &error);
+                    self.note_stage_refusal(identifier, &error);
                     Staged::Refused
                 }
             },
@@ -617,8 +633,8 @@ impl Replica {
         let mut resolved_any = true;
         while resolved_any {
             resolved_any = false;
-            for parent in self.orphans.wanted_parent_ids() {
-                if !self.svc.contains_directive(&parent) {
+            for parent in self.orphans.wanted_parent_identifiers() {
+                if !self.service.contains_directive(&parent) {
                     continue;
                 }
                 for entry in self.orphans.parent_arrived(&parent) {
@@ -626,7 +642,7 @@ impl Replica {
                 }
             }
             for account in self.orphans.wanted_accounts() {
-                if !self.svc.accounts().has_open(&account) {
+                if !self.service.accounts().has_open(&account) {
                     continue;
                 }
                 for entry in self.orphans.account_opened(&account) {
@@ -646,49 +662,63 @@ impl Replica {
         staged: &mut usize,
     ) -> bool {
         if let Err(error) = verify_author_allowlisted(&entry.directive, allowlist) {
-            self.note_intake_refusal(&entry.id, &error);
+            self.note_intake_refusal(&entry.identifier, &error);
             return false;
         }
-        if let Err(error) = verify_remote_signature(&entry.directive, SIGNING_ENABLED, MESH_ID) {
-            self.note_intake_refusal(&entry.id, &error);
+        if let Err(error) =
+            verify_remote_signature(&entry.directive, SIGNING_ENABLED, MESH_IDENTIFIER)
+        {
+            self.note_intake_refusal(&entry.identifier, &error);
             return false;
         }
         // A freed entry is staged as its delivering peer's (H-19).
         self.delivering = entry.from_peer.clone();
-        let outcome = self.stage(&entry.id, entry.directive);
+        let outcome = self.stage(&entry.identifier, entry.directive);
         self.delivering = None;
         match outcome {
             Staged::Inserted => {
                 *staged += 1;
                 true
             }
-            Staged::Buffered(reason) => attempted.insert((entry.id, reason)),
+            Staged::Buffered(reason) => attempted.insert((entry.identifier, reason)),
             Staged::Duplicate | Staged::Refused => false,
         }
     }
 
     fn snapshot(&self) -> Snapshot {
-        let ids: BTreeSet<String> = self.svc.all_directive_ids().into_iter().collect();
-        let heads: BTreeSet<String> = self.svc.head_txids().into_iter().collect();
-        let balances = balances_text(&self.svc);
+        let identifiers: BTreeSet<String> = self
+            .service
+            .all_directive_identifiers()
+            .into_iter()
+            .collect();
+        let heads: BTreeSet<String> = self
+            .service
+            .head_transaction_identifiers()
+            .into_iter()
+            .collect();
+        let balances = balances_text(&self.service);
         let mut notes: BTreeMap<String, String> = BTreeMap::new();
-        for (id, reason) in &self.permanent {
-            notes.insert(id.clone(), format!("refused for good: {reason}"));
+        for (identifier, reason) in &self.permanent {
+            notes.insert(identifier.clone(), format!("refused for good: {reason}"));
         }
-        for (id, reason) in &self.retryable {
+        for (identifier, reason) in &self.retryable {
             notes
-                .entry(id.clone())
+                .entry(identifier.clone())
                 .or_insert_with(|| format!("last retryable refusal: {reason}"));
         }
-        let mut waiting: Vec<String> = self.orphans.wanted_parent_ids().into_iter().collect();
+        let mut waiting: Vec<String> = self
+            .orphans
+            .wanted_parent_identifiers()
+            .into_iter()
+            .collect();
         waiting.sort();
         Snapshot {
-            ids,
+            identifiers,
             heads,
             balances,
-            clock: self.svc.lamport_clock(),
+            clock: self.service.lamport_clock(),
             notes,
-            orphans: self.orphans.len(),
+            orphans: self.orphans.length(),
             waiting_on_parents: waiting,
         }
     }
@@ -699,15 +729,15 @@ impl Drop for Replica {
         if self.keep_files {
             return;
         }
-        let _ = std::fs::remove_file(self.svc.journal_path());
+        let _ = std::fs::remove_file(self.service.journal_path());
         let _ = std::fs::remove_file(&self.path);
     }
 }
 
 /// Every balance view a report reads, as text: the trial balance at a far
 /// date plus each account's all-time balance.
-fn balances_text(svc: &LedgerService) -> String {
-    let report = svc.read_model().trial_balance(far_future());
+fn balances_text(service: &LedgerService) -> String {
+    let report = service.read_model().trial_balance(far_future());
     let mut text = String::new();
     for row in &report.rows {
         writeln!(
@@ -724,7 +754,7 @@ fn balances_text(svc: &LedgerService) -> String {
     )
     .expect("write to String");
     for row in &report.rows {
-        let entry = svc.read_model().account_balance(&row.account, None);
+        let entry = service.read_model().account_balance(&row.account, None);
         writeln!(text, "{} all-time={entry:?}", row.account).expect("write to String");
     }
     text
@@ -740,7 +770,7 @@ fn balances_text(svc: &LedgerService) -> String {
 /// sets do not. The harness never produces a failed commit, so it never meets
 /// that shape; a case that does must compare membership and balances only.
 struct Snapshot {
-    ids: BTreeSet<String>,
+    identifiers: BTreeSet<String>,
     heads: BTreeSet<String>,
     balances: String,
     clock: u64,
@@ -759,15 +789,15 @@ fn divergence_report(
     let names: Vec<&str> = snapshots.iter().map(|(name, _)| name.as_str()).collect();
     let union: BTreeSet<&String> = snapshots
         .iter()
-        .flat_map(|(_, snapshot)| snapshot.ids.iter())
-        .filter(|id| !excluded.contains(*id))
+        .flat_map(|(_, snapshot)| snapshot.identifiers.iter())
+        .filter(|identifier| !excluded.contains(*identifier))
         .collect();
     let mut report = String::new();
     let mut divergent = 0;
-    for id in &union {
+    for identifier in &union {
         let holders: Vec<&str> = snapshots
             .iter()
-            .filter(|(_, snapshot)| snapshot.ids.contains(*id))
+            .filter(|(_, snapshot)| snapshot.identifiers.contains(*identifier))
             .map(|(name, _)| name.as_str())
             .collect();
         if holders.len() == snapshots.len() {
@@ -782,7 +812,7 @@ fn divergence_report(
                 .collect();
             writeln!(
                 report,
-                "  first divergent id {id}: held by {holders:?}, missing from {missing:?}"
+                "  first divergent id {identifier}: held by {holders:?}, missing from {missing:?}"
             )
             .expect("write to String");
             for (name, snapshot) in snapshots {
@@ -791,7 +821,7 @@ fn divergence_report(
                 }
                 let note = snapshot
                     .notes
-                    .get(*id)
+                    .get(*identifier)
                     .map(String::as_str)
                     .unwrap_or("never refused — never offered, or still orphaned");
                 writeln!(
@@ -807,7 +837,11 @@ fn divergence_report(
         let counts: Vec<String> = snapshots
             .iter()
             .map(|(name, snapshot)| {
-                format!("{name}={} @clock {}", snapshot.ids.len(), snapshot.clock)
+                format!(
+                    "{name}={} @clock {}",
+                    snapshot.identifiers.len(),
+                    snapshot.clock
+                )
             })
             .collect();
         report.insert_str(
@@ -865,7 +899,7 @@ struct Mesh {
     pool_index: HashMap<String, usize>,
     allowed: BTreeSet<String>,
     allowlist: PeerAllowlist,
-    rng: Rng,
+    random_generator: RandomGenerator,
 }
 
 impl Mesh {
@@ -876,7 +910,7 @@ impl Mesh {
             pool_index: HashMap::new(),
             allowed: BTreeSet::new(),
             allowlist: PeerAllowlist::default(),
-            rng: Rng::new(seed),
+            random_generator: RandomGenerator::new(seed),
         }
     }
 
@@ -913,7 +947,7 @@ impl Mesh {
     fn add_on_file(&mut self, name: &str, key_seed: u8, path: PathBuf) -> usize {
         let replica = Replica::boot_at(name, key(key_seed), path);
         let loaded: Vec<Directive> = replica
-            .svc
+            .service
             .dag()
             .directives()
             .into_iter()
@@ -929,7 +963,7 @@ impl Mesh {
     /// copy under a new key, allowlist that key.
     fn add_bootstrapped_from(&mut self, name: &str, key_seed: u8, from: usize) -> usize {
         self.replicas[from]
-            .svc
+            .service
             .compact()
             .expect("compaction before the copy");
         let source = self.replicas[from].path.clone();
@@ -942,7 +976,7 @@ impl Mesh {
         let mut replica = Replica::boot(name, key(key_seed));
         replica.join_from = Some(self.replicas[from].name.clone());
         assert!(
-            replica.svc.open_join_trust(),
+            replica.service.open_join_trust(),
             "a fresh node opens its join window"
         );
         self.push(replica)
@@ -951,12 +985,12 @@ impl Mesh {
     /// Add a directive to the pool exactly as its author's node would serve it.
     fn record(&mut self, directive: &Directive) -> String {
         let entry = make_supply_entry(directive);
-        let id = entry.id.clone();
-        if !self.pool_index.contains_key(&id) {
-            self.pool_index.insert(id.clone(), self.pool.len());
+        let identifier = entry.identifier.clone();
+        if !self.pool_index.contains_key(&identifier) {
+            self.pool_index.insert(identifier.clone(), self.pool.len());
             self.pool.push(entry);
         }
-        id
+        identifier
     }
 
     fn open(&mut self, replica: usize, account: &str) -> String {
@@ -969,37 +1003,42 @@ impl Mesh {
         self.record(&directive)
     }
 
-    fn pool_ids(&self) -> Vec<String> {
-        self.pool.iter().map(|entry| entry.id.clone()).collect()
+    fn pool_identifiers(&self) -> Vec<String> {
+        self.pool
+            .iter()
+            .map(|entry| entry.identifier.clone())
+            .collect()
     }
 
-    fn order_ids(&mut self, mut ids: Vec<String>, order: Order) -> Vec<String> {
-        let position = |index: &HashMap<String, usize>, id: &String| {
-            index.get(id).copied().unwrap_or(usize::MAX)
+    fn order_identifiers(&mut self, mut identifiers: Vec<String>, order: Order) -> Vec<String> {
+        let position = |index: &HashMap<String, usize>, identifier: &String| {
+            index.get(identifier).copied().unwrap_or(usize::MAX)
         };
         match order {
-            Order::Ascending => ids.sort(),
+            Order::Ascending => identifiers.sort(),
             Order::Descending => {
-                ids.sort();
-                ids.reverse();
+                identifiers.sort();
+                identifiers.reverse();
             }
-            Order::Random => self.rng.shuffle(&mut ids),
-            Order::Causal => ids.sort_by_key(|id| position(&self.pool_index, id)),
+            Order::Random => self.random_generator.shuffle(&mut identifiers),
+            Order::Causal => {
+                identifiers.sort_by_key(|identifier| position(&self.pool_index, identifier))
+            }
             Order::AntiCausal => {
-                ids.sort_by_key(|id| position(&self.pool_index, id));
-                ids.reverse();
+                identifiers.sort_by_key(|identifier| position(&self.pool_index, identifier));
+                identifiers.reverse();
             }
         }
-        ids
+        identifiers
     }
 
     /// Pool-fed delivery of `ids` to one replica in `order` — a serving peer
     /// that holds them all. Returns what the replica staged.
-    fn deliver(&mut self, to: usize, ids: Vec<String>, order: Order) -> usize {
-        let ids = self.order_ids(ids, order);
-        let entries: Vec<SupplyEntry> = ids
+    fn deliver(&mut self, to: usize, identifiers: Vec<String>, order: Order) -> usize {
+        let identifiers = self.order_identifiers(identifiers, order);
+        let entries: Vec<SupplyEntry> = identifiers
             .iter()
-            .map(|id| self.pool[self.pool_index[id]].clone())
+            .map(|identifier| self.pool[self.pool_index[identifier]].clone())
             .collect();
         let allowlist = &self.allowlist;
         self.replicas[to].intake(entries, allowlist)
@@ -1013,15 +1052,15 @@ impl Mesh {
             rounds += 1;
             let before = self.counts();
             for to in 0..self.replicas.len() {
-                let ids = self.pool_ids();
-                self.deliver(to, ids, order);
+                let identifiers = self.pool_identifiers();
+                self.deliver(to, identifiers, order);
             }
             if self.counts() == before {
                 return rounds;
             }
             assert!(
-                rounds < MAX_ROUNDS,
-                "no fixed point within {MAX_ROUNDS} pool rounds"
+                rounds < MAXIMUM_ROUNDS,
+                "no fixed point within {MAXIMUM_ROUNDS} pool rounds"
             );
         }
     }
@@ -1034,11 +1073,12 @@ impl Mesh {
             let holder = &self.replicas[from];
             let receiver = &self.replicas[to];
             holder
-                .svc
-                .all_directive_ids()
+                .service
+                .all_directive_identifiers()
                 .into_iter()
-                .filter(|id| {
-                    !receiver.svc.contains_directive(id) && !receiver.permanent.contains_key(id)
+                .filter(|identifier| {
+                    !receiver.service.contains_directive(identifier)
+                        && !receiver.permanent.contains_key(identifier)
                 })
                 .collect()
         };
@@ -1046,12 +1086,12 @@ impl Mesh {
         // H-19: the join window closes once the join peer has nothing this
         // replica lacks and has not refused for good — gl-node's Want session.
         if wanted.is_empty() && self.replicas[to].join_from.as_deref() == Some(from_name.as_str()) {
-            self.replicas[to].svc.close_join_trust();
+            self.replicas[to].service.close_join_trust();
         }
-        let wanted = self.order_ids(wanted, order);
-        let holder = &self.replicas[from].svc;
-        let entries = match build_supply(&wanted, |id| {
-            holder.get_directive(id).map(make_supply_entry)
+        let wanted = self.order_identifiers(wanted, order);
+        let holder = &self.replicas[from].service;
+        let entries = match build_supply(&wanted, |identifier| {
+            holder.get_directive(identifier).map(make_supply_entry)
         }) {
             WireMessage::Supply { entries, .. } => entries,
             other => panic!("build_supply returned {other:?}"),
@@ -1063,7 +1103,7 @@ impl Mesh {
     fn counts(&self) -> Vec<usize> {
         self.replicas
             .iter()
-            .map(|replica| replica.svc.directive_count())
+            .map(|replica| replica.service.directive_count())
             .collect()
     }
 
@@ -1090,8 +1130,8 @@ impl Mesh {
                 return rounds;
             }
             assert!(
-                rounds < MAX_ROUNDS,
-                "no fixed point within {MAX_ROUNDS} anti-entropy rounds"
+                rounds < MAXIMUM_ROUNDS,
+                "no fixed point within {MAXIMUM_ROUNDS} anti-entropy rounds"
             );
         }
     }
@@ -1100,15 +1140,15 @@ impl Mesh {
     /// the same intake, to its own fixed point.
     fn oracle(&self) -> Replica {
         let mut oracle = Replica::boot("oracle", key(250));
-        for round in 1..=MAX_ROUNDS {
-            let before = oracle.svc.directive_count();
+        for round in 1..=MAXIMUM_ROUNDS {
+            let before = oracle.service.directive_count();
             oracle.intake(self.pool.clone(), &self.allowlist);
-            if oracle.svc.directive_count() == before {
+            if oracle.service.directive_count() == before {
                 break;
             }
             assert!(
-                round < MAX_ROUNDS,
-                "oracle: no fixed point within {MAX_ROUNDS} rounds"
+                round < MAXIMUM_ROUNDS,
+                "oracle: no fixed point within {MAXIMUM_ROUNDS} rounds"
             );
         }
         oracle
@@ -1161,18 +1201,23 @@ impl Mesh {
         eprintln!(
             "{label}: converged — {} replicas, {} directives, {} heads, clocks {:?}",
             self.replicas.len(),
-            first.ids.len(),
+            first.identifiers.len(),
             first.heads.len(),
             self.replicas
                 .iter()
-                .map(|replica| replica.svc.lamport_clock())
+                .map(|replica| replica.service.lamport_clock())
                 .collect::<Vec<_>>()
         );
     }
 
-    fn held(&self, replica: usize, ids: &[String]) -> usize {
-        ids.iter()
-            .filter(|id| self.replicas[replica].svc.contains_directive(id))
+    fn held(&self, replica: usize, identifiers: &[String]) -> usize {
+        identifiers
+            .iter()
+            .filter(|identifier| {
+                self.replicas[replica]
+                    .service
+                    .contains_directive(identifier)
+            })
             .count()
     }
 }
@@ -1180,10 +1225,13 @@ impl Mesh {
 // ─── Scenario builders ──────────────────────────────────────────────────────
 
 /// `n` replicas, all allowlisted, sharing three opens authored by replica 0.
-fn seeded_mesh(seed: u64, n: usize) -> Mesh {
+fn seeded_mesh(seed: u64, node_count: usize) -> Mesh {
     let mut mesh = Mesh::new(seed);
-    for i in 0..n {
-        mesh.add(&format!("R{i}"), u8::try_from(i + 1).expect("small"));
+    for index in 0..node_count {
+        mesh.add(
+            &format!("R{index}"),
+            u8::try_from(index + 1).expect("small"),
+        );
     }
     mesh.open(0, "Assets:Cash");
     mesh.open(0, "Equity:Opening");
@@ -1192,29 +1240,34 @@ fn seeded_mesh(seed: u64, n: usize) -> Mesh {
     mesh
 }
 
-fn account_for(k: usize) -> &'static str {
-    if k.is_multiple_of(3) {
+fn account_for(number: usize) -> &'static str {
+    if number.is_multiple_of(3) {
         "Expenses:Food"
     } else {
         "Assets:Cash"
     }
 }
 
-fn amount_for(k: usize) -> i64 {
-    i64::try_from(k % 97 + 1).expect("small")
+fn amount_for(number: usize) -> i64 {
+    i64::try_from(number % 97 + 1).expect("small")
 }
 
 /// `count` transactions authored by random replicas, each author having
 /// ingested a random subset of the pool first, so parent sets interleave.
 fn author_dense_history(mesh: &mut Mesh, count: usize) {
-    for k in 0..count {
-        let author = mesh.rng.below(mesh.replicas.len());
-        if mesh.rng.coin() {
-            let ids = mesh.pool_ids();
-            let subset = mesh.rng.subset(&ids);
+    for number in 0..count {
+        let author = mesh.random_generator.below(mesh.replicas.len());
+        if mesh.random_generator.coin() {
+            let identifiers = mesh.pool_identifiers();
+            let subset = mesh.random_generator.subset(&identifiers);
             mesh.deliver(author, subset, Order::Random);
         }
-        mesh.append(author, &format!("t{k}"), amount_for(k), account_for(k));
+        mesh.append(
+            author,
+            &format!("t{number}"),
+            amount_for(number),
+            account_for(number),
+        );
     }
 }
 
@@ -1226,9 +1279,9 @@ fn parentless_flood(
     count: usize,
 ) -> Vec<String> {
     (0..count)
-        .map(|i| {
-            let lamport = 100 + u64::try_from(i).expect("small");
-            let directive = hand_transaction(attacker, &format!("flood{i}"), 1, &[], lamport);
+        .map(|index| {
+            let lamport = 100 + u64::try_from(index).expect("small");
+            let directive = hand_transaction(attacker, &format!("flood{index}"), 1, &[], lamport);
             mesh.record(&directive)
         })
         .collect()
@@ -1245,62 +1298,71 @@ enum Jump {
 }
 
 /// The H-19 mesh: A and B with history, X allowlisted, X's one directive at
-/// `min(clock) + MAX_LAMPORT_ADVANCE − 1` adopted by both, honest authoring on
+/// `min(clock) + MAXIMUM_LAMPORT_ADVANCE − 1` adopted by both, honest authoring on
 /// top, A↔B synced, then X removed from the allowlist. Returns the mesh, X's
 /// id, the transactions authored after the jump (every one names X's
 /// directive, directly or through A's chain, when it is a transaction) and the
 /// one parentless `open` authored after it.
 fn h19_mesh(seed: u64, jump: Jump) -> (Mesh, String, Vec<String>, String) {
     let mut mesh = seeded_mesh(seed, 2);
-    let (a, b) = (0, 1);
+    let (node_a, node_b) = (0, 1);
     let attacker = key(201);
-    mesh.allow_also(&attacker.public_key_hex());
-    mesh.append(a, "pre-1", 10, "Assets:Cash");
-    mesh.append(a, "pre-2", 20, "Expenses:Food");
+    mesh.allow_also(&attacker.public_key_hexadecimal());
+    mesh.append(node_a, "pre-1", 10, "Assets:Cash");
+    mesh.append(node_a, "pre-2", 20, "Expenses:Food");
     mesh.run_to_fixed_point(Order::Ascending);
 
-    let local = mesh.replicas[a]
-        .svc
+    let local = mesh.replicas[node_a]
+        .service
         .lamport_clock()
-        .min(mesh.replicas[b].svc.lamport_clock());
-    let lamport = local + MAX_LAMPORT_ADVANCE - 1;
+        .min(mesh.replicas[node_b].service.lamport_clock());
+    let lamport = local + MAXIMUM_LAMPORT_ADVANCE - 1;
     let directive = match jump {
         Jump::Open => hand_open(&attacker, "Assets:Jump", lamport),
         Jump::Transaction => {
-            let mut heads: Vec<String> = mesh.replicas[a].svc.head_txids().into_iter().collect();
+            let mut heads: Vec<String> = mesh.replicas[node_a]
+                .service
+                .head_transaction_identifiers()
+                .into_iter()
+                .collect();
             heads.sort();
             hand_transaction(&attacker, "x-bridge", 1, &heads, lamport)
         }
     };
-    let jump_id = mesh.record(&directive);
-    for replica in [a, b] {
-        mesh.deliver(replica, vec![jump_id.clone()], Order::Causal);
+    let jump_identifier = mesh.record(&directive);
+    for replica in [node_a, node_b] {
+        mesh.deliver(replica, vec![jump_identifier.clone()], Order::Causal);
         assert!(
-            mesh.replicas[replica].svc.contains_directive(&jump_id),
+            mesh.replicas[replica]
+                .service
+                .contains_directive(&jump_identifier),
             "{}: the maximal legal jump ({lamport}) must be adopted: {:?}",
             mesh.replicas[replica].name,
-            mesh.replicas[replica].retryable.get(&jump_id)
+            mesh.replicas[replica].retryable.get(&jump_identifier)
         );
     }
     let mut after = Vec::new();
-    for k in 0..3 {
-        after.push(mesh.append(a, &format!("post-{k}"), 5 + k, "Assets:Cash"));
+    for round in 0..3 {
+        after.push(mesh.append(node_a, &format!("post-{round}"), 5 + round, "Assets:Cash"));
     }
-    let after_open = mesh.open(b, "Assets:Bank");
-    after.push(mesh.append(b, "post-b", 7, "Assets:Bank"));
+    let after_open = mesh.open(node_b, "Assets:Bank");
+    after.push(mesh.append(node_b, "post-b", 7, "Assets:Bank"));
     mesh.run_to_fixed_point(Order::Ascending);
-    assert!(mesh.divergence_among(&[a, b], &[]).is_none());
+    assert!(mesh.divergence_among(&[node_a, node_b], &[]).is_none());
 
     // The operator's remedy: X leaves the allowlist.
-    let honest = [mesh.replicas[a].author(), mesh.replicas[b].author()];
+    let honest = [
+        mesh.replicas[node_a].author(),
+        mesh.replicas[node_b].author(),
+    ];
     mesh.allow_exactly(&honest);
-    (mesh, jump_id, after, after_open)
+    (mesh, jump_identifier, after, after_open)
 }
 
 /// A pre-T63 lamport well past one ratchet step above the pre-jump history.
 const PRE_T63_JUMP: u64 = 5_000_000_000;
 const _: () = assert!(
-    PRE_T63_JUMP - 2 >= MAX_LAMPORT_ADVANCE,
+    PRE_T63_JUMP - 2 >= MAXIMUM_LAMPORT_ADVANCE,
     "the jump must be at least one ratchet step above the history before it"
 );
 
@@ -1314,7 +1376,7 @@ fn pre_t63_history(peer: &PeerKeySignatureProvider, jumper: &PeerKeySignaturePro
         hand_open(peer, "Assets:After1", PRE_T63_JUMP + 2),
         hand_open(peer, "Assets:After2", PRE_T63_JUMP + 3),
     ];
-    let path = temp_bean("pre-t63");
+    let path = temporary_bean("pre-t63");
     std::fs::write(&path, ledger::serialize::full_file_serialize(&history, &[]))
         .expect("write the history file");
     path
@@ -1327,7 +1389,7 @@ fn pre_t63_history(peer: &PeerKeySignatureProvider, jumper: &PeerKeySignaturePro
 /// child-before-parent. Passes at HEAD.
 #[test]
 fn honest_history_converges_in_any_delivery_order() {
-    for (i, order) in [
+    for (index, order) in [
         Order::Ascending,
         Order::Descending,
         Order::Random,
@@ -1336,7 +1398,7 @@ fn honest_history_converges_in_any_delivery_order() {
     .into_iter()
     .enumerate()
     {
-        let mut mesh = seeded_mesh(100 + u64::try_from(i).expect("small"), 4);
+        let mut mesh = seeded_mesh(100 + u64::try_from(index).expect("small"), 4);
         author_dense_history(&mut mesh, 40);
         mesh.add("F", 9);
         let pool_rounds = mesh.deliver_pool_to_fixed_point(order);
@@ -1350,19 +1412,19 @@ fn honest_history_converges_in_any_delivery_order() {
 
 // ─── Case 2 (X2 probe 3) ────────────────────────────────────────────────────
 
-/// One author's `MAX_PARENTS + 1` parentless transactions, served whole to a
+/// One author's `MAXIMUM_PARENTS + 1` parentless transactions, served whole to a
 /// passive and an active replica. Since T72 (H-21) there is no remote head
 /// bound: each replica holds all of them at once (at HEAD before T72 each
 /// refused the last one at its per-replica cap and the passive one's cap only
 /// cleared once the active one's local append propagated). The active
-/// replica's append still names at most `MAX_PARENTS` of them and propagates.
+/// replica's append still names at most `MAXIMUM_PARENTS` of them and propagates.
 #[test]
 fn single_subset_delivery_converges_once_any_local_append_propagates() {
     let mut mesh = seeded_mesh(2, 2);
     let (passive, active) = (0, 1);
     let attacker = key(200);
-    mesh.allow_also(&attacker.public_key_hex());
-    let flood = parentless_flood(&mut mesh, &attacker, MAX_PARENTS + 1);
+    mesh.allow_also(&attacker.public_key_hexadecimal());
+    let flood = parentless_flood(&mut mesh, &attacker, MAXIMUM_PARENTS + 1);
     for replica in [passive, active] {
         mesh.deliver(replica, flood.clone(), Order::Causal);
         assert_eq!(
@@ -1391,20 +1453,28 @@ fn single_subset_delivery_converges_once_any_local_append_propagates() {
 #[test]
 fn h21_disjoint_subset_delivery_of_a_parentless_flood_converges_without_local_authoring() {
     let mut mesh = seeded_mesh(3, 2);
-    let (a, b) = (0, 1);
+    let (node_a, node_b) = (0, 1);
     let attacker = key(200);
-    mesh.allow_also(&attacker.public_key_hex());
-    let flood = parentless_flood(&mut mesh, &attacker, MAX_PARENTS + 1);
+    mesh.allow_also(&attacker.public_key_hexadecimal());
+    let flood = parentless_flood(&mut mesh, &attacker, MAXIMUM_PARENTS + 1);
     let last = flood.len() - 1;
-    mesh.deliver(a, flood[..last].to_vec(), Order::Causal);
-    mesh.deliver(b, flood[1..].to_vec(), Order::Causal);
-    assert_eq!(mesh.held(a, &flood), MAX_PARENTS, "A was served 256");
-    assert_eq!(mesh.held(b, &flood), MAX_PARENTS, "B was served 256");
+    mesh.deliver(node_a, flood[..last].to_vec(), Order::Causal);
+    mesh.deliver(node_b, flood[1..].to_vec(), Order::Causal);
+    assert_eq!(
+        mesh.held(node_a, &flood),
+        MAXIMUM_PARENTS,
+        "A was served 256"
+    );
+    assert_eq!(
+        mesh.held(node_b, &flood),
+        MAXIMUM_PARENTS,
+        "B was served 256"
+    );
     let rounds = mesh.run_to_fixed_point(Order::Ascending);
     eprintln!("case 3 (H-21): anti-entropy rounds {rounds}, no local authoring");
-    assert_eq!(mesh.held(a, &flood), flood.len(), "A adopted B's one");
-    assert_eq!(mesh.held(b, &flood), flood.len(), "B adopted A's one");
-    mesh.assert_converged_among("case 3 (H-21)", &[a, b], &[]);
+    assert_eq!(mesh.held(node_a, &flood), flood.len(), "A adopted B's one");
+    assert_eq!(mesh.held(node_b, &flood), flood.len(), "B adopted A's one");
+    mesh.assert_converged_among("case 3 (H-21)", &[node_a, node_b], &[]);
 }
 
 // ─── Case 4 (H-19, hunt.rs h1b) ─────────────────────────────────────────────
@@ -1428,18 +1498,18 @@ fn h21_disjoint_subset_delivery_of_a_parentless_flood_converges_without_local_au
 #[test]
 fn h19_fresh_node_converges_after_a_maximal_legal_jump_and_allowlist_removal() {
     let mut stuck: Vec<String> = Vec::new();
-    for (i, order) in ORDERS.into_iter().enumerate() {
-        let (mut mesh, jump_id, _after, _open) =
-            h19_mesh(40 + u64::try_from(i).expect("small"), Jump::Open);
-        let f = mesh.add_joining_from("F", 10, 0);
+    for (index, order) in ORDERS.into_iter().enumerate() {
+        let (mut mesh, jump_identifier, _after, _open) =
+            h19_mesh(40 + u64::try_from(index).expect("small"), Jump::Open);
+        let node_f = mesh.add_joining_from("F", 10, 0);
         let rounds = mesh.run_to_fixed_point(order);
         eprintln!(
             "case 4 (H-19) / {order:?}: anti-entropy rounds {rounds}, F clock {} holds {} of {}",
-            mesh.replicas[f].svc.lamport_clock(),
-            mesh.replicas[f].svc.directive_count(),
-            mesh.replicas[0].svc.directive_count()
+            mesh.replicas[node_f].service.lamport_clock(),
+            mesh.replicas[node_f].service.directive_count(),
+            mesh.replicas[0].service.directive_count()
         );
-        if let Some(report) = mesh.divergence_among(&mesh.all(), &[jump_id]) {
+        if let Some(report) = mesh.divergence_among(&mesh.all(), &[jump_identifier]) {
             stuck.push(format!("{order:?}:\n{report}"));
         }
     }
@@ -1458,35 +1528,37 @@ fn h19_fresh_node_converges_after_a_maximal_legal_jump_and_allowlist_removal() {
 /// copy, including F's own writes. Both jump kinds.
 #[test]
 fn h19_fresh_node_bootstrapped_from_a_peers_file_converges() {
-    for (i, jump) in [Jump::Open, Jump::Transaction].into_iter().enumerate() {
+    for (index, jump) in [Jump::Open, Jump::Transaction].into_iter().enumerate() {
         let label = format!("H-19 bootstrap / {jump:?}");
-        let (mut mesh, jump_id, _after, _open) =
-            h19_mesh(5 + u64::try_from(i).expect("small"), jump);
-        let (a, b) = (0, 1);
-        let f = mesh.add_bootstrapped_from("F", 10, a);
+        let (mut mesh, jump_identifier, _after, _open) =
+            h19_mesh(5 + u64::try_from(index).expect("small"), jump);
+        let (node_a, node_b) = (0, 1);
+        let node_f = mesh.add_bootstrapped_from("F", 10, node_a);
         assert_eq!(
-            mesh.replicas[f].svc.directive_count(),
-            mesh.replicas[a].svc.directive_count(),
+            mesh.replicas[node_f].service.directive_count(),
+            mesh.replicas[node_a].service.directive_count(),
             "{label}: the copy boots with A's whole history"
         );
         assert!(
-            mesh.replicas[f].svc.contains_directive(&jump_id),
+            mesh.replicas[node_f]
+                .service
+                .contains_directive(&jump_identifier),
             "{label}: boot loads the removed author's directive as history"
         );
         // History authored after the copy, by everyone including F.
-        mesh.append(a, "after-copy-a", 3, "Assets:Cash");
-        mesh.append(b, "after-copy-b", 4, "Assets:Bank");
-        mesh.open(b, "Assets:Savings");
-        mesh.append(b, "after-copy-b2", 6, "Assets:Savings");
-        let own = mesh.append(f, "after-copy-f", 8, "Assets:Cash");
+        mesh.append(node_a, "after-copy-a", 3, "Assets:Cash");
+        mesh.append(node_b, "after-copy-b", 4, "Assets:Bank");
+        mesh.open(node_b, "Assets:Savings");
+        mesh.append(node_b, "after-copy-b2", 6, "Assets:Savings");
+        let own = mesh.append(node_f, "after-copy-f", 8, "Assets:Cash");
         let rounds = mesh.run_to_fixed_point(Order::Random);
         eprintln!(
             "{label}: anti-entropy rounds {rounds}, clocks {:?}",
             mesh.counts()
         );
-        for replica in [a, b] {
+        for replica in [node_a, node_b] {
             assert!(
-                mesh.replicas[replica].svc.contains_directive(&own),
+                mesh.replicas[replica].service.contains_directive(&own),
                 "{label}: the mesh accepts the bootstrapped node's own directive"
             );
         }
@@ -1502,31 +1574,34 @@ fn h19_fresh_node_bootstrapped_from_a_peers_file_converges() {
 /// above is the way in. Passes at HEAD (it pins the mechanism, not a fix).
 #[test]
 fn h19_removed_authors_transaction_partitions_an_anti_entropy_join_by_missing_parent() {
-    let (mut mesh, jump_id, after, after_open) = h19_mesh(7, Jump::Transaction);
-    let f = mesh.add("F", 10);
+    let (mut mesh, jump_identifier, after, after_open) = h19_mesh(7, Jump::Transaction);
+    let node_f = mesh.add("F", 10);
     let rounds = mesh.run_to_fixed_point(Order::Ascending);
-    let fresh = &mesh.replicas[f];
+    let fresh = &mesh.replicas[node_f];
     eprintln!(
         "H-19 / transaction: anti-entropy rounds {rounds}, F holds {} of {} pool entries",
-        fresh.svc.directive_count(),
+        fresh.service.directive_count(),
         mesh.pool.len()
     );
-    assert!(!fresh.svc.contains_directive(&jump_id));
+    assert!(!fresh.service.contains_directive(&jump_identifier));
     let refusal = fresh
         .permanent
-        .get(&jump_id)
+        .get(&jump_identifier)
         .expect("X's directive is refused for good at intake");
     assert!(
         refusal.contains("not on the peer allowlist"),
         "refused as not allowlisted: {refusal}"
     );
     assert!(
-        fresh.orphans.wanted_parent_ids().contains(&jump_id),
+        fresh
+            .orphans
+            .wanted_parent_identifiers()
+            .contains(&jump_identifier),
         "the honest post-jump transactions wait on X's id as a parent"
     );
-    for id in &after {
+    for identifier in &after {
         assert!(
-            !fresh.svc.contains_directive(id),
+            !fresh.service.contains_directive(identifier),
             "no transaction authored after the jump reaches F"
         );
     }
@@ -1534,17 +1609,17 @@ fn h19_removed_authors_transaction_partitions_an_anti_entropy_join_by_missing_pa
     // verdict on a fresh node depends on delivery order (see case 4).
     eprintln!(
         "H-19 / transaction: the parentless post-jump open reached F: {}",
-        fresh.svc.contains_directive(&after_open)
+        fresh.service.contains_directive(&after_open)
     );
     let report = mesh
-        .divergence_among(&mesh.all(), &[jump_id])
+        .divergence_among(&mesh.all(), &[jump_identifier])
         .expect("the harness reports the partition");
     eprintln!("{report}");
 }
 
 // ─── Case 5 (H-19, hunt.rs h1a) ─────────────────────────────────────────────
 
-/// A history file carrying one hand-typed jump ≥ `MAX_LAMPORT_ADVANCE` (a
+/// A history file carrying one hand-typed jump ≥ `MAXIMUM_LAMPORT_ADVANCE` (a
 /// pre-T63 mesh). A boots on it and authors; a fresh F joins by anti-entropy
 /// from A, its join peer, with both authors allowlisted. With no join peer F
 /// adopted the two opens below the jump and nothing above it, and no rule
@@ -1558,22 +1633,25 @@ fn h19_pre_t63_history_with_one_large_jump_is_joinable() {
     let mut mesh = Mesh::new(8);
     let jumper = key(202);
     let path = pre_t63_history(&key(1), &jumper);
-    let a = mesh.add_on_file("A", 1, path);
-    mesh.allow_also(&jumper.public_key_hex());
-    assert_eq!(mesh.replicas[a].svc.directive_count(), 5);
-    assert_eq!(mesh.replicas[a].svc.lamport_clock(), PRE_T63_JUMP + 4);
-    mesh.append(a, "a-after-boot", 3, "Assets:Cash");
-    let f = mesh.add_joining_from("F", 10, a);
+    let node_a = mesh.add_on_file("A", 1, path);
+    mesh.allow_also(&jumper.public_key_hexadecimal());
+    assert_eq!(mesh.replicas[node_a].service.directive_count(), 5);
+    assert_eq!(
+        mesh.replicas[node_a].service.lamport_clock(),
+        PRE_T63_JUMP + 4
+    );
+    mesh.append(node_a, "a-after-boot", 3, "Assets:Cash");
+    let node_f = mesh.add_joining_from("F", 10, node_a);
     let rounds = mesh.run_to_fixed_point(Order::Ascending);
     eprintln!(
         "case 5 (H-19 pre-T63): anti-entropy rounds {rounds}, F clock {} holds {}",
-        mesh.replicas[f].svc.lamport_clock(),
-        mesh.replicas[f].svc.directive_count()
+        mesh.replicas[node_f].service.lamport_clock(),
+        mesh.replicas[node_f].service.directive_count()
     );
     let among = mesh.all();
     mesh.assert_converged_among("case 5 (H-19 pre-T63)", &among, &[]);
     assert!(
-        !mesh.replicas[f].svc.join_trust_open(),
+        !mesh.replicas[node_f].service.join_trust_open(),
         "the join window closed once A had nothing left to give"
     );
 }
@@ -1585,15 +1663,15 @@ fn h19_pre_t63_history_is_joinable_by_bootstrap() {
     let mut mesh = Mesh::new(9);
     let jumper = key(202);
     let path = pre_t63_history(&key(1), &jumper);
-    let a = mesh.add_on_file("A", 1, path);
-    mesh.allow_also(&jumper.public_key_hex());
-    mesh.append(a, "a-after-boot", 3, "Assets:Cash");
-    let f = mesh.add_bootstrapped_from("F", 10, a);
-    mesh.append(a, "a-after-copy", 4, "Assets:Cash");
-    let own = mesh.append(f, "f-own", 2, "Assets:Cash");
+    let node_a = mesh.add_on_file("A", 1, path);
+    mesh.allow_also(&jumper.public_key_hexadecimal());
+    mesh.append(node_a, "a-after-boot", 3, "Assets:Cash");
+    let node_f = mesh.add_bootstrapped_from("F", 10, node_a);
+    mesh.append(node_a, "a-after-copy", 4, "Assets:Cash");
+    let own = mesh.append(node_f, "f-own", 2, "Assets:Cash");
     let rounds = mesh.run_to_fixed_point(Order::Descending);
     eprintln!("H-19 pre-T63 bootstrap: anti-entropy rounds {rounds}");
-    assert!(mesh.replicas[a].svc.contains_directive(&own));
+    assert!(mesh.replicas[node_a].service.contains_directive(&own));
     let among = mesh.all();
     mesh.assert_converged_among("H-19 pre-T63 bootstrap", &among, &[]);
 }
@@ -1608,21 +1686,23 @@ fn h19_pre_t63_history_is_joinable_by_bootstrap() {
 fn ratchet_refusals_are_order_independent_on_a_dense_history() {
     let mut mesh = Mesh::new(10);
     let author = key(203);
-    mesh.allow_also(&author.public_key_hex());
-    for i in 0..3u8 {
-        mesh.add(&format!("R{i}"), i + 1);
+    mesh.allow_also(&author.public_key_hexadecimal());
+    for index in 0..3u8 {
+        mesh.add(&format!("R{index}"), index + 1);
     }
     let steps: [u64; 4] = [3_000_000_000, 6_000_000_000, 9_000_000_000, 12_000_000_000];
     assert!(
-        steps.windows(2).all(|w| w[1] - w[0] < MAX_LAMPORT_ADVANCE)
-            && steps[0] < MAX_LAMPORT_ADVANCE,
+        steps
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] < MAXIMUM_LAMPORT_ADVANCE)
+            && steps[0] < MAXIMUM_LAMPORT_ADVANCE,
         "every step is inside one ratchet advance"
     );
     let top = steps[3] + 1;
     mesh.record(&hand_open(&author, "Assets:Cash", 1));
     mesh.record(&hand_open(&author, "Equity:Opening", 2));
-    for (i, lamport) in steps.iter().enumerate() {
-        mesh.record(&hand_open(&author, &format!("Assets:S{i}"), *lamport));
+    for (index, lamport) in steps.iter().enumerate() {
+        mesh.record(&hand_open(&author, &format!("Assets:S{index}"), *lamport));
     }
     mesh.record(&hand_transaction(&author, "top", 1, &[], top));
 
@@ -1633,17 +1713,17 @@ fn ratchet_refusals_are_order_independent_on_a_dense_history() {
         let mut rounds = 0;
         loop {
             rounds += 1;
-            let before = mesh.replicas[replica].svc.directive_count();
-            let ids = mesh.pool_ids();
-            mesh.deliver(replica, ids, order);
-            if mesh.replicas[replica].svc.directive_count() == before {
+            let before = mesh.replicas[replica].service.directive_count();
+            let identifiers = mesh.pool_identifiers();
+            mesh.deliver(replica, identifiers, order);
+            if mesh.replicas[replica].service.directive_count() == before {
                 break;
             }
-            assert!(rounds < MAX_ROUNDS);
+            assert!(rounds < MAXIMUM_ROUNDS);
         }
         eprintln!(
             "case 6 / {order:?}: {rounds} rounds, clock {}",
-            mesh.replicas[replica].svc.lamport_clock()
+            mesh.replicas[replica].service.lamport_clock()
         );
     }
     // Honest authoring on top of the stepped history, then gossip.
@@ -1655,10 +1735,10 @@ fn ratchet_refusals_are_order_independent_on_a_dense_history() {
     // adoption order. Every clock is above everything held; that is all.
     for replica in &mesh.replicas {
         assert!(
-            replica.svc.lamport_clock() > top,
+            replica.service.lamport_clock() > top,
             "{}: clock {} above the highest lamport held {top}",
             replica.name,
-            replica.svc.lamport_clock()
+            replica.service.lamport_clock()
         );
     }
 }
@@ -1674,9 +1754,9 @@ fn no_replica_state_depends_on_which_replica_authored() {
     let mut authored = [0usize; 4];
     for round in 0..12 {
         let deliver = |mesh: &mut Mesh, replica: usize| {
-            let ids = mesh.pool_ids();
-            let subset = mesh.rng.subset(&ids);
-            let order = ORDERS[mesh.rng.below(ORDERS.len())];
+            let identifiers = mesh.pool_identifiers();
+            let subset = mesh.random_generator.subset(&identifiers);
+            let order = ORDERS[mesh.random_generator.below(ORDERS.len())];
             mesh.deliver(replica, subset, order);
         };
         mesh.append(
@@ -1732,21 +1812,21 @@ proptest! {
         seed in any::<u64>(),
     ) {
         let mut mesh = seeded_mesh(seed, replicas);
-        for (k, author) in authors.iter().enumerate() {
+        for (position, author) in authors.iter().enumerate() {
             let author = author % replicas;
-            if mesh.rng.coin() {
-                let ids = mesh.pool_ids();
-                let subset = mesh.rng.subset(&ids);
-                let order = ORDERS[mesh.rng.below(ORDERS.len())];
+            if mesh.random_generator.coin() {
+                let identifiers = mesh.pool_identifiers();
+                let subset = mesh.random_generator.subset(&identifiers);
+                let order = ORDERS[mesh.random_generator.below(ORDERS.len())];
                 mesh.deliver(author, subset, order);
             }
-            mesh.append(author, &format!("p{k}"), amount_for(k), account_for(k));
+            mesh.append(author, &format!("p{position}"), amount_for(position), account_for(position));
         }
         for _ in 0..rounds {
             for replica in 0..replicas {
-                let ids = mesh.pool_ids();
-                let subset = mesh.rng.subset(&ids);
-                let order = ORDERS[mesh.rng.below(ORDERS.len())];
+                let identifiers = mesh.pool_identifiers();
+                let subset = mesh.random_generator.subset(&identifiers);
+                let order = ORDERS[mesh.random_generator.below(ORDERS.len())];
                 mesh.deliver(replica, subset, order);
             }
         }
@@ -1796,10 +1876,10 @@ fn append_decimal(
         ],
     };
     let outcome = mesh.replicas[replica]
-        .svc
-        .append_transaction_signing(input, |content_id, parents, lamport| {
+        .service
+        .append_transaction_signing(input, |content_identifier, parents, lamport| {
             key.sign(&SignableMessage {
-                content_id,
+                content_identifier,
                 is_transaction: true,
                 parents,
                 lamport,
@@ -1807,8 +1887,8 @@ fn append_decimal(
         })
         .unwrap_or_else(|error| panic!("append {narration} ({amount}): {error}"));
     let directive = mesh.replicas[replica]
-        .svc
-        .get_directive(&outcome.txid)
+        .service
+        .get_directive(&outcome.transaction_identifier)
         .expect("just appended")
         .clone();
     mesh.record(&directive);
@@ -1825,7 +1905,7 @@ fn append_decimal(
 #[test]
 fn t76_cap_sized_amounts_and_mixed_scale_dust_converge_to_equal_exact_balances() {
     let cap = Decimal::from_i128_with_scale(
-        i128::try_from(ledger::limits::MAX_AMOUNT_MAGNITUDE).expect("fits"),
+        i128::try_from(ledger::limits::MAXIMUM_AMOUNT_MAGNITUDE).expect("fits"),
         0,
     );
     let amounts: Vec<(&str, Decimal)> = vec![
@@ -1844,16 +1924,22 @@ fn t76_cap_sized_amounts_and_mixed_scale_dust_converge_to_equal_exact_balances()
         ("Expenses:Food", Decimal::from_i128_with_scale(-7, 28)),
         ("Assets:Cash", Decimal::new(100_000, 2)),
     ];
-    for (i, order) in ORDERS.into_iter().enumerate() {
-        let mut mesh = seeded_mesh(7600 + u64::try_from(i).expect("small"), 3);
-        for (k, (account, amount)) in amounts.iter().enumerate() {
-            let author = mesh.rng.below(mesh.replicas.len());
-            if mesh.rng.coin() {
-                let ids = mesh.pool_ids();
-                let subset = mesh.rng.subset(&ids);
+    for (index, order) in ORDERS.into_iter().enumerate() {
+        let mut mesh = seeded_mesh(7600 + u64::try_from(index).expect("small"), 3);
+        for (position, (account, amount)) in amounts.iter().enumerate() {
+            let author = mesh.random_generator.below(mesh.replicas.len());
+            if mesh.random_generator.coin() {
+                let identifiers = mesh.pool_identifiers();
+                let subset = mesh.random_generator.subset(&identifiers);
                 mesh.deliver(author, subset, order);
             }
-            append_decimal(&mut mesh, author, &format!("t76-{k}"), account, *amount);
+            append_decimal(
+                &mut mesh,
+                author,
+                &format!("t76-{position}"),
+                account,
+                *amount,
+            );
         }
         mesh.add("F", 9);
         mesh.deliver_pool_to_fixed_point(order);
@@ -1870,7 +1956,7 @@ fn t76_cap_sized_amounts_and_mixed_scale_dust_converge_to_equal_exact_balances()
             .iter()
             .map(|replica| {
                 replica
-                    .svc
+                    .service
                     .read_model()
                     .account_balance("Assets:Cash", None)
                     .expect("cash has postings")
@@ -1887,7 +1973,7 @@ fn t76_cap_sized_amounts_and_mixed_scale_dust_converge_to_equal_exact_balances()
             "case T76 / {order:?}: rounded once, half to even"
         );
         let trial = mesh.replicas[0]
-            .svc
+            .service
             .read_model()
             .trial_balance(far_future());
         assert!(
@@ -1908,20 +1994,24 @@ fn t76_cap_sized_amounts_and_mixed_scale_dust_converge_to_equal_exact_balances()
 
 use ledger::service::{DirectiveVerifier, LAMPORT_GAP_WARN};
 use p2p::anti_entropy::compute_want_by_membership;
-use p2p::orphan_buffer::MAX_ORPHANS_PER_PEER;
-use p2p::protocol::MAX_SUPPLY_ENTRIES;
+use p2p::orphan_buffer::MAXIMUM_ORPHANS_PER_PEER;
+use p2p::protocol::MAXIMUM_SUPPLY_ENTRIES;
 
 /// A real Ed25519 key signing for `mesh_id` (see [`key`], which signs for
-/// [`MESH_ID`]).
-fn key_for_mesh(seed: u8, mesh_id: &str) -> Arc<PeerKeySignatureProvider> {
+/// [`MESH_IDENTIFIER`]).
+fn key_for_mesh(seed: u8, mesh_identifier: &str) -> Arc<PeerKeySignatureProvider> {
     let mut bytes = [0u8; 32];
     for (index, byte) in bytes.iter_mut().enumerate() {
-        let i = u8::try_from(index).expect("32 < 256");
-        *byte = seed.wrapping_mul(31).wrapping_add(i).wrapping_mul(7) ^ 0x5C;
+        let index_byte = u8::try_from(index).expect("32 < 256");
+        *byte = seed
+            .wrapping_mul(31)
+            .wrapping_add(index_byte)
+            .wrapping_mul(7)
+            ^ 0x5C;
     }
     Arc::new(PeerKeySignatureProvider::from_bytes(
         &bytes,
-        mesh_id.to_owned(),
+        mesh_identifier.to_owned(),
     ))
 }
 
@@ -1929,10 +2019,10 @@ fn key_for_mesh(seed: u8, mesh_id: &str) -> Arc<PeerKeySignatureProvider> {
 /// `security::signing::verify_signature` over the wire's `SignableMessage`
 /// and the node's mesh id — the same check `verify_remote_signature` applies
 /// to a peer's directive.
-fn verifier(mesh_id: &str) -> DirectiveVerifier {
-    let mesh_id = mesh_id.to_owned();
+fn verifier(mesh_identifier: &str) -> DirectiveVerifier {
+    let mesh_identifier = mesh_identifier.to_owned();
     Arc::new(
-        move |content_id: &str,
+        move |content_identifier: &str,
               is_transaction: bool,
               parents: &str,
               lamport: &str,
@@ -1942,14 +2032,14 @@ fn verifier(mesh_id: &str) -> DirectiveVerifier {
             security::signing::verify_signature_in(
                 p2p::union_merge::signature_version(format),
                 &SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction,
                     parents,
                     lamport,
                 },
                 signature,
                 author,
-                &mesh_id,
+                &mesh_identifier,
             )
             .is_ok()
         },
@@ -1966,7 +2056,7 @@ struct GlNodeBoot {
 
 fn author_of(directive: &Directive) -> Option<String> {
     let metadata = match directive {
-        Directive::Transaction(txn) => &txn.metadata,
+        Directive::Transaction(transaction) => &transaction.metadata,
         Directive::Open(open) => &open.metadata,
         _ => return None,
     };
@@ -1975,7 +2065,7 @@ fn author_of(directive: &Directive) -> Option<String> {
 
 impl Replica {
     /// Boot exactly as `gl-node` does (`main.rs`, T73 order): `boot` under the
-    /// `"local"` placeholder → `set_author_id` (the P2P identity) →
+    /// `"local"` placeholder → `set_author_identifier` (the P2P identity) →
     /// `set_signer` → `set_verifier` → `finalize_operator_input` →
     /// `verify_own_history` → the startup compaction. `mesh_id` is what the
     /// key signs for and what the verifier checks against.
@@ -1983,9 +2073,9 @@ impl Replica {
         name: &str,
         key: Arc<PeerKeySignatureProvider>,
         path: PathBuf,
-        mesh_id: &str,
+        mesh_identifier: &str,
     ) -> (Self, GlNodeBoot) {
-        Self::boot_like_gl_node_allowing(name, key, path, mesh_id, false)
+        Self::boot_like_gl_node_allowing(name, key, path, mesh_identifier, false)
     }
 
     /// [`Self::boot_like_gl_node`] with `signing.allowWritesWhenEverySignatureFails`
@@ -1994,28 +2084,29 @@ impl Replica {
         name: &str,
         key: Arc<PeerKeySignatureProvider>,
         path: PathBuf,
-        mesh_id: &str,
+        mesh_identifier: &str,
         allow_writes: bool,
     ) -> (Self, GlNodeBoot) {
-        let mut svc = LedgerService::boot(path.clone(), "local".to_owned())
+        let mut service = LedgerService::boot(path.clone(), "local".to_owned())
             .unwrap_or_else(|error| panic!("{name}: boot: {error}"));
-        svc.set_write_despite_signature_verdict(allow_writes);
-        svc.set_author_id(key.public_key_hex());
-        svc.set_signer(signer(&key));
-        svc.set_verifier(verifier(mesh_id));
-        let finalized = if svc.unsigned_operator_input_count() > 0 {
-            svc.finalize_operator_input()
+        service.set_write_despite_signature_verdict(allow_writes);
+        service.set_author_identifier(key.public_key_hexadecimal());
+        service.set_signer(signer(&key));
+        service.set_verifier(verifier(mesh_identifier));
+        let finalized = if service.unsigned_operator_input_count() > 0 {
+            service.finalize_operator_input()
         } else {
             0
         };
-        let quarantined_by_signature = svc.verify_own_history();
-        svc.compact()
+        let quarantined_by_signature = service.verify_own_history();
+        service
+            .compact()
             .unwrap_or_else(|error| panic!("{name}: startup compaction: {error}"));
         let replica = Replica {
             name: name.to_owned(),
             key,
             path,
-            svc,
+            service,
             orphans: OrphanBuffer::new(),
             permanent: BTreeMap::new(),
             retryable: BTreeMap::new(),
@@ -2035,25 +2126,27 @@ impl Replica {
     /// Stop this replica cleanly (compact, so the `.bean` is canonical and
     /// the journal is gone) and hand back the file for an edit and a re-boot.
     fn stop(mut self) -> PathBuf {
-        self.svc.compact().expect("compaction at shutdown");
+        self.service.compact().expect("compaction at shutdown");
         self.keep_files = true;
         self.path.clone()
     }
 
     /// The `openledger-parents` a transaction this replica holds names.
-    fn parents_of(&self, id: &str) -> Vec<String> {
-        let Some(Directive::Transaction(txn)) = self.svc.get_directive(id) else {
+    fn parents_of(&self, identifier: &str) -> Vec<String> {
+        let Some(Directive::Transaction(transaction)) = self.service.get_directive(identifier)
+        else {
             panic!(
-                "{}: {id} is not a transaction this replica holds",
+                "{}: {identifier} is not a transaction this replica holds",
                 self.name
             );
         };
-        txn.metadata
+        transaction
+            .metadata
             .get("openledger-parents")
             .map(|parents| {
                 parents
                     .split(',')
-                    .filter(|p| !p.is_empty())
+                    .filter(|parent| !parent.is_empty())
                     .map(str::to_owned)
                     .collect()
             })
@@ -2063,11 +2156,11 @@ impl Replica {
     /// Current heads with their authors.
     fn heads_with_authors(&self) -> Vec<(String, Option<String>)> {
         let mut heads: Vec<(String, Option<String>)> = self
-            .svc
-            .head_txids()
+            .service
+            .head_transaction_identifiers()
             .into_iter()
             .map(|head| {
-                let author = self.svc.get_directive(&head).and_then(author_of);
+                let author = self.service.get_directive(&head).and_then(author_of);
                 (head, author)
             })
             .collect();
@@ -2083,9 +2176,9 @@ impl Mesh {
         name: &str,
         key: Arc<PeerKeySignatureProvider>,
         path: PathBuf,
-        mesh_id: &str,
+        mesh_identifier: &str,
     ) -> (usize, GlNodeBoot) {
-        let (replica, report) = Replica::boot_like_gl_node(name, key, path, mesh_id);
+        let (replica, report) = Replica::boot_like_gl_node(name, key, path, mesh_identifier);
         (self.push(replica), report)
     }
 
@@ -2100,10 +2193,15 @@ impl Mesh {
     }
 
     /// Re-boot slot `index` on `path` through the `gl-node` order.
-    fn restart_like_gl_node(&mut self, index: usize, path: PathBuf, mesh_id: &str) -> GlNodeBoot {
+    fn restart_like_gl_node(
+        &mut self,
+        index: usize,
+        path: PathBuf,
+        mesh_identifier: &str,
+    ) -> GlNodeBoot {
         let name = self.replicas[index].name.clone();
         let key = Arc::clone(&self.replicas[index].key);
-        let (replica, report) = Replica::boot_like_gl_node(&name, key, path, mesh_id);
+        let (replica, report) = Replica::boot_like_gl_node(&name, key, path, mesh_identifier);
         self.replicas[index] = replica;
         report
     }
@@ -2111,7 +2209,7 @@ impl Mesh {
     /// Anti-entropy from `from` to `to` exactly as `gl-node` runs one Want
     /// session: the Want is `compute_want_by_membership` over the holder's
     /// advert (heads first, then every id in hex order), fetched in chunks of
-    /// `MAX_SUPPLY_ENTRIES`, each chunk staged, drained and committed before
+    /// `MAXIMUM_SUPPLY_ENTRIES`, each chunk staged, drained and committed before
     /// the next (`fetch_want_chunk` → `apply_supply_entries_from`). `order`
     /// `None` is the advert order; `Some` re-sorts the Want (an adversarial
     /// server that ignores the Want's order).
@@ -2119,31 +2217,45 @@ impl Mesh {
         let wanted: Vec<String> = {
             let holder = &self.replicas[from];
             let receiver = &self.replicas[to];
-            let mut heads: Vec<String> = holder.svc.head_txids().into_iter().collect();
+            let mut heads: Vec<String> = holder
+                .service
+                .head_transaction_identifiers()
+                .into_iter()
+                .collect();
             heads.sort();
-            let mut ids: Vec<String> = holder.svc.all_directive_ids().into_iter().collect();
-            ids.sort();
+            let mut identifiers: Vec<String> = holder
+                .service
+                .all_directive_identifiers()
+                .into_iter()
+                .collect();
+            identifiers.sort();
             let mut want = compute_want_by_membership(
-                |id| receiver.svc.contains_directive(id) || receiver.permanent.contains_key(id),
+                |identifier| {
+                    receiver.service.contains_directive(identifier)
+                        || receiver.permanent.contains_key(identifier)
+                },
                 &heads,
-                &ids,
+                &identifiers,
             );
             // gl-node's Want path since T83 (L-95): known ancestors first.
-            order_want_ancestors_first(&mut want, |id| receiver.orphans.known_missing_parents(id));
+            order_want_ancestors_first(&mut want, |identifier| {
+                receiver.orphans.known_missing_parents(identifier)
+            });
             want
         };
         let wanted = match order {
-            Some(order) => self.order_ids(wanted, order),
+            Some(order) => self.order_identifiers(wanted, order),
             None => wanted,
         };
         let mut staged = 0;
-        for chunk in wanted.chunks(MAX_SUPPLY_ENTRIES) {
-            let holder = &self.replicas[from].svc;
-            let entries =
-                match build_supply(chunk, |id| holder.get_directive(id).map(make_supply_entry)) {
-                    WireMessage::Supply { entries, .. } => entries,
-                    other => panic!("build_supply returned {other:?}"),
-                };
+        for chunk in wanted.chunks(MAXIMUM_SUPPLY_ENTRIES) {
+            let holder = &self.replicas[from].service;
+            let entries = match build_supply(chunk, |identifier| {
+                holder.get_directive(identifier).map(make_supply_entry)
+            }) {
+                WireMessage::Supply { entries, .. } => entries,
+                other => panic!("build_supply returned {other:?}"),
+            };
             let allowlist = &self.allowlist;
             staged += self.replicas[to].intake(entries, allowlist);
         }
@@ -2151,19 +2263,19 @@ impl Mesh {
     }
 
     /// Ticks of `serve_like_gl_node` from `from` to `to` until one changes
-    /// nothing, bounded by `max_ticks`. Returns the ticks taken (the last one
+    /// nothing, bounded by `maximum_ticks`. Returns the ticks taken (the last one
     /// is the quiet one) or `None` if the bound was hit first.
     fn join_like_gl_node(
         &mut self,
         from: usize,
         to: usize,
         order: Option<Order>,
-        max_ticks: usize,
+        maximum_ticks: usize,
     ) -> Option<usize> {
-        for tick in 1..=max_ticks {
-            let before = self.replicas[to].svc.directive_count();
+        for tick in 1..=maximum_ticks {
+            let before = self.replicas[to].service.directive_count();
             self.serve_like_gl_node(from, to, order);
-            if self.replicas[to].svc.directive_count() == before {
+            if self.replicas[to].service.directive_count() == before {
                 return Some(tick);
             }
         }
@@ -2182,20 +2294,20 @@ fn ground_parentless_flood(
     tag: &str,
     prefix: &str,
 ) -> Vec<String> {
-    let mut ids = Vec::with_capacity(count);
+    let mut identifiers = Vec::with_capacity(count);
     let mut attempt = 0u64;
-    while ids.len() < count {
+    while identifiers.len() < count {
         let narration = format!("{tag}-ground{attempt}");
         attempt += 1;
         let body = Directive::Transaction(transaction_body(&narration, 1, "Assets:Cash"));
-        if !compute_content_id(&body).starts_with(prefix) {
+        if !compute_content_identifier(&body).starts_with(prefix) {
             continue;
         }
-        let lamport = 100 + u64::try_from(ids.len()).expect("small");
+        let lamport = 100 + u64::try_from(identifiers.len()).expect("small");
         let directive = hand_transaction(attacker, &narration, 1, &[], lamport);
-        ids.push(mesh.record(&directive));
+        identifiers.push(mesh.record(&directive));
     }
-    ids
+    identifiers
 }
 
 /// An `open` with `currencies`, stamped and signed by hand with `key`.
@@ -2211,19 +2323,19 @@ fn hand_open_with_currencies(
         currencies,
         metadata: BTreeMap::new(),
     };
-    let content_id = compute_content_id(&Directive::Open(open.clone()));
+    let content_identifier = compute_content_identifier(&Directive::Open(open.clone()));
     let lamport = lamport.to_string();
     let signature = sign(
         key,
         &SignableMessage {
-            content_id: &content_id,
+            content_identifier: &content_identifier,
             is_transaction: false,
             parents: "",
             lamport: &lamport,
         },
     );
     open.metadata
-        .insert("openledger-author".to_owned(), key.public_key_hex());
+        .insert("openledger-author".to_owned(), key.public_key_hexadecimal());
     open.metadata
         .insert("openledger-lamport".to_owned(), lamport);
     open.metadata
@@ -2238,25 +2350,28 @@ fn hand_open_with_currencies(
 /// one (the L-68 attack); every replica is served a random subset (≈ 400
 /// heads), then authors twice under `select_parents`. Pins (T72 / L-68) that
 /// every honest author's head is named by every local append while the flood
-/// is over `MAX_PARENTS` (author diversity: `max(1, 256 / A)` per author, so
+/// is over `MAXIMUM_PARENTS` (author diversity: `max(1, 256 / A)` per author, so
 /// no flooder's share can crowd an honest head out), that no append names
-/// more than `MAX_PARENTS`, and that the mesh — the flooders still serving —
+/// more than `MAXIMUM_PARENTS`, and that the mesh — the flooders still serving —
 /// converges to the oracle. Smallest-id-only choice (T64) fails this.
 #[test]
 fn l68_multi_author_flood_with_local_authoring_on_every_replica_converges() {
     let mut mesh = seeded_mesh(9241, 3);
     let flooders = [key(210), key(211)];
-    let flooder_ids: BTreeSet<String> = flooders.iter().map(|k| k.public_key_hex()).collect();
+    let flooder_identifiers: BTreeSet<String> = flooders
+        .iter()
+        .map(|key| key.public_key_hexadecimal())
+        .collect();
     for flooder in &flooders {
-        mesh.allow_also(&flooder.public_key_hex());
+        mesh.allow_also(&flooder.public_key_hexadecimal());
     }
     let mut flood: Vec<String> = Vec::new();
-    for (i, flooder) in flooders.iter().enumerate() {
+    for (index, flooder) in flooders.iter().enumerate() {
         flood.extend(ground_parentless_flood(
             &mut mesh,
             flooder,
             400,
-            &format!("x{i}"),
+            &format!("x{index}"),
             "00",
         ));
     }
@@ -2266,7 +2381,7 @@ fn l68_multi_author_flood_with_local_authoring_on_every_replica_converges() {
     }
     mesh.run_to_fixed_point(Order::Ascending);
     for replica in 0..3 {
-        let subset = mesh.rng.subset(&flood);
+        let subset = mesh.random_generator.subset(&flood);
         mesh.deliver(replica, subset, Order::Random);
     }
     let mut appends = 0usize;
@@ -2275,21 +2390,21 @@ fn l68_multi_author_flood_with_local_authoring_on_every_replica_converges() {
             let heads = mesh.replicas[replica].heads_with_authors();
             if round == 0 {
                 assert!(
-                    heads.len() > MAX_PARENTS,
+                    heads.len() > MAXIMUM_PARENTS,
                     "R{replica}: the flood must be over the cap ({} heads)",
                     heads.len()
                 );
             }
-            let id = mesh.append(
+            let identifier = mesh.append(
                 replica,
                 &format!("local-{replica}-{round}"),
                 3,
                 "Expenses:Food",
             );
-            let parents = mesh.replicas[replica].parents_of(&id);
-            let after = mesh.replicas[replica].svc.head_count();
+            let parents = mesh.replicas[replica].parents_of(&identifier);
+            let after = mesh.replicas[replica].service.head_count();
             // The cost of one honest append under a flood: it merges
-            // `MAX_PARENTS − honest heads` flooded heads, so the frontier
+            // `MAXIMUM_PARENTS − honest heads` flooded heads, so the frontier
             // shrinks by ~255 per honest append and grows only as fast as the
             // flooders author (the T72 residual: bounded by the file cap).
             eprintln!(
@@ -2299,13 +2414,13 @@ fn l68_multi_author_flood_with_local_authoring_on_every_replica_converges() {
             );
             assert_eq!(
                 parents.len(),
-                heads.len().min(MAX_PARENTS),
+                heads.len().min(MAXIMUM_PARENTS),
                 "R{replica} round {round}: names every head up to the cap"
             );
             for (head, author) in &heads {
                 let honest = author
                     .as_ref()
-                    .is_some_and(|author| !flooder_ids.contains(author));
+                    .is_some_and(|author| !flooder_identifiers.contains(author));
                 if honest {
                     assert!(
                         parents.contains(head),
@@ -2335,13 +2450,15 @@ fn l68_multi_author_flood_with_local_authoring_on_every_replica_converges() {
 fn l68_replicas_holding_identical_heads_name_identical_parents() {
     let mut mesh = seeded_mesh(9242, 2);
     let attacker = key(200);
-    mesh.allow_also(&attacker.public_key_hex());
+    mesh.allow_also(&attacker.public_key_hexadecimal());
     let pre_a = mesh.append(0, "pre-a", 2, "Assets:Cash");
     let pre_b = mesh.append(1, "pre-b", 4, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
     let flood = ground_parentless_flood(&mut mesh, &attacker, 300, "g", "00");
     assert!(
-        flood.iter().all(|id| id < &pre_a && id < &pre_b),
+        flood
+            .iter()
+            .all(|identifier| identifier < &pre_a && identifier < &pre_b),
         "every ground id sorts below both honest heads"
     );
     for replica in [0, 1] {
@@ -2351,17 +2468,20 @@ fn l68_replicas_holding_identical_heads_name_identical_parents() {
     let heads_b = mesh.replicas[1].heads_with_authors();
     assert_eq!(heads_a, heads_b, "both replicas hold the same heads");
     assert_eq!(heads_a.len(), 302);
-    let a_id = mesh.append(0, "a-local", 5, "Expenses:Food");
-    let b_id = mesh.append(1, "b-local", 6, "Expenses:Food");
-    let parents_a = mesh.replicas[0].parents_of(&a_id);
-    let parents_b = mesh.replicas[1].parents_of(&b_id);
-    assert_eq!(parents_a.len(), MAX_PARENTS);
+    let a_identifier = mesh.append(0, "a-local", 5, "Expenses:Food");
+    let b_identifier = mesh.append(1, "b-local", 6, "Expenses:Food");
+    let parents_a = mesh.replicas[0].parents_of(&a_identifier);
+    let parents_b = mesh.replicas[1].parents_of(&b_identifier);
+    assert_eq!(parents_a.len(), MAXIMUM_PARENTS);
     assert_eq!(
         parents_a, parents_b,
         "the same head set must name the same parents on every replica"
     );
     assert!(parents_a.contains(&pre_a) && parents_a.contains(&pre_b));
-    assert!(parents_a.windows(2).all(|w| w[0] < w[1]), "ascending");
+    assert!(
+        parents_a.windows(2).all(|pair| pair[0] < pair[1]),
+        "ascending"
+    );
     mesh.deliver_pool_to_fixed_point(Order::Random);
     mesh.run_to_fixed_point(Order::Random);
     mesh.assert_converged("A1 / L-68 determinism");
@@ -2370,7 +2490,7 @@ fn l68_replicas_holding_identical_heads_name_identical_parents() {
 // ─── A1 / H-19 + H-20: the bootstrap join through gl-node's real boot order ─
 
 /// The README's join, run through `gl-node`'s actual sequence (`boot("local")`
-/// → `set_author_id` → `set_signer` → `set_verifier` → `finalize_operator_input`
+/// → `set_author_identifier` → `set_signer` → `set_verifier` → `finalize_operator_input`
 /// → `verify_own_history` → compaction) on a copy of A's `.bean`, after A
 /// itself was stopped, its file edited as `edit` says, and restarted the same
 /// way (the README's stop → edit → start); B never stops. `hand_line` appends
@@ -2384,13 +2504,13 @@ fn bootstrap_join_scenario(
     hand_line: bool,
     edit_record: bool,
 ) -> (Option<String>, Vec<String>) {
-    let (mut mesh, jump_id, _after, _open) = h19_mesh(seed, Jump::Transaction);
-    let (a, b) = (0, 1);
-    let signed = mesh.append(a, "to-be-edited", 11, "Assets:Cash");
+    let (mut mesh, jump_identifier, _after, _open) = h19_mesh(seed, Jump::Transaction);
+    let (node_a, node_b) = (0, 1);
+    let signed = mesh.append(node_a, "to-be-edited", 11, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    assert!(mesh.replicas[b].svc.contains_directive(&signed));
+    assert!(mesh.replicas[node_b].service.contains_directive(&signed));
 
-    let path = mesh.stop(a);
+    let path = mesh.stop(node_a);
     let mut text = std::fs::read_to_string(&path).expect("read A's .bean");
     assert!(text.contains("\"to-be-edited\""));
     if edit_record {
@@ -2406,8 +2526,8 @@ fn bootstrap_join_scenario(
     // A restarts on its file, gl-node order. The H-20 pass runs inside
     // `set_signer` / `set_verifier`, so `verify_own_history` itself reports 0
     // here (A1 report §4); the quarantine is observed via `quarantined_count`.
-    let a_report = mesh.restart_like_gl_node(a, path.clone(), MESH_ID);
-    let a_quarantined = mesh.replicas[a].svc.quarantined_count();
+    let a_report = mesh.restart_like_gl_node(node_a, path.clone(), MESH_IDENTIFIER);
+    let a_quarantined = mesh.replicas[node_a].service.quarantined_count();
     eprintln!("A1 / bootstrap: A restarted: {a_report:?}, quarantined {a_quarantined}");
     // What `main.rs` logs its H-20 banner from: the LAST pass's count, which
     // is 0 whenever the setters' passes already did the quarantining.
@@ -2423,21 +2543,23 @@ fn bootstrap_join_scenario(
         "the edited record is quarantined (H-20)"
     );
     assert_eq!(
-        mesh.replicas[a].svc.contains_directive(&signed),
+        mesh.replicas[node_a].service.contains_directive(&signed),
         !edit_record
     );
 
     // F joins by bootstrap from A's file (post-restart compaction).
-    let copy = temp_bean("F-copy");
+    let copy = temporary_bean("F-copy");
     std::fs::copy(&path, &copy).expect("copy A's compacted .bean");
-    let (f, f_report) = mesh.add_like_gl_node("F", key(10), copy, MESH_ID);
+    let (node_f, f_report) = mesh.add_like_gl_node("F", key(10), copy, MESH_IDENTIFIER);
     eprintln!(
         "A1 / bootstrap: F booted: {f_report:?}, holds {} quarantined {}",
-        mesh.replicas[f].svc.directive_count(),
-        mesh.replicas[f].svc.quarantined_count()
+        mesh.replicas[node_f].service.directive_count(),
+        mesh.replicas[node_f].service.quarantined_count()
     );
     assert!(
-        mesh.replicas[f].svc.contains_directive(&jump_id),
+        mesh.replicas[node_f]
+            .service
+            .contains_directive(&jump_identifier),
         "the removed author's transaction loads as history"
     );
     assert_eq!(
@@ -2445,18 +2567,18 @@ fn bootstrap_join_scenario(
         "A's compaction already finalised the hand line under A"
     );
     assert_eq!(
-        mesh.replicas[f].svc.quarantined_count(),
+        mesh.replicas[node_f].service.quarantined_count(),
         usize::from(edit_record)
     );
     assert_eq!(
-        mesh.replicas[f].svc.directive_count(),
-        mesh.replicas[a].svc.directive_count(),
+        mesh.replicas[node_f].service.directive_count(),
+        mesh.replicas[node_a].service.directive_count(),
         "the copy boots with A's whole history"
     );
 
-    mesh.append(a, "after-a", 3, "Assets:Cash");
-    mesh.append(b, "after-b", 4, "Assets:Bank");
-    let own = mesh.append(f, "after-f", 8, "Assets:Cash");
+    mesh.append(node_a, "after-a", 3, "Assets:Cash");
+    mesh.append(node_b, "after-b", 4, "Assets:Bank");
+    let own = mesh.append(node_f, "after-f", 8, "Assets:Cash");
     let mut ticks = 0;
     loop {
         ticks += 1;
@@ -2471,18 +2593,18 @@ fn bootstrap_join_scenario(
         if mesh.counts() == before {
             break;
         }
-        assert!(ticks < MAX_ROUNDS);
+        assert!(ticks < MAXIMUM_ROUNDS);
     }
     eprintln!(
         "A1 / bootstrap: anti-entropy ticks {ticks}, counts {:?}, F's own write on A {} on B {}",
         mesh.counts(),
-        mesh.replicas[a].svc.contains_directive(&own),
-        mesh.replicas[b].svc.contains_directive(&own)
+        mesh.replicas[node_a].service.contains_directive(&own),
+        mesh.replicas[node_b].service.contains_directive(&own)
     );
     let report = mesh.divergence_among(&mesh.all(), &[]);
-    let mut waiting: Vec<String> = mesh.replicas[b]
+    let mut waiting: Vec<String> = mesh.replicas[node_b]
         .orphans
-        .wanted_parent_ids()
+        .wanted_parent_identifiers()
         .into_iter()
         .collect();
     waiting.sort();
@@ -2544,36 +2666,36 @@ fn h20_operator_input_stamped_at_boot_must_not_name_a_record_the_h20_pass_quaran
 /// H-20 pass quarantines the ENTIRE history at boot. Pins that the
 /// misconfiguration is total and visible in the counts (nothing loads into
 /// the DAG, nothing half-joins). The harness's intake signs and verifies for
-/// [`MESH_ID`] on every replica, so the wire side of the mismatch is not
+/// [`MESH_IDENTIFIER`] on every replica, so the wire side of the mismatch is not
 /// modelled here; the boot side is what the bootstrap join adds.
 #[test]
-fn h19_bootstrap_join_with_the_wrong_mesh_id_quarantines_everything_at_boot() {
-    let (mut mesh, _jump_id, _after, _open) = h19_mesh(9244, Jump::Open);
-    let a = 0;
-    let held_by_a = mesh.replicas[a].svc.directive_count();
-    let path = mesh.stop(a);
-    let copy = temp_bean("F-wrong-mesh");
+fn h19_bootstrap_join_with_the_wrong_mesh_identifier_quarantines_everything_at_boot() {
+    let (mut mesh, _jump_identifier, _after, _open) = h19_mesh(9244, Jump::Open);
+    let node_a = 0;
+    let held_by_a = mesh.replicas[node_a].service.directive_count();
+    let path = mesh.stop(node_a);
+    let copy = temporary_bean("F-wrong-mesh");
     std::fs::copy(&path, &copy).expect("copy A's compacted .bean");
-    let (f, report) =
+    let (node_f, report) =
         mesh.add_like_gl_node("F", key_for_mesh(10, "another-mesh"), copy, "another-mesh");
     eprintln!(
         "A1 / wrong meshId: {report:?}, A held {held_by_a}, F holds {} quarantined {}",
-        mesh.replicas[f].svc.directive_count(),
-        mesh.replicas[f].svc.quarantined_count()
+        mesh.replicas[node_f].service.directive_count(),
+        mesh.replicas[node_f].service.quarantined_count()
     );
     assert_eq!(
-        mesh.replicas[f].svc.quarantined_count(),
+        mesh.replicas[node_f].service.quarantined_count(),
         held_by_a,
         "every record is quarantined"
     );
-    assert_eq!(mesh.replicas[f].svc.directive_count(), 0);
+    assert_eq!(mesh.replicas[node_f].service.directive_count(), 0);
     let _ = std::fs::remove_file(&path);
 }
 
 // ─── A1 / T75 residual: pre-cap history in one replica's file ───────────────
 
 /// M-51 (0924 A1-2), closed by T81: A's file (pre-T75 history) holds an `open`
-/// with `MAX_CURRENCIES_PER_OPEN + 1` currencies; A boots on it and posts to
+/// with `MAXIMUM_CURRENCIES_PER_OPEN + 1` currencies; A boots on it and posts to
 /// that account. Before T81 a fresh F joining by anti-entropy refused the
 /// `open` at intake (`ResourceLimitExceeded`, cached for good) and buffered
 /// every transaction on that account forever — the M-50 shape for the T75
@@ -2584,8 +2706,8 @@ fn h19_bootstrap_join_with_the_wrong_mesh_id_quarantines_everything_at_boot() {
 fn t75_over_cap_open_loaded_from_a_file_partitions_anti_entropy_joiners() {
     let mut mesh = Mesh::new(9245);
     let peer = key(1);
-    let mut currencies: Vec<String> = (0..ledger::limits::MAX_CURRENCIES_PER_OPEN)
-        .map(|i| format!("C{i:03}"))
+    let mut currencies: Vec<String> = (0..ledger::limits::MAXIMUM_CURRENCIES_PER_OPEN)
+        .map(|index| format!("C{index:03}"))
         .collect();
     currencies.push("USD".to_owned());
     let history = [
@@ -2593,28 +2715,28 @@ fn t75_over_cap_open_loaded_from_a_file_partitions_anti_entropy_joiners() {
         hand_open(&peer, "Equity:Opening", 2),
         hand_open_with_currencies(&peer, "Assets:Multi", currencies, 3),
     ];
-    let path = temp_bean("pre-t75");
+    let path = temporary_bean("pre-t75");
     std::fs::write(&path, ledger::serialize::full_file_serialize(&history, &[]))
         .expect("write the history file");
-    let a = mesh.add_on_file("A", 1, path);
+    let node_a = mesh.add_on_file("A", 1, path);
     assert_eq!(
-        mesh.replicas[a].svc.directive_count(),
+        mesh.replicas[node_a].service.directive_count(),
         3,
         "boot loads the over-cap open"
     );
-    let posted = mesh.append(a, "into-multi", 5, "Assets:Multi");
-    let f = mesh.add("F", 10);
+    let posted = mesh.append(node_a, "into-multi", 5, "Assets:Multi");
+    let node_f = mesh.add("F", 10);
     let rounds = mesh.run_to_fixed_point(Order::Ascending);
-    let fresh = &mesh.replicas[f];
+    let fresh = &mesh.replicas[node_f];
     eprintln!(
         "A1 / T75: anti-entropy rounds {rounds}; F holds {} of {}, permanent {:?}, orphans {}",
-        fresh.svc.directive_count(),
-        mesh.replicas[a].svc.directive_count(),
+        fresh.service.directive_count(),
+        mesh.replicas[node_a].service.directive_count(),
         fresh.permanent,
-        fresh.orphans.len()
+        fresh.orphans.length()
     );
     assert!(
-        fresh.svc.contains_directive(&posted),
+        fresh.service.contains_directive(&posted),
         "F must hold the posting on Assets:Multi"
     );
     let among = mesh.all();
@@ -2643,40 +2765,43 @@ fn honest_mesh_clock_after_fresh_joins(
     joiner_opens: bool,
 ) -> (u64, usize, bool) {
     let mut mesh = seeded_mesh(9246, 2);
-    for i in 0..opens {
-        mesh.open(0, &format!("Assets:Acct{i:04}"));
+    for index in 0..opens {
+        mesh.open(0, &format!("Assets:Acct{index:04}"));
     }
     mesh.append(0, "t-0", 1, "Assets:Cash");
     mesh.append(1, "t-1", 2, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
     let mut fired = false;
-    for j in 0..joiners {
-        let f = mesh.add(&format!("J{j}"), u8::try_from(20 + j).expect("small"));
+    for joiner in 0..joiners {
+        let node_f = mesh.add(
+            &format!("J{joiner}"),
+            u8::try_from(20 + joiner).expect("small"),
+        );
         let ticks = mesh
-            .join_like_gl_node(0, f, order, MAX_ROUNDS)
+            .join_like_gl_node(0, node_f, order, MAXIMUM_ROUNDS)
             .expect("joins");
         if joiner_opens {
-            mesh.open(f, &format!("Assets:Joiner{j}"));
+            mesh.open(node_f, &format!("Assets:Joiner{joiner}"));
         } else {
-            mesh.append(f, &format!("j{j}"), 3, "Assets:Cash");
+            mesh.append(node_f, &format!("j{joiner}"), 3, "Assets:Cash");
         }
         mesh.run_to_fixed_point(Order::Ascending);
-        let clock = mesh.replicas[f].svc.lamport_clock();
-        let count = mesh.replicas[f].svc.directive_count();
-        let gap = mesh.replicas[f].svc.lamport_gap();
+        let clock = mesh.replicas[node_f].service.lamport_clock();
+        let count = mesh.replicas[node_f].service.directive_count();
+        let gap = mesh.replicas[node_f].service.lamport_gap();
         let far = gap >= LAMPORT_GAP_WARN;
         eprintln!(
-            "A1 / H-19 warn: joiner {j}: ticks {ticks}, clock {clock}, count {count}, \
+            "A1 / H-19 warn: joiner {joiner}: ticks {ticks}, clock {clock}, count {count}, \
              gap {gap}, fires {far}"
         );
         fired |= far;
     }
-    let clock = mesh.replicas[0].svc.lamport_clock();
-    let count = mesh.replicas[0].svc.directive_count();
+    let clock = mesh.replicas[0].service.lamport_clock();
+    let count = mesh.replicas[0].service.directive_count();
     (
         clock,
         count,
-        fired || mesh.replicas[0].svc.lamport_gap() >= LAMPORT_GAP_WARN,
+        fired || mesh.replicas[0].service.lamport_gap() >= LAMPORT_GAP_WARN,
     )
 }
 
@@ -2728,36 +2853,50 @@ fn h19_clock_warning_is_silent_after_one_fresh_join_or_transaction_authoring_joi
 /// through the real Want session (advert order — heads first, then every id
 /// in hex order — 256-entry chunks, drain per chunk) or from a server that
 /// ignores the Want's order and serves newest-first. Returns the ticks to
-/// the fixed point within `max_ticks`, or `None`, and asserts convergence
+/// the fixed point within `maximum_ticks`, or `None`, and asserts convergence
 /// when it was reached.
-fn chain_join_ticks(n: usize, order: Option<Order>, max_ticks: usize) -> Option<usize> {
+fn chain_join_ticks(
+    chain_length: usize,
+    order: Option<Order>,
+    maximum_ticks: usize,
+) -> Option<usize> {
     let mut mesh = seeded_mesh(9247, 1);
-    for k in 0..n {
-        mesh.append(0, &format!("c{k}"), amount_for(k), account_for(k));
+    for position in 0..chain_length {
+        mesh.append(
+            0,
+            &format!("c{position}"),
+            amount_for(position),
+            account_for(position),
+        );
     }
-    let f = mesh.add("F", 10);
-    let ticks = mesh.join_like_gl_node(0, f, order, max_ticks);
+    let node_f = mesh.add("F", 10);
+    let ticks = mesh.join_like_gl_node(0, node_f, order, maximum_ticks);
     eprintln!(
-        "A1 / chain n={n} order {order:?}: ticks {ticks:?}, F holds {} of {}, orphans {}",
-        mesh.replicas[f].svc.directive_count(),
-        mesh.replicas[0].svc.directive_count(),
-        mesh.replicas[f].orphans.len()
+        "A1 / chain n={chain_length} order {order:?}: ticks {ticks:?}, F holds {} of {}, orphans {}",
+        mesh.replicas[node_f].service.directive_count(),
+        mesh.replicas[0].service.directive_count(),
+        mesh.replicas[node_f].orphans.length()
     );
     if ticks.is_some() {
         let among = mesh.all();
-        mesh.assert_converged_among(&format!("A1 / chain n={n} {order:?}"), &among, &[]);
+        mesh.assert_converged_among(
+            &format!("A1 / chain n={chain_length} {order:?}"),
+            &among,
+            &[],
+        );
     }
     ticks
 }
 
-/// A chain that fits the per-peer orphan budget (`MAX_ORPHANS_PER_PEER`)
+/// A chain that fits the per-peer orphan budget (`MAXIMUM_ORPHANS_PER_PEER`)
 /// joins in a tick or two in either order: everything that arrives before
 /// its parent is buffered and drained as the chain resolves. Passes at HEAD.
 #[test]
 fn chain_under_the_orphan_cap_joins_in_two_ticks_in_advert_and_reverse_order() {
-    let n = MAX_ORPHANS_PER_PEER - 200;
-    let advert = chain_join_ticks(n, None, 4).expect("joins within the bound");
-    let reverse = chain_join_ticks(n, Some(Order::AntiCausal), 4).expect("joins within the bound");
+    let count = MAXIMUM_ORPHANS_PER_PEER - 200;
+    let advert = chain_join_ticks(count, None, 4).expect("joins within the bound");
+    let reverse =
+        chain_join_ticks(count, Some(Order::AntiCausal), 4).expect("joins within the bound");
     eprintln!("A1 / chain under cap: advert order {advert} ticks, newest-first {reverse} ticks");
     assert!(advert <= 3 && reverse <= 3);
 }
@@ -2772,18 +2911,18 @@ fn chain_under_the_orphan_cap_joins_in_two_ticks_in_advert_and_reverse_order() {
 /// that ignores the Want's order and serves newest-first is not helped.
 #[test]
 fn chain_over_the_orphan_cap_joins_within_thirty_ticks_in_advert_order() {
-    let n = 3 * MAX_ORPHANS_PER_PEER;
-    let ticks = chain_join_ticks(n, None, 30);
+    let count = 3 * MAXIMUM_ORPHANS_PER_PEER;
+    let ticks = chain_join_ticks(count, None, 30);
     assert!(
         ticks.is_some(),
-        "a {n}-transaction chain did not join in 30 ticks"
+        "a {count}-transaction chain did not join in 30 ticks"
     );
 }
 
 // ─── A6 (0925): T83 — L-95 ancestors-first under hostile hints, L-94 gap, L-87 release ───
 
 use ledger::service::largest_lamport_gap;
-use p2p::orphan_buffer::{OrphanInsert, MAX_PARENT_HINT_IDS};
+use p2p::orphan_buffer::{OrphanInsert, MAXIMUM_PARENT_HINT_IDENTIFIERS};
 
 /// A hostile allowlisted peer's records, delivered to `to` before an honest
 /// join, each one leaving a parent hint in `to`'s orphan buffer: a hint
@@ -2799,40 +2938,50 @@ fn hostile_parent_hints(
     to: usize,
 ) -> Vec<String> {
     let body_b = Directive::Transaction(transaction_body("x-cycle-b", 1, "Assets:Cash"));
-    let id_b = compute_content_id(&body_b);
-    let cycle_a = hand_transaction(attacker, "x-cycle-a", 1, std::slice::from_ref(&id_b), 500);
-    let id_a = compute_content_id(&cycle_a);
-    let cycle_b = hand_transaction(attacker, "x-cycle-b", 1, &[id_a], 501);
+    let identifier_b = compute_content_identifier(&body_b);
+    let cycle_a = hand_transaction(
+        attacker,
+        "x-cycle-a",
+        1,
+        std::slice::from_ref(&identifier_b),
+        500,
+    );
+    let identifier_a = compute_content_identifier(&cycle_a);
+    let cycle_b = hand_transaction(attacker, "x-cycle-b", 1, &[identifier_a], 501);
     assert_eq!(
-        compute_content_id(&cycle_b),
-        id_b,
+        compute_content_identifier(&cycle_b),
+        identifier_b,
         "the id ignores the envelope"
     );
     let phantom = hand_transaction(attacker, "x-phantom", 1, &["f".repeat(64)], 502);
-    let mut heads: Vec<String> = mesh.replicas[holder].svc.head_txids().into_iter().collect();
+    let mut heads: Vec<String> = mesh.replicas[holder]
+        .service
+        .head_transaction_identifiers()
+        .into_iter()
+        .collect();
     heads.sort();
     let piggyback = hand_transaction(attacker, "x-piggyback", 1, &heads, 503);
-    let ids: Vec<String> = [cycle_a, cycle_b, phantom, piggyback]
+    let identifiers: Vec<String> = [cycle_a, cycle_b, phantom, piggyback]
         .iter()
         .map(|directive| mesh.record(directive))
         .collect();
-    let staged = mesh.deliver(to, ids.clone(), Order::Causal);
+    let staged = mesh.deliver(to, identifiers.clone(), Order::Causal);
     assert_eq!(
         staged, 0,
         "every hostile record waits on a parent the joiner lacks"
     );
-    for id in &ids {
+    for identifier in &identifiers {
         assert!(
             !mesh.replicas[to]
                 .orphans
-                .known_missing_parents(id)
+                .known_missing_parents(identifier)
                 .is_empty(),
-            "{id} must leave a parent hint"
+            "{identifier} must leave a parent hint"
         );
     }
-    let staged = mesh.deliver(holder, vec![ids[3].clone()], Order::Causal);
+    let staged = mesh.deliver(holder, vec![identifiers[3].clone()], Order::Causal);
     assert_eq!(staged, 1, "the holder has the piggyback's parents");
-    ids
+    identifiers
 }
 
 /// L-95 (T83, decision (13)) under threat (c): the parent hints that order
@@ -2840,39 +2989,44 @@ fn hostile_parent_hints(
 /// the receiver saw it, so an allowlisted peer chooses what they say. A hint
 /// cycle, a parent that exists nowhere and a record riding on the honest
 /// heads are all in F's buffer and hint table before F joins A's chain of
-/// `MAX_ORPHANS_PER_PEER + 300` (30 ticks at `3d64a16`, 3 with hints); the
+/// `MAXIMUM_ORPHANS_PER_PEER + 300` (30 ticks at `3d64a16`, 3 with hints); the
 /// ordering is stable, cycle-safe and moves only wanted ids, so the join is
 /// as fast as without them and the mesh converges modulo the three records
 /// that stage nowhere. Passes at HEAD.
 #[test]
 fn l95_ancestors_first_join_converges_under_a_hostile_peers_parent_hints() {
-    let n = MAX_ORPHANS_PER_PEER + 300;
+    let node_n = MAXIMUM_ORPHANS_PER_PEER + 300;
     let mut mesh = seeded_mesh(9250, 1);
-    for k in 0..n {
-        mesh.append(0, &format!("c{k}"), amount_for(k), account_for(k));
+    for number in 0..node_n {
+        mesh.append(
+            0,
+            &format!("c{number}"),
+            amount_for(number),
+            account_for(number),
+        );
     }
-    let f = mesh.add("F", 10);
+    let node_f = mesh.add("F", 10);
     let attacker = key(202);
-    mesh.allow_also(&attacker.public_key_hex());
-    let hostile = hostile_parent_hints(&mut mesh, &attacker, 0, f);
+    mesh.allow_also(&attacker.public_key_hexadecimal());
+    let hostile = hostile_parent_hints(&mut mesh, &attacker, 0, node_f);
     let ticks = mesh
-        .join_like_gl_node(0, f, None, 30)
+        .join_like_gl_node(0, node_f, None, 30)
         .expect("joins within 30 ticks");
-    let joiner = &mesh.replicas[f];
+    let joiner = &mesh.replicas[node_f];
     eprintln!(
-        "A6 / L-95 hostile hints: {n}-chain joined in {ticks} ticks; F holds {} of {}, \
+        "A6 / L-95 hostile hints: {node_n}-chain joined in {ticks} ticks; F holds {} of {}, \
          orphans {} waiting on {:?}",
-        joiner.svc.directive_count(),
-        mesh.replicas[0].svc.directive_count(),
-        joiner.orphans.len(),
-        joiner.orphans.wanted_parent_ids().len()
+        joiner.service.directive_count(),
+        mesh.replicas[0].service.directive_count(),
+        joiner.orphans.length(),
+        joiner.orphans.wanted_parent_identifiers().len()
     );
     assert!(
         ticks <= 5,
         "the hostile hints slowed the join to {ticks} ticks"
     );
     assert!(
-        joiner.svc.contains_directive(&hostile[3]),
+        joiner.service.contains_directive(&hostile[3]),
         "the piggyback resolved once the heads arrived"
     );
     let excluded: Vec<String> = hostile[..3].to_vec();
@@ -2881,8 +3035,8 @@ fn l95_ancestors_first_join_converges_under_a_hostile_peers_parent_hints() {
 }
 
 /// A6-2 (0925): the parent-hint table is one global budget
-/// (`MAX_PARENT_HINT_IDS`, keys and parents counted), pruned only when full
-/// and only of hints older than `MAX_ORPHAN_AGE`. One allowlisted peer whose
+/// (`MAXIMUM_PARENT_HINT_IDENTIFIERS`, keys and parents counted), pruned only when full
+/// and only of hints older than `MAXIMUM_ORPHAN_AGE`. One allowlisted peer whose
 /// records name parents nobody holds fills its per-peer share of F's orphan
 /// buffer (1,000) and leaves a two-id hint for every record refused after it:
 /// 32,768 of them fill the table. A refused honest orphan then records
@@ -2895,65 +3049,72 @@ fn l95_ancestors_first_join_converges_under_a_hostile_peers_parent_hints() {
 /// changed with that decision.
 #[test]
 fn l95_a_peer_that_fills_the_parent_hint_table_restores_the_crawl_for_honest_joins() {
-    let n = MAX_ORPHANS_PER_PEER + 300;
+    let node_n = MAXIMUM_ORPHANS_PER_PEER + 300;
     let mut mesh = seeded_mesh(9251, 1);
-    for k in 0..n {
-        mesh.append(0, &format!("c{k}"), amount_for(k), account_for(k));
+    for number in 0..node_n {
+        mesh.append(
+            0,
+            &format!("c{number}"),
+            amount_for(number),
+            account_for(number),
+        );
     }
-    let f = mesh.add("F", 10);
+    let node_f = mesh.add("F", 10);
     let attacker = key(203);
-    mesh.allow_also(&attacker.public_key_hex());
+    mesh.allow_also(&attacker.public_key_hexadecimal());
     // gl-node's stage, keyed by the remote: X's share of F's buffer fills at
-    // `MAX_ORPHANS_PER_PEER`, and every record after it is refused with a
+    // `MAXIMUM_ORPHANS_PER_PEER`, and every record after it is refused with a
     // hint costing two ids (its own and its one parent). Each record is what
     // intake admits — signed by an allowlisted key, a well-formed parent id.
-    let flood = MAX_ORPHANS_PER_PEER + MAX_PARENT_HINT_IDS / 2;
+    let flood = MAXIMUM_ORPHANS_PER_PEER + MAXIMUM_PARENT_HINT_IDENTIFIERS / 2;
     let (mut buffered, mut refused) = (0usize, 0usize);
     let mut last = String::new();
-    for i in 0..flood {
-        let lamport = 1_000 + u64::try_from(i).expect("small");
+    for index in 0..flood {
+        let lamport = 1_000 + u64::try_from(index).expect("small");
         let directive = hand_transaction(
             &attacker,
-            &format!("x-fill{i}"),
+            &format!("x-fill{index}"),
             1,
-            &[format!("{i:064x}")],
+            &[format!("{index:064x}")],
             lamport,
         );
-        let id = compute_content_id(&directive);
-        let missing = mesh.replicas[f].svc.missing_parent_ids(&directive);
+        let identifier = compute_content_identifier(&directive);
+        let missing = mesh.replicas[node_f]
+            .service
+            .missing_parent_identifiers(&directive);
         assert_eq!(missing.len(), 1);
-        match mesh.replicas[f].orphans.insert(
-            id.clone(),
+        match mesh.replicas[node_f].orphans.insert(
+            identifier.clone(),
             directive,
             missing,
-            Some(attacker.public_key_hex()),
+            Some(attacker.public_key_hexadecimal()),
         ) {
             OrphanInsert::Buffered => buffered += 1,
             OrphanInsert::BudgetExhausted => refused += 1,
             OrphanInsert::Duplicate => panic!("distinct bodies"),
         }
-        last = id;
+        last = identifier;
     }
-    assert_eq!(buffered, MAX_ORPHANS_PER_PEER);
-    assert_eq!(refused, MAX_PARENT_HINT_IDS / 2);
+    assert_eq!(buffered, MAXIMUM_ORPHANS_PER_PEER);
+    assert_eq!(refused, MAXIMUM_PARENT_HINT_IDENTIFIERS / 2);
     // T88 / L-107 (decision (28)): the hostile peer's hints stop at its share
     // of the table; before T88 the last one fitted exactly and the table was
     // full for everyone.
     assert!(
-        mesh.replicas[f]
+        mesh.replicas[node_f]
             .orphans
             .known_missing_parents(&last)
             .is_empty(),
         "the hostile peer's hints stop at its share"
     );
-    let ticks = mesh.join_like_gl_node(0, f, None, 30);
-    let joiner = &mesh.replicas[f];
+    let ticks = mesh.join_like_gl_node(0, node_f, None, 30);
+    let joiner = &mesh.replicas[node_f];
     eprintln!(
-        "A6-2 / hint table full ({buffered} buffered, {refused} refused by X): {n}-chain ticks \
+        "A6-2 / hint table full ({buffered} buffered, {refused} refused by X): {node_n}-chain ticks \
          {ticks:?}; F holds {} of {}, orphans {}",
-        joiner.svc.directive_count(),
-        mesh.replicas[0].svc.directive_count(),
-        joiner.orphans.len()
+        joiner.service.directive_count(),
+        mesh.replicas[0].service.directive_count(),
+        joiner.orphans.length()
     );
     assert!(
         ticks.is_some_and(|ticks| ticks <= 5),
@@ -2972,26 +3133,31 @@ fn h19_gap_warning_stays_silent_when_honest_nodes_bootstrap_from_a_copy() {
     let mut mesh = seeded_mesh(9252, 3);
     author_dense_history(&mut mesh, 150);
     mesh.run_to_fixed_point(Order::Ascending);
-    let f = mesh.add_bootstrapped_from("F", 11, 0);
-    mesh.open(f, "Assets:F");
-    mesh.append(f, "after-f", 8, "Assets:F");
-    let g = mesh.add_bootstrapped_from("G", 12, f);
-    mesh.append(g, "after-g", 9, "Assets:Cash");
-    for k in 0..50 {
-        let author = mesh.rng.below(mesh.replicas.len());
-        mesh.append(author, &format!("u{k}"), amount_for(k), account_for(k));
+    let node_f = mesh.add_bootstrapped_from("F", 11, 0);
+    mesh.open(node_f, "Assets:F");
+    mesh.append(node_f, "after-f", 8, "Assets:F");
+    let node_g = mesh.add_bootstrapped_from("G", 12, node_f);
+    mesh.append(node_g, "after-g", 9, "Assets:Cash");
+    for number in 0..50 {
+        let author = mesh.random_generator.below(mesh.replicas.len());
+        mesh.append(
+            author,
+            &format!("u{number}"),
+            amount_for(number),
+            account_for(number),
+        );
     }
     mesh.run_to_fixed_point(Order::Ascending);
     let gaps: Vec<u64> = mesh
         .replicas
         .iter()
-        .map(|replica| replica.svc.lamport_gap())
+        .map(|replica| replica.service.lamport_gap())
         .collect();
     eprintln!(
         "A6 / L-94 bootstrap copies: gaps {gaps:?} (threshold {LAMPORT_GAP_WARN}), clocks {:?}",
         mesh.replicas
             .iter()
-            .map(|replica| replica.svc.lamport_clock())
+            .map(|replica| replica.service.lamport_clock())
             .collect::<Vec<_>>()
     );
     assert!(gaps.iter().all(|gap| *gap < LAMPORT_GAP_WARN), "{gaps:?}");
@@ -3000,73 +3166,84 @@ fn h19_gap_warning_stays_silent_when_honest_nodes_bootstrap_from_a_copy() {
 
 /// A and B with history, X allowlisted, X's one `open` at
 /// `min(clock) + LAMPORT_GAP_WARN` — one ratchet-legal step of 2^28, a
-/// sixteenth of `MAX_LAMPORT_ADVANCE` — adopted by both, honest authoring on
+/// sixteenth of `MAXIMUM_LAMPORT_ADVANCE` — adopted by both, honest authoring on
 /// top, A↔B synced, then X removed from the allowlist. Returns the mesh, X's
 /// id and X's key.
 fn gap_warn_jump_mesh(seed: u64) -> (Mesh, String, Arc<PeerKeySignatureProvider>) {
     let mut mesh = seeded_mesh(seed, 2);
-    let (a, b) = (0, 1);
+    let (node_a, node_b) = (0, 1);
     let attacker = key(204);
-    mesh.allow_also(&attacker.public_key_hex());
-    mesh.append(a, "pre-1", 10, "Assets:Cash");
+    mesh.allow_also(&attacker.public_key_hexadecimal());
+    mesh.append(node_a, "pre-1", 10, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    let local = mesh.replicas[a]
-        .svc
+    let local = mesh.replicas[node_a]
+        .service
         .lamport_clock()
-        .min(mesh.replicas[b].svc.lamport_clock());
-    let jump_id = mesh.record(&hand_open(
+        .min(mesh.replicas[node_b].service.lamport_clock());
+    let jump_identifier = mesh.record(&hand_open(
         &attacker,
         "Assets:Jump",
         local + LAMPORT_GAP_WARN,
     ));
-    for replica in [a, b] {
-        mesh.deliver(replica, vec![jump_id.clone()], Order::Causal);
+    for replica in [node_a, node_b] {
+        mesh.deliver(replica, vec![jump_identifier.clone()], Order::Causal);
         assert!(
-            mesh.replicas[replica].svc.contains_directive(&jump_id),
+            mesh.replicas[replica]
+                .service
+                .contains_directive(&jump_identifier),
             "a 2^28 step is under the ratchet"
         );
     }
-    mesh.append(a, "post-a", 5, "Assets:Cash");
-    mesh.open(b, "Assets:Bank");
-    mesh.append(b, "post-b", 7, "Assets:Bank");
+    mesh.append(node_a, "post-a", 5, "Assets:Cash");
+    mesh.open(node_b, "Assets:Bank");
+    mesh.append(node_b, "post-b", 7, "Assets:Bank");
     mesh.run_to_fixed_point(Order::Ascending);
-    assert!(mesh.divergence_among(&[a, b], &[]).is_none());
-    let honest = [mesh.replicas[a].author(), mesh.replicas[b].author()];
+    assert!(mesh.divergence_among(&[node_a, node_b], &[]).is_none());
+    let honest = [
+        mesh.replicas[node_a].author(),
+        mesh.replicas[node_b].author(),
+    ];
     mesh.allow_exactly(&honest);
-    (mesh, jump_id, attacker)
+    (mesh, jump_identifier, attacker)
 }
 
 /// L-94 / H-19 at `LAMPORT_GAP_WARN` exactly: a peer's single 2^28 jump is
 /// diagnosed on every node that holds the history (A, B, a fresh joiner and a
 /// bootstrap copy — the gap is content, so forever), and yet, the step being
-/// far below `MAX_LAMPORT_ADVANCE`, a fresh node still joins by anti-entropy
+/// far below `MAXIMUM_LAMPORT_ADVANCE`, a fresh node still joins by anti-entropy
 /// after X's removal: the honest records above the gap sit within one ratchet
 /// step of the joiner's clock. Pins the fact the warning's remedy text is
 /// judged against (A6, 0925 §3). Passes at HEAD.
 #[test]
 fn h19_a_peers_2_28_jump_is_diagnosed_everywhere_yet_a_fresh_node_still_joins_by_anti_entropy() {
-    let (mut mesh, jump_id, _attacker) = gap_warn_jump_mesh(9253);
-    let (a, b) = (0, 1);
-    for replica in [a, b] {
-        assert!(mesh.replicas[replica].svc.lamport_gap() >= LAMPORT_GAP_WARN);
+    let (mut mesh, jump_identifier, _attacker) = gap_warn_jump_mesh(9253);
+    let (node_a, node_b) = (0, 1);
+    for replica in [node_a, node_b] {
+        assert!(mesh.replicas[replica].service.lamport_gap() >= LAMPORT_GAP_WARN);
     }
-    let f = mesh.add("F", 13);
+    let node_f = mesh.add("F", 13);
     let rounds = mesh.run_to_fixed_point(Order::Ascending);
     eprintln!(
         "A6 / L-94 2^28 jump: F joined by anti-entropy in {rounds} rounds, holds {} of {}, \
          gaps {:?}",
-        mesh.replicas[f].svc.directive_count(),
-        mesh.replicas[a].svc.directive_count(),
+        mesh.replicas[node_f].service.directive_count(),
+        mesh.replicas[node_a].service.directive_count(),
         mesh.replicas
             .iter()
-            .map(|replica| replica.svc.lamport_gap())
+            .map(|replica| replica.service.lamport_gap())
             .collect::<Vec<_>>()
     );
-    assert!(!mesh.replicas[f].svc.contains_directive(&jump_id));
-    mesh.assert_converged_among("A6 / L-94 2^28 jump", &[a, b, f], &[jump_id]);
-    assert!(mesh.replicas[f].svc.lamport_gap() >= LAMPORT_GAP_WARN);
-    let g = mesh.add_bootstrapped_from("G", 14, a);
-    assert!(mesh.replicas[g].svc.lamport_gap() >= LAMPORT_GAP_WARN);
+    assert!(!mesh.replicas[node_f]
+        .service
+        .contains_directive(&jump_identifier));
+    mesh.assert_converged_among(
+        "A6 / L-94 2^28 jump",
+        &[node_a, node_b, node_f],
+        &[jump_identifier],
+    );
+    assert!(mesh.replicas[node_f].service.lamport_gap() >= LAMPORT_GAP_WARN);
+    let node_g = mesh.add_bootstrapped_from("G", 14, node_a);
+    assert!(mesh.replicas[node_g].service.lamport_gap() >= LAMPORT_GAP_WARN);
 }
 
 /// A6-3 (0925), as decision (33) resolved it (T89 / L-111, L-113): the gap
@@ -3086,19 +3263,19 @@ fn h19_a_peers_2_28_jump_is_diagnosed_everywhere_yet_a_fresh_node_still_joins_by
 /// bootstrap join.
 #[test]
 fn h19_the_gap_warning_on_a_node_without_the_jump_names_the_removed_author() {
-    let (mut mesh, _jump_id, attacker) = gap_warn_jump_mesh(9256);
-    let f = mesh.add("F", 13);
+    let (mut mesh, _jump_identifier, attacker) = gap_warn_jump_mesh(9256);
+    let node_f = mesh.add("F", 13);
     mesh.run_to_fixed_point(Order::Ascending);
     let (gap, top) = largest_lamport_gap(
-        mesh.replicas[f]
-            .svc
+        mesh.replicas[node_f]
+            .service
             .dag()
             .directives()
             .into_iter()
             .filter_map(Directive::lamport_clock),
     );
-    let named = mesh.replicas[f]
-        .svc
+    let named = mesh.replicas[node_f]
+        .service
         .dag()
         .directives()
         .into_iter()
@@ -3107,10 +3284,10 @@ fn h19_the_gap_warning_on_a_node_without_the_jump_names_the_removed_author() {
     assert!(gap >= LAMPORT_GAP_WARN);
     assert_ne!(
         named.as_deref(),
-        Some(attacker.public_key_hex().as_str()),
+        Some(attacker.public_key_hexadecimal().as_str()),
         "premise: F does not hold the jump, so the top of its gap is an honest record"
     );
-    let (_, logged) = capture_warnings(|| mesh.replicas[f].svc.verify_own_history());
+    let (_, logged) = capture_warnings(|| mesh.replicas[node_f].service.verify_own_history());
     eprintln!("A6-3: F's gap {gap} (top {top}, author {named:?}); logged:\n{logged}");
     assert!(
         logged.contains("lamport gap")
@@ -3213,30 +3390,30 @@ fn edited_own_record_scenario(
     edit: impl Fn(&str, u64, u64) -> String,
 ) -> (u64, u64, u64, Vec<(String, u64)>) {
     let mut mesh = seeded_mesh(seed, 2);
-    let (a, b) = (0, 1);
-    mesh.append(a, "r1", 1, "Assets:Cash");
-    let r2 = mesh.append(a, "r2", 2, "Assets:Cash");
+    let (node_a, node_b) = (0, 1);
+    mesh.append(node_a, "r1", 1, "Assets:Cash");
+    let r2 = mesh.append(node_a, "r2", 2, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    mesh.append(b, "b1", 5, "Assets:Cash");
+    mesh.append(node_b, "b1", 5, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    let r3 = mesh.append(a, "r3", 3, "Assets:Cash");
+    let r3 = mesh.append(node_a, "r3", 3, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    let lamport_of = |mesh: &Mesh, replica: usize, id: &str| {
+    let lamport_of = |mesh: &Mesh, replica: usize, identifier: &str| {
         mesh.replicas[replica]
-            .svc
-            .get_directive(id)
+            .service
+            .get_directive(identifier)
             .and_then(Directive::lamport_clock)
             .expect("held with an envelope")
     };
-    let l2 = lamport_of(&mesh, b, &r2);
-    let l3 = lamport_of(&mesh, b, &r3);
-    let path = mesh.stop(a);
+    let l2 = lamport_of(&mesh, node_b, &r2);
+    let l3 = lamport_of(&mesh, node_b, &r3);
+    let path = mesh.stop(node_a);
     let text = std::fs::read_to_string(&path).expect("read A's .bean");
     let edited = edit(&text, l2, l3);
     assert_ne!(text, edited, "the edit must change the file");
     std::fs::write(&path, edited).expect("write the edited .bean");
-    let report = mesh.restart_like_gl_node(a, path.clone(), MESH_ID);
-    let quarantined = mesh.replicas[a].svc.quarantined_count();
+    let report = mesh.restart_like_gl_node(node_a, path.clone(), MESH_IDENTIFIER);
+    let quarantined = mesh.replicas[node_a].service.quarantined_count();
     // T84 / H-23 (decision (15)): with, when the edited record is not the
     // latest, what names its original id — held until B re-supplies it.
     assert!(
@@ -3248,11 +3425,11 @@ fn edited_own_record_scenario(
     // from it in B's DAG — the edited record's original and what names it.
     let mut descendants: BTreeSet<String> = BTreeSet::from([r2.clone()]);
     let mut frontier = vec![r2.clone()];
-    while let Some(id) = frontier.pop() {
-        for child in mesh.replicas[b]
-            .svc
+    while let Some(identifier) = frontier.pop() {
+        for child in mesh.replicas[node_b]
+            .service
             .dag()
-            .children_of(&id)
+            .children_of(&identifier)
             .unwrap_or_default()
         {
             if descendants.insert(child.clone()) {
@@ -3260,25 +3437,29 @@ fn edited_own_record_scenario(
             }
         }
     }
-    let held = mesh.replicas[a].svc.quarantined_ids();
+    let held = mesh.replicas[node_a].service.quarantined_identifiers();
     let unknown_to_b = held
         .iter()
-        .filter(|id| !mesh.replicas[b].svc.contains_directive(id))
+        .filter(|identifier| !mesh.replicas[node_b].service.contains_directive(identifier))
         .count();
     assert!(
         unknown_to_b <= 1
-            && held.iter().all(|id| {
-                !mesh.replicas[b].svc.contains_directive(id) || descendants.contains(*id)
+            && held.iter().all(|identifier| {
+                !mesh.replicas[node_b].service.contains_directive(identifier)
+                    || descendants.contains(*identifier)
             }),
         "held beyond the edited record and what descends from it: {held:?}"
     );
-    let clock = mesh.replicas[a].svc.lamport_clock();
-    let r4 = mesh.append(a, "r4", 4, "Assets:Cash");
-    let l4 = lamport_of(&mesh, a, &r4);
+    let clock = mesh.replicas[node_a].service.lamport_clock();
+    let r4 = mesh.append(node_a, "r4", 4, "Assets:Cash");
+    let l4 = lamport_of(&mesh, node_a, &r4);
     mesh.run_to_fixed_point(Order::Ascending);
-    assert!(mesh.replicas[b].svc.contains_directive(&r4), "B adopts r4");
+    assert!(
+        mesh.replicas[node_b].service.contains_directive(&r4),
+        "B adopts r4"
+    );
     let mut counts: BTreeMap<(String, u64), usize> = BTreeMap::new();
-    for directive in mesh.replicas[b].svc.dag().directives() {
+    for directive in mesh.replicas[node_b].service.dag().directives() {
         if let (Some(author), Some(lamport)) = (author_of(directive), directive.lamport_clock()) {
             *counts.entry((author, lamport)).or_insert(0) += 1;
         }
@@ -3389,17 +3570,17 @@ fn hand_line(body: &Transaction, parents: Option<&str>) -> String {
 /// `finish_recovery` (which re-runs `verify_own_history` and finalises what
 /// the rebuild read as operator input). Returns every WARN it logged.
 fn l13_reload(mesh: &mut Mesh, index: usize) -> String {
-    let svc = &mut mesh.replicas[index].svc;
-    let reload = svc.begin_recovery();
+    let service = &mut mesh.replicas[index].service;
+    let reload = service.begin_recovery();
     let loaded = reload.load();
-    let ((), logged) = capture_warnings(|| svc.finish_recovery(reload, loaded));
+    let ((), logged) = capture_warnings(|| service.finish_recovery(reload, loaded));
     logged
 }
 
 /// Every `(author, lamport)` pair replica `index` holds more than once.
 fn duplicate_pairs(mesh: &Mesh, index: usize) -> Vec<(String, u64)> {
     let mut counts: BTreeMap<(String, u64), usize> = BTreeMap::new();
-    for directive in mesh.replicas[index].svc.dag().directives() {
+    for directive in mesh.replicas[index].service.dag().directives() {
         if let (Some(author), Some(lamport)) = (author_of(directive), directive.lamport_clock()) {
             *counts.entry((author, lamport)).or_insert(0) += 1;
         }
@@ -3426,15 +3607,15 @@ fn duplicate_pairs(mesh: &Mesh, index: usize) -> Vec<(String, u64)> {
 #[test]
 fn l96_a_placeholder_history_resumes_at_one_clock_on_a_boot_and_an_l13_reload() {
     let key_a = key(1);
-    let path = temp_bean("A-placeholder");
+    let path = temporary_bean("A-placeholder");
     {
-        let mut svc = LedgerService::boot(path.clone(), "local".to_owned()).expect("boot");
-        svc.set_signer(signer(&key_a));
-        let mut a = Replica {
+        let mut service = LedgerService::boot(path.clone(), "local".to_owned()).expect("boot");
+        service.set_signer(signer(&key_a));
+        let mut replica_a = Replica {
             name: "pre-T80 A".to_owned(),
             key: Arc::clone(&key_a),
             path: path.clone(),
-            svc,
+            service,
             orphans: OrphanBuffer::new(),
             permanent: BTreeMap::new(),
             retryable: BTreeMap::new(),
@@ -3442,10 +3623,10 @@ fn l96_a_placeholder_history_resumes_at_one_clock_on_a_boot_and_an_l13_reload() 
             join_from: None,
             delivering: None,
         };
-        a.open("Assets:Cash");
-        a.open("Equity:Opening");
-        a.append("pre-signing", 3, "Assets:Cash");
-        a.svc.compact().expect("compact");
+        replica_a.open("Assets:Cash");
+        replica_a.open("Equity:Opening");
+        replica_a.append("pre-signing", 3, "Assets:Cash");
+        replica_a.service.compact().expect("compact");
     }
     let written = std::fs::read_to_string(&path).expect("read");
     assert_eq!(
@@ -3459,10 +3640,10 @@ fn l96_a_placeholder_history_resumes_at_one_clock_on_a_boot_and_an_l13_reload() 
          openledger-lamport: \"7\"\n  this line does not parse\n",
     );
     let mut mesh = Mesh::new(9261);
-    let (a, report) = mesh.add_like_gl_node("A", Arc::clone(&key_a), path, MESH_ID);
-    let fresh = mesh.replicas[a].svc.lamport_clock();
-    for directive in mesh.replicas[a]
-        .svc
+    let (node_a, report) = mesh.add_like_gl_node("A", Arc::clone(&key_a), path, MESH_IDENTIFIER);
+    let fresh = mesh.replicas[node_a].service.lamport_clock();
+    for directive in mesh.replicas[node_a]
+        .service
         .dag()
         .directives()
         .into_iter()
@@ -3471,8 +3652,8 @@ fn l96_a_placeholder_history_resumes_at_one_clock_on_a_boot_and_an_l13_reload() 
     {
         mesh.record(&directive);
     }
-    let logged = l13_reload(&mut mesh, a);
-    let reloaded = mesh.replicas[a].svc.lamport_clock();
+    let logged = l13_reload(&mut mesh, node_a);
+    let reloaded = mesh.replicas[node_a].service.lamport_clock();
     eprintln!(
         "A6 / L-96: {report:?}; clock after the gl-node boot {fresh}, after the L-13 reload \
          {reloaded}; reload logged:\n{logged}"
@@ -3482,9 +3663,9 @@ fn l96_a_placeholder_history_resumes_at_one_clock_on_a_boot_and_an_l13_reload() 
         reloaded, fresh,
         "a boot and an L-13 reload of one file resume at one clock"
     );
-    let written = mesh.append(a, "after-reload", 4, "Assets:Cash");
-    let stamped = mesh.replicas[a]
-        .svc
+    let written = mesh.append(node_a, "after-reload", 4, "Assets:Cash");
+    let stamped = mesh.replicas[node_a]
+        .service
         .get_directive(&written)
         .and_then(Directive::lamport_clock)
         .expect("stamped");
@@ -3492,9 +3673,9 @@ fn l96_a_placeholder_history_resumes_at_one_clock_on_a_boot_and_an_l13_reload() 
         stamped > 7,
         "A's next write is stamped {stamped}, not above 7"
     );
-    let b = mesh.add("B", 2);
+    let node_b = mesh.add("B", 2);
     mesh.run_to_fixed_point(Order::Ascending);
-    assert!(duplicate_pairs(&mesh, b).is_empty());
+    assert!(duplicate_pairs(&mesh, node_b).is_empty());
     mesh.assert_converged("A6 / L-96 placeholder history");
 }
 
@@ -3504,37 +3685,47 @@ fn l96_a_placeholder_history_resumes_at_one_clock_on_a_boot_and_an_l13_reload() 
 /// Returns the mesh and A's canonical `.bean` (A stopped).
 fn jumped_history_then_stop_a(seed: u64) -> (Mesh, PathBuf) {
     let mut mesh = seeded_mesh(seed, 2);
-    let (a, b) = (0, 1);
-    let x = key(206);
-    mesh.allow_also(&x.public_key_hex());
-    mesh.append(a, "pre-1", 10, "Assets:Cash");
+    let (node_a, node_b) = (0, 1);
+    let node_x = key(206);
+    mesh.allow_also(&node_x.public_key_hexadecimal());
+    mesh.append(node_a, "pre-1", 10, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    let clock = mesh.replicas[a]
-        .svc
+    let clock = mesh.replicas[node_a]
+        .service
         .lamport_clock()
-        .max(mesh.replicas[b].svc.lamport_clock());
-    let jump = mesh.record(&hand_open(&x, "Assets:Jump", clock + (1 << 30)));
-    for replica in [a, b] {
+        .max(mesh.replicas[node_b].service.lamport_clock());
+    let jump = mesh.record(&hand_open(&node_x, "Assets:Jump", clock + (1 << 30)));
+    for replica in [node_a, node_b] {
         mesh.deliver(replica, vec![jump.clone()], Order::Causal);
     }
-    mesh.append(a, "post-1", 5, "Assets:Cash");
-    mesh.append(a, "post-2", 6, "Assets:Cash");
+    mesh.append(node_a, "post-1", 5, "Assets:Cash");
+    mesh.append(node_a, "post-2", 6, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    assert!(mesh.divergence_among(&[a, b], &[]).is_none());
-    let path = mesh.stop(a);
+    assert!(mesh.divergence_among(&[node_a, node_b], &[]).is_none());
+    let path = mesh.stop(node_a);
     (mesh, path)
 }
 
 /// Restart slot `index` on `path` in gl-node order under `mesh_id` — key and
 /// verifier both for that domain, as `main.rs` builds them from one config —
 /// and return the WARNs the boot logged.
-fn restart_under_mesh_id(mesh: &mut Mesh, index: usize, path: PathBuf, mesh_id: &str) -> String {
+fn restart_under_mesh_identifier(
+    mesh: &mut Mesh,
+    index: usize,
+    path: PathBuf,
+    mesh_identifier: &str,
+) -> String {
     let name = mesh.replicas[index].name.clone();
     let seed = u8::try_from(index + 1).expect("seeded_mesh keys");
     let ((replica, report), logged) = capture_warnings(|| {
-        Replica::boot_like_gl_node(&name, key_for_mesh(seed, mesh_id), path, mesh_id)
+        Replica::boot_like_gl_node(
+            &name,
+            key_for_mesh(seed, mesh_identifier),
+            path,
+            mesh_identifier,
+        )
     });
-    eprintln!("A6 / {name} restarted under {mesh_id:?}: {report:?}");
+    eprintln!("A6 / {name} restarted under {mesh_identifier:?}: {report:?}");
     mesh.replicas[index] = replica;
     logged
 }
@@ -3553,36 +3744,44 @@ fn restart_under_mesh_id(mesh: &mut Mesh, index: usize, path: PathBuf, mesh_id: 
 /// Bug-catch: release regardless of the verdict and the clock falls below
 /// the jump.
 #[test]
-fn l99_a_wrong_mesh_id_keeps_the_clock_and_warns_once_on_boot_and_reload() {
+fn l99_a_wrong_mesh_identifier_keeps_the_clock_and_warns_once_on_boot_and_reload() {
     let (mut mesh, path) = jumped_history_then_stop_a(9262);
-    let (a, b) = (0, 1);
-    let history_top = mesh.replicas[b]
-        .svc
+    let (node_a, node_b) = (0, 1);
+    let history_top = mesh.replicas[node_b]
+        .service
         .dag()
         .directives()
         .into_iter()
         .filter_map(Directive::lamport_clock)
         .max()
         .expect("history");
-    let logged = restart_under_mesh_id(&mut mesh, a, path.clone(), "another-mesh");
-    let clock = mesh.replicas[a].svc.lamport_clock();
+    let logged = restart_under_mesh_identifier(&mut mesh, node_a, path.clone(), "another-mesh");
+    let clock = mesh.replicas[node_a].service.lamport_clock();
     eprintln!("A6 / L-99: history top {history_top}, A's clock {clock}\n{logged}");
-    assert_eq!(mesh.replicas[a].svc.directive_count(), 0, "all quarantined");
+    assert_eq!(
+        mesh.replicas[node_a].service.directive_count(),
+        0,
+        "all quarantined"
+    );
     assert_eq!(logged.matches("EVERY signature").count(), 1, "{logged}");
     assert!(logged.contains("Do not author"), "{logged}");
     assert!(
         clock >= history_top,
         "the clock ({clock}) was released below the history ({history_top})"
     );
-    let reload = l13_reload(&mut mesh, a);
-    assert_eq!(mesh.replicas[a].svc.lamport_clock(), clock, "{reload}");
+    let reload = l13_reload(&mut mesh, node_a);
+    assert_eq!(
+        mesh.replicas[node_a].service.lamport_clock(),
+        clock,
+        "{reload}"
+    );
     assert_eq!(reload.matches("EVERY signature").count(), 1, "{reload}");
-    let path = mesh.stop(a);
-    let logged = restart_under_mesh_id(&mut mesh, a, path, MESH_ID);
+    let path = mesh.stop(node_a);
+    let logged = restart_under_mesh_identifier(&mut mesh, node_a, path, MESH_IDENTIFIER);
     assert!(!logged.contains("EVERY signature"), "{logged}");
-    assert_eq!(mesh.replicas[a].svc.quarantined_count(), 0);
+    assert_eq!(mesh.replicas[node_a].service.quarantined_count(), 0);
     mesh.run_to_fixed_point(Order::Ascending);
-    mesh.assert_converged_among("A6 / L-99 right meshId again", &[a, b], &[]);
+    mesh.assert_converged_among("A6 / L-99 right meshId again", &[node_a, node_b], &[]);
 }
 
 /// A6-2 (0926) and L-114: a hand `open` appended (the README's stop → edit →
@@ -3605,15 +3804,15 @@ fn l99_a_wrong_mesh_id_keeps_the_clock_and_warns_once_on_boot_and_reload() {
 /// serves it; count finalize's signatures as verified and the override case
 /// loses the WARN.
 #[test]
-fn a6_2_a_hand_line_in_the_same_boot_does_not_hide_a_wrong_mesh_id() {
+fn a6_2_a_hand_line_in_the_same_boot_does_not_hide_a_wrong_mesh_identifier() {
     for allow_writes in [false, true] {
         let (mut mesh, path) = jumped_history_then_stop_a(9263);
-        let a = 0;
+        let replica_index = 0;
         // A hand `open` of a new account: it validates without any of the
         // history, so the rebase keeps it (a hand transaction on a history
         // account would be refused with its `open` and change nothing here).
         append_to_bean(&path, "\n2024-01-02 open Assets:Hand\n");
-        let name = mesh.replicas[a].name.clone();
+        let name = mesh.replicas[replica_index].name.clone();
         let ((replica, _), logged) = capture_warnings(|| {
             Replica::boot_like_gl_node_allowing(
                 &name,
@@ -3623,14 +3822,17 @@ fn a6_2_a_hand_line_in_the_same_boot_does_not_hide_a_wrong_mesh_id() {
                 allow_writes,
             )
         });
-        mesh.replicas[a] = replica;
+        mesh.replicas[replica_index] = replica;
         assert!(
             logged.contains("EVERY signature"),
             "allow_writes {allow_writes}: every history signature failed under the wrong \
              meshId, yet the WARN that says so is missing with a hand line in the boot; \
              logged:\n{logged}"
         );
-        let hand_served = mesh.replicas[a].svc.accounts().has_open("Assets:Hand");
+        let hand_served = mesh.replicas[replica_index]
+            .service
+            .accounts()
+            .has_open("Assets:Hand");
         assert_eq!(
             hand_served, allow_writes,
             "the hand line is served only under the override (history all quarantined)"
@@ -3640,16 +3842,19 @@ fn a6_2_a_hand_line_in_the_same_boot_does_not_hide_a_wrong_mesh_id() {
                 logged.contains("adopted at the first boot under the right"),
                 "{logged}"
             );
-            let path = mesh.stop(a);
+            let path = mesh.stop(replica_index);
             assert!(
                 std::fs::read_to_string(&path)
                     .expect("read")
                     .contains("Assets:Hand"),
                 "held in the file as written"
             );
-            restart_under_mesh_id(&mut mesh, a, path, MESH_ID);
+            restart_under_mesh_identifier(&mut mesh, replica_index, path, MESH_IDENTIFIER);
             assert!(
-                mesh.replicas[a].svc.accounts().has_open("Assets:Hand"),
+                mesh.replicas[replica_index]
+                    .service
+                    .accounts()
+                    .has_open("Assets:Hand"),
                 "the first boot under the right meshId adopts it"
             );
         }
@@ -3675,19 +3880,19 @@ fn a6_2_a_hand_line_in_the_same_boot_does_not_hide_a_wrong_mesh_id() {
 /// write is refused.
 #[test]
 fn l114_a_node_refuses_to_write_while_every_signature_fails() {
-    let a = 0;
+    let replica_index = 0;
     let (mut mesh, path) = jumped_history_then_stop_a(9270);
-    let first = restart_under_mesh_id(&mut mesh, a, path, "another-mesh");
+    let first = restart_under_mesh_identifier(&mut mesh, replica_index, path, "another-mesh");
     assert!(first.contains("EVERY signature"), "premise: {first}");
     let open_written = |replica: &mut Replica| {
         let key = Arc::clone(&replica.key);
-        replica.svc.open_account_signing(
+        replica.service.open_account_signing(
             "Assets:Written".to_owned(),
             day(1),
             vec![],
-            move |content_id, parents, lamport| {
+            move |content_identifier, parents, lamport| {
                 key.sign(&SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction: false,
                     parents,
                     lamport,
@@ -3695,31 +3900,41 @@ fn l114_a_node_refuses_to_write_while_every_signature_fails() {
             },
         )
     };
-    let error = open_written(&mut mesh.replicas[a]).expect_err("refused under the verdict");
+    let error =
+        open_written(&mut mesh.replicas[replica_index]).expect_err("refused under the verdict");
     assert_eq!(error.error_code(), "EVERY_SIGNATURE_FAILED", "{error}");
     // A line typed under the running node is held, not signed — and not
     // dropped from the file, as a refused typed line otherwise would be.
-    let live_path = mesh.replicas[a].path.clone();
+    let live_path = mesh.replicas[replica_index].path.clone();
     append_to_bean(&live_path, "\n2024-01-03 open Assets:Typed\n");
-    mesh.replicas[a].svc.reconcile_file().expect("reconcile");
-    assert!(!mesh.replicas[a].svc.accounts().has_open("Assets:Typed"));
-    mesh.replicas[a].svc.compact().expect("compact");
+    mesh.replicas[replica_index]
+        .service
+        .reconcile_file()
+        .expect("reconcile");
+    assert!(!mesh.replicas[replica_index]
+        .service
+        .accounts()
+        .has_open("Assets:Typed"));
+    mesh.replicas[replica_index]
+        .service
+        .compact()
+        .expect("compact");
     assert!(
         std::fs::read_to_string(&live_path)
             .expect("read")
             .contains("Assets:Typed"),
         "the typed line stays in the file"
     );
-    let path = mesh.stop(a);
-    let after_write = restart_under_mesh_id(&mut mesh, a, path, "another-mesh");
+    let path = mesh.stop(replica_index);
+    let after_write = restart_under_mesh_identifier(&mut mesh, replica_index, path, "another-mesh");
     assert!(
         after_write.contains("EVERY signature"),
         "the refused write leaves the verdict to the next boot; logged:\n{after_write}"
     );
-    mesh.replicas[a]
-        .svc
+    mesh.replicas[replica_index]
+        .service
         .set_write_despite_signature_verdict(true);
-    open_written(&mut mesh.replicas[a]).expect("the operator's override writes anyway");
+    open_written(&mut mesh.replicas[replica_index]).expect("the operator's override writes anyway");
 }
 
 /// A and B with history; X (allowlisted) serves two `open`s in a row, each
@@ -3729,34 +3944,39 @@ fn l114_a_node_refuses_to_write_while_every_signature_fails() {
 /// at). Returns the mesh and X's two ids.
 fn two_step_jump_mesh(seed: u64) -> (Mesh, Vec<String>) {
     let mut mesh = seeded_mesh(seed, 2);
-    let (a, b) = (0, 1);
-    let x = key(207);
-    mesh.allow_also(&x.public_key_hex());
-    mesh.append(a, "pre-1", 10, "Assets:Cash");
+    let (node_a, node_b) = (0, 1);
+    let node_x = key(207);
+    mesh.allow_also(&node_x.public_key_hexadecimal());
+    mesh.append(node_a, "pre-1", 10, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
     let step = (1u64 << 31) + (1 << 30);
     let mut jumps = Vec::new();
     for account in ["Assets:JumpOne", "Assets:JumpTwo"] {
-        let clock = mesh.replicas[a]
-            .svc
+        let clock = mesh.replicas[node_a]
+            .service
             .lamport_clock()
-            .max(mesh.replicas[b].svc.lamport_clock());
-        let id = mesh.record(&hand_open(&x, account, clock + step));
-        for replica in [a, b] {
-            mesh.deliver(replica, vec![id.clone()], Order::Causal);
+            .max(mesh.replicas[node_b].service.lamport_clock());
+        let identifier = mesh.record(&hand_open(&node_x, account, clock + step));
+        for replica in [node_a, node_b] {
+            mesh.deliver(replica, vec![identifier.clone()], Order::Causal);
             assert!(
-                mesh.replicas[replica].svc.contains_directive(&id),
+                mesh.replicas[replica]
+                    .service
+                    .contains_directive(&identifier),
                 "a step under 2^32 is adopted"
             );
         }
-        jumps.push(id);
+        jumps.push(identifier);
     }
-    mesh.append(a, "post-a", 5, "Assets:Cash");
-    mesh.open(b, "Assets:Bank");
-    mesh.append(b, "post-b", 7, "Assets:Bank");
+    mesh.append(node_a, "post-a", 5, "Assets:Cash");
+    mesh.open(node_b, "Assets:Bank");
+    mesh.append(node_b, "post-b", 7, "Assets:Bank");
     mesh.run_to_fixed_point(Order::Ascending);
-    assert!(mesh.divergence_among(&[a, b], &[]).is_none());
-    let honest = [mesh.replicas[a].author(), mesh.replicas[b].author()];
+    assert!(mesh.divergence_among(&[node_a, node_b], &[]).is_none());
+    let honest = [
+        mesh.replicas[node_a].author(),
+        mesh.replicas[node_b].author(),
+    ];
     mesh.allow_exactly(&honest);
     (mesh, jumps)
 }
@@ -3769,31 +3989,38 @@ fn two_step_jump_mesh(seed: u64) -> (Mesh, Vec<String>) {
 #[test]
 fn l113_a_single_sub_2_32_jump_is_called_crossable_and_a_fresh_node_crosses_it() {
     let mut mesh = seeded_mesh(9264, 2);
-    let (a, b) = (0, 1);
-    let x = key(208);
-    mesh.allow_also(&x.public_key_hex());
-    mesh.append(a, "pre-1", 10, "Assets:Cash");
+    let (node_a, node_b) = (0, 1);
+    let node_x = key(208);
+    mesh.allow_also(&node_x.public_key_hexadecimal());
+    mesh.append(node_a, "pre-1", 10, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    let clock = mesh.replicas[a].svc.lamport_clock();
-    let jump = mesh.record(&hand_open(&x, "Assets:Jump", clock + (1 << 31) + (1 << 30)));
-    for replica in [a, b] {
+    let clock = mesh.replicas[node_a].service.lamport_clock();
+    let jump = mesh.record(&hand_open(
+        &node_x,
+        "Assets:Jump",
+        clock + (1 << 31) + (1 << 30),
+    ));
+    for replica in [node_a, node_b] {
         mesh.deliver(replica, vec![jump.clone()], Order::Causal);
     }
-    mesh.append(a, "post-a", 5, "Assets:Cash");
-    mesh.append(b, "post-b", 7, "Assets:Cash");
+    mesh.append(node_a, "post-a", 5, "Assets:Cash");
+    mesh.append(node_b, "post-b", 7, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    let honest = [mesh.replicas[a].author(), mesh.replicas[b].author()];
+    let honest = [
+        mesh.replicas[node_a].author(),
+        mesh.replicas[node_b].author(),
+    ];
     mesh.allow_exactly(&honest);
-    for replica in [a, b] {
-        let (_, logged) = capture_warnings(|| mesh.replicas[replica].svc.verify_own_history());
+    for replica in [node_a, node_b] {
+        let (_, logged) = capture_warnings(|| mesh.replicas[replica].service.verify_own_history());
         assert!(
             logged.contains("diagnosed, not uncrossable") && !logged.contains("compacted .bean"),
             "{logged}"
         );
     }
-    let f = mesh.add("F", 13);
+    let node_f = mesh.add("F", 13);
     mesh.run_to_fixed_point(Order::Ascending);
-    mesh.assert_converged_among("A6 / L-113 single step", &[a, b, f], &[jump]);
+    mesh.assert_converged_among("A6 / L-113 single step", &[node_a, node_b, node_f], &[jump]);
 }
 
 /// A6-1 (0926): the verdict is judged over the history this node serves,
@@ -3810,23 +4037,23 @@ fn l113_a_single_sub_2_32_jump_is_called_crossable_and_a_fresh_node_crosses_it()
 #[test]
 fn a6_1_a_removed_authors_two_sub_2_32_steps_are_called_crossable_yet_block_a_join() {
     let (mut mesh, jumps) = two_step_jump_mesh(9265);
-    let (a, b) = (0, 1);
-    let (_, logged) = capture_warnings(|| mesh.replicas[a].svc.verify_own_history());
+    let (node_a, node_b) = (0, 1);
+    let (_, logged) = capture_warnings(|| mesh.replicas[node_a].service.verify_own_history());
     assert!(
         logged.contains("lamport gap"),
         "premise: diagnosed: {logged}"
     );
     let says_crossable =
         logged.contains("diagnosed, not uncrossable") && !logged.contains("compacted .bean");
-    let f = mesh.add("F", 13);
+    let node_f = mesh.add("F", 13);
     let rounds = mesh.run_to_fixed_point(Order::Ascending);
-    let report = mesh.divergence_among(&[a, b, f], &jumps);
+    let report = mesh.divergence_among(&[node_a, node_b, node_f], &jumps);
     eprintln!(
         "A6-1: A's WARN says crossable: {says_crossable}; F after {rounds} rounds holds {} of \
          {}, clock {}\n{logged}",
-        mesh.replicas[f].svc.directive_count(),
-        mesh.replicas[a].svc.directive_count(),
-        mesh.replicas[f].svc.lamport_clock()
+        mesh.replicas[node_f].service.directive_count(),
+        mesh.replicas[node_a].service.directive_count(),
+        mesh.replicas[node_f].service.lamport_clock()
     );
     assert!(
         !(says_crossable && report.is_some()),
@@ -3851,50 +4078,50 @@ fn a6_1_a_removed_authors_two_sub_2_32_steps_are_called_crossable_yet_block_a_jo
 #[test]
 fn l108_hand_lines_child_first_are_served_in_one_boot_and_replicate() {
     let mut mesh = seeded_mesh(9266, 2);
-    let a = 0;
-    let r1 = mesh.append(a, "r1", 1, "Assets:Cash");
+    let node_a = 0;
+    let r1 = mesh.append(node_a, "r1", 1, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    let path = mesh.stop(a);
+    let path = mesh.stop(node_a);
     let parent = transaction_body("hand parent", 4, "Assets:Cash");
     let child = transaction_body("hand child", 2, "Assets:Cash");
-    let parent_id = compute_content_id(&Directive::Transaction(parent.clone()));
-    let child_id = compute_content_id(&Directive::Transaction(child.clone()));
+    let parent_identifier = compute_content_identifier(&Directive::Transaction(parent.clone()));
+    let child_identifier = compute_content_identifier(&Directive::Transaction(child.clone()));
     append_to_bean(
         &path,
         &format!(
             "{}{}",
-            hand_line(&child, Some(&parent_id)),
+            hand_line(&child, Some(&parent_identifier)),
             hand_line(&parent, Some(&r1))
         ),
     );
-    let report = mesh.restart_like_gl_node(a, path, MESH_ID);
-    let quarantined = mesh.replicas[a].svc.quarantined_count();
+    let report = mesh.restart_like_gl_node(node_a, path, MESH_IDENTIFIER);
+    let quarantined = mesh.replicas[node_a].service.quarantined_count();
     eprintln!("A6 / L-108: {report:?}, quarantined {quarantined}");
     assert_eq!(quarantined, 0, "nothing refused at the first boot");
     assert_eq!(report.finalized, 2);
     assert_eq!(
-        mesh.replicas[a].parents_of(&child_id),
-        vec![parent_id.clone()]
+        mesh.replicas[node_a].parents_of(&child_identifier),
+        vec![parent_identifier.clone()]
     );
-    for id in [&parent_id, &child_id] {
-        let directive = mesh.replicas[a]
-            .svc
-            .get_directive(id)
+    for identifier in [&parent_identifier, &child_identifier] {
+        let directive = mesh.replicas[node_a]
+            .service
+            .get_directive(identifier)
             .expect("served")
             .clone();
         mesh.record(&directive);
     }
     mesh.run_to_fixed_point(Order::Ascending);
     mesh.assert_converged("A6 / L-108 hand lines");
-    let held = mesh.replicas[a].svc.all_directive_ids();
-    let path = mesh.stop(a);
-    mesh.restart_like_gl_node(a, path, MESH_ID);
+    let held = mesh.replicas[node_a].service.all_directive_identifiers();
+    let path = mesh.stop(node_a);
+    mesh.restart_like_gl_node(node_a, path, MESH_IDENTIFIER);
     assert_eq!(
-        mesh.replicas[a].svc.all_directive_ids(),
+        mesh.replicas[node_a].service.all_directive_identifiers(),
         held,
         "fixed point"
     );
-    assert_eq!(mesh.replicas[a].svc.quarantined_count(), 0);
+    assert_eq!(mesh.replicas[node_a].service.quarantined_count(), 0);
 }
 
 /// A6-3 (0926): `hand_parented_last` orders the hand-parented group by the
@@ -3910,54 +4137,66 @@ fn l108_hand_lines_child_first_are_served_in_one_boot_and_replicate() {
 #[test]
 fn a6_3_a_hand_child_of_an_elided_posting_hand_parent_is_served_in_one_boot() {
     let mut mesh = seeded_mesh(9267, 2);
-    let a = 0;
-    let r1 = mesh.append(a, "r1", 1, "Assets:Cash");
+    let node_a = 0;
+    let r1 = mesh.append(node_a, "r1", 1, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    let path = mesh.stop(a);
+    let path = mesh.stop(node_a);
     let resolved = transaction_body("elided hand parent", 4, "Assets:Cash");
-    let stored_id = compute_content_id(&Directive::Transaction(resolved.clone()));
+    let stored_identifier = compute_content_identifier(&Directive::Transaction(resolved.clone()));
     let mut elided = resolved;
     elided.postings[1].amount = None;
     let child = transaction_body("hand child of elided", 2, "Assets:Cash");
-    let child_id = compute_content_id(&Directive::Transaction(child.clone()));
+    let child_identifier = compute_content_identifier(&Directive::Transaction(child.clone()));
     append_to_bean(
         &path,
         &format!(
             "{}{}",
-            hand_line(&child, Some(&stored_id)),
+            hand_line(&child, Some(&stored_identifier)),
             hand_line(&elided, Some(&r1))
         ),
     );
-    mesh.restart_like_gl_node(a, path, MESH_ID);
-    let parent_served = mesh.replicas[a].svc.contains_directive(&stored_id);
-    let first = mesh.replicas[a].svc.contains_directive(&child_id);
-    let path = mesh.stop(a);
-    mesh.restart_like_gl_node(a, path.clone(), MESH_ID);
-    let second = mesh.replicas[a].svc.contains_directive(&child_id);
+    mesh.restart_like_gl_node(node_a, path, MESH_IDENTIFIER);
+    let parent_served = mesh.replicas[node_a]
+        .service
+        .contains_directive(&stored_identifier);
+    let first = mesh.replicas[node_a]
+        .service
+        .contains_directive(&child_identifier);
+    let path = mesh.stop(node_a);
+    mesh.restart_like_gl_node(node_a, path.clone(), MESH_IDENTIFIER);
+    let second = mesh.replicas[node_a]
+        .service
+        .contains_directive(&child_identifier);
     // The live path: the same shape pasted under the running node. What the
     // reconcile refuses there is deleted from the file by the re-persist.
     let resolved = transaction_body("elided hand parent, live", 3, "Assets:Cash");
-    let live_parent_id = compute_content_id(&Directive::Transaction(resolved.clone()));
+    let live_parent_identifier =
+        compute_content_identifier(&Directive::Transaction(resolved.clone()));
     let mut elided = resolved;
     elided.postings[1].amount = None;
     let child = transaction_body("hand child of elided, live", 1, "Assets:Cash");
-    let live_child_id = compute_content_id(&Directive::Transaction(child.clone()));
+    let live_child_identifier = compute_content_identifier(&Directive::Transaction(child.clone()));
     append_to_bean(
         &path,
         &format!(
             "{}{}",
-            hand_line(&child, Some(&live_parent_id)),
+            hand_line(&child, Some(&live_parent_identifier)),
             hand_line(&elided, Some(&r1))
         ),
     );
-    let result = mesh.replicas[a].svc.reconcile_file().expect("reconcile");
-    let live = mesh.replicas[a].svc.contains_directive(&live_child_id);
-    mesh.replicas[a].svc.compact().expect("compact");
+    let result = mesh.replicas[node_a]
+        .service
+        .reconcile_file()
+        .expect("reconcile");
+    let live = mesh.replicas[node_a]
+        .service
+        .contains_directive(&live_child_identifier);
+    mesh.replicas[node_a].service.compact().expect("compact");
     let kept = std::fs::read_to_string(&path)
         .expect("read")
         .contains("hand child of elided, live");
     eprintln!(
-        "A6-3: parent stored under {stored_id} served {parent_served}; child served at boot 1 \
+        "A6-3: parent stored under {stored_identifier} served {parent_served}; child served at boot 1 \
          {first}, at boot 2 {second}; live reconcile {result:?}: child served {live}, still in \
          the file {kept}"
     );
@@ -3988,57 +4227,66 @@ fn a6_3_a_hand_child_of_an_elided_posting_hand_parent_is_served_in_one_boot() {
 #[test]
 fn l109_stray_keyed_records_are_stripped_on_both_paths_and_cross_the_wire_intact() {
     let mut mesh = seeded_mesh(9268, 2);
-    let (a, b) = (0, 1);
-    mesh.append(a, "r1", 1, "Assets:Cash");
+    let (node_a, node_b) = (0, 1);
+    mesh.append(node_a, "r1", 1, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
     let annotate = |directive: &Directive| {
         let mut annotated = directive.clone();
-        if let Directive::Transaction(txn) = &mut annotated {
-            txn.metadata
+        if let Directive::Transaction(transaction) = &mut annotated {
+            transaction
+                .metadata
                 .insert("openledger-note".to_owned(), "hand annotation".to_owned());
-            txn.postings[0]
+            transaction.postings[0]
                 .metadata
                 .insert("openledger-memo".to_owned(), "posting note".to_owned());
         }
         format!("\n{}", full_file_serialize(&[annotated], &[]))
     };
     // Boot path: A stopped, B's record typed in with both keys.
-    let at_boot = mesh.replicas[b].append("from b, read at boot", 6, "Assets:Cash");
-    let at_boot_id = mesh.record(&at_boot);
-    let path = mesh.stop(a);
+    let at_boot = mesh.replicas[node_b].append("from b, read at boot", 6, "Assets:Cash");
+    let at_boot_identifier = mesh.record(&at_boot);
+    let path = mesh.stop(node_a);
     append_to_bean(&path, &annotate(&at_boot));
-    mesh.restart_like_gl_node(a, path.clone(), MESH_ID);
-    assert!(mesh.replicas[a].svc.contains_directive(&at_boot_id));
+    mesh.restart_like_gl_node(node_a, path.clone(), MESH_IDENTIFIER);
+    assert!(mesh.replicas[node_a]
+        .service
+        .contains_directive(&at_boot_identifier));
     // Live path: B's next record pasted under the running A.
-    let live = mesh.replicas[b].append("from b, pasted live", 7, "Assets:Cash");
-    let live_id = mesh.record(&live);
+    let live = mesh.replicas[node_b].append("from b, pasted live", 7, "Assets:Cash");
+    let live_identifier = mesh.record(&live);
     append_to_bean(&path, &annotate(&live));
-    let result = mesh.replicas[a].svc.reconcile_file().expect("reconcile");
+    let result = mesh.replicas[node_a]
+        .service
+        .reconcile_file()
+        .expect("reconcile");
     eprintln!("A6 / L-109: live reconcile {result:?}");
     assert_eq!(result.new_directives, 1, "{result:?}");
-    for id in [&at_boot_id, &live_id] {
-        let served = mesh.replicas[a].svc.get_directive(id).expect("served");
-        let Directive::Transaction(txn) = served else {
+    for identifier in [&at_boot_identifier, &live_identifier] {
+        let served = mesh.replicas[node_a]
+            .service
+            .get_directive(identifier)
+            .expect("served");
+        let Directive::Transaction(transaction) = served else {
             panic!("a transaction");
         };
-        assert!(!txn.metadata.contains_key("openledger-note"));
-        assert!(txn
+        assert!(!transaction.metadata.contains_key("openledger-note"));
+        assert!(transaction
             .postings
             .iter()
             .all(|posting| posting.metadata.is_empty()));
     }
-    let c = mesh.add("C", 12);
-    mesh.serve(a, c, Order::Causal);
-    for id in [&at_boot_id, &live_id] {
+    let node_c = mesh.add("C", 12);
+    mesh.serve(node_a, node_c, Order::Causal);
+    for identifier in [&at_boot_identifier, &live_identifier] {
         assert!(
-            mesh.replicas[c].svc.contains_directive(id),
-            "C adopts {id} from A alone: {:?}",
-            mesh.replicas[c].permanent.get(id.as_str())
+            mesh.replicas[node_c].service.contains_directive(identifier),
+            "C adopts {identifier} from A alone: {:?}",
+            mesh.replicas[node_c].permanent.get(identifier.as_str())
         );
     }
     mesh.run_to_fixed_point(Order::Ascending);
     mesh.assert_converged("A6 / L-109 stray keys");
-    mesh.replicas[a].svc.compact().expect("compact");
+    mesh.replicas[node_a].service.compact().expect("compact");
     let on_disk = std::fs::read_to_string(&path).expect("read A's .bean");
     assert!(
         !on_disk.contains("openledger-note") && !on_disk.contains("openledger-memo"),
@@ -4059,40 +4307,50 @@ fn l109_stray_keyed_records_are_stripped_on_both_paths_and_cross_the_wire_intact
 #[test]
 fn a6_4_a_gap_of_exactly_2_32_is_called_uncrossable_by_a_node_that_just_crossed_it() {
     let mut mesh = seeded_mesh(9269, 2);
-    let (a, b) = (0, 1);
-    let x = key(209);
-    mesh.allow_also(&x.public_key_hex());
-    mesh.append(a, "pre-1", 10, "Assets:Cash");
+    let (node_a, node_b) = (0, 1);
+    let node_x = key(209);
+    mesh.allow_also(&node_x.public_key_hexadecimal());
+    mesh.append(node_a, "pre-1", 10, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    let top = mesh.replicas[a]
-        .svc
+    let top = mesh.replicas[node_a]
+        .service
         .dag()
         .directives()
         .into_iter()
         .filter_map(Directive::lamport_clock)
         .max()
         .expect("history");
-    let jump = mesh.record(&hand_open(&x, "Assets:Jump", top + MAX_LAMPORT_ADVANCE - 2));
-    for replica in [a, b] {
+    let jump = mesh.record(&hand_open(
+        &node_x,
+        "Assets:Jump",
+        top + MAXIMUM_LAMPORT_ADVANCE - 2,
+    ));
+    for replica in [node_a, node_b] {
         mesh.deliver(replica, vec![jump.clone()], Order::Causal);
-        assert!(mesh.replicas[replica].svc.contains_directive(&jump));
+        assert!(mesh.replicas[replica].service.contains_directive(&jump));
     }
-    mesh.append(a, "post-a", 5, "Assets:Cash");
+    mesh.append(node_a, "post-a", 5, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    let honest = [mesh.replicas[a].author(), mesh.replicas[b].author()];
+    let honest = [
+        mesh.replicas[node_a].author(),
+        mesh.replicas[node_b].author(),
+    ];
     mesh.allow_exactly(&honest);
-    let f = mesh.add("F", 13);
+    let node_f = mesh.add("F", 13);
     mesh.run_to_fixed_point(Order::Ascending);
     let crossed = mesh
-        .divergence_among(&[a, b, f], std::slice::from_ref(&jump))
+        .divergence_among(&[node_a, node_b, node_f], std::slice::from_ref(&jump))
         .is_none();
-    let (_, logged) = capture_warnings(|| mesh.replicas[f].svc.verify_own_history());
+    let (_, logged) = capture_warnings(|| mesh.replicas[node_f].service.verify_own_history());
     eprintln!(
-        "A6-4: F's gap {} (MAX_LAMPORT_ADVANCE {MAX_LAMPORT_ADVANCE}); F crossed it: \
+        "A6-4: F's gap {} (MAX_LAMPORT_ADVANCE {MAXIMUM_LAMPORT_ADVANCE}); F crossed it: \
          {crossed}\n{logged}",
-        mesh.replicas[f].svc.lamport_gap()
+        mesh.replicas[node_f].service.lamport_gap()
     );
-    assert_eq!(mesh.replicas[f].svc.lamport_gap(), MAX_LAMPORT_ADVANCE);
+    assert_eq!(
+        mesh.replicas[node_f].service.lamport_gap(),
+        MAXIMUM_LAMPORT_ADVANCE
+    );
     assert!(
         !(crossed && logged.contains("uncrossable by anti-entropy")),
         "F crossed the gap by anti-entropy, and its own WARN calls it uncrossable:\n{logged}"
@@ -4101,28 +4359,35 @@ fn a6_4_a_gap_of_exactly_2_32_is_called_uncrossable_by_a_node_that_just_crossed_
 
 // ─── A6 (0927): T93's served views and T95's Want filters, as gl-node runs them ───
 //
-// The harness's `serve` diffs `all_directive_ids` and supplies `get_directive`,
+// The harness's `serve` diffs `all_directive_identifiers` and supplies `get_directive`,
 // so it never saw T93's hidden lines (a line adopted from the `.bean` is served
 // only after its rewrite) nor T95's filters on the receiver's side of the
 // Want. `a6_0927_serve_like_gl_node` runs `run_head_exchange`'s pipeline to the
-// letter: the holder's `served_head_txids` / `served_sorted_directive_ids`
+// letter: the holder's `served_head_transaction_identifiers` / `served_sorted_directive_identifiers`
 // advert, `compute_want_by_membership`, the refusal filter, `filter_want_for`
 // (both T95 filters, with the ledger's `contains_directive` as `holds`, T102),
 // `order_want_ancestors_first` by the peer's own copies (T102), then
 // `served_directive` for the Supply.
 
-use p2p::orphan_buffer::MAX_ORPHAN_AGE;
+use p2p::orphan_buffer::MAXIMUM_ORPHAN_AGE;
 
 /// The Want `receiver` sends `holder`, as gl-node's `run_head_exchange` builds
 /// it. `peer` is the name the receiver's orphan buffer knows the holder by
 /// (the harness's intake buffers everything from `"peer"`).
 fn a6_0927_gl_node_want(receiver: &Replica, holder: &Replica, peer: &str) -> Vec<String> {
-    let mut heads: Vec<String> = holder.svc.served_head_txids().into_iter().collect();
+    let mut heads: Vec<String> = holder
+        .service
+        .served_head_transaction_identifiers()
+        .into_iter()
+        .collect();
     heads.sort_unstable();
-    let ids = holder.svc.served_sorted_directive_ids();
-    let mut want =
-        compute_want_by_membership(|id| receiver.svc.contains_directive(id), &heads, &ids);
-    want.retain(|id| !receiver.permanent.contains_key(id));
+    let identifiers = holder.service.served_sorted_directive_identifiers();
+    let mut want = compute_want_by_membership(
+        |identifier| receiver.service.contains_directive(identifier),
+        &heads,
+        &identifiers,
+    );
+    want.retain(|identifier| !receiver.permanent.contains_key(identifier));
     let now = std::time::Instant::now();
     receiver
         .orphans
@@ -4133,11 +4398,13 @@ fn a6_0927_gl_node_want(receiver: &Replica, holder: &Replica, peer: &str) -> Vec
     // `run_head_exchange` since T102.
     receiver
         .orphans
-        .filter_want_for(peer, &mut want, now, |id| {
-            receiver.svc.contains_directive(id)
+        .filter_want_for(peer, &mut want, now, |identifier| {
+            receiver.service.contains_directive(identifier)
         });
-    order_want_ancestors_first(&mut want, |id| {
-        receiver.orphans.known_missing_parents_from(peer, id)
+    order_want_ancestors_first(&mut want, |identifier| {
+        receiver
+            .orphans
+            .known_missing_parents_from(peer, identifier)
     });
     want
 }
@@ -4147,9 +4414,9 @@ fn a6_0927_gl_node_want(receiver: &Replica, holder: &Replica, peer: &str) -> Vec
 /// `served_directive`. Returns what `to` staged.
 fn a6_0927_serve_like_gl_node(mesh: &mut Mesh, from: usize, to: usize) -> usize {
     let want = a6_0927_gl_node_want(&mesh.replicas[to], &mesh.replicas[from], "peer");
-    let holder = &mesh.replicas[from].svc;
-    let entries = match build_supply(&want, |id| {
-        holder.served_directive(id).map(make_supply_entry)
+    let holder = &mesh.replicas[from].service;
+    let entries = match build_supply(&want, |identifier| {
+        holder.served_directive(identifier).map(make_supply_entry)
     }) {
         WireMessage::Supply { entries, .. } => entries,
         other => panic!("build_supply returned {other:?}"),
@@ -4160,14 +4427,14 @@ fn a6_0927_serve_like_gl_node(mesh: &mut Mesh, from: usize, to: usize) -> usize 
 
 /// What `svc` serves, derived without any cache: every DAG id
 /// `served_directive` answers for, sorted.
-fn a6_0927_served_ids_uncached(svc: &LedgerService) -> Vec<String> {
-    let mut ids: Vec<String> = svc
-        .all_directive_ids()
+fn a6_0927_served_identifiers_uncached(service: &LedgerService) -> Vec<String> {
+    let mut identifiers: Vec<String> = service
+        .all_directive_identifiers()
         .into_iter()
-        .filter(|id| svc.served_directive(id).is_some())
+        .filter(|identifier| service.served_directive(identifier).is_some())
         .collect();
-    ids.sort_unstable();
-    ids
+    identifiers.sort_unstable();
+    identifiers
 }
 
 /// T95 (the L-116 advert cost) and T93 (L-116) at the mesh level: while a
@@ -4194,44 +4461,54 @@ fn a6_0927_served_ids_uncached(svc: &LedgerService) -> Vec<String> {
 #[test]
 fn a6_0927_1_the_cached_advert_tracks_a_record_staged_while_a_line_waits_for_its_rewrite() {
     let mut mesh = seeded_mesh(9271, 2);
-    let (a, b) = (0, 1);
-    mesh.append(a, "r1", 1, "Assets:Cash");
+    let (node_a, node_b) = (0, 1);
+    mesh.append(node_a, "r1", 1, "Assets:Cash");
     mesh.run_to_fixed_point(Order::Ascending);
-    mesh.replicas[a].svc.compact().expect("compact");
-    let path = mesh.replicas[a].path.clone();
+    mesh.replicas[node_a].service.compact().expect("compact");
+    let path = mesh.replicas[node_a].path.clone();
     append_to_bean(
         &path,
         "\n2024-01-20 * \"Hand\" \"typed while A runs\"\n  Assets:Cash  3 USD\n  \
          Equity:Opening  -3 USD\n",
     );
-    let result = mesh.replicas[a]
-        .svc
+    let result = mesh.replicas[node_a]
+        .service
         .reconcile_file_staged()
         .expect("the live reconcile");
     assert_eq!(result.new_directives, 1, "{result:?}");
-    let hand: Vec<String> = mesh.replicas[a]
-        .svc
-        .all_directive_ids()
+    let hand: Vec<String> = mesh.replicas[node_a]
+        .service
+        .all_directive_identifiers()
         .into_iter()
-        .filter(|id| mesh.replicas[a].svc.served_directive(id).is_none())
+        .filter(|identifier| {
+            mesh.replicas[node_a]
+                .service
+                .served_directive(identifier)
+                .is_none()
+        })
         .collect();
     assert_eq!(hand.len(), 1, "premise: exactly the hand line is held back");
-    let advert = |mesh: &Mesh| mesh.replicas[a].svc.served_sorted_directive_ids().to_vec();
+    let advert = |mesh: &Mesh| {
+        mesh.replicas[node_a]
+            .service
+            .served_sorted_directive_identifiers()
+            .to_vec()
+    };
     assert_eq!(
         advert(&mesh),
-        a6_0927_served_ids_uncached(&mesh.replicas[a].svc)
+        a6_0927_served_identifiers_uncached(&mesh.replicas[node_a].service)
     );
 
     // B writes; A stages B's record through the remote path, before any
     // commit — the window gl-node's adverts run in.
-    let from_b = mesh.append(b, "from b", 5, "Assets:Cash");
-    let directive = mesh.replicas[b]
-        .svc
+    let from_b = mesh.append(node_b, "from b", 5, "Assets:Cash");
+    let directive = mesh.replicas[node_b]
+        .service
         .get_directive(&from_b)
         .expect("B's own record")
         .clone();
     assert!(matches!(
-        mesh.replicas[a].stage(&from_b, directive),
+        mesh.replicas[node_a].stage(&from_b, directive),
         Staged::Inserted
     ));
     let staged_advert = advert(&mesh);
@@ -4245,47 +4522,50 @@ fn a6_0927_1_the_cached_advert_tracks_a_record_staged_while_a_line_waits_for_its
     );
     assert_eq!(
         staged_advert,
-        a6_0927_served_ids_uncached(&mesh.replicas[a].svc)
+        a6_0927_served_identifiers_uncached(&mesh.replicas[node_a].service)
     );
 
     // A fresh node that hears only from A, through gl-node's pipeline.
-    let c = mesh.add("C", 14);
+    let node_c = mesh.add("C", 14);
     for _ in 0..3 {
-        a6_0927_serve_like_gl_node(&mut mesh, a, c);
+        a6_0927_serve_like_gl_node(&mut mesh, node_a, node_c);
     }
-    let mut at_c: Vec<String> = mesh.replicas[c]
-        .svc
-        .all_directive_ids()
+    let mut at_c: Vec<String> = mesh.replicas[node_c]
+        .service
+        .all_directive_identifiers()
         .into_iter()
         .collect();
     at_c.sort_unstable();
     assert_eq!(
         at_c,
-        a6_0927_served_ids_uncached(&mesh.replicas[a].svc),
+        a6_0927_served_identifiers_uncached(&mesh.replicas[node_a].service),
         "C holds exactly what A serves while the line waits"
     );
 
     // The rewrite: A's next commit is the compaction that spells the hand
     // line canonically; it is served from then on.
-    mesh.replicas[a].commit();
-    assert!(mesh.replicas[a].svc.served_directive(&hand[0]).is_some());
+    mesh.replicas[node_a].commit();
+    assert!(mesh.replicas[node_a]
+        .service
+        .served_directive(&hand[0])
+        .is_some());
     assert!(
         advert(&mesh).contains(&from_b),
         "the staged record is advertised once committed"
     );
     assert_eq!(
         advert(&mesh),
-        a6_0927_served_ids_uncached(&mesh.replicas[a].svc)
+        a6_0927_served_identifiers_uncached(&mesh.replicas[node_a].service)
     );
     for _ in 0..3 {
-        a6_0927_serve_like_gl_node(&mut mesh, a, c);
+        a6_0927_serve_like_gl_node(&mut mesh, node_a, node_c);
     }
     assert!(
-        mesh.replicas[c].svc.contains_directive(&hand[0]),
+        mesh.replicas[node_c].service.contains_directive(&hand[0]),
         "C adopts the hand line after A's rewrite"
     );
-    let hand_line = mesh.replicas[a]
-        .svc
+    let hand_line = mesh.replicas[node_a]
+        .service
         .get_directive(&hand[0])
         .expect("served")
         .clone();
@@ -4301,7 +4581,7 @@ fn a6_0927_1_the_cached_advert_tracks_a_record_staged_while_a_line_waits_for_its
 /// reconcile of a `.bean` edit: a pasted record, a restored backup), the child
 /// is neither staged nor asked for again: it waits for the next batch that
 /// stages something (whose drain frees it) or for its orphan TTL
-/// (`MAX_ORPHAN_AGE`, an hour). `retain_not_doomed` asks `holds`; this filter
+/// (`MAXIMUM_ORPHAN_AGE`, an hour). `retain_not_doomed` asks `holds`; this filter
 /// has no such argument. Before T95 the child was re-Wanted each exchange and
 /// staged at once, its parent being present.
 ///
@@ -4314,42 +4594,45 @@ fn a6_0927_1_the_cached_advert_tracks_a_record_staged_while_a_line_waits_for_its
 #[test]
 fn a6_0927_2_a_buffered_record_whose_parent_arrived_through_the_file_is_asked_for_again() {
     let mut mesh = seeded_mesh(9272, 2);
-    let (a, v) = (0, 1);
-    let x = mesh.append(a, "x", 1, "Assets:Cash");
-    let c = mesh.append(a, "c", 2, "Assets:Cash");
-    mesh.deliver(v, vec![c.clone()], Order::Ascending);
+    let (node_a, node_v) = (0, 1);
+    let node_x = mesh.append(node_a, "x", 1, "Assets:Cash");
+    let node_c = mesh.append(node_a, "c", 2, "Assets:Cash");
+    mesh.deliver(node_v, vec![node_c.clone()], Order::Ascending);
     assert!(
-        !mesh.replicas[v].svc.contains_directive(&c)
-            && mesh.replicas[v].orphans.known_missing_parents(&c) == vec![x.clone()],
+        !mesh.replicas[node_v].service.contains_directive(&node_c)
+            && mesh.replicas[node_v].orphans.known_missing_parents(&node_c) == vec![node_x.clone()],
         "premise: c is buffered at V on x"
     );
-    let x_directive = mesh.replicas[a]
-        .svc
-        .get_directive(&x)
+    let x_directive = mesh.replicas[node_a]
+        .service
+        .get_directive(&node_x)
         .expect("A's record")
         .clone();
-    let path = mesh.replicas[v].path.clone();
+    let path = mesh.replicas[node_v].path.clone();
     append_to_bean(
         &path,
         &format!("\n{}", full_file_serialize(&[x_directive], &[])),
     );
-    let result = mesh.replicas[v].svc.reconcile_file().expect("reconcile");
+    let result = mesh.replicas[node_v]
+        .service
+        .reconcile_file()
+        .expect("reconcile");
     assert_eq!(result.new_directives, 1, "premise: x adopted from the file");
-    assert!(mesh.replicas[v].svc.contains_directive(&x));
+    assert!(mesh.replicas[node_v].service.contains_directive(&node_x));
     let mut wants = Vec::new();
     for _ in 0..3 {
         wants.push(a6_0927_gl_node_want(
-            &mesh.replicas[v],
-            &mesh.replicas[a],
+            &mesh.replicas[node_v],
+            &mesh.replicas[node_a],
             "peer",
         ));
-        a6_0927_serve_like_gl_node(&mut mesh, a, v);
+        a6_0927_serve_like_gl_node(&mut mesh, node_a, node_v);
     }
     assert!(
-        mesh.replicas[v].svc.contains_directive(&c),
+        mesh.replicas[node_v].service.contains_directive(&node_c),
         "V holds c's parent, c is buffered from A, and A serves c — yet after 3 exchanges V \
          lacks c: Wants {wants:?}, still buffered {}",
-        mesh.replicas[v].orphans.len()
+        mesh.replicas[node_v].orphans.length()
     );
 }
 
@@ -4357,13 +4640,13 @@ fn a6_0927_2_a_buffered_record_whose_parent_arrived_through_the_file_is_asked_fo
 /// the table's bound — AFTER pushing the new hint's entry and BEFORE inserting
 /// the hint, so the compaction's "still recorded at this time?" test drops the
 /// entry it just pushed. That hint then has no queue entry: expiry never
-/// reaches it and it outlives `MAX_ORPHAN_AGE` (until its id is buffered or
+/// reaches it and it outlives `MAXIMUM_ORPHAN_AGE` (until its id is buffered or
 /// arrives, which for an id that never does is forever), holding its share of
 /// the peer's and the table's hint budget.
 ///
 /// The shape: one peer at its orphan quota whose refused-for-room records keep
 /// arriving (each hint recorded, then forgotten as the record lands) — the
-/// churn of a large catch-up — until the queue passes 2 × `MAX_PARENT_HINT_IDS`.
+/// churn of a large catch-up — until the queue passes 2 × `MAXIMUM_PARENT_HINT_IDENTIFIERS`.
 /// Since T102 (L-150) the hint is inserted before the queue is compacted.
 ///
 /// Bug-catch: compact before inserting the hint again and it never expires.
@@ -4371,48 +4654,48 @@ fn a6_0927_2_a_buffered_record_whose_parent_arrived_through_the_file_is_asked_fo
 fn a6_0927_3_a_hint_recorded_as_the_hint_queue_is_compacted_still_ages_out() {
     let mut buffer = OrphanBuffer::new();
     let peer = Some("peer".to_owned());
-    let id = |tag: &str, index: usize| {
+    let identifier = |tag: &str, index: usize| {
         let tag: u64 = tag.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
         });
         format!("{tag:016x}{index:048x}")
     };
     let body = hand_transaction(&key(40), "hinted", 1, &[], 1);
-    for index in 0..MAX_ORPHANS_PER_PEER {
+    for index in 0..MAXIMUM_ORPHANS_PER_PEER {
         let outcome = buffer.insert(
-            id("full", index),
+            identifier("full", index),
             body.clone(),
-            vec![id("away", index)],
+            vec![identifier("away", index)],
             peer.clone(),
         );
         assert_eq!(outcome, OrphanInsert::Buffered);
     }
-    for index in 0..2 * MAX_PARENT_HINT_IDS {
-        let churn = id("churn", index);
+    for index in 0..2 * MAXIMUM_PARENT_HINT_IDENTIFIERS {
+        let churn = identifier("churn", index);
         let outcome = buffer.insert(
             churn.clone(),
             body.clone(),
-            vec![id("churn-parent", index)],
+            vec![identifier("churn-parent", index)],
             peer.clone(),
         );
         assert_eq!(outcome, OrphanInsert::BudgetExhausted);
         // The record lands: its hint is forgotten, its queue entry stays.
         let _ = buffer.parent_arrived(&churn);
     }
-    let victim = id("victim", 0);
+    let victim = identifier("victim", 0);
     let outcome = buffer.insert(
         victim.clone(),
         body.clone(),
-        vec![id("victim-parent", 0)],
+        vec![identifier("victim-parent", 0)],
         peer.clone(),
     );
     assert_eq!(outcome, OrphanInsert::BudgetExhausted);
     assert_eq!(
         buffer.known_missing_parents(&victim),
-        vec![id("victim-parent", 0)],
+        vec![identifier("victim-parent", 0)],
         "premise: the victim is hinted"
     );
-    let _ = buffer.evict_expired(std::time::Instant::now() + MAX_ORPHAN_AGE * 2);
+    let _ = buffer.evict_expired(std::time::Instant::now() + MAXIMUM_ORPHAN_AGE * 2);
     assert!(
         buffer.known_missing_parents(&victim).is_empty(),
         "a hint twice MAX_ORPHAN_AGE old is still held"
@@ -4422,7 +4705,7 @@ fn a6_0927_3_a_hint_recorded_as_the_hint_queue_is_compacted_still_ages_out() {
 /// X3-1 (0927): T93 / L-115 (decision (44)) floors the recovery reload's clock
 /// at the lamport of the staged write the failed commit discards — that write
 /// was served while staged (L-86: gl-node's advert and Supply read
-/// `served_sorted_directive_ids` / `served_directive`, which hide only lines
+/// `served_sorted_directive_identifiers` / `served_directive`, which hide only lines
 /// awaiting their rewrite), so a peer may hold it. The floor lives in memory
 /// only: the operator who answers the failed write (disk full, a read-only
 /// mount) by fixing the disk and restarting gets a process start whose clock
@@ -4436,14 +4719,14 @@ fn a6_0927_3_a_hint_recorded_as_the_hint_queue_is_compacted_still_ages_out() {
 #[test]
 fn x3_0927_1_a_restart_after_a_failed_commit_never_reuses_the_served_writes_lamport() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = temp_bean("x3-0927-1").with_extension("d");
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    let path = dir.join("ledger.bean");
-    let usd = |n: i64| Amount {
-        number: Decimal::from(n),
+    let directory = temporary_bean("x3-0927-1").with_extension("d");
+    std::fs::create_dir_all(&directory).expect("scratch dir");
+    let path = directory.join("ledger.bean");
+    let usd = |whole_dollars: i64| Amount {
+        number: Decimal::from(whole_dollars),
         currency: "USD".to_owned(),
     };
-    let write = |narration: &str, day: u32, n: i64| TransactionInput {
+    let write = |narration: &str, day: u32, whole_dollars: i64| TransactionInput {
         date: NaiveDate::from_ymd_opt(2024, 2, day).expect("date"),
         flag: Flag::Complete,
         payee: None,
@@ -4453,13 +4736,13 @@ fn x3_0927_1_a_restart_after_a_failed_commit_never_reuses_the_served_writes_lamp
         postings: vec![
             PostingInput {
                 account: "Assets:Cash".to_owned(),
-                amount: Some(usd(n)),
+                amount: Some(usd(whole_dollars)),
                 cost: None,
                 price: None,
             },
             PostingInput {
                 account: "Equity:Opening".to_owned(),
-                amount: Some(usd(-n)),
+                amount: Some(usd(-whole_dollars)),
                 cost: None,
                 price: None,
             },
@@ -4483,18 +4766,22 @@ fn x3_0927_1_a_restart_after_a_failed_commit_never_reuses_the_served_writes_lamp
     let staged = node
         .append_transaction_staged(write("failed", 2, 7), |_, _, _| None)
         .expect("stage");
-    let served_while_staged = node.served_sorted_directive_ids().contains(&staged.txid)
-        && node.served_directive(&staged.txid).is_some();
+    let served_while_staged = node
+        .served_sorted_directive_identifiers()
+        .contains(&staged.transaction_identifier)
+        && node
+            .served_directive(&staged.transaction_identifier)
+            .is_some();
     let discarded = node
-        .get_directive(&staged.txid)
+        .get_directive(&staged.transaction_identifier)
         .and_then(Directive::lamport_clock)
         .expect("stamped");
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o500)).expect("chmod");
     let failed = node.persist_or_reload();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).expect("chmod");
     assert!(failed.is_err(), "premise: the commit failed");
     assert!(
-        !node.contains_directive(&staged.txid),
+        !node.contains_directive(&staged.transaction_identifier),
         "premise: rolled back"
     );
     // The operator fixes the disk and restarts the node.
@@ -4504,11 +4791,11 @@ fn x3_0927_1_a_restart_after_a_failed_commit_never_reuses_the_served_writes_lamp
         .append_transaction_staged(write("after the restart", 3, 9), |_, _, _| None)
         .expect("next write");
     let stamped = node
-        .get_directive(&next.txid)
+        .get_directive(&next.transaction_identifier)
         .and_then(Directive::lamport_clock)
         .expect("stamped");
     node.persist_or_reload().expect("commit");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&directory);
     assert!(
         !(served_while_staged && stamped == discarded),
         "the first write after the restart re-issued (nodeA, {discarded}), the pair of the write \

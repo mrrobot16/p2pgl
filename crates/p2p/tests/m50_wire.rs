@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::NaiveDate;
-use ledger::hash::compute_content_id;
-use ledger::limits::MAX_AMOUNT_MAGNITUDE;
+use ledger::hash::compute_content_identifier;
+use ledger::limits::MAXIMUM_AMOUNT_MAGNITUDE;
 use ledger::model::{Amount, Balance, Directive, Flag, Posting, Transaction};
 use ledger::service::LedgerService;
 use ledger::verify::verify_dag;
@@ -25,20 +25,20 @@ use p2p::union_merge::{validate_supply_entry, verify_remote_signature, MergeErro
 use rust_decimal::Decimal;
 use security::signing::{PeerKeySignatureProvider, SignableMessage, SignatureProvider};
 
-const MESH_ID: &str = "m50-wire";
+const MESH_IDENTIFIER: &str = "m50-wire";
 
 /// The fixture's `X` and `C` content ids (`D4-balances/fixtures/pre_upgrade.bean`,
 /// also pinned in `ledger/tests/exact_balances.rs`): the ids cover the body
 /// only, so a re-signed `X` keeps the id `C` names as its parent.
-const X_ID: &str = "6fe3cf8e60a0a57d08e8cfeb8ffea404cf43a0e748c42abb027dd1133f7abcd3";
-const C_ID: &str = "53aba2c00f81056079896ce4c067f7ad43f72e1f42569cd6e7c4db640424d68e";
+const X_IDENTIFIER: &str = "6fe3cf8e60a0a57d08e8cfeb8ffea404cf43a0e748c42abb027dd1133f7abcd3";
+const C_IDENTIFIER: &str = "53aba2c00f81056079896ce4c067f7ad43f72e1f42569cd6e7c4db640424d68e";
 
 fn date(day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(2024, 1, day).expect("valid date")
 }
 
 fn key() -> PeerKeySignatureProvider {
-    PeerKeySignatureProvider::from_bytes(&[0x50; 32], MESH_ID.to_owned())
+    PeerKeySignatureProvider::from_bytes(&[0x50; 32], MESH_IDENTIFIER.to_owned())
 }
 
 fn usd(number: Decimal) -> Amount {
@@ -81,18 +81,19 @@ fn signed_transfer(
         ],
         metadata: BTreeMap::new(),
     };
-    let content_id = compute_content_id(&Directive::Transaction(transaction.clone()));
+    let content_identifier =
+        compute_content_identifier(&Directive::Transaction(transaction.clone()));
     let lamport = lamport.to_string();
     let signature = key
         .sign(&SignableMessage {
-            content_id: &content_id,
+            content_identifier: &content_identifier,
             is_transaction: true,
             parents,
             lamport: &lamport,
         })
         .expect("a peer key signs");
     for (name, value) in [
-        ("openledger-author", key.public_key_hex()),
+        ("openledger-author", key.public_key_hexadecimal()),
         ("openledger-lamport", lamport),
         ("openledger-parents", parents.to_owned()),
         ("openledger-signature", signature),
@@ -109,18 +110,18 @@ fn signed_balance(key: &PeerKeySignatureProvider, number: Decimal, lamport: u64)
         amount: usd(number),
         metadata: BTreeMap::new(),
     };
-    let content_id = compute_content_id(&Directive::Balance(balance.clone()));
+    let content_identifier = compute_content_identifier(&Directive::Balance(balance.clone()));
     let lamport = lamport.to_string();
     let signature = key
         .sign(&SignableMessage {
-            content_id: &content_id,
+            content_identifier: &content_identifier,
             is_transaction: false,
             parents: "",
             lamport: &lamport,
         })
         .expect("a peer key signs");
     for (name, value) in [
-        ("openledger-author", key.public_key_hex()),
+        ("openledger-author", key.public_key_hexadecimal()),
         ("openledger-lamport", lamport),
         ("openledger-signature", signature),
     ] {
@@ -153,39 +154,47 @@ fn intake_refusal_is_permanent(error: &MergeError) -> bool {
 fn through_the_wire(directive: &Directive) -> Result<Directive, MergeError> {
     let entry = make_supply_entry(directive);
     let admitted = validate_supply_entry(&entry)?;
-    verify_remote_signature(&admitted, true, MESH_ID)?;
+    verify_remote_signature(&admitted, true, MESH_IDENTIFIER)?;
     Ok(admitted)
 }
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn scratch_ledger(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let directory = std::env::temp_dir().join(format!(
         "ol-m50-wire-{label}-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     ));
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    dir.join("ledger.bean")
+    std::fs::create_dir_all(&directory).expect("scratch dir");
+    directory.join("ledger.bean")
 }
 
 #[test]
 fn m50_fixture_x_signed_by_a_real_key_is_accepted_on_the_wire_and_stages() {
     let key = key();
     let ten_pow_21 =
-        Decimal::from_i128_with_scale(i128::try_from(MAX_AMOUNT_MAGNITUDE).expect("fits"), 0);
+        Decimal::from_i128_with_scale(i128::try_from(MAXIMUM_AMOUNT_MAGNITUDE).expect("fits"), 0);
     assert_eq!(ten_pow_21.to_string(), "1000000000000000000000");
 
-    let x = signed_transfer(&key, 2, "X pre-upgrade", ten_pow_21, "", 3);
-    assert_eq!(compute_content_id(&x), X_ID, "X's id is the fixture's");
-    let c = signed_transfer(&key, 3, "C child", Decimal::from(5), X_ID, 4);
-    assert_eq!(compute_content_id(&c), C_ID, "C's id is the fixture's");
+    let record_x = signed_transfer(&key, 2, "X pre-upgrade", ten_pow_21, "", 3);
+    assert_eq!(
+        compute_content_identifier(&record_x),
+        X_IDENTIFIER,
+        "X's id is the fixture's"
+    );
+    let record_c = signed_transfer(&key, 3, "C child", Decimal::from(5), X_IDENTIFIER, 4);
+    assert_eq!(
+        compute_content_identifier(&record_c),
+        C_IDENTIFIER,
+        "C's id is the fixture's"
+    );
     let claim = signed_balance(
         &key,
         Decimal::from_str_exact("1000000000000000000014").expect("literal"),
         6,
     );
-    let g = signed_transfer(&key, 4, "G grandchild", Decimal::from(9), C_ID, 5);
+    let record_g = signed_transfer(&key, 4, "G grandchild", Decimal::from(9), C_IDENTIFIER, 5);
 
     let path = scratch_ledger("accept");
     let mut service = LedgerService::boot(&path, "fresh".to_owned()).expect("boot");
@@ -198,11 +207,11 @@ fn m50_fixture_x_signed_by_a_real_key_is_accepted_on_the_wire_and_stages() {
             )
             .expect("open");
     }
-    for directive in [&x, &c, &g, &claim] {
+    for directive in [&record_x, &record_c, &record_g, &claim] {
         let admitted = through_the_wire(directive).unwrap_or_else(|error| {
             panic!(
                 "{} refused on the wire: {error}",
-                compute_content_id(directive)
+                compute_content_identifier(directive)
             )
         });
         service
@@ -210,7 +219,7 @@ fn m50_fixture_x_signed_by_a_real_key_is_accepted_on_the_wire_and_stages() {
             .unwrap_or_else(|error| {
                 panic!(
                     "{} refused at staging: {error}",
-                    compute_content_id(directive)
+                    compute_content_identifier(directive)
                 )
             })
             .expect("new");
@@ -232,7 +241,7 @@ fn m50_fixture_x_signed_by_a_real_key_is_accepted_on_the_wire_and_stages() {
 #[test]
 fn a_transaction_amount_past_the_cap_is_refused_on_the_wire_for_good() {
     let key = key();
-    let cap = i128::try_from(MAX_AMOUNT_MAGNITUDE).expect("fits");
+    let cap = i128::try_from(MAXIMUM_AMOUNT_MAGNITUDE).expect("fits");
     for over in [
         Decimal::from_i128_with_scale(cap + 1, 0),
         Decimal::from_i128_with_scale(cap * 10_000_000 + 1, 7),
@@ -260,17 +269,17 @@ fn a_transaction_amount_past_the_cap_is_refused_on_the_wire_for_good() {
 
 // ─── A5 (0924 re-audit of T76): the wire on both caps, at every spelling ─────
 
-use ledger::limits::MAX_CURRENCIES_PER_OPEN;
+use ledger::limits::MAXIMUM_CURRENCIES_PER_OPEN;
 use ledger::model::{Open, Price};
-use ledger::service::MAX_POSTINGS_PER_TRANSACTION;
+use ledger::service::MAXIMUM_POSTINGS_PER_TRANSACTION;
 
 /// A non-transaction directive (`open`, `price`) signed by `key` at `lamport`.
 fn sign_directive(key: &PeerKeySignatureProvider, directive: Directive, lamport: u64) -> Directive {
-    let content_id = compute_content_id(&directive);
+    let content_identifier = compute_content_identifier(&directive);
     let lamport = lamport.to_string();
     let signature = key
         .sign(&SignableMessage {
-            content_id: &content_id,
+            content_identifier: &content_identifier,
             is_transaction: false,
             parents: "",
             lamport: &lamport,
@@ -278,7 +287,7 @@ fn sign_directive(key: &PeerKeySignatureProvider, directive: Directive, lamport:
         .expect("a peer key signs");
     let stamp = |metadata: &mut BTreeMap<String, String>| {
         for (name, value) in [
-            ("openledger-author", key.public_key_hex()),
+            ("openledger-author", key.public_key_hexadecimal()),
             ("openledger-lamport", lamport.clone()),
             ("openledger-signature", signature.clone()),
         ] {
@@ -348,18 +357,19 @@ fn signed_wide_transfer(key: &PeerKeySignatureProvider, count: usize, lamport: u
         postings,
         metadata: BTreeMap::new(),
     };
-    let content_id = compute_content_id(&Directive::Transaction(transaction.clone()));
+    let content_identifier =
+        compute_content_identifier(&Directive::Transaction(transaction.clone()));
     let lamport = lamport.to_string();
     let signature = key
         .sign(&SignableMessage {
-            content_id: &content_id,
+            content_identifier: &content_identifier,
             is_transaction: true,
             parents: "",
             lamport: &lamport,
         })
         .expect("a peer key signs");
     for (name, value) in [
-        ("openledger-author", key.public_key_hex()),
+        ("openledger-author", key.public_key_hexadecimal()),
         ("openledger-lamport", lamport),
         ("openledger-parents", String::new()),
         ("openledger-signature", signature),
@@ -405,7 +415,7 @@ fn ten_pow_21_at_every_representable_scale_crosses_the_wire_signed() {
         }
         // One ulp past, at this scale.
         let past = Decimal::from_i128_with_scale(
-            i128::try_from(MAX_AMOUNT_MAGNITUDE).expect("fits") * 10i128.pow(scale) + 1,
+            i128::try_from(MAXIMUM_AMOUNT_MAGNITUDE).expect("fits") * 10i128.pow(scale) + 1,
             scale,
         );
         let error = through_the_wire(&signed_transfer(&key, 2, "past", past, "", 3))
@@ -470,7 +480,7 @@ fn balance_and_price_amounts_above_the_cap_cross_the_wire_signed() {
             signed_price(
                 &key,
                 Decimal::from_i128_with_scale(
-                    i128::try_from(MAX_AMOUNT_MAGNITUDE).expect("fits") + 1,
+                    i128::try_from(MAXIMUM_AMOUNT_MAGNITUDE).expect("fits") + 1,
                     0,
                 ),
                 9,
@@ -503,17 +513,17 @@ fn balance_and_price_amounts_above_the_cap_cross_the_wire_signed() {
 /// A5 (0924), updated by T81 (M-51, decision (6)): the M-50 fixture and the
 /// T75 caps together. A pre-T65 amount (`10^21`, 22 digits) crosses the wire;
 /// so, since T81, does a pre-T75 `open` with one currency past
-/// `MAX_CURRENCIES_PER_OPEN` — the wire holds history to the legacy ceiling —
+/// `MAXIMUM_CURRENCIES_PER_OPEN` — the wire holds history to the legacy ceiling —
 /// and a fresh replica takes the account and the posting on it (at `3d64a16`
 /// it refused the `open` and every posting was `ACCOUNT_NOT_OPEN`, the M-50
 /// shape under another cap). One currency past the legacy ceiling, and one
-/// posting past `MAX_POSTINGS_PER_TRANSACTION` (not a T75 cap), are still
+/// posting past `MAXIMUM_POSTINGS_PER_TRANSACTION` (not a T75 cap), are still
 /// refused, permanently.
 #[test]
 fn a_pre_t65_amount_and_pre_t75_history_cross_the_wire_up_to_the_legacy_ceilings() {
     let key = key();
     let ten_pow_21 =
-        Decimal::from_i128_with_scale(i128::try_from(MAX_AMOUNT_MAGNITUDE).expect("fits"), 0);
+        Decimal::from_i128_with_scale(i128::try_from(MAXIMUM_AMOUNT_MAGNITUDE).expect("fits"), 0);
     through_the_wire(&signed_transfer(
         &key,
         2,
@@ -524,20 +534,20 @@ fn a_pre_t65_amount_and_pre_t75_history_cross_the_wire_up_to_the_legacy_ceilings
     ))
     .expect("the pre-T65 amount is inside the magnitude cap");
 
-    let wide_open = signed_open(&key, "Assets:Many", MAX_CURRENCIES_PER_OPEN + 1, 2);
+    let wide_open = signed_open(&key, "Assets:Many", MAXIMUM_CURRENCIES_PER_OPEN + 1, 2);
     through_the_wire(&wide_open)
         .expect("65 currencies is pre-T75 history, inside the legacy ceiling");
     through_the_wire(&signed_open(
         &key,
         "Assets:Legacy",
-        ledger::limits::MAX_CURRENCIES_PER_OPEN_LEGACY,
+        ledger::limits::MAXIMUM_CURRENCIES_PER_OPEN_LEGACY,
         2,
     ))
     .expect("the legacy ceiling is inclusive");
     let error = through_the_wire(&signed_open(
         &key,
         "Assets:Flood",
-        ledger::limits::MAX_CURRENCIES_PER_OPEN_LEGACY + 1,
+        ledger::limits::MAXIMUM_CURRENCIES_PER_OPEN_LEGACY + 1,
         2,
     ))
     .expect_err("one past the legacy ceiling");
@@ -547,7 +557,7 @@ fn a_pre_t65_amount_and_pre_t75_history_cross_the_wire_up_to_the_legacy_ceilings
     );
     assert!(intake_refusal_is_permanent(&error));
 
-    let wide_transfer = signed_wide_transfer(&key, MAX_POSTINGS_PER_TRANSACTION + 1, 3);
+    let wide_transfer = signed_wide_transfer(&key, MAXIMUM_POSTINGS_PER_TRANSACTION + 1, 3);
     let error = through_the_wire(&wide_transfer).expect_err("1001 postings");
     assert!(
         matches!(error, MergeError::ResourceLimitExceeded(_)),
@@ -572,10 +582,11 @@ fn a_pre_t65_amount_and_pre_t75_history_cross_the_wire_up_to_the_legacy_ceilings
     });
     let on_many = {
         // Re-sign the edited body.
-        let content_id = compute_content_id(&Directive::Transaction(on_many.clone()));
+        let content_identifier =
+            compute_content_identifier(&Directive::Transaction(on_many.clone()));
         let signature = key
             .sign(&SignableMessage {
-                content_id: &content_id,
+                content_identifier: &content_identifier,
                 is_transaction: true,
                 parents: "",
                 lamport: "4",
@@ -601,8 +612,8 @@ fn a_pre_t65_amount_and_pre_t75_history_cross_the_wire_up_to_the_legacy_ceilings
         0,
         "history over a T75 cap loads"
     );
-    assert!(upgraded.contains_directive(&compute_content_id(&wide_open)));
-    assert!(upgraded.contains_directive(&compute_content_id(&on_many)));
+    assert!(upgraded.contains_directive(&compute_content_identifier(&wide_open)));
+    assert!(upgraded.contains_directive(&compute_content_identifier(&on_many)));
 
     // … and, since T81, a fresh replica takes the account and the posting.
     let fresh_path = scratch_ledger("t75-fresh");
@@ -637,11 +648,11 @@ fn a_pre_t65_amount_and_pre_t75_history_cross_the_wire_up_to_the_legacy_ceilings
 fn an_over_cap_parent_a_pre_t65_node_serves_strands_its_child_on_every_fresh_replica() {
     let key = key();
     let over = Decimal::from_str_exact("50000000000000000000000").expect("5 × 10^22");
-    let x = signed_transfer(&key, 2, "X pre-upgrade", over, "", 3);
-    let x_id = compute_content_id(&x);
-    let c = signed_transfer(&key, 3, "C child", Decimal::from(5), &x_id, 4);
+    let record_x = signed_transfer(&key, 2, "X pre-upgrade", over, "", 3);
+    let x_identifier = compute_content_identifier(&record_x);
+    let record_c = signed_transfer(&key, 3, "C child", Decimal::from(5), &x_identifier, 4);
 
-    let error = through_the_wire(&x).expect_err("past the cap");
+    let error = through_the_wire(&record_x).expect_err("past the cap");
     assert!(
         matches!(error, MergeError::ParseError(ref message) if message.contains("H-17")),
         "{error:?}"
@@ -662,12 +673,12 @@ fn an_over_cap_parent_a_pre_t65_node_serves_strands_its_child_on_every_fresh_rep
             )
             .expect("open");
     }
-    let admitted = through_the_wire(&c).expect("the child is inside every cap");
+    let admitted = through_the_wire(&record_c).expect("the child is inside every cap");
     let error = fresh
         .stage_remote_directive(admitted)
         .expect_err("its parent can never arrive");
     assert_eq!(error.error_code(), "MISSING_PARENT");
-    assert!(!fresh.contains_directive(&compute_content_id(&c)));
+    assert!(!fresh.contains_directive(&compute_content_identifier(&record_c)));
     drop(fresh);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
@@ -699,9 +710,9 @@ fn a_hand_transaction_adopted_with_a_signer_is_one_every_peer_accepts() {
     let key = std::sync::Arc::new(key());
     let signing = std::sync::Arc::clone(&key);
     let path = scratch_ledger("m55");
-    let mut node = LedgerService::boot(&path, key.public_key_hex()).expect("boot");
+    let mut node = LedgerService::boot(&path, key.public_key_hexadecimal()).expect("boot");
     node.set_signer(std::sync::Arc::new(
-        move |content_id: &str,
+        move |content_identifier: &str,
               is_transaction: bool,
               parents: &str,
               lamport: &str,
@@ -709,7 +720,7 @@ fn a_hand_transaction_adopted_with_a_signer_is_one_every_peer_accepts() {
             signing.sign_in(
                 p2p::union_merge::signature_version(format),
                 &SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction,
                     parents,
                     lamport,
@@ -718,9 +729,9 @@ fn a_hand_transaction_adopted_with_a_signer_is_one_every_peer_accepts() {
         },
     ));
     let sign_open = |key: std::sync::Arc<PeerKeySignatureProvider>| {
-        move |content_id: &str, parents: &str, lamport: &str| {
+        move |content_identifier: &str, parents: &str, lamport: &str| {
             key.sign(&SignableMessage {
-                content_id,
+                content_identifier,
                 is_transaction: false,
                 parents,
                 lamport,
@@ -761,8 +772,8 @@ fn a_hand_transaction_adopted_with_a_signer_is_one_every_peer_accepts() {
         .directives()
         .into_iter()
         .find(|directive| {
-            matches!(directive, Directive::Transaction(txn)
-                if txn.narration.as_deref() == Some("keys 96"))
+            matches!(directive, Directive::Transaction(transaction)
+                if transaction.narration.as_deref() == Some("keys 96"))
         })
         .expect("adopted")
         .clone();
@@ -797,11 +808,12 @@ fn a_hand_transaction_adopted_with_a_signer_is_one_every_peer_accepts() {
 // ─── A3 (0925 re-audit of T81 (a)+(c)): the legacy ceilings and the as-stored count ───
 
 use ledger::limits::{
-    MAX_POSTING_METADATA_KEYS_PER_TRANSACTION, MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
+    MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION,
+    MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
 };
 use ledger::service::{
     enforce_resource_limits, enforce_resource_limits_for, ResourceRule,
-    MAX_METADATA_KEYS_PER_DIRECTIVE,
+    MAXIMUM_METADATA_KEYS_PER_DIRECTIVE,
 };
 
 /// A signed transfer whose two postings together carry `keys` posting-level
@@ -827,11 +839,12 @@ fn signed_transfer_with_posting_metadata(
             .insert(format!("p{index:04}"), "v".to_owned());
     }
     // Re-sign the edited body.
-    let content_id = compute_content_id(&Directive::Transaction(transaction.clone()));
+    let content_identifier =
+        compute_content_identifier(&Directive::Transaction(transaction.clone()));
     let lamport = lamport.to_string();
     let signature = key
         .sign(&SignableMessage {
-            content_id: &content_id,
+            content_identifier: &content_identifier,
             is_transaction: true,
             parents: "",
             lamport: &lamport,
@@ -844,11 +857,11 @@ fn signed_transfer_with_posting_metadata(
 }
 
 /// gl-node's verifier, built from `security::signing::verify_signature`
-/// over `MESH_ID` — the check boot and the live reconcile hold a full
+/// over `MESH_IDENTIFIER` — the check boot and the live reconcile hold a full
 /// envelope to (H-20).
 fn verifier() -> ledger::service::DirectiveVerifier {
     std::sync::Arc::new(
-        move |content_id: &str,
+        move |content_identifier: &str,
               is_transaction: bool,
               parents: &str,
               lamport: &str,
@@ -858,14 +871,14 @@ fn verifier() -> ledger::service::DirectiveVerifier {
             security::signing::verify_signature_in(
                 p2p::union_merge::signature_version(format),
                 &SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction,
                     parents,
                     lamport,
                 },
                 signature,
                 author,
-                MESH_ID,
+                MESH_IDENTIFIER,
             )
             .is_ok()
         },
@@ -876,10 +889,10 @@ fn verifier() -> ledger::service::DirectiveVerifier {
 /// with it — gl-node's order (`set_signer`, `set_verifier`), before any
 /// operator input is finalised.
 fn signing_node(path: &PathBuf, key: &std::sync::Arc<PeerKeySignatureProvider>) -> LedgerService {
-    let mut node = LedgerService::boot(path, key.public_key_hex()).expect("boot");
+    let mut node = LedgerService::boot(path, key.public_key_hexadecimal()).expect("boot");
     let signing = std::sync::Arc::clone(key);
     node.set_signer(std::sync::Arc::new(
-        move |content_id: &str,
+        move |content_identifier: &str,
               is_transaction: bool,
               parents: &str,
               lamport: &str,
@@ -887,7 +900,7 @@ fn signing_node(path: &PathBuf, key: &std::sync::Arc<PeerKeySignatureProvider>) 
             signing.sign_in(
                 p2p::union_merge::signature_version(format),
                 &SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction,
                     parents,
                     lamport,
@@ -934,7 +947,7 @@ fn the_posting_metadata_legacy_ceiling_is_exact_on_the_wire_and_at_staging() {
 
     let at_ceiling = signed_transfer_with_posting_metadata(
         &key,
-        MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
+        MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
         3,
     );
     let admitted = through_the_wire(&at_ceiling).expect("4,096 posting keys cross the wire");
@@ -945,7 +958,7 @@ fn the_posting_metadata_legacy_ceiling_is_exact_on_the_wire_and_at_staging() {
 
     let past_ceiling = signed_transfer_with_posting_metadata(
         &key,
-        MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY + 1,
+        MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY + 1,
         4,
     );
     let error = through_the_wire(&past_ceiling).expect_err("4,097 posting keys");
@@ -961,7 +974,7 @@ fn the_posting_metadata_legacy_ceiling_is_exact_on_the_wire_and_at_staging() {
 
     let past_authoring = signed_transfer_with_posting_metadata(
         &key,
-        MAX_POSTING_METADATA_KEYS_PER_TRANSACTION + 1,
+        MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION + 1,
         5,
     );
     assert!(
@@ -973,9 +986,9 @@ fn the_posting_metadata_legacy_ceiling_is_exact_on_the_wire_and_at_staging() {
         .stage_remote_directive(admitted)
         .expect("and stages (M-51)")
         .expect("new");
-    assert!(fresh.contains_directive(&compute_content_id(&at_ceiling)));
-    assert!(fresh.contains_directive(&compute_content_id(&past_authoring)));
-    assert!(!fresh.contains_directive(&compute_content_id(&past_ceiling)));
+    assert!(fresh.contains_directive(&compute_content_identifier(&at_ceiling)));
+    assert!(fresh.contains_directive(&compute_content_identifier(&past_authoring)));
+    assert!(!fresh.contains_directive(&compute_content_identifier(&past_ceiling)));
     drop(fresh);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
@@ -984,7 +997,7 @@ fn the_posting_metadata_legacy_ceiling_is_exact_on_the_wire_and_at_staging() {
 /// operator input adopted at boot is counted as it will be stored — four
 /// envelope keys on a transaction, three on anything else — so a 96-key
 /// hand transaction and a 97-key hand `open` are finalised at exactly
-/// `MAX_METADATA_KEYS_PER_DIRECTIVE`, cross the wire signed and stage on a
+/// `MAXIMUM_METADATA_KEYS_PER_DIRECTIVE`, cross the wire signed and stage on a
 /// fresh replica, while 97 / 98 are quarantined before anything is stamped.
 /// (`a_hand_transaction_adopted_with_a_signer_is_one_every_peer_accepts`
 /// pins the live path for a transaction only.)
@@ -995,9 +1008,9 @@ fn hand_input_adopted_at_boot_carries_the_envelope_every_peer_counts() {
     {
         let mut node = signing_node(&path, &key);
         let sign_open = |key: std::sync::Arc<PeerKeySignatureProvider>| {
-            move |content_id: &str, parents: &str, lamport: &str| {
+            move |content_identifier: &str, parents: &str, lamport: &str| {
                 key.sign(&SignableMessage {
-                    content_id,
+                    content_identifier,
                     is_transaction: false,
                     parents,
                     lamport,
@@ -1041,7 +1054,9 @@ fn hand_input_adopted_at_boot_carries_the_envelope_every_peer_counts() {
         .directives()
         .into_iter()
         .filter(|directive| match directive {
-            Directive::Transaction(txn) => txn.narration.as_deref() == Some("keys 96"),
+            Directive::Transaction(transaction) => {
+                transaction.narration.as_deref() == Some("keys 96")
+            }
             Directive::Open(open) => open.account == "Assets:NinetySeven",
             _ => false,
         })
@@ -1051,7 +1066,7 @@ fn hand_input_adopted_at_boot_carries_the_envelope_every_peer_counts() {
     for directive in &served {
         assert_eq!(
             directive.metadata().len(),
-            MAX_METADATA_KEYS_PER_DIRECTIVE,
+            MAXIMUM_METADATA_KEYS_PER_DIRECTIVE,
             "stored at the cap, inclusive: {directive:?}"
         );
         let envelope: Vec<&str> = directive
@@ -1103,14 +1118,14 @@ fn hand_input_adopted_at_boot_carries_the_envelope_every_peer_counts() {
 #[test]
 fn a_pasted_complete_envelope_is_counted_as_it_arrives_and_an_unsigned_own_one_is_never_signed_past_the_cap(
 ) {
-    let a = std::sync::Arc::new(key());
-    let b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_ID.to_owned());
+    let node_a = std::sync::Arc::new(key());
+    let node_b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_IDENTIFIER.to_owned());
     let path = scratch_ledger("m55-live");
-    let mut node = signing_node(&path, &a);
+    let mut node = signing_node(&path, &node_a);
     let sign_open = |key: std::sync::Arc<PeerKeySignatureProvider>| {
-        move |content_id: &str, parents: &str, lamport: &str| {
+        move |content_identifier: &str, parents: &str, lamport: &str| {
             key.sign(&SignableMessage {
-                content_id,
+                content_identifier,
                 is_transaction: false,
                 parents,
                 lamport,
@@ -1122,7 +1137,7 @@ fn a_pasted_complete_envelope_is_counted_as_it_arrives_and_an_unsigned_own_one_i
             account.to_owned(),
             date(1),
             vec![],
-            sign_open(std::sync::Arc::clone(&a)),
+            sign_open(std::sync::Arc::clone(&node_a)),
         )
         .expect("open");
     }
@@ -1132,8 +1147,8 @@ fn a_pasted_complete_envelope_is_counted_as_it_arrives_and_an_unsigned_own_one_i
         std::fs::write(&path, content).expect("write");
     };
     let from_b = |keys: usize, lamport: u64| {
-        let Directive::Transaction(mut txn) = signed_transfer(
-            &b,
+        let Directive::Transaction(mut transaction) = signed_transfer(
+            &node_b,
             5,
             &format!("from B {keys}"),
             Decimal::from(5),
@@ -1143,31 +1158,34 @@ fn a_pasted_complete_envelope_is_counted_as_it_arrives_and_an_unsigned_own_one_i
             panic!("a transaction")
         };
         for index in 0..keys {
-            txn.metadata.insert(format!("k{index:03}"), "v".to_owned());
+            transaction
+                .metadata
+                .insert(format!("k{index:03}"), "v".to_owned());
         }
         // Body keys are content: re-sign the edited body.
         let unsigned = Transaction {
-            metadata: txn
+            metadata: transaction
                 .metadata
                 .iter()
                 .filter(|(name, _)| !name.starts_with("openledger-"))
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect(),
-            ..txn.clone()
+            ..transaction.clone()
         };
-        let content_id = compute_content_id(&Directive::Transaction(unsigned));
+        let content_identifier = compute_content_identifier(&Directive::Transaction(unsigned));
         let lamport = lamport.to_string();
-        let signature = b
+        let signature = node_b
             .sign(&SignableMessage {
-                content_id: &content_id,
+                content_identifier: &content_identifier,
                 is_transaction: true,
                 parents: "",
                 lamport: &lamport,
             })
             .expect("signs");
-        txn.metadata
+        transaction
+            .metadata
             .insert("openledger-signature".to_owned(), signature);
-        Directive::Transaction(txn)
+        Directive::Transaction(transaction)
     };
 
     // B's complete envelope, 96 and 97 body keys.
@@ -1182,15 +1200,18 @@ fn a_pasted_complete_envelope_is_counted_as_it_arrives_and_an_unsigned_own_one_i
         .directives()
         .into_iter()
         .find(|directive| {
-            matches!(directive, Directive::Transaction(txn)
-                if txn.narration.as_deref() == Some("from B 96"))
+            matches!(directive, Directive::Transaction(transaction)
+                if transaction.narration.as_deref() == Some("from B 96"))
         })
         .expect("96 + 4 adopted")
         .clone();
-    assert_eq!(adopted.metadata().len(), MAX_METADATA_KEYS_PER_DIRECTIVE);
+    assert_eq!(
+        adopted.metadata().len(),
+        MAXIMUM_METADATA_KEYS_PER_DIRECTIVE
+    );
     assert_eq!(
         adopted.metadata()["openledger-author"],
-        b.public_key_hex(),
+        node_b.public_key_hexadecimal(),
         "history is adopted untouched"
     );
     through_the_wire(&adopted).expect("B's record, as adopted, crosses");
@@ -1200,7 +1221,7 @@ fn a_pasted_complete_envelope_is_counted_as_it_arrives_and_an_unsigned_own_one_i
     let mut own = String::from("\n2024-01-21 * \"Hand\" \"own unsigned\"\n");
     own.push_str(&format!(
         "  openledger-author: \"{}\"\n  openledger-lamport: \"900\"\n",
-        a.public_key_hex()
+        node_a.public_key_hexadecimal()
     ));
     for index in 0..97 {
         own.push_str(&format!("  k{index:03}: \"v\"\n"));
@@ -1219,7 +1240,7 @@ fn a_pasted_complete_envelope_is_counted_as_it_arrives_and_an_unsigned_own_one_i
     );
     for directive in node.dag().directives() {
         assert!(
-            directive.metadata().len() <= MAX_METADATA_KEYS_PER_DIRECTIVE,
+            directive.metadata().len() <= MAXIMUM_METADATA_KEYS_PER_DIRECTIVE,
             "served past the cap: {directive:?}"
         );
         assert!(
@@ -1234,7 +1255,7 @@ fn a_pasted_complete_envelope_is_counted_as_it_arrives_and_an_unsigned_own_one_i
 /// A3-1 (0925): the one wire cap T81's history rule leaves out. A signed
 /// transaction with 4,000 posting-metadata keys of 300-byte values is inside
 /// every §3.12 count under the legacy ceilings and over
-/// `MAX_ECONOMIC_BEAN_LENGTH` (1 MiB). Boot applies no body-size cap to
+/// `MAXIMUM_ECONOMIC_BEAN_LENGTH` (1 MiB). Boot applies no body-size cap to
 /// history — a T51 decision recorded at `validate_file_ingest_parity` — so
 /// the upgraded node serves it and its child; `validate_supply_entry`
 /// refuses it for good, and the child waits on `MISSING_PARENT` on every
@@ -1274,10 +1295,10 @@ fn history_over_the_wire_body_cap_is_never_served_or_always_crosses() {
             .insert(format!("k{index:04}"), "v".repeat(300));
     }
     let big = {
-        let content_id = compute_content_id(&Directive::Transaction(big.clone()));
+        let content_identifier = compute_content_identifier(&Directive::Transaction(big.clone()));
         let signature = key
             .sign(&SignableMessage {
-                content_id: &content_id,
+                content_identifier: &content_identifier,
                 is_transaction: true,
                 parents: "",
                 lamport: "3",
@@ -1287,16 +1308,23 @@ fn history_over_the_wire_body_cap_is_never_served_or_always_crosses() {
             .insert("openledger-signature".to_owned(), signature);
         Directive::Transaction(big)
     };
-    let big_id = compute_content_id(&big);
+    let big_identifier = compute_content_identifier(&big);
     assert!(
         ledger::serialize::economic_canonical_serialize(&big).len()
-            > ledger::service::MAX_ECONOMIC_BEAN_LENGTH
+            > ledger::service::MAXIMUM_ECONOMIC_BEAN_LENGTH
     );
     assert!(
         enforce_resource_limits_for(&big, ResourceRule::History).is_ok(),
         "inside every count the history rule applies"
     );
-    let child = signed_transfer(&key, 3, "child of big", Decimal::from(1), &big_id, 4);
+    let child = signed_transfer(
+        &key,
+        3,
+        "child of big",
+        Decimal::from(1),
+        &big_identifier,
+        4,
+    );
 
     let path = scratch_ledger("a3-1");
     std::fs::write(
@@ -1311,15 +1339,15 @@ fn history_over_the_wire_body_cap_is_never_served_or_always_crosses() {
     let mut upgraded = signing_node(&path, &key);
     assert_eq!(upgraded.verify_own_history(), 0, "signed by this node");
 
-    let served_big = upgraded.contains_directive(&big_id);
+    let served_big = upgraded.contains_directive(&big_identifier);
     let crosses = through_the_wire(&big).is_ok();
     assert!(
         !served_big || crosses,
-        "A3-1: boot serves {big_id} (quarantined: {:?}) but every peer refuses it: {}",
-        upgraded.quarantined_ids(),
+        "A3-1: boot serves {big_identifier} (quarantined: {:?}) but every peer refuses it: {}",
+        upgraded.quarantined_identifiers(),
         through_the_wire(&big)
             .err()
-            .map(|e| e.to_string())
+            .map(|error| error.to_string())
             .unwrap_or_default()
     );
     // And what follows it must not be served either.
@@ -1327,7 +1355,7 @@ fn history_over_the_wire_body_cap_is_never_served_or_always_crosses() {
     let admitted = through_the_wire(&child).expect("the child is inside every cap");
     let stranded = fresh.stage_remote_directive(admitted).is_err();
     assert!(
-        !upgraded.contains_directive(&compute_content_id(&child)) || !stranded,
+        !upgraded.contains_directive(&compute_content_identifier(&child)) || !stranded,
         "the child is served here and stranded on every fresh replica"
     );
     drop(upgraded);
@@ -1357,7 +1385,7 @@ fn a2_open(key: &PeerKeySignatureProvider, account: &str, lamport: u64) -> Direc
 fn a2_stripped(directive: &Directive) -> Directive {
     let mut directive = directive.clone();
     let metadata = match &mut directive {
-        Directive::Transaction(txn) => &mut txn.metadata,
+        Directive::Transaction(transaction) => &mut transaction.metadata,
         Directive::Open(open) => &mut open.metadata,
         _ => panic!("a transaction or an open"),
     };
@@ -1377,9 +1405,9 @@ fn a2_offer(node: &mut LedgerService, directive: &Directive) -> &'static str {
     }
 }
 
-fn a2_served_transaction(node: &LedgerService, id: &str) -> Directive {
-    node.get_directive(id)
-        .unwrap_or_else(|| panic!("{id} is served"))
+fn a2_served_transaction(node: &LedgerService, identifier: &str) -> Directive {
+    node.get_directive(identifier)
+        .unwrap_or_else(|| panic!("{identifier} is served"))
         .clone()
 }
 
@@ -1403,19 +1431,26 @@ fn a2_a_restated_chain_reaches_every_node_that_held_the_old_one() {
     let over = Decimal::from_str_exact("50000000000000000000000").expect("5 × 10^22");
     let opening = a2_open(&author, "Equity:Opening", 1);
     let cash = a2_open(&author, "Assets:Cash", 2);
-    let x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
-    let x_id = compute_content_id(&x);
-    let c = signed_transfer(&author, 3, "C child", Decimal::from(5), &x_id, 4);
-    let c_id = compute_content_id(&c);
-    let g = signed_transfer(&author, 4, "G grandchild", Decimal::from(9), &c_id, 5);
-    let g_id = compute_content_id(&g);
+    let record_x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
+    let x_identifier = compute_content_identifier(&record_x);
+    let record_c = signed_transfer(&author, 3, "C child", Decimal::from(5), &x_identifier, 4);
+    let c_identifier = compute_content_identifier(&record_c);
+    let record_g = signed_transfer(
+        &author,
+        4,
+        "G grandchild",
+        Decimal::from(9),
+        &c_identifier,
+        5,
+    );
+    let g_identifier = compute_content_identifier(&record_g);
     let history = ledger::serialize::full_file_serialize(
         &[
             opening.clone(),
             cash.clone(),
-            x.clone(),
-            c.clone(),
-            g.clone(),
+            record_x.clone(),
+            record_c.clone(),
+            record_g.clone(),
         ],
         &[],
     );
@@ -1423,31 +1458,31 @@ fn a2_a_restated_chain_reaches_every_node_that_held_the_old_one() {
     // Node B: the upgraded copy of that history, untouched.
     let b_key = std::sync::Arc::new(PeerKeySignatureProvider::from_bytes(
         &[0x52; 32],
-        MESH_ID.to_owned(),
+        MESH_IDENTIFIER.to_owned(),
     ));
     let b_path = scratch_ledger("a2-1-b");
     std::fs::write(&b_path, &history).expect("write");
-    let mut b = signing_node(&b_path, &b_key);
-    b.verify_own_history();
-    b.finalize_operator_input();
-    let held: Vec<&str> = b.quarantined_ids();
+    let mut restarted_b = signing_node(&b_path, &b_key);
+    restarted_b.verify_own_history();
+    restarted_b.finalize_operator_input();
+    let held: Vec<&str> = restarted_b.quarantined_identifiers();
     assert!(
-        held.contains(&c_id.as_str()) && held.contains(&g_id.as_str()),
+        held.contains(&c_identifier.as_str()) && held.contains(&g_identifier.as_str()),
         "premise: B's closure holds C and G ({held:?})"
     );
 
     // Node A: the operator's §Upgrading remedy, stop → edit → start.
     let x2 = {
-        let Directive::Transaction(mut txn) = a2_stripped(&x) else {
+        let Directive::Transaction(mut transaction) = a2_stripped(&record_x) else {
             unreachable!()
         };
-        for posting in &mut txn.postings {
+        for posting in &mut transaction.postings {
             let amount = posting.amount.as_mut().expect("explicit");
             amount.number /= Decimal::from_str_exact("1000000000000000000000").expect("10^21");
         }
-        Directive::Transaction(txn)
+        Directive::Transaction(transaction)
     };
-    let x2_id = compute_content_id(&x2);
+    let x2_identifier = compute_content_identifier(&x2);
     let a_path = scratch_ledger("a2-1-a");
     std::fs::write(
         &a_path,
@@ -1456,19 +1491,23 @@ fn a2_a_restated_chain_reaches_every_node_that_held_the_old_one() {
                 opening.clone(),
                 cash.clone(),
                 x2,
-                a2_stripped(&c),
-                a2_stripped(&g),
+                a2_stripped(&record_c),
+                a2_stripped(&record_g),
             ],
             &[],
         ),
     )
     .expect("write");
-    let mut a = signing_node(&a_path, &author);
-    a.verify_own_history();
-    assert_eq!(a.finalize_operator_input(), 3, "X2, C and G re-adopted");
-    let served: Vec<Directive> = [&x2_id, &c_id, &g_id]
+    let mut node_a = signing_node(&a_path, &author);
+    node_a.verify_own_history();
+    assert_eq!(
+        node_a.finalize_operator_input(),
+        3,
+        "X2, C and G re-adopted"
+    );
+    let served: Vec<Directive> = [&x2_identifier, &c_identifier, &g_identifier]
         .into_iter()
-        .map(|id| a2_served_transaction(&a, id))
+        .map(|identifier| a2_served_transaction(&node_a, identifier))
         .collect();
 
     // A fresh replica takes A's whole restated chain …
@@ -1486,23 +1525,23 @@ fn a2_a_restated_chain_reaches_every_node_that_held_the_old_one() {
     // … and so must B, which holds the same available set.
     let b_codes: Vec<&str> = served
         .iter()
-        .map(|directive| a2_offer(&mut b, directive))
+        .map(|directive| a2_offer(&mut restarted_b, directive))
         .collect();
-    b.compact().expect("compact");
-    drop(b);
-    let mut b = signing_node(&b_path, &b_key);
-    b.verify_own_history();
-    b.finalize_operator_input();
+    restarted_b.compact().expect("compact");
+    drop(restarted_b);
+    let mut node_b = signing_node(&b_path, &b_key);
+    node_b.verify_own_history();
+    node_b.finalize_operator_input();
     let after_restart: Vec<&str> = served
         .iter()
-        .map(|directive| a2_offer(&mut b, directive))
+        .map(|directive| a2_offer(&mut node_b, directive))
         .collect();
     assert!(
-        b.contains_directive(&c_id) && b.contains_directive(&g_id),
+        node_b.contains_directive(&c_identifier) && node_b.contains_directive(&g_identifier),
         "A2-1: B staged {b_codes:?}, after a restart {after_restart:?}; A and a fresh \
          replica serve C and G, B never will"
     );
-    drop((a, b, fresh));
+    drop((node_a, node_b, fresh));
     for path in [&a_path, &b_path, &fresh_path] {
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
@@ -1512,40 +1551,42 @@ fn a2_a_restated_chain_reaches_every_node_that_held_the_old_one() {
 /// edit changes the content id, so the old signature is void).
 fn a2_resigned(
     key: &PeerKeySignatureProvider,
-    txn: Transaction,
+    transaction: Transaction,
     parents: &str,
     lamport: u64,
 ) -> Directive {
-    let Directive::Transaction(mut txn) = a2_stripped(&Directive::Transaction(txn)) else {
+    let Directive::Transaction(mut transaction) = a2_stripped(&Directive::Transaction(transaction))
+    else {
         unreachable!()
     };
-    let content_id = compute_content_id(&Directive::Transaction(txn.clone()));
+    let content_identifier =
+        compute_content_identifier(&Directive::Transaction(transaction.clone()));
     let lamport = lamport.to_string();
     let signature = key
         .sign(&SignableMessage {
-            content_id: &content_id,
+            content_identifier: &content_identifier,
             is_transaction: true,
             parents,
             lamport: &lamport,
         })
         .expect("signs");
     for (name, value) in [
-        ("openledger-author", key.public_key_hex()),
+        ("openledger-author", key.public_key_hexadecimal()),
         ("openledger-lamport", lamport),
         ("openledger-parents", parents.to_owned()),
         ("openledger-signature", signature),
     ] {
-        txn.metadata.insert(name.to_owned(), value);
+        transaction.metadata.insert(name.to_owned(), value);
     }
-    Directive::Transaction(txn)
+    Directive::Transaction(transaction)
 }
 
 fn a2_sign_open_with(
     key: std::sync::Arc<PeerKeySignatureProvider>,
 ) -> impl Fn(&str, &str, &str) -> Option<String> {
-    move |content_id: &str, parents: &str, lamport: &str| {
+    move |content_identifier: &str, parents: &str, lamport: &str| {
         key.sign(&SignableMessage {
-            content_id,
+            content_identifier,
             is_transaction: false,
             parents,
             lamport,
@@ -1614,15 +1655,22 @@ fn a2_the_closure_is_refused_on_the_wire_where_no_fresh_replica_could_hold_it_ei
             .metadata
             .insert(format!("k{index:04}"), "v".repeat(300));
     }
-    let s = a2_resigned(&author, big, "", 3);
-    let s_id = compute_content_id(&s);
-    assert!(enforce_resource_limits_for(&s, ResourceRule::History).is_ok());
-    let c = signed_transfer(&author, 3, "C child", Decimal::from(1), &s_id, 4);
-    let c_id = compute_content_id(&c);
-    let g = signed_transfer(&author, 4, "G grandchild", Decimal::from(2), &c_id, 5);
+    let record_s = a2_resigned(&author, big, "", 3);
+    let s_identifier = compute_content_identifier(&record_s);
+    assert!(enforce_resource_limits_for(&record_s, ResourceRule::History).is_ok());
+    let record_c = signed_transfer(&author, 3, "C child", Decimal::from(1), &s_identifier, 4);
+    let c_identifier = compute_content_identifier(&record_c);
+    let record_g = signed_transfer(
+        &author,
+        4,
+        "G grandchild",
+        Decimal::from(2),
+        &c_identifier,
+        5,
+    );
     let unrelated = signed_transfer(&author, 5, "unrelated", Decimal::from(3), "", 6);
 
-    let error = through_the_wire(&s).expect_err("over the body cap");
+    let error = through_the_wire(&record_s).expect_err("over the body cap");
     assert!(
         matches!(error, MergeError::ResourceLimitExceeded(_)),
         "{error:?}"
@@ -1636,22 +1684,34 @@ fn a2_the_closure_is_refused_on_the_wire_where_no_fresh_replica_could_hold_it_ei
             &[
                 a2_open(&author, "Equity:Opening", 1),
                 a2_open(&author, "Assets:Cash", 2),
-                s.clone(),
-                c.clone(),
-                g.clone(),
+                record_s.clone(),
+                record_c.clone(),
+                record_g.clone(),
             ],
             &[],
         ),
     )
     .expect("write");
     let mut holder = a2_restart(&path, &author);
-    for id in [&s_id, &c_id, &compute_content_id(&g)] {
-        assert!(!holder.contains_directive(id), "{id} is not served");
-        assert!(holder.quarantined_ids().contains(&id.as_str()), "{id} held");
+    for identifier in [
+        &s_identifier,
+        &c_identifier,
+        &compute_content_identifier(&record_g),
+    ] {
+        assert!(
+            !holder.contains_directive(identifier),
+            "{identifier} is not served"
+        );
+        assert!(
+            holder
+                .quarantined_identifiers()
+                .contains(&identifier.as_str()),
+            "{identifier} held"
+        );
     }
     let (mut fresh, fresh_path) = fresh_with_accounts("a2-closure-wire-fresh");
     for round in ["first boot", "after a restart"] {
-        let codes: Vec<&str> = [&c, &g, &unrelated]
+        let codes: Vec<&str> = [&record_c, &record_g, &unrelated]
             .into_iter()
             .map(|directive| a2_offer(&mut holder, directive))
             .collect();
@@ -1664,7 +1724,7 @@ fn a2_the_closure_is_refused_on_the_wire_where_no_fresh_replica_could_hold_it_ei
         drop(holder);
         holder = a2_restart(&path, &author);
     }
-    let codes: Vec<&str> = [&c, &g, &unrelated]
+    let codes: Vec<&str> = [&record_c, &record_g, &unrelated]
         .into_iter()
         .map(|directive| a2_offer(&mut fresh, directive))
         .collect();
@@ -1687,24 +1747,38 @@ fn a2_the_closure_is_refused_on_the_wire_where_no_fresh_replica_could_hold_it_ei
 /// nothing held. Nothing served ever names a parent this node lacks.
 #[test]
 fn a2_a_pasted_record_whose_parent_is_absent_is_held_live_as_at_boot_and_returns_from_a_peer() {
-    let a = std::sync::Arc::new(key());
-    let b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_ID.to_owned());
-    let q = signed_transfer(&b, 6, "Q parent", Decimal::from(4), "", 50);
-    let q_id = compute_content_id(&q);
-    let d = signed_transfer(&b, 7, "D names Q", Decimal::from(1), &q_id, 51);
-    let d_id = compute_content_id(&d);
+    let provider_a = std::sync::Arc::new(key());
+    let provider_b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_IDENTIFIER.to_owned());
+    let record_q = signed_transfer(&provider_b, 6, "Q parent", Decimal::from(4), "", 50);
+    let q_identifier = compute_content_identifier(&record_q);
+    let record_d = signed_transfer(
+        &provider_b,
+        7,
+        "D names Q",
+        Decimal::from(1),
+        &q_identifier,
+        51,
+    );
+    let d_identifier = compute_content_identifier(&record_d);
 
-    let (mut live, live_path) = a2_node_with_accounts("a2-hold-live", &a);
-    let (booted, boot_path) = a2_node_with_accounts("a2-hold-boot", &a);
+    let (mut live, live_path) = a2_node_with_accounts("a2-hold-live", &provider_a);
+    let (booted, boot_path) = a2_node_with_accounts("a2-hold-boot", &provider_a);
     drop(booted);
-    a2_append(&live_path, std::slice::from_ref(&d));
-    a2_append(&boot_path, std::slice::from_ref(&d));
+    a2_append(&live_path, std::slice::from_ref(&record_d));
+    a2_append(&boot_path, std::slice::from_ref(&record_d));
     let result = live.reconcile_file().expect("reconcile");
     assert_eq!((result.new_directives, result.rejected), (0, 1));
-    let booted = a2_restart(&boot_path, &a);
+    let booted = a2_restart(&boot_path, &provider_a);
     for (label, node) in [("live", &live), ("boot", &booted)] {
-        assert!(!node.contains_directive(&d_id), "{label}: D is not served");
-        assert_eq!(node.quarantined_ids(), vec![d_id.as_str()], "{label}");
+        assert!(
+            !node.contains_directive(&d_identifier),
+            "{label}: D is not served"
+        );
+        assert_eq!(
+            node.quarantined_identifiers(),
+            vec![d_identifier.as_str()],
+            "{label}"
+        );
     }
     live.compact().expect("compact");
     assert!(
@@ -1714,25 +1788,27 @@ fn a2_a_pasted_record_whose_parent_is_absent_is_held_live_as_at_boot_and_returns
         "the re-persist keeps the held record in the file"
     );
 
-    assert_eq!(a2_offer(&mut live, &q), "OK");
+    assert_eq!(a2_offer(&mut live, &record_q), "OK");
     assert!(
-        !live.contains_directive(&d_id),
+        !live.contains_directive(&d_identifier),
         "held until a peer's copy arrives (the stated residual)"
     );
-    assert_eq!(a2_offer(&mut live, &d), "OK");
-    assert!(live.contains_directive(&d_id) && live.quarantined_ids().is_empty());
+    assert_eq!(a2_offer(&mut live, &record_d), "OK");
+    assert!(live.contains_directive(&d_identifier) && live.quarantined_identifiers().is_empty());
     live.compact().expect("compact");
     drop((live, booted));
-    let restarted = a2_restart(&live_path, &a);
-    assert!(restarted.contains_directive(&q_id) && restarted.contains_directive(&d_id));
-    assert!(restarted.quarantined_ids().is_empty());
+    let restarted = a2_restart(&live_path, &provider_a);
+    assert!(
+        restarted.contains_directive(&q_identifier) && restarted.contains_directive(&d_identifier)
+    );
+    assert!(restarted.quarantined_identifiers().is_empty());
     drop(restarted);
     for path in [&live_path, &boot_path] {
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 }
 
-/// A2 (0926), T85's `reconcile_batch_ids` with real keys: `C` is dated
+/// A2 (0926), T85's `reconcile_batch_identifiers` with real keys: `C` is dated
 /// before its parent `P` and both are pasted together, so the canonical
 /// (date) order adopts `C` first while `P` is still absent. A parent later
 /// in the same file counts as present, so both are adopted and served; a
@@ -1740,27 +1816,43 @@ fn a2_a_pasted_record_whose_parent_is_absent_is_held_live_as_at_boot_and_returns
 /// set with nothing held.
 #[test]
 fn a2_a_pasted_child_dated_before_its_pasted_parent_is_adopted_with_it() {
-    let a = std::sync::Arc::new(key());
-    let b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_ID.to_owned());
-    let p = signed_transfer(&b, 9, "P later-dated parent", Decimal::from(4), "", 60);
-    let p_id = compute_content_id(&p);
-    let c = signed_transfer(&b, 8, "C earlier-dated child", Decimal::from(1), &p_id, 61);
-    let c_id = compute_content_id(&c);
-    let (mut node, path) = a2_node_with_accounts("a2-batch-forward", &a);
-    a2_append(&path, &[c.clone(), p.clone()]);
+    let provider_a = std::sync::Arc::new(key());
+    let provider_b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_IDENTIFIER.to_owned());
+    let record_p = signed_transfer(
+        &provider_b,
+        9,
+        "P later-dated parent",
+        Decimal::from(4),
+        "",
+        60,
+    );
+    let p_identifier = compute_content_identifier(&record_p);
+    let record_c = signed_transfer(
+        &provider_b,
+        8,
+        "C earlier-dated child",
+        Decimal::from(1),
+        &p_identifier,
+        61,
+    );
+    let c_identifier = compute_content_identifier(&record_c);
+    let (mut node, path) = a2_node_with_accounts("a2-batch-forward", &provider_a);
+    a2_append(&path, &[record_c.clone(), record_p.clone()]);
     let result = node.reconcile_file().expect("reconcile");
     assert_eq!((result.new_directives, result.rejected), (2, 0));
-    assert!(node.contains_directive(&p_id) && node.contains_directive(&c_id));
+    assert!(node.contains_directive(&p_identifier) && node.contains_directive(&c_identifier));
     let (mut fresh, fresh_path) = fresh_with_accounts("a2-batch-forward-fresh");
     assert_eq!(
-        [&p, &c].map(|directive| a2_offer(&mut fresh, directive)),
+        [&record_p, &record_c].map(|directive| a2_offer(&mut fresh, directive)),
         ["OK", "OK"]
     );
     node.compact().expect("compact");
     drop(node);
-    let restarted = a2_restart(&path, &a);
-    assert!(restarted.contains_directive(&p_id) && restarted.contains_directive(&c_id));
-    assert!(restarted.quarantined_ids().is_empty());
+    let restarted = a2_restart(&path, &provider_a);
+    assert!(
+        restarted.contains_directive(&p_identifier) && restarted.contains_directive(&c_identifier)
+    );
+    assert!(restarted.quarantined_identifiers().is_empty());
     drop((restarted, fresh));
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     let _ = std::fs::remove_dir_all(fresh_path.parent().expect("dir"));
@@ -1769,23 +1861,23 @@ fn a2_a_pasted_child_dated_before_its_pasted_parent_is_adopted_with_it() {
 /// Another node's correctly signed transaction on `Assets:Nowhere` (an
 /// account no node opened), dated day 5 — every peer refuses it
 /// (`ACCOUNT_NOT_OPEN`) — and its child dated day 4, as pasted together.
-fn a2_unadmitted_parent_and_child(b: &PeerKeySignatureProvider) -> (Directive, Directive) {
-    let Directive::Transaction(mut txn) =
-        signed_transfer(b, 5, "P on nowhere", Decimal::from(3), "", 40)
+fn a2_unadmitted_parent_and_child(provider_b: &PeerKeySignatureProvider) -> (Directive, Directive) {
+    let Directive::Transaction(mut transaction) =
+        signed_transfer(provider_b, 5, "P on nowhere", Decimal::from(3), "", 40)
     else {
         unreachable!()
     };
-    txn.postings[0].account = "Assets:Nowhere".to_owned();
-    let p = a2_resigned(b, txn, "", 40);
+    transaction.postings[0].account = "Assets:Nowhere".to_owned();
+    let record_p = a2_resigned(provider_b, transaction, "", 40);
     let child = signed_transfer(
-        b,
+        provider_b,
         4,
         "C names P",
         Decimal::from(2),
-        &compute_content_id(&p),
+        &compute_content_identifier(&record_p),
         41,
     );
-    (p, child)
+    (record_p, child)
 }
 
 /// A2 (0926), T85's post-loop rule with real keys: the pasted `C` is
@@ -1795,25 +1887,28 @@ fn a2_unadmitted_parent_and_child(b: &PeerKeySignatureProvider) -> (Directive, D
 /// boot over the same bytes serves the same set (neither).
 #[test]
 fn a2_a_pasted_child_of_a_later_pasted_parent_the_accounts_refuse_is_held_live_as_at_boot() {
-    let a = std::sync::Arc::new(key());
-    let b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_ID.to_owned());
-    let (p, c) = a2_unadmitted_parent_and_child(&b);
-    let (p_id, c_id) = (compute_content_id(&p), compute_content_id(&c));
-    let (mut live, live_path) = a2_node_with_accounts("a2-post-loop-live", &a);
-    let (booted, boot_path) = a2_node_with_accounts("a2-post-loop-boot", &a);
+    let provider_a = std::sync::Arc::new(key());
+    let provider_b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_IDENTIFIER.to_owned());
+    let (record_p, record_c) = a2_unadmitted_parent_and_child(&provider_b);
+    let (p_identifier, c_identifier) = (
+        compute_content_identifier(&record_p),
+        compute_content_identifier(&record_c),
+    );
+    let (mut live, live_path) = a2_node_with_accounts("a2-post-loop-live", &provider_a);
+    let (booted, boot_path) = a2_node_with_accounts("a2-post-loop-boot", &provider_a);
     drop(booted);
-    a2_append(&live_path, &[p.clone(), c.clone()]);
-    a2_append(&boot_path, &[p.clone(), c.clone()]);
+    a2_append(&live_path, &[record_p.clone(), record_c.clone()]);
+    a2_append(&boot_path, &[record_p.clone(), record_c.clone()]);
     live.reconcile_file().expect("reconcile");
-    let booted = a2_restart(&boot_path, &a);
+    let booted = a2_restart(&boot_path, &provider_a);
     for (label, node) in [("live", &live), ("boot", &booted)] {
         assert!(
-            !node.contains_directive(&p_id) && !node.contains_directive(&c_id),
+            !node.contains_directive(&p_identifier) && !node.contains_directive(&c_identifier),
             "{label}: neither is served"
         );
         for directive in node.dag().directives() {
-            if let Directive::Transaction(txn) = directive {
-                for parent in txn.parent_ids() {
+            if let Directive::Transaction(transaction) = directive {
+                for parent in transaction.parent_identifiers() {
                     assert!(
                         node.contains_directive(parent),
                         "{label}: dangling {parent}"
@@ -1838,18 +1933,18 @@ fn a2_a_pasted_child_of_a_later_pasted_parent_the_accounts_refuse_is_held_live_a
 /// (L-109) closed this class for stray envelope keys.
 #[test]
 fn a2_the_live_reconcile_keeps_in_the_file_what_boot_keeps() {
-    let a = std::sync::Arc::new(key());
-    let b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_ID.to_owned());
-    let (p, c) = a2_unadmitted_parent_and_child(&b);
+    let provider_a = std::sync::Arc::new(key());
+    let provider_b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_IDENTIFIER.to_owned());
+    let (record_p, record_c) = a2_unadmitted_parent_and_child(&provider_b);
     let mut kept = Vec::new();
     for label in ["live", "boot"] {
-        let (mut node, path) = a2_node_with_accounts(&format!("a2-3-{label}"), &a);
+        let (mut node, path) = a2_node_with_accounts(&format!("a2-3-{label}"), &provider_a);
         if label == "boot" {
             drop(node);
-            a2_append(&path, &[p.clone(), c.clone()]);
-            node = a2_restart(&path, &a);
+            a2_append(&path, &[record_p.clone(), record_c.clone()]);
+            node = a2_restart(&path, &provider_a);
         } else {
-            a2_append(&path, &[p.clone(), c.clone()]);
+            a2_append(&path, &[record_p.clone(), record_c.clone()]);
             node.reconcile_file().expect("reconcile");
         }
         node.compact().expect("compact");
@@ -1884,17 +1979,17 @@ fn a2_a_record_reentered_through_the_api_returns_from_a_peer_after_a_crash() {
     use ledger::service::{PostingInput, TransactionInput};
     let author = std::sync::Arc::new(key());
     let over = Decimal::from_str_exact("50000000000000000000000").expect("5 × 10^22");
-    let x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
-    let c = signed_transfer(
+    let record_x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
+    let record_c = signed_transfer(
         &author,
         3,
         "C child",
         Decimal::from(5),
-        &compute_content_id(&x),
+        &compute_content_identifier(&record_x),
         4,
     );
-    let c_id = compute_content_id(&c);
-    // Past `COMPACTION_MIN_CANONICAL_BYTES`, so a write appends to the journal.
+    let c_identifier = compute_content_identifier(&record_c);
+    // Past `COMPACTION_MINIMUM_CANONICAL_BYTES`, so a write appends to the journal.
     let Directive::Transaction(mut padding) =
         signed_transfer(&author, 1, "padding", Decimal::from(1), "", 5)
     else {
@@ -1914,8 +2009,8 @@ fn a2_a_record_reentered_through_the_api_returns_from_a_peer_after_a_crash() {
                 a2_open(&author, "Equity:Opening", 1),
                 a2_open(&author, "Assets:Cash", 2),
                 padding,
-                x,
-                c,
+                record_x,
+                record_c,
             ],
             &[],
         ),
@@ -1923,12 +2018,16 @@ fn a2_a_record_reentered_through_the_api_returns_from_a_peer_after_a_crash() {
     .expect("write");
     let mut node = a2_restart(&path, &author);
     node.compact().expect("the startup compaction");
-    assert!(node.quarantined_ids().contains(&c_id.as_str()), "premise");
+    assert!(
+        node.quarantined_identifiers()
+            .contains(&c_identifier.as_str()),
+        "premise"
+    );
 
     let signing = std::sync::Arc::clone(&author);
-    let sign = move |content_id: &str, parents: &str, lamport: &str| {
+    let sign = move |content_identifier: &str, parents: &str, lamport: &str| {
         signing.sign(&SignableMessage {
-            content_id,
+            content_identifier,
             is_transaction: true,
             parents,
             lamport,
@@ -1957,17 +2056,20 @@ fn a2_a_record_reentered_through_the_api_returns_from_a_peer_after_a_crash() {
     let reentered = node
         .append_transaction_signing(input(3, "C child", 5), sign.clone())
         .expect("re-entered");
-    assert_eq!(reentered.txid, c_id, "the same body, the same id");
-    let y = node
+    assert_eq!(
+        reentered.transaction_identifier, c_identifier,
+        "the same body, the same id"
+    );
+    let record_y = node
         .append_transaction_signing(input(6, "Y after", 7), sign)
         .expect("Y");
     assert!(
         node.journal_bytes() > 0,
         "premise: both are journal records"
     );
-    let served: Vec<Directive> = [&c_id, &y.txid]
+    let served: Vec<Directive> = [&c_identifier, &record_y.transaction_identifier]
         .into_iter()
-        .map(|id| a2_served_transaction(&node, id))
+        .map(|identifier| a2_served_transaction(&node, identifier))
         .collect();
     drop(node); // no stop compaction
 
@@ -1977,10 +2079,11 @@ fn a2_a_record_reentered_through_the_api_returns_from_a_peer_after_a_crash() {
         .map(|directive| a2_offer(&mut node, directive))
         .collect();
     assert!(
-        node.contains_directive(&c_id) && node.contains_directive(&y.txid),
+        node.contains_directive(&c_identifier)
+            && node.contains_directive(&record_y.transaction_identifier),
         "A2-1: after the crash the node serves neither its C nor its Y, held {:?}, and \
          refuses a peer's copies: {back:?}",
-        node.quarantined_ids()
+        node.quarantined_identifiers()
     );
     drop(node);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
@@ -2001,17 +2104,17 @@ fn h24_after_a_crash_the_node_serves_its_re_entered_record_and_what_it_wrote_on_
     use ledger::service::{PostingInput, TransactionInput};
     let author = std::sync::Arc::new(key());
     let over = Decimal::from_str_exact("50000000000000000000000").expect("5 × 10^22");
-    let x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
-    let c = signed_transfer(
+    let record_x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
+    let record_c = signed_transfer(
         &author,
         3,
         "C child",
         Decimal::from(5),
-        &compute_content_id(&x),
+        &compute_content_identifier(&record_x),
         4,
     );
-    let c_id = compute_content_id(&c);
-    // Past `COMPACTION_MIN_CANONICAL_BYTES`, so a write appends to the journal.
+    let c_identifier = compute_content_identifier(&record_c);
+    // Past `COMPACTION_MINIMUM_CANONICAL_BYTES`, so a write appends to the journal.
     let Directive::Transaction(mut padding) =
         signed_transfer(&author, 1, "padding", Decimal::from(1), "", 5)
     else {
@@ -2031,8 +2134,8 @@ fn h24_after_a_crash_the_node_serves_its_re_entered_record_and_what_it_wrote_on_
                 a2_open(&author, "Equity:Opening", 1),
                 a2_open(&author, "Assets:Cash", 2),
                 padding,
-                x,
-                c,
+                record_x,
+                record_c,
             ],
             &[],
         ),
@@ -2040,12 +2143,16 @@ fn h24_after_a_crash_the_node_serves_its_re_entered_record_and_what_it_wrote_on_
     .expect("write");
     let mut node = a2_restart(&path, &author);
     node.compact().expect("the startup compaction");
-    assert!(node.quarantined_ids().contains(&c_id.as_str()), "premise");
+    assert!(
+        node.quarantined_identifiers()
+            .contains(&c_identifier.as_str()),
+        "premise"
+    );
 
     let signing = std::sync::Arc::clone(&author);
-    let sign = move |content_id: &str, parents: &str, lamport: &str| {
+    let sign = move |content_identifier: &str, parents: &str, lamport: &str| {
         signing.sign(&SignableMessage {
-            content_id,
+            content_identifier,
             is_transaction: true,
             parents,
             lamport,
@@ -2074,8 +2181,11 @@ fn h24_after_a_crash_the_node_serves_its_re_entered_record_and_what_it_wrote_on_
     let reentered = node
         .append_transaction_signing(input(3, "C child", 5), sign.clone())
         .expect("re-entered");
-    assert_eq!(reentered.txid, c_id, "the same body, the same id");
-    let y = node
+    assert_eq!(
+        reentered.transaction_identifier, c_identifier,
+        "the same body, the same id"
+    );
+    let record_y = node
         .append_transaction_signing(input(6, "Y after", 7), sign)
         .expect("Y");
     assert!(
@@ -2086,18 +2196,19 @@ fn h24_after_a_crash_the_node_serves_its_re_entered_record_and_what_it_wrote_on_
 
     let mut node = a2_restart(&path, &author);
     assert!(
-        node.contains_directive(&c_id) && node.contains_directive(&y.txid),
+        node.contains_directive(&c_identifier)
+            && node.contains_directive(&record_y.transaction_identifier),
         "H-24 (b): after the crash C served {}, Y served {}, held {:?}",
-        node.contains_directive(&c_id),
-        node.contains_directive(&y.txid),
-        node.quarantined_ids()
+        node.contains_directive(&c_identifier),
+        node.contains_directive(&record_y.transaction_identifier),
+        node.quarantined_identifiers()
     );
-    let Some(Directive::Transaction(c_served)) = node.get_directive(&c_id).cloned() else {
+    let Some(Directive::Transaction(c_served)) = node.get_directive(&c_identifier).cloned() else {
         panic!("C is served as a transaction");
     };
     assert!(
         c_served
-            .parent_ids()
+            .parent_identifiers()
             .into_iter()
             .all(|parent| node.contains_directive(parent)),
         "the served copy of C names only parents this node serves"
@@ -2106,7 +2217,8 @@ fn h24_after_a_crash_the_node_serves_its_re_entered_record_and_what_it_wrote_on_
     drop(node);
     let node = a2_restart(&path, &author);
     assert!(
-        node.contains_directive(&c_id) && node.contains_directive(&y.txid),
+        node.contains_directive(&c_identifier)
+            && node.contains_directive(&record_y.transaction_identifier),
         "a fixed point across the next restart"
     );
     drop(node);
@@ -2127,13 +2239,13 @@ fn h24_after_a_crash_the_node_serves_its_re_entered_record_and_what_it_wrote_on_
 /// stopped.
 #[test]
 fn a2_the_l110_remedy_followed_under_a_running_node_opens_the_account() {
-    let a = std::sync::Arc::new(key());
-    let (mut node, path) = a2_node_with_accounts("a2-2", &a);
+    let provider_a = std::sync::Arc::new(key());
+    let (mut node, path) = a2_node_with_accounts("a2-2", &provider_a);
     node.open_account_signing(
         "Expenses:Food".to_owned(),
         date(1),
         vec![],
-        a2_sign_open_with(std::sync::Arc::clone(&a)),
+        a2_sign_open_with(std::sync::Arc::clone(&provider_a)),
     )
     .expect("open");
     node.compact().expect("compact");
@@ -2161,7 +2273,7 @@ fn a2_the_l110_remedy_followed_under_a_running_node_opens_the_account() {
             line.to_owned()
         })
     });
-    let mut node = a2_restart(&path, &a);
+    let mut node = a2_restart(&path, &provider_a);
     node.compact().expect("the startup compaction");
     assert!(!node.accounts().is_open("Expenses:Food"), "premise: held");
 
@@ -2177,7 +2289,7 @@ fn a2_the_l110_remedy_followed_under_a_running_node_opens_the_account() {
         .expect("read")
         .contains("openledger-lamport: \"99\"");
     drop(node);
-    let restarted = a2_restart(&path, &a);
+    let restarted = a2_restart(&path, &provider_a);
     assert!(
         live && restarted.accounts().is_open("Expenses:Food"),
         "A2-2: open live {live}, the compaction wrote the edited envelope back {reverted}, \
@@ -2199,14 +2311,14 @@ fn a2_the_l110_remedy_followed_under_a_running_node_opens_the_account() {
 /// replica already holds, on every replica, and every write after it.
 #[test]
 fn a2_a_peer_open_never_unserves_history_this_node_already_serves() {
-    let a = std::sync::Arc::new(key());
-    let b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_ID.to_owned());
-    let (mut node, path) = a2_node_with_accounts("a2-4", &a);
-    let t1 = signed_transfer(&b, 5, "T1 USD", Decimal::from(5), "", 10);
-    let t1_id = compute_content_id(&t1);
+    let provider_a = std::sync::Arc::new(key());
+    let provider_b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_IDENTIFIER.to_owned());
+    let (mut node, path) = a2_node_with_accounts("a2-4", &provider_a);
+    let t1 = signed_transfer(&provider_b, 5, "T1 USD", Decimal::from(5), "", 10);
+    let t1_identifier = compute_content_identifier(&t1);
     assert_eq!(a2_offer(&mut node, &t1), "OK");
     let second_open = sign_directive(
-        &b,
+        &provider_b,
         Directive::Open(Open {
             date: date(3),
             account: "Assets:Cash".to_owned(),
@@ -2221,17 +2333,17 @@ fn a2_a_peer_open_never_unserves_history_this_node_already_serves() {
     text.push_str("\n2024-01-20 * \"hand\"\n  Assets:Cash  1 EUR\n  Equity:Opening  -1 EUR\n");
     std::fs::write(&path, text).expect("write");
     node.reconcile_file().expect("reconcile");
-    let served_live = node.contains_directive(&t1_id);
-    let held_live = node.quarantined_ids().len();
+    let served_live = node.contains_directive(&t1_identifier);
+    let held_live = node.quarantined_identifiers().len();
     node.compact().expect("compact");
     drop(node);
-    let restarted = a2_restart(&path, &a);
+    let restarted = a2_restart(&path, &provider_a);
     assert!(
-        served_live && restarted.contains_directive(&t1_id),
+        served_live && restarted.contains_directive(&t1_identifier),
         "A2-4: T1 served after the live reconcile {served_live} ({held_live} held), after a \
          restart {} (held {:?})",
-        restarted.contains_directive(&t1_id),
-        restarted.quarantined_ids()
+        restarted.contains_directive(&t1_identifier),
+        restarted.quarantined_identifiers()
     );
     drop(restarted);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
@@ -2241,7 +2353,7 @@ fn a2_a_peer_open_never_unserves_history_this_node_already_serves() {
 /// body-size check is now unreachable through any public path". It is
 /// reachable: account names have no length cap, and a `close` body spells
 /// `close` where the `open` spells `open` — one byte longer. An `open` with
-/// no currencies whose body is exactly `MAX_ECONOMIC_BEAN_LENGTH` is
+/// no currencies whose body is exactly `MAXIMUM_ECONOMIC_BEAN_LENGTH` is
 /// authored, crosses the wire signed and stages on a peer; its `close` is
 /// one byte over, so `close_account` refuses it on that size check without
 /// moving the clock, and the wire refuses a peer's copy for good — the
@@ -2250,7 +2362,7 @@ fn a2_a_peer_open_never_unserves_history_this_node_already_serves() {
 fn a2_close_accounts_size_check_is_reachable_through_an_open_at_the_cap() {
     use ledger::model::Close;
     use ledger::serialize::economic_canonical_serialize;
-    use ledger::service::MAX_ECONOMIC_BEAN_LENGTH;
+    use ledger::service::MAXIMUM_ECONOMIC_BEAN_LENGTH;
     let open_of = |account: &str| {
         Directive::Open(Open {
             date: date(1),
@@ -2260,10 +2372,13 @@ fn a2_close_accounts_size_check_is_reachable_through_an_open_at_the_cap() {
         })
     };
     let probe = economic_canonical_serialize(&open_of("Assets:A")).len();
-    let account = format!("Assets:A{}", "a".repeat(MAX_ECONOMIC_BEAN_LENGTH - probe));
+    let account = format!(
+        "Assets:A{}",
+        "a".repeat(MAXIMUM_ECONOMIC_BEAN_LENGTH - probe)
+    );
     assert_eq!(
         economic_canonical_serialize(&open_of(&account)).len(),
-        MAX_ECONOMIC_BEAN_LENGTH,
+        MAXIMUM_ECONOMIC_BEAN_LENGTH,
         "premise: the open is exactly at the cap"
     );
     let close = Directive::Close(Close {
@@ -2273,7 +2388,7 @@ fn a2_close_accounts_size_check_is_reachable_through_an_open_at_the_cap() {
     });
     assert_eq!(
         economic_canonical_serialize(&close).len(),
-        MAX_ECONOMIC_BEAN_LENGTH + 1
+        MAXIMUM_ECONOMIC_BEAN_LENGTH + 1
     );
 
     let author = std::sync::Arc::new(key());
@@ -2323,7 +2438,7 @@ fn a2_close_accounts_size_check_is_reachable_through_an_open_at_the_cap() {
 /// running node.)
 #[test]
 fn a2_the_l110_remedy_works_with_the_node_stopped_for_either_edit() {
-    let a = std::sync::Arc::new(key());
+    let provider_a = std::sync::Arc::new(key());
     for (label, from, to) in [
         (
             "envelope",
@@ -2336,12 +2451,13 @@ fn a2_the_l110_remedy_works_with_the_node_stopped_for_either_edit() {
             "2024-01-02 open Expenses:Food",
         ),
     ] {
-        let (mut node, path) = a2_node_with_accounts(&format!("a2-l110-stopped-{label}"), &a);
+        let (mut node, path) =
+            a2_node_with_accounts(&format!("a2-l110-stopped-{label}"), &provider_a);
         node.open_account_signing(
             "Expenses:Food".to_owned(),
             date(1),
             vec![],
-            a2_sign_open_with(std::sync::Arc::clone(&a)),
+            a2_sign_open_with(std::sync::Arc::clone(&provider_a)),
         )
         .expect("open");
         node.compact().expect("compact");
@@ -2349,7 +2465,7 @@ fn a2_the_l110_remedy_works_with_the_node_stopped_for_either_edit() {
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains(from), "{label}: premise");
         std::fs::write(&path, text.replacen(from, to, 1)).expect("write");
-        let mut node = a2_restart(&path, &a);
+        let mut node = a2_restart(&path, &provider_a);
         node.compact().expect("the startup compaction");
         assert!(!node.accounts().is_open("Expenses:Food"), "{label}: held");
         drop(node);
@@ -2366,9 +2482,9 @@ fn a2_the_l110_remedy_works_with_the_node_stopped_for_either_edit() {
             })
             .collect();
         std::fs::write(&path, stripped.join("\n") + "\n").expect("write");
-        let node = a2_restart(&path, &a);
+        let node = a2_restart(&path, &provider_a);
         assert!(node.accounts().is_open("Expenses:Food"), "{label}: opened");
-        assert!(node.quarantined_ids().is_empty(), "{label}");
+        assert!(node.quarantined_identifiers().is_empty(), "{label}");
         let food = node
             .dag()
             .directives()
@@ -2399,19 +2515,26 @@ fn a1_back_dated_held_chain(
     author: &std::sync::Arc<PeerKeySignatureProvider>,
 ) -> (PathBuf, String, String) {
     let over = Decimal::from_str_exact("50000000000000000000000").expect("5 × 10^22");
-    let x = signed_transfer(author, 2, "X pre-upgrade", over, "", 3);
-    let c = signed_transfer(
+    let record_x = signed_transfer(author, 2, "X pre-upgrade", over, "", 3);
+    let record_c = signed_transfer(
         author,
         4,
         "C child",
         Decimal::from(5),
-        &compute_content_id(&x),
+        &compute_content_identifier(&record_x),
         4,
     );
-    let c_id = compute_content_id(&c);
-    let d = signed_transfer(author, 3, "D grandchild", Decimal::from(9), &c_id, 5);
-    let d_id = compute_content_id(&d);
-    // Past `COMPACTION_MIN_CANONICAL_BYTES`, so a write appends to the journal.
+    let c_identifier = compute_content_identifier(&record_c);
+    let record_d = signed_transfer(
+        author,
+        3,
+        "D grandchild",
+        Decimal::from(9),
+        &c_identifier,
+        5,
+    );
+    let d_identifier = compute_content_identifier(&record_d);
+    // Past `COMPACTION_MINIMUM_CANONICAL_BYTES`, so a write appends to the journal.
     let Directive::Transaction(mut padding) =
         signed_transfer(author, 1, "padding", Decimal::from(1), "", 6)
     else {
@@ -2431,15 +2554,15 @@ fn a1_back_dated_held_chain(
                 a2_open(author, "Equity:Opening", 1),
                 a2_open(author, "Assets:Cash", 2),
                 padding,
-                x,
-                c,
-                d,
+                record_x,
+                record_c,
+                record_d,
             ],
             &[],
         ),
     )
     .expect("write");
-    (path, c_id, d_id)
+    (path, c_identifier, d_identifier)
 }
 
 /// A replica that never held anything, offered `served` through the real wire
@@ -2473,18 +2596,18 @@ fn a1_reenter_the_chain_and_crash(
     d_first: bool,
 ) -> (PathBuf, [String; 3], Vec<Directive>) {
     use ledger::service::{PostingInput, TransactionInput};
-    let (path, c_id, d_id) = a1_back_dated_held_chain(label, author);
+    let (path, c_identifier, d_identifier) = a1_back_dated_held_chain(label, author);
     let mut node = a2_restart(&path, author);
     node.compact().expect("the startup compaction");
-    let held = node.quarantined_ids();
+    let held = node.quarantined_identifiers();
     assert!(
-        held.contains(&c_id.as_str()) && held.contains(&d_id.as_str()),
+        held.contains(&c_identifier.as_str()) && held.contains(&d_identifier.as_str()),
         "premise: the closure holds C and D ({held:?})"
     );
     let signing = std::sync::Arc::clone(author);
-    let sign = move |content_id: &str, parents: &str, lamport: &str| {
+    let sign = move |content_identifier: &str, parents: &str, lamport: &str| {
         signing.sign(&SignableMessage {
-            content_id,
+            content_identifier,
             is_transaction: true,
             parents,
             lamport,
@@ -2520,17 +2643,22 @@ fn a1_reenter_the_chain_and_crash(
             .append_transaction_signing(input(day, narration, amount), sign.clone())
             .expect("re-entered");
         assert!(
-            outcome.txid == c_id || outcome.txid == d_id,
+            outcome.transaction_identifier == c_identifier
+                || outcome.transaction_identifier == d_identifier,
             "the same body, the same id"
         );
     }
-    let y = node
+    let record_y = node
         .append_transaction_signing(input(6, "Y after", 7), sign)
         .expect("Y");
     assert!(node.journal_bytes() > 0, "premise: journal records");
     let served: Vec<Directive> = node.dag().directives().into_iter().cloned().collect();
     drop(node); // no stop compaction
-    (path, [c_id, d_id, y.txid], served)
+    (
+        path,
+        [c_identifier, d_identifier, record_y.transaction_identifier],
+        served,
+    )
 }
 
 /// The `openledger-parents` line of the block in the file at `path` whose
@@ -2568,21 +2696,23 @@ fn a1_parents_on_disk(path: &PathBuf, narration: &str) -> Vec<String> {
 #[test]
 fn a1_0927_after_a_crash_a_chain_re_entered_parent_first_is_served() {
     let author = std::sync::Arc::new(key());
-    let (path, [c_id, d_id, y_id], served) =
+    let (path, [c_identifier, d_identifier, y_identifier], served) =
         a1_reenter_the_chain_and_crash("a1-chain-parent-first", &author, false);
     let (fresh, fresh_path) = a1_fresh_replica_of("a1-chain-parent-first-fresh", &served);
     assert!(
-        [&c_id, &d_id, &y_id]
+        [&c_identifier, &d_identifier, &y_identifier]
             .into_iter()
-            .all(|id| fresh.contains_directive(id)),
+            .all(|identifier| fresh.contains_directive(identifier)),
         "premise: a fresh replica holds the chain"
     );
     let mut node = a2_restart(&path, &author);
-    let after_crash = [&c_id, &d_id, &y_id].map(|id| node.contains_directive(id));
+    let after_crash = [&c_identifier, &d_identifier, &y_identifier]
+        .map(|identifier| node.contains_directive(identifier));
     node.compact().expect("the startup compaction");
     drop(node);
     let node = a2_restart(&path, &author);
-    let next_boot = [&c_id, &d_id, &y_id].map(|id| node.contains_directive(id));
+    let next_boot = [&c_identifier, &d_identifier, &y_identifier]
+        .map(|identifier| node.contains_directive(identifier));
     assert_eq!(
         (after_crash, next_boot),
         ([true; 3], [true; 3]),
@@ -2592,17 +2722,17 @@ fn a1_0927_after_a_crash_a_chain_re_entered_parent_first_is_served() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     let _ = std::fs::remove_dir_all(fresh_path.parent().expect("dir"));
 
-    let (path, [c_id, d_id, _], _) =
+    let (path, [c_identifier, d_identifier, _], _) =
         a1_reenter_the_chain_and_crash("a1-chain-child-first", &author, true);
     let mut node = a2_restart(&path, &author);
     node.compact().expect("the startup compaction");
     drop(node);
     let c_names_d = a1_parents_on_disk(&path, "C child")
         .iter()
-        .any(|parents| parents.contains(d_id.as_str()));
+        .any(|parents| parents.contains(d_identifier.as_str()));
     let d_names_c = a1_parents_on_disk(&path, "D grandchild")
         .iter()
-        .any(|parents| parents.contains(c_id.as_str()));
+        .any(|parents| parents.contains(c_identifier.as_str()));
     assert!(
         !(c_names_d && d_names_c),
         "the compaction wrote a parent cycle: C names D and D names C on disk"
@@ -2629,42 +2759,44 @@ fn a1_0927_after_a_crash_a_chain_re_entered_parent_first_is_served() {
 #[test]
 fn a1_0927_after_a_crash_a_re_entered_chain_is_served_whatever_order_it_was_re_entered_in() {
     let author = std::sync::Arc::new(key());
-    let (path, [c_id, d_id, y_id], served) =
+    let (path, [c_identifier, d_identifier, y_identifier], served) =
         a1_reenter_the_chain_and_crash("a1-1-api", &author, true);
     let Some(Directive::Transaction(c_before)) = served
         .iter()
-        .find(|directive| compute_content_id(directive) == c_id)
+        .find(|directive| compute_content_identifier(directive) == c_identifier)
         .cloned()
     else {
         panic!("C is served");
     };
     assert_eq!(
-        c_before.parent_ids(),
-        vec![d_id.as_str()],
+        c_before.parent_identifiers(),
+        vec![d_identifier.as_str()],
         "premise: the re-entered C names the re-entered D"
     );
     // A fresh replica takes everything the node served before the crash.
     let (fresh, fresh_path) = a1_fresh_replica_of("a1-1-fresh", &served);
     assert!(
-        [&d_id, &c_id, &y_id]
+        [&d_identifier, &c_identifier, &y_identifier]
             .into_iter()
-            .all(|id| fresh.contains_directive(id)),
+            .all(|identifier| fresh.contains_directive(identifier)),
         "premise: a fresh replica holds the chain"
     );
 
     let mut node = a2_restart(&path, &author);
-    let after_crash = [&d_id, &c_id, &y_id].map(|id| node.contains_directive(id));
+    let after_crash = [&d_identifier, &c_identifier, &y_identifier]
+        .map(|identifier| node.contains_directive(identifier));
     node.compact().expect("the startup compaction");
     drop(node);
     let copies_of_c = a1_parents_on_disk(&path, "C child");
     let node = a2_restart(&path, &author);
-    let next_boot = [&d_id, &c_id, &y_id].map(|id| node.contains_directive(id));
+    let next_boot = [&d_identifier, &c_identifier, &y_identifier]
+        .map(|identifier| node.contains_directive(identifier));
     assert!(
         after_crash == [true; 3] && next_boot == [true; 3],
         "A1-1: D, C, Y served after the crash {after_crash:?}, after the next restart \
          {next_boot:?}, held {:?}; the copies of C on disk after the startup compaction \
          name {copies_of_c:?}; a fresh replica holds all three",
-        node.quarantined_ids()
+        node.quarantined_identifiers()
     );
     drop((node, fresh));
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
@@ -2687,7 +2819,7 @@ fn a1_0927_after_a_crash_a_re_entered_chain_is_served_whatever_order_it_was_re_e
 fn a1_0927_after_a_crash_a_re_entered_signature_held_record_is_served() {
     use ledger::service::{PostingInput, TransactionInput};
     let author = std::sync::Arc::new(key());
-    // Past `COMPACTION_MIN_CANONICAL_BYTES`, so a write appends to the journal.
+    // Past `COMPACTION_MINIMUM_CANONICAL_BYTES`, so a write appends to the journal.
     let Directive::Transaction(mut padding) =
         signed_transfer(&author, 1, "padding", Decimal::from(1), "", 3)
     else {
@@ -2708,7 +2840,7 @@ fn a1_0927_after_a_crash_a_re_entered_signature_held_record_is_served() {
         .metadata
         .insert("openledger-lamport".to_owned(), "44".to_owned());
     let edited = Directive::Transaction(edited);
-    let c_id = compute_content_id(&edited);
+    let c_identifier = compute_content_identifier(&edited);
     let path = scratch_ledger("a1-2-api");
     std::fs::write(
         &path,
@@ -2726,14 +2858,15 @@ fn a1_0927_after_a_crash_a_re_entered_signature_held_record_is_served() {
     let mut node = a2_restart(&path, &author);
     node.compact().expect("the startup compaction");
     assert!(
-        node.quarantined_ids().contains(&c_id.as_str()),
+        node.quarantined_identifiers()
+            .contains(&c_identifier.as_str()),
         "premise: the signature pass holds the edited C"
     );
 
     let signing = std::sync::Arc::clone(&author);
-    let sign = move |content_id: &str, parents: &str, lamport: &str| {
+    let sign = move |content_identifier: &str, parents: &str, lamport: &str| {
         signing.sign(&SignableMessage {
-            content_id,
+            content_identifier,
             is_transaction: true,
             parents,
             lamport,
@@ -2759,11 +2892,14 @@ fn a1_0927_after_a_crash_a_re_entered_signature_held_record_is_served() {
     };
     node.append_transaction_signing(input(5, "warm-up", 1), sign.clone())
         .expect("the first write compacts");
-    let c = node
+    let record_c = node
         .append_transaction_signing(input(3, "C edited", 5), sign.clone())
         .expect("C re-entered");
-    assert_eq!(c.txid, c_id, "the same body, the same id");
-    let y = node
+    assert_eq!(
+        record_c.transaction_identifier, c_identifier,
+        "the same body, the same id"
+    );
+    let record_y = node
         .append_transaction_signing(input(6, "Y after", 7), sign)
         .expect("Y");
     assert!(node.journal_bytes() > 0, "premise: journal records");
@@ -2772,20 +2908,23 @@ fn a1_0927_after_a_crash_a_re_entered_signature_held_record_is_served() {
 
     let (fresh, fresh_path) = a1_fresh_replica_of("a1-2-fresh", &served);
     assert!(
-        fresh.contains_directive(&c_id) && fresh.contains_directive(&y.txid),
+        fresh.contains_directive(&c_identifier)
+            && fresh.contains_directive(&record_y.transaction_identifier),
         "premise: a fresh replica holds C and Y"
     );
     let mut node = a2_restart(&path, &author);
-    let after_crash = [&c_id, &y.txid].map(|id| node.contains_directive(id));
+    let after_crash = [&c_identifier, &record_y.transaction_identifier]
+        .map(|identifier| node.contains_directive(identifier));
     node.compact().expect("the startup compaction");
     drop(node);
     let node = a2_restart(&path, &author);
-    let next_boot = [&c_id, &y.txid].map(|id| node.contains_directive(id));
+    let next_boot = [&c_identifier, &record_y.transaction_identifier]
+        .map(|identifier| node.contains_directive(identifier));
     assert!(
         after_crash == [true; 2] && next_boot == [true; 2],
         "A1-2: C, Y served after the crash {after_crash:?}, after the next restart \
          {next_boot:?}, held {:?}; a fresh replica holds both",
-        node.quarantined_ids()
+        node.quarantined_identifiers()
     );
     drop((node, fresh));
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
@@ -2806,32 +2945,32 @@ fn a1_0927_after_a_crash_a_re_entered_signature_held_record_is_served() {
 /// reason no longer tells the operator how to keep the record.
 #[test]
 fn a1_0927_a_pasted_record_over_the_lamport_ratchet_is_refused_live_only_and_says_how_to_keep_it() {
-    let a = std::sync::Arc::new(key());
-    let b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_ID.to_owned());
+    let provider_a = std::sync::Arc::new(key());
+    let provider_b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_IDENTIFIER.to_owned());
     let jumped = signed_transfer(
-        &b,
+        &provider_b,
         5,
         "jumped",
         Decimal::from(5),
         "",
-        ledger::service::MAX_LAMPORT_ADVANCE + 10,
+        ledger::service::MAXIMUM_LAMPORT_ADVANCE + 10,
     );
-    let jumped_id = compute_content_id(&jumped);
+    let jumped_identifier = compute_content_identifier(&jumped);
     let mut kept = Vec::new();
     let mut live_log = String::new();
     for label in ["live", "boot"] {
-        let (mut node, path) = a2_node_with_accounts(&format!("a1-3-{label}"), &a);
+        let (mut node, path) = a2_node_with_accounts(&format!("a1-3-{label}"), &provider_a);
         if label == "boot" {
             drop(node);
             a2_append(&path, std::slice::from_ref(&jumped));
-            node = a2_restart(&path, &a);
+            node = a2_restart(&path, &provider_a);
         } else {
             a2_append(&path, std::slice::from_ref(&jumped));
             let (result, logged) = capture_warnings(|| node.reconcile_file());
             result.expect("reconcile");
             live_log = logged;
         }
-        let served = node.contains_directive(&jumped_id);
+        let served = node.contains_directive(&jumped_identifier);
         node.compact().expect("compact");
         let in_file = std::fs::read_to_string(&path)
             .expect("read")
@@ -2846,7 +2985,7 @@ fn a1_0927_a_pasted_record_over_the_lamport_ratchet_is_refused_live_only_and_say
         "(path, served, file keeps it)"
     );
     assert!(
-        live_log.contains(&jumped_id)
+        live_log.contains(&jumped_identifier)
             && live_log.contains("H-12 adoption ratchet")
             && live_log.contains("Refused by the running node only (L-140)")
             && live_log.contains("stop the node, put it back in the file and start it"),
@@ -2876,32 +3015,32 @@ fn a1_0927_the_restate_remedy_followed_on_two_nodes_counts_the_deposit_once() {
     let over = Decimal::from_str_exact("50000000000000000000000").expect("5 × 10^22");
     let opening = a2_open(&author, "Equity:Opening", 1);
     let cash = a2_open(&author, "Assets:Cash", 2);
-    let x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
-    let c = signed_transfer(
+    let record_x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
+    let record_c = signed_transfer(
         &author,
         3,
         "C child",
         Decimal::from(5),
-        &compute_content_id(&x),
+        &compute_content_identifier(&record_x),
         4,
     );
-    let g = signed_transfer(
+    let record_g = signed_transfer(
         &author,
         4,
         "G grandchild",
         Decimal::from(9),
-        &compute_content_id(&c),
+        &compute_content_identifier(&record_c),
         5,
     );
     let restated = {
-        let Directive::Transaction(mut txn) = a2_stripped(&x) else {
+        let Directive::Transaction(mut transaction) = a2_stripped(&record_x) else {
             unreachable!()
         };
-        for posting in &mut txn.postings {
+        for posting in &mut transaction.postings {
             let amount = posting.amount.as_mut().expect("explicit");
             amount.number /= Decimal::from_str_exact("1000000000000000000000").expect("10^21");
         }
-        Directive::Transaction(txn)
+        Directive::Transaction(transaction)
     };
     let files = [
         // A's operator followed the WARN: the one restatement.
@@ -2909,32 +3048,41 @@ fn a1_0927_the_restate_remedy_followed_on_two_nodes_counts_the_deposit_once() {
             opening.clone(),
             cash.clone(),
             restated,
-            a2_stripped(&c),
-            a2_stripped(&g),
+            a2_stripped(&record_c),
+            a2_stripped(&record_g),
         ],
         // B's operator did not restate: the pre-upgrade history, untouched.
-        vec![opening.clone(), cash.clone(), x, c.clone(), g.clone()],
+        vec![
+            opening.clone(),
+            cash.clone(),
+            record_x,
+            record_c.clone(),
+            record_g.clone(),
+        ],
     ];
     let mut nodes = Vec::new();
     let mut first_boot_b = String::new();
     for ((label, seed), file) in [("a", 0x50u8), ("b", 0x52)].into_iter().zip(files) {
         let key = std::sync::Arc::new(PeerKeySignatureProvider::from_bytes(
             &[seed; 32],
-            MESH_ID.to_owned(),
+            MESH_IDENTIFIER.to_owned(),
         ));
         let path = scratch_ledger(&format!("a1-4-{label}"));
         std::fs::write(&path, ledger::serialize::full_file_serialize(&file, &[])).expect("write");
         let (node, logged) = capture_warnings(|| a2_restart(&path, &key));
         if label == "b" {
             first_boot_b = logged;
-            let held = node.quarantined_ids();
+            let held = node.quarantined_identifiers();
             assert!(
-                held.contains(&compute_content_id(&c).as_str())
-                    && held.contains(&compute_content_id(&g).as_str()),
+                held.contains(&compute_content_identifier(&record_c).as_str())
+                    && held.contains(&compute_content_identifier(&record_g).as_str()),
                 "premise: B's closure holds C and G ({held:?})"
             );
         } else {
-            assert!(node.quarantined_ids().is_empty(), "{label}: premise");
+            assert!(
+                node.quarantined_identifiers().is_empty(),
+                "{label}: premise"
+            );
         }
         nodes.push((node, path, key));
     }
@@ -2973,8 +3121,8 @@ fn a1_0927_the_restate_remedy_followed_on_two_nodes_counts_the_deposit_once() {
             .directives()
             .into_iter()
             .filter(|directive| {
-                matches!(directive, Directive::Transaction(txn)
-                    if txn.narration.as_deref().is_some_and(|n| n.starts_with("X pre-upgrade")))
+                matches!(directive, Directive::Transaction(transaction)
+                    if transaction.narration.as_deref().is_some_and(|narration| narration.starts_with("X pre-upgrade")))
             })
             .count()
     };
@@ -2987,20 +3135,24 @@ fn a1_0927_the_restate_remedy_followed_on_two_nodes_counts_the_deposit_once() {
     );
     // B's next boot: the old block is all that is left of X, and nothing B
     // holds descends from it any more.
-    let (mut b, b_path, b_key) = nodes.pop().expect("b");
-    b.compact().expect("compact");
-    drop(b);
-    let (b, logged) = capture_warnings(|| a2_restart(&b_path, &b_key));
+    let (mut node_b, b_path, b_key) = nodes.pop().expect("b");
+    node_b.compact().expect("compact");
+    drop(node_b);
+    let (node_b, logged) = capture_warnings(|| a2_restart(&b_path, &b_key));
     assert!(
         logged.contains("delete this block") && !logged.contains("held names its children"),
         "M-73: B's restart names the old block as a copy to delete: {logged}"
     );
     assert_eq!(
-        (deposits(&b), cash_on(&b), b.quarantined_ids().len()),
+        (
+            deposits(&node_b),
+            cash_on(&node_b),
+            node_b.quarantined_identifiers().len()
+        ),
         (1, "64".to_owned(), 0),
         "B after the restart"
     );
-    drop(b);
+    drop(node_b);
     let _ = std::fs::remove_dir_all(b_path.parent().expect("dir"));
     for (node, path, _) in nodes {
         drop(node);
@@ -3026,11 +3178,11 @@ fn a1_0927_the_restate_remedy_followed_on_two_nodes_counts_the_deposit_once() {
 /// records carry the pair.
 #[test]
 fn a1_0927_a_held_own_record_s_lamport_is_never_re_issued() {
-    let a = std::sync::Arc::new(key());
-    let (mut node, path) = a2_node_with_accounts("a1-5", &a);
+    let provider_a = std::sync::Arc::new(key());
+    let (mut node, path) = a2_node_with_accounts("a1-5", &provider_a);
     let pasted_lamport = node.lamport_clock() + 3;
-    let Directive::Transaction(mut txn) = signed_transfer(
-        &a,
+    let Directive::Transaction(mut transaction) = signed_transfer(
+        &provider_a,
         5,
         "own, on nowhere",
         Decimal::from(3),
@@ -3039,20 +3191,21 @@ fn a1_0927_a_held_own_record_s_lamport_is_never_re_issued() {
     ) else {
         unreachable!()
     };
-    txn.postings[0].account = "Assets:Nowhere".to_owned();
-    let pasted = a2_resigned(&a, txn, "", pasted_lamport);
-    let pasted_id = compute_content_id(&pasted);
+    transaction.postings[0].account = "Assets:Nowhere".to_owned();
+    let pasted = a2_resigned(&provider_a, transaction, "", pasted_lamport);
+    let pasted_identifier = compute_content_identifier(&pasted);
     a2_append(&path, std::slice::from_ref(&pasted));
     node.reconcile_file().expect("reconcile");
     assert!(
-        node.quarantined_ids().contains(&pasted_id.as_str()),
+        node.quarantined_identifiers()
+            .contains(&pasted_identifier.as_str()),
         "premise: held live (T90 / L-126)"
     );
     let clock_after_hold = node.lamport_clock();
-    let signing = std::sync::Arc::clone(&a);
-    let sign = move |content_id: &str, parents: &str, lamport: &str| {
+    let signing = std::sync::Arc::clone(&provider_a);
+    let sign = move |content_identifier: &str, parents: &str, lamport: &str| {
         signing.sign(&SignableMessage {
-            content_id,
+            content_identifier,
             is_transaction: true,
             parents,
             lamport,
@@ -3088,7 +3241,7 @@ fn a1_0927_a_held_own_record_s_lamport_is_never_re_issued() {
     let mut text = std::fs::read_to_string(&path).expect("read");
     text.push_str("\n2024-01-01 open Assets:Nowhere\n");
     std::fs::write(&path, text).expect("write");
-    let node = a2_restart(&path, &a);
+    let node = a2_restart(&path, &provider_a);
     let pair = format!("openledger-lamport: \"{pasted_lamport}\"");
     let served_with_pair = node
         .dag()
@@ -3096,7 +3249,8 @@ fn a1_0927_a_held_own_record_s_lamport_is_never_re_issued() {
         .into_iter()
         .filter(|directive| {
             directive.metadata().get("openledger-lamport") == Some(&pasted_lamport.to_string())
-                && directive.metadata().get("openledger-author") == Some(&a.public_key_hex())
+                && directive.metadata().get("openledger-author")
+                    == Some(&provider_a.public_key_hexadecimal())
         })
         .count();
     let on_disk = std::fs::read_to_string(&path)
@@ -3123,22 +3277,23 @@ fn a1_0927_a_held_own_record_s_lamport_is_never_re_issued() {
 /// write carries the held record's lamport.
 #[test]
 fn l141_a_held_own_record_on_a_missing_parent_moves_the_clock() {
-    let a = std::sync::Arc::new(key());
-    let (mut node, path) = a2_node_with_accounts("l141-parent", &a);
+    let provider_a = std::sync::Arc::new(key());
+    let (mut node, path) = a2_node_with_accounts("l141-parent", &provider_a);
     let pasted_lamport = node.lamport_clock() + 3;
     let pasted = signed_transfer(
-        &a,
+        &provider_a,
         5,
         "own, on a missing parent",
         Decimal::from(3),
         &"f".repeat(64),
         pasted_lamport,
     );
-    let pasted_id = compute_content_id(&pasted);
+    let pasted_identifier = compute_content_identifier(&pasted);
     a2_append(&path, std::slice::from_ref(&pasted));
     node.reconcile_file().expect("reconcile");
     assert!(
-        node.quarantined_ids().contains(&pasted_id.as_str()),
+        node.quarantined_identifiers()
+            .contains(&pasted_identifier.as_str()),
         "premise: held on its parent (T85)"
     );
     assert!(
@@ -3168,26 +3323,43 @@ fn l141_a_held_own_record_on_a_missing_parent_moves_the_clock() {
 fn a1_0927_a_restated_parent_frees_the_held_child_s_original_copy_live_and_on_the_wire() {
     let author = std::sync::Arc::new(key());
     let over = Decimal::from_str_exact("50000000000000000000000").expect("5 × 10^22");
-    let x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
-    let c = signed_transfer(
+    let record_x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
+    let record_c = signed_transfer(
         &author,
         3,
         "C child",
         Decimal::from(5),
-        &compute_content_id(&x),
+        &compute_content_identifier(&record_x),
         4,
     );
-    let c_id = compute_content_id(&c);
-    let d = signed_transfer(&author, 4, "D grandchild", Decimal::from(9), &c_id, 5);
-    let d_id = compute_content_id(&d);
+    let c_identifier = compute_content_identifier(&record_c);
+    let record_d = signed_transfer(
+        &author,
+        4,
+        "D grandchild",
+        Decimal::from(9),
+        &c_identifier,
+        5,
+    );
+    let d_identifier = compute_content_identifier(&record_d);
     let restated_c = signed_transfer(&author, 3, "C child", Decimal::from(5), "", 30);
-    assert_eq!(compute_content_id(&restated_c), c_id, "premise: one body");
+    assert_eq!(
+        compute_content_identifier(&restated_c),
+        c_identifier,
+        "premise: one body"
+    );
     let opens = [
         a2_open(&author, "Equity:Opening", 1),
         a2_open(&author, "Assets:Cash", 2),
     ];
     let history = ledger::serialize::full_file_serialize(
-        &[opens[0].clone(), opens[1].clone(), x, c, d.clone()],
+        &[
+            opens[0].clone(),
+            opens[1].clone(),
+            record_x,
+            record_c,
+            record_d.clone(),
+        ],
         &[],
     );
     let (fresh, fresh_path) = a1_fresh_replica_of(
@@ -3196,11 +3368,11 @@ fn a1_0927_a_restated_parent_frees_the_held_child_s_original_copy_live_and_on_th
             opens[0].clone(),
             opens[1].clone(),
             restated_c.clone(),
-            d.clone(),
+            record_d.clone(),
         ],
     );
     assert!(
-        fresh.contains_directive(&c_id) && fresh.contains_directive(&d_id),
+        fresh.contains_directive(&c_identifier) && fresh.contains_directive(&d_identifier),
         "premise: a fresh replica holds C and D"
     );
     let mut outcomes = Vec::new();
@@ -3209,9 +3381,9 @@ fn a1_0927_a_restated_parent_frees_the_held_child_s_original_copy_live_and_on_th
         std::fs::write(&path, &history).expect("write");
         let mut node = a2_restart(&path, &author);
         node.compact().expect("the startup compaction");
-        let held = node.quarantined_ids();
+        let held = node.quarantined_identifiers();
         assert!(
-            held.contains(&c_id.as_str()) && held.contains(&d_id.as_str()),
+            held.contains(&c_identifier.as_str()) && held.contains(&d_identifier.as_str()),
             "{label}: premise, the closure holds C and D ({held:?})"
         );
         let codes = if label == "live" {
@@ -3219,16 +3391,18 @@ fn a1_0927_a_restated_parent_frees_the_held_child_s_original_copy_live_and_on_th
             let result = node.reconcile_file().expect("reconcile");
             vec![format!("{result:?}")]
         } else {
-            [&restated_c, &d]
+            [&restated_c, &record_d]
                 .into_iter()
                 .map(|directive| a2_offer(&mut node, directive).to_owned())
                 .collect()
         };
-        let running = [&c_id, &d_id].map(|id| node.contains_directive(id));
+        let running =
+            [&c_identifier, &d_identifier].map(|identifier| node.contains_directive(identifier));
         node.compact().expect("compact");
         drop(node);
         let node = a2_restart(&path, &author);
-        let restarted = [&c_id, &d_id].map(|id| node.contains_directive(id));
+        let restarted =
+            [&c_identifier, &d_identifier].map(|identifier| node.contains_directive(identifier));
         outcomes.push((label, running, restarted, codes));
         drop(node);
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
@@ -3257,26 +3431,33 @@ fn a1_0927_a_restated_parent_frees_the_held_child_s_original_copy_live_and_on_th
 #[test]
 fn a1_0927_a_pasted_child_of_a_held_record_stays_in_the_file_as_boot_keeps_it() {
     let author = std::sync::Arc::new(key());
-    let b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_ID.to_owned());
+    let provider_b = PeerKeySignatureProvider::from_bytes(&[0x51; 32], MESH_IDENTIFIER.to_owned());
     let over = Decimal::from_str_exact("50000000000000000000000").expect("5 × 10^22");
-    let x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
-    let c = signed_transfer(
+    let record_x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
+    let record_c = signed_transfer(
         &author,
         3,
         "C child",
         Decimal::from(5),
-        &compute_content_id(&x),
+        &compute_content_identifier(&record_x),
         4,
     );
-    let c_id = compute_content_id(&c);
-    let pasted = signed_transfer(&b, 4, "B on C", Decimal::from(2), &c_id, 40);
-    let pasted_id = compute_content_id(&pasted);
+    let c_identifier = compute_content_identifier(&record_c);
+    let pasted = signed_transfer(
+        &provider_b,
+        4,
+        "B on C",
+        Decimal::from(2),
+        &c_identifier,
+        40,
+    );
+    let pasted_identifier = compute_content_identifier(&pasted);
     let history = ledger::serialize::full_file_serialize(
         &[
             a2_open(&author, "Equity:Opening", 1),
             a2_open(&author, "Assets:Cash", 2),
-            x,
-            c,
+            record_x,
+            record_c,
         ],
         &[],
     );
@@ -3294,14 +3475,18 @@ fn a1_0927_a_pasted_child_of_a_held_record_stays_in_the_file_as_boot_keeps_it() 
             a2_append(&path, std::slice::from_ref(&pasted));
             node.reconcile_file().expect("reconcile");
         }
-        let held = node.quarantined_ids().contains(&pasted_id.as_str());
+        let held = node
+            .quarantined_identifiers()
+            .contains(&pasted_identifier.as_str());
         node.compact().expect("compact");
         let in_file = std::fs::read_to_string(&path)
             .expect("read")
             .contains("\"B on C\"");
         drop(node);
         let node = a2_restart(&path, &author);
-        let held_after_restart = node.quarantined_ids().contains(&pasted_id.as_str());
+        let held_after_restart = node
+            .quarantined_identifiers()
+            .contains(&pasted_identifier.as_str());
         kept.push((label, held, in_file, held_after_restart));
         drop(node);
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
@@ -3328,32 +3513,39 @@ fn a1_0927_a_pasted_child_of_a_held_record_stays_in_the_file_as_boot_keeps_it() 
 fn a1_0927_after_a_crash_a_restated_chain_adopted_from_a_peer_is_still_served() {
     let author = std::sync::Arc::new(key());
     let over = Decimal::from_str_exact("50000000000000000000000").expect("5 × 10^22");
-    let x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
-    let c = signed_transfer(
+    let record_x = signed_transfer(&author, 2, "X pre-upgrade", over, "", 3);
+    let record_c = signed_transfer(
         &author,
         4,
         "C child",
         Decimal::from(5),
-        &compute_content_id(&x),
+        &compute_content_identifier(&record_x),
         4,
     );
-    let c_id = compute_content_id(&c);
-    let d = signed_transfer(&author, 3, "D grandchild", Decimal::from(9), &c_id, 5);
-    let d_id = compute_content_id(&d);
+    let c_identifier = compute_content_identifier(&record_c);
+    let record_d = signed_transfer(
+        &author,
+        3,
+        "D grandchild",
+        Decimal::from(9),
+        &c_identifier,
+        5,
+    );
+    let d_identifier = compute_content_identifier(&record_d);
     let opens = [
         a2_open(&author, "Equity:Opening", 1),
         a2_open(&author, "Assets:Cash", 2),
     ];
     // Node A: stop → restate X, strip C and D → start.
     let x2 = {
-        let Directive::Transaction(mut txn) = a2_stripped(&x) else {
+        let Directive::Transaction(mut transaction) = a2_stripped(&record_x) else {
             unreachable!()
         };
-        for posting in &mut txn.postings {
+        for posting in &mut transaction.postings {
             let amount = posting.amount.as_mut().expect("explicit");
             amount.number /= Decimal::from_str_exact("1000000000000000000000").expect("10^21");
         }
-        Directive::Transaction(txn)
+        Directive::Transaction(transaction)
     };
     let a_path = scratch_ledger("a1-1-peer-a");
     std::fs::write(
@@ -3363,28 +3555,28 @@ fn a1_0927_after_a_crash_a_restated_chain_adopted_from_a_peer_is_still_served() 
                 opens[0].clone(),
                 opens[1].clone(),
                 x2,
-                a2_stripped(&c),
-                a2_stripped(&d),
+                a2_stripped(&record_c),
+                a2_stripped(&record_d),
             ],
             &[],
         ),
     )
     .expect("write");
-    let a = a2_restart(&a_path, &author);
-    let Some(Directive::Transaction(a_c)) = a.get_directive(&c_id).cloned() else {
+    let node_a = a2_restart(&a_path, &author);
+    let Some(Directive::Transaction(a_c)) = node_a.get_directive(&c_identifier).cloned() else {
         panic!("A serves C")
     };
     assert_eq!(
-        a_c.parent_ids(),
-        vec![d_id.as_str()],
+        a_c.parent_identifiers(),
+        vec![d_identifier.as_str()],
         "premise: A's restated C names A's restated D"
     );
-    let from_a: Vec<Directive> = a.dag().directives().into_iter().cloned().collect();
+    let from_a: Vec<Directive> = node_a.dag().directives().into_iter().cloned().collect();
 
     // Node B: the old copies, past the compaction threshold.
     let b_key = std::sync::Arc::new(PeerKeySignatureProvider::from_bytes(
         &[0x52; 32],
-        MESH_ID.to_owned(),
+        MESH_IDENTIFIER.to_owned(),
     ));
     let Directive::Transaction(mut padding) =
         signed_transfer(&author, 1, "padding", Decimal::from(1), "", 6)
@@ -3401,44 +3593,59 @@ fn a1_0927_after_a_crash_a_restated_chain_adopted_from_a_peer_is_still_served() 
     std::fs::write(
         &b_path,
         ledger::serialize::full_file_serialize(
-            &[opens[0].clone(), opens[1].clone(), padding, x, c, d],
+            &[
+                opens[0].clone(),
+                opens[1].clone(),
+                padding,
+                record_x,
+                record_c,
+                record_d,
+            ],
             &[],
         ),
     )
     .expect("write");
-    let mut b = a2_restart(&b_path, &b_key);
-    b.compact().expect("the startup compaction");
+    let mut restarted_b = a2_restart(&b_path, &b_key);
+    restarted_b.compact().expect("the startup compaction");
     let mut waiting: Vec<&Directive> = from_a.iter().collect();
     for _ in 0..4 {
         waiting.retain(|directive| {
-            let code = a2_offer(&mut b, directive);
-            if let Some(pending) = b.prepare_commit().expect("prepare") {
+            let code = a2_offer(&mut restarted_b, directive);
+            if let Some(pending) = restarted_b.prepare_commit().expect("prepare") {
                 let receipt = pending.commit().expect("commit");
-                b.finish_commit(receipt);
+                restarted_b.finish_commit(receipt);
             }
             code != "OK"
         });
     }
     assert!(
-        b.contains_directive(&c_id) && b.contains_directive(&d_id) && b.journal_bytes() > 0,
+        restarted_b.contains_directive(&c_identifier)
+            && restarted_b.contains_directive(&d_identifier)
+            && restarted_b.journal_bytes() > 0,
         "premise: B adopted A's C and D into its journal"
     );
-    drop(b); // no stop compaction
+    drop(restarted_b); // no stop compaction
 
-    let mut b = a2_restart(&b_path, &b_key);
-    let after_crash = [&c_id, &d_id].map(|id| b.contains_directive(id));
-    let held: Vec<String> = b.quarantined_ids().into_iter().map(str::to_owned).collect();
+    let mut node_b = a2_restart(&b_path, &b_key);
+    let after_crash =
+        [&c_identifier, &d_identifier].map(|identifier| node_b.contains_directive(identifier));
+    let held: Vec<String> = node_b
+        .quarantined_identifiers()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let resupplied: Vec<&str> = from_a
         .iter()
-        .map(|directive| a2_offer(&mut b, directive))
+        .map(|directive| a2_offer(&mut node_b, directive))
         .collect();
-    let healed = [&c_id, &d_id].map(|id| b.contains_directive(id));
+    let healed =
+        [&c_identifier, &d_identifier].map(|identifier| node_b.contains_directive(identifier));
     assert!(
         after_crash == [true, true],
         "A1-1: B serves C, D after the crash: {after_crash:?}, held {held:?}; A re-supplying \
          them: {resupplied:?}, then served {healed:?}"
     );
-    drop((a, b));
+    drop((node_a, node_b));
     for path in [&a_path, &b_path] {
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }

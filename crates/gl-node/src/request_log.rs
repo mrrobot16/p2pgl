@@ -10,7 +10,7 @@
 //! request gets its line: strangers' 401s, 429s, guard refusals, preflights,
 //! 413s, 404s, `/health` and requests cut short included (010). A request a
 //! key let through carries a [`RequestNote`] — only code behind a key attaches
-//! one: the GraphQL handlers, after `auth_middleware` or `operator_only`, and
+//! one: the GraphQL handlers, after `authentication_middleware` or `operator_only`, and
 //! `take_a_slot`'s 503 — which fills in its `user`, `operation`, `kind` and
 //! `fields`; every other line says `-` for them.
 //!
@@ -49,23 +49,23 @@ use axum::middleware::Next;
 use axum::response::Response;
 use tracing::{info, warn};
 
-use crate::access_control::{Caller, CallerId};
+use crate::access_control::{Caller, CallerIdentifier};
 use crate::config::{is_valid_ledger_name, DEFAULT_LEDGER};
 use crate::rate_limit::RateLimiter;
 
 /// Most bytes of a path the line shows, after escaping (M-41's bar).
-const MAX_PATH_BYTES: usize = 128;
+const MAXIMUM_PATH_BYTES: usize = 128;
 
 /// Longest GraphQL operation name the line shows; a longer one is `?`.
-const MAX_OPERATION_CHARS: usize = 64;
+const MAXIMUM_OPERATION_CHARS: usize = 64;
 
 /// Most root fields a line names (010's follow-up); the rest are counted,
 /// `+N`. Fewer when the line has no room for them.
-const MAX_FIELDS: usize = 8;
+const MAXIMUM_FIELDS: usize = 8;
 
 /// A line, with the prefix tracing writes before its text, stays under this
 /// (M-41's bar): the fields take what the rest leaves.
-const MAX_LINE_BYTES: usize = 511;
+const MAXIMUM_LINE_BYTES: usize = 511;
 
 /// The most tracing writes before a line's text: a timestamp, the level and
 /// the target, `2026-11-23T23:03:14.735528Z  WARN http::stranger: ` (51
@@ -118,7 +118,7 @@ impl RequestNote {
 /// `mutation`, `subscription`) and its root fields — each distinct name
 /// once, in the order the query has them, the field and never its alias or
 /// arguments, a name the line could not show as `?` — and how many more than
-/// [`MAX_FIELDS`] there were.
+/// [`MAXIMUM_FIELDS`] there were.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct FieldList {
     kind: Option<&'static str>,
@@ -166,13 +166,13 @@ struct LogFieldsExtension;
 impl Extension for LogFieldsExtension {
     async fn parse_query(
         &self,
-        ctx: &ExtensionContext<'_>,
+        context: &ExtensionContext<'_>,
         query: &str,
         variables: &Variables,
         next: NextParseQuery<'_>,
     ) -> ServerResult<ExecutableDocument> {
-        let document = next.run(ctx, query, variables).await?;
-        if let Some(slot) = ctx.data_opt::<RootFields>() {
+        let document = next.run(context, query, variables).await?;
+        if let Some(slot) = context.data_opt::<RootFields>() {
             let fields = root_fields(&document, slot.operation_name.as_deref());
             *slot.found.lock().expect("root fields lock") = Some(fields);
         }
@@ -231,7 +231,7 @@ fn collect_fields<'a>(
                 let name = field.node.name.node.as_str();
                 let shown = if is_graphql_name(name) { name } else { "?" };
                 if seen.insert(shown) {
-                    if fields.names.len() < MAX_FIELDS {
+                    if fields.names.len() < MAXIMUM_FIELDS {
                         fields.names.push(shown.to_owned());
                     } else {
                         fields.more += 1;
@@ -315,7 +315,7 @@ pub(crate) async fn request_log(
     let head = Head {
         ledger: ledger_field(path),
         method: method_field(request.method()).to_owned(),
-        path: escaped(path, MAX_PATH_BYTES),
+        path: escaped(path, MAXIMUM_PATH_BYTES),
         client: state.clients.client_of(&request),
         started: Instant::now(),
     };
@@ -335,22 +335,24 @@ pub(crate) async fn request_log(
 /// too is `INFO`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Level {
-    Info,
+    Information,
     Warn,
 }
 
 fn level_of(status: Option<StatusCode>) -> Level {
     match status {
-        Some(status) if status.as_u16() < 400 => Level::Info,
+        Some(status) if status.as_u16() < 400 => Level::Information,
         _ => Level::Warn,
     }
 }
 
 fn enabled(level: Level, stranger: bool) -> bool {
     match (level, stranger) {
-        (Level::Info, false) => tracing::enabled!(target: "http", tracing::Level::INFO),
+        (Level::Information, false) => tracing::enabled!(target: "http", tracing::Level::INFO),
         (Level::Warn, false) => tracing::enabled!(target: "http", tracing::Level::WARN),
-        (Level::Info, true) => tracing::enabled!(target: "http::stranger", tracing::Level::INFO),
+        (Level::Information, true) => {
+            tracing::enabled!(target: "http::stranger", tracing::Level::INFO)
+        }
         (Level::Warn, true) => tracing::enabled!(target: "http::stranger", tracing::Level::WARN),
     }
 }
@@ -371,16 +373,16 @@ fn write_line(head: &Head, status: Option<StatusCode>, note: Option<&RequestNote
     }
     let line = line(head, status, note);
     match (level, stranger) {
-        (Level::Info, false) => info!(target: "http", "{line}"),
+        (Level::Information, false) => info!(target: "http", "{line}"),
         (Level::Warn, false) => warn!(target: "http", "{line}"),
-        (Level::Info, true) => info!(target: "http::stranger", "{line}"),
+        (Level::Information, true) => info!(target: "http::stranger", "{line}"),
         (Level::Warn, true) => warn!(target: "http::stranger", "{line}"),
     }
 }
 
 /// The line's text: `ledger method path operation kind fields user status
 /// errors ms client`, then `cut_short=true` for a request that never finished. The
-/// fields take the room the rest leaves under [`MAX_LINE_BYTES`].
+/// fields take the room the rest leaves under [`MAXIMUM_LINE_BYTES`].
 fn line(head: &Head, status: Option<StatusCode>, note: Option<&RequestNote>) -> String {
     let (operation, fields, user, errors) = match note {
         Some(note) => (
@@ -407,7 +409,7 @@ fn line(head: &Head, status: Option<StatusCode>, note: Option<&RequestNote>) -> 
     if status == "-" {
         after.push_str(" cut_short=true");
     }
-    let room = MAX_LINE_BYTES
+    let room = MAXIMUM_LINE_BYTES
         .saturating_sub(PREFIX_BYTES + before.len() + " fields= ".len() + after.len());
     format!("{before} fields={} {after}", fields_field(fields, room))
 }
@@ -481,7 +483,7 @@ fn method_field(method: &Method) -> &'static str {
 }
 
 /// The operation name a client sent when it is a GraphQL `Name` of at most
-/// [`MAX_OPERATION_CHARS`], `-` when it sent none, `?` otherwise.
+/// [`MAXIMUM_OPERATION_CHARS`], `-` when it sent none, `?` otherwise.
 fn operation_field(name: Option<&str>) -> &str {
     match name {
         None | Some("") => "-",
@@ -492,7 +494,7 @@ fn operation_field(name: Option<&str>) -> &str {
 
 fn is_graphql_name(name: &str) -> bool {
     let mut bytes = name.bytes();
-    name.len() <= MAX_OPERATION_CHARS
+    name.len() <= MAXIMUM_OPERATION_CHARS
         && bytes
             .next()
             .is_some_and(|first| first == b'_' || first.is_ascii_alphabetic())
@@ -501,27 +503,27 @@ fn is_graphql_name(name: &str) -> bool {
 
 /// `operator`, the person's user id, or `-` — from the caller's identity,
 /// never from a key. A user id is `u_` and 16 hex digits (64 random bits,
-/// `access_list::new_user_id`); one of any other shape is `?`.
+/// `access_list::new_user_identifier`); one of any other shape is `?`.
 fn user_field(caller: Option<&Caller>) -> &str {
     match caller.map(|caller| &caller.who) {
         None => "-",
-        Some(CallerId::Operator) => "operator",
-        Some(CallerId::User(id))
-            if id.len() <= 32
-                && id
+        Some(CallerIdentifier::Operator) => "operator",
+        Some(CallerIdentifier::User(identifier))
+            if identifier.len() <= 32
+                && identifier
                     .bytes()
                     .all(|byte| byte == b'_' || byte.is_ascii_alphanumeric()) =>
         {
-            id
+            identifier
         }
-        Some(CallerId::User(_)) => "?",
+        Some(CallerIdentifier::User(_)) => "?",
     }
 }
 
 /// `value` with every control and whitespace character written as `\u{…}`,
-/// cut to at most `max_bytes` on a character boundary and marked `…` when cut.
+/// cut to at most `maximum_bytes` on a character boundary and marked `…` when cut.
 /// No escaped value can start a line, or end a field early (M-41).
-pub(crate) fn escaped(value: &str, max_bytes: usize) -> String {
+pub(crate) fn escaped(value: &str, maximum_bytes: usize) -> String {
     let mut out = String::new();
     for character in value.chars() {
         if character.is_control() || character.is_whitespace() {
@@ -529,8 +531,8 @@ pub(crate) fn escaped(value: &str, max_bytes: usize) -> String {
         } else {
             out.push(character);
         }
-        if out.len() > max_bytes {
-            let mut cut = max_bytes;
+        if out.len() > maximum_bytes {
+            let mut cut = maximum_bytes;
             while !out.is_char_boundary(cut) {
                 cut -= 1;
             }
@@ -597,8 +599,12 @@ mod tests {
         request
     }
 
-    async fn answer(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
-        let response = app.clone().oneshot(request).await.expect("response");
+    async fn answer(application: &Router, request: Request<Body>) -> (StatusCode, Value) {
+        let response = application
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("response");
         let status = response.status();
         let bytes = response
             .into_body()
@@ -625,9 +631,9 @@ mod tests {
     }
 
     /// A read key on `acme`, granted by the operator.
-    async fn read_key(app: &Router) -> String {
+    async fn read_key(application: &Router) -> String {
         let (status, body) = answer(
-            app,
+            application,
             request(
                 "POST",
                 "/ledgers/acme/graphql",
@@ -658,12 +664,12 @@ mod tests {
     /// says `operation=- kind=- fields=- user=-`.
     #[tokio::test]
     async fn a_keyed_request_logs_one_line_with_ledger_user_operation_and_status() {
-        let (_dir, app, _, _, _) = node();
-        let key = read_key(&app).await;
+        let (_directory, application, _, _, _) = node();
+        let key = read_key(&application).await;
         let ((status, body), logged) = capture_logs(
             "info",
             answer(
-                &app,
+                &application,
                 request(
                     "POST",
                     "/ledgers/acme/graphql",
@@ -681,9 +687,12 @@ mod tests {
         let start = " INFO http: ledger=acme method=POST path=/ledgers/acme/graphql \
                      operation=Books kind=query fields=verify user=u_";
         let user = line.split_once(start).unwrap_or_else(|| panic!("{line}")).1;
-        let (id, rest) = user.split_once(' ').expect("fields after the user");
-        assert_eq!(id.len(), 16, "{line}");
-        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()), "{line}");
+        let (identifier, rest) = user.split_once(' ').expect("fields after the user");
+        assert_eq!(identifier.len(), 16, "{line}");
+        assert!(
+            identifier.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "{line}"
+        );
         assert!(rest.starts_with("status=200 errors=0 ms="), "{line}");
         assert!(rest.ends_with(" client=198.51.100.4"), "{line}");
     }
@@ -706,7 +715,7 @@ mod tests {
     /// show no kind (NL-R33) and no line says `kind=query`.
     #[tokio::test]
     async fn fields_say_what_ran_whatever_the_client_named_it() {
-        let (_dir, app, _, _, _) = node();
+        let (_directory, application, _, _, _) = node();
         let sent = [
             json!({ "query": "{ verify { ok } accounts { name } }" }),
             json!({ "query": "{ a: verify { ok } b: verify { ok } }" }),
@@ -721,7 +730,7 @@ mod tests {
             json!({ "query": "{ fooBar }" }),
             json!({ "query": format!(
                 "{{ {} }}",
-                (0..11).map(|n| format!("f{n}")).collect::<Vec<_>>().join(" ")
+                (0..11).map(|number| format!("f{number}")).collect::<Vec<_>>().join(" ")
             ) }),
             json!({ "query": "{ verify " }),
             json!({ "query": "query Books { verify { ok } }" }),
@@ -731,7 +740,7 @@ mod tests {
         let ((), logged) = capture_logs("info", async {
             for body in &sent {
                 answer(
-                    &app,
+                    &application,
                     request("POST", "/graphql", Some(OPERATOR), body.clone(), PEER),
                 )
                 .await;
@@ -767,12 +776,12 @@ mod tests {
     /// operation a query (NL-R32) and a refused write reads as a read.
     #[tokio::test]
     async fn a_refused_request_still_says_what_it_asked() {
-        let (_dir, app, _, _, _) = node();
-        let key = read_key(&app).await;
+        let (_directory, application, _, _, _) = node();
+        let key = read_key(&application).await;
         let ((status, body), logged) = capture_logs(
             "info",
             answer(
-                &app,
+                &application,
                 request(
                     "POST",
                     "/ledgers/acme/graphql",
@@ -803,14 +812,14 @@ mod tests {
     /// requests a key let through are in the log.
     #[tokio::test]
     async fn every_request_logs_a_line_of_its_own_strangers_included() {
-        let (_dir, app, _, _, _) = node();
+        let (_directory, application, _, _, _) = node();
         let (expected, logged) = capture_logs("info", async {
             let mut expected = Vec::new();
             let mut ask = |request: Request<Body>, status: StatusCode| {
                 expected.push(status);
-                let app = app.clone();
+                let application = application.clone();
                 async move {
-                    let (answered, body) = answer(&app, request).await;
+                    let (answered, body) = answer(&application, request).await;
                     assert_eq!(answered, status, "{body}");
                 }
             };
@@ -892,8 +901,8 @@ mod tests {
     /// string, `?api_key=…` included, is in the line.
     #[tokio::test]
     async fn the_log_never_carries_the_key_the_variables_the_query_or_a_query_string() {
-        let (_dir, app, _, _, _) = node();
-        let key = read_key(&app).await;
+        let (_directory, application, _, _, _) = node();
+        let key = read_key(&application).await;
         let ((), logged) = capture_logs("info,http=trace", async {
             let keyed = request(
                 "POST",
@@ -906,7 +915,7 @@ mod tests {
                 }),
                 PEER,
             );
-            assert_eq!(answer(&app, keyed).await.0, StatusCode::OK);
+            assert_eq!(answer(&application, keyed).await.0, StatusCode::OK);
             let stranger = request(
                 "GET",
                 "/graphql?query=STRANGER-QUERY-SECRET",
@@ -915,7 +924,7 @@ mod tests {
                 [203, 0, 113, 9],
             );
             assert_eq!(
-                answer(&app, stranger).await.0,
+                answer(&application, stranger).await.0,
                 StatusCode::METHOD_NOT_ALLOWED
             );
         })
@@ -943,7 +952,7 @@ mod tests {
     /// behind the installer's Caddy is `127.0.0.1`.
     #[tokio::test]
     async fn the_client_is_the_forwarded_address_only_behind_a_trusted_proxy() {
-        let (_dir, app, _, _, _) = node_with(trusting_loopback());
+        let (_directory, application, _, _, _) = node_with(trusting_loopback());
         let ((), logged) = capture_logs("info", async {
             let behind = forwarded(
                 request(
@@ -955,12 +964,12 @@ mod tests {
                 ),
                 "198.51.100.77, 203.0.113.9",
             );
-            assert_eq!(answer(&app, behind).await.0, StatusCode::OK);
+            assert_eq!(answer(&application, behind).await.0, StatusCode::OK);
             let direct = forwarded(
                 request("POST", "/graphql", Some(OPERATOR), query(READ), PEER),
                 "203.0.113.50",
             );
-            assert_eq!(answer(&app, direct).await.0, StatusCode::OK);
+            assert_eq!(answer(&application, direct).await.0, StatusCode::OK);
         })
         .await;
         let lines = http_lines(&logged);
@@ -977,7 +986,7 @@ mod tests {
     /// behind the installer's Caddy is `127.0.0.1`.
     #[tokio::test]
     async fn strangers_behind_one_proxy_are_logged_with_their_forwarded_address() {
-        let (_dir, app, _, _, _) = node_with(trusting_loopback());
+        let (_directory, application, _, _, _) = node_with(trusting_loopback());
         let ((), logged) = capture_logs("info", async {
             for client in ["203.0.113.1", "203.0.113.2", "203.0.113.1", "203.0.113.2"] {
                 let wrong = forwarded(
@@ -990,7 +999,10 @@ mod tests {
                     ),
                     client,
                 );
-                assert_eq!(answer(&app, wrong).await.0, StatusCode::UNAUTHORIZED);
+                assert_eq!(
+                    answer(&application, wrong).await.0,
+                    StatusCode::UNAUTHORIZED
+                );
             }
         })
         .await;
@@ -1015,7 +1027,7 @@ mod tests {
     /// does not escape CR or LF, and the path's newline does.
     #[tokio::test]
     async fn a_control_character_in_a_path_or_operation_name_cannot_start_a_line() {
-        let (_dir, app, _, _, _) = node();
+        let (_directory, application, _, _, _) = node();
         let forged = "INFO http: ledger=acme forged";
         let ((), logged) = capture_logs("info", async {
             let named = request(
@@ -1025,7 +1037,7 @@ mod tests {
                 json!({ "query": READ, "operationName": format!("Books\n{forged}") }),
                 PEER,
             );
-            answer(&app, named).await;
+            answer(&application, named).await;
         })
         .await;
         let lines = http_lines(&logged);
@@ -1034,7 +1046,7 @@ mod tests {
         assert!(!logged.contains(forged), "{logged}");
 
         let raw = "/x\ny\r\tz\u{2028}\u{85}\u{1b}[31m";
-        let shown = escaped(raw, MAX_PATH_BYTES);
+        let shown = escaped(raw, MAXIMUM_PATH_BYTES);
         assert_eq!(shown, "/x\\u{a}y\\u{d}\\u{9}z\\u{2028}\\u{85}\\u{1b}[31m");
         let head = Head {
             ledger: "-".to_owned(),
@@ -1061,17 +1073,17 @@ mod tests {
     /// (NL-R27) and eight 63-byte fields make a line of about 750 bytes.
     #[tokio::test]
     async fn every_line_is_under_512_bytes() {
-        let (_dir, app, _, _, _) = node();
+        let (_directory, application, _, _, _) = node();
         let ((), logged) = capture_logs("info", async {
             let long_path = format!("/{}", "a".repeat(10_000));
             answer(
-                &app,
+                &application,
                 request("GET", &long_path, None, Value::Null, [203, 0, 113, 1]),
             )
             .await;
             let long_name = format!("/ledgers/{}/graphql", "z".repeat(40));
             answer(
-                &app,
+                &application,
                 request("POST", &long_name, None, query(READ), [203, 0, 113, 2]),
             )
             .await;
@@ -1083,13 +1095,13 @@ mod tests {
                     json!({ "query": READ, "operationName": name }),
                     [203, 0, 113, 3],
                 );
-                answer(&app, named).await;
+                answer(&application, named).await;
             }
             // The longest operation name, and twenty of the longest fields
             // (010's follow-up): the fields take what room is left.
             let operation = "B".repeat(64);
             let fields: Vec<String> = (0..20)
-                .map(|n| format!("f{n:02}{}", "x".repeat(60)))
+                .map(|number| format!("f{number:02}{}", "x".repeat(60)))
                 .collect();
             let crowded = request(
                 "POST",
@@ -1101,10 +1113,10 @@ mod tests {
                 }),
                 [203, 0, 113, 5],
             );
-            answer(&app, crowded).await;
+            answer(&application, crowded).await;
             let method = "X".repeat(10_000);
             answer(
-                &app,
+                &application,
                 request(&method, "/graphql", None, Value::Null, [203, 0, 113, 4]),
             )
             .await;
@@ -1137,11 +1149,11 @@ mod tests {
     /// `ledger=-`.
     #[tokio::test]
     async fn a_percent_encoded_ledger_name_logs_as_the_ledger_it_serves() {
-        let (_dir, app, _, _, _) = node();
+        let (_directory, application, _, _, _) = node();
         let ((status, body), logged) = capture_logs(
             "info",
             answer(
-                &app,
+                &application,
                 request(
                     "POST",
                     "/ledgers/acm%65/graphql",
@@ -1168,12 +1180,12 @@ mod tests {
     /// `user=-`.
     #[tokio::test]
     async fn a_busy_ledger_logs_the_key_holders_503_in_full() {
-        let (_dir, app, _, _, ledgers) = node();
+        let (_directory, application, _, _, ledgers) = node();
         let _held = hold_every_slot(&ledgers, "acme").await;
         let ((status, _), logged) = capture_logs(
             "info",
             answer(
-                &app,
+                &application,
                 request(
                     "POST",
                     "/ledgers/acme/graphql",
@@ -1202,11 +1214,11 @@ mod tests {
     /// leaves no trace.
     #[tokio::test]
     async fn a_request_cut_short_still_logs_a_line() {
-        let (_dir, app, _, acme, _) = node();
+        let (_directory, application, _, acme, _) = node();
         let held = acme.write().await;
         let ((), logged) = capture_logs("info", async {
             let waiting = answer(
-                &app,
+                &application,
                 request(
                     "POST",
                     "/ledgers/acme/graphql",
@@ -1236,12 +1248,12 @@ mod tests {
     /// Bug-catch: leave a passing `/health` out (NL-R18) and the probes,
     /// Docker's among them, never show.
     #[tokio::test]
-    async fn a_passing_health_check_logs_at_info() {
-        let (_dir, app, _, _, _) = node();
+    async fn a_passing_health_check_logs_at_information() {
+        let (_directory, application, _, _, _) = node();
         let ((), logged) = capture_logs(crate::DEFAULT_LOG_FILTER, async {
             for _ in 0..2 {
                 let health = request("GET", "/health", None, Value::Null, PEER);
-                assert_eq!(answer(&app, health).await.0, StatusCode::OK);
+                assert_eq!(answer(&application, health).await.0, StatusCode::OK);
             }
             let named = request(
                 "GET",
@@ -1250,7 +1262,7 @@ mod tests {
                 Value::Null,
                 PEER,
             );
-            assert_eq!(answer(&app, named).await.0, StatusCode::OK);
+            assert_eq!(answer(&application, named).await.0, StatusCode::OK);
         })
         .await;
         let lines = http_lines(&logged);
@@ -1277,10 +1289,10 @@ mod tests {
     /// stranger's (NL-R19), and a refusal reads as a success.
     #[tokio::test]
     async fn the_level_follows_the_status() {
-        let (_dir, app, _, _, ledgers) = node();
+        let (_directory, application, _, _, ledgers) = node();
         let ((), logged) = capture_logs("info", async {
             let read = request("POST", "/graphql", Some(OPERATOR), query(READ), PEER);
-            assert_eq!(answer(&app, read).await.0, StatusCode::OK);
+            assert_eq!(answer(&application, read).await.0, StatusCode::OK);
             let wrong = request(
                 "POST",
                 "/graphql",
@@ -1288,7 +1300,10 @@ mod tests {
                 query(READ),
                 [203, 0, 113, 9],
             );
-            assert_eq!(answer(&app, wrong).await.0, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                answer(&application, wrong).await.0,
+                StatusCode::UNAUTHORIZED
+            );
             let _held = hold_every_slot(&ledgers, "acme").await;
             let busy = request(
                 "POST",
@@ -1297,7 +1312,10 @@ mod tests {
                 query(READ),
                 PEER,
             );
-            assert_eq!(answer(&app, busy).await.0, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                answer(&application, busy).await.0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
         })
         .await;
         let lines = http_lines(&logged);
@@ -1324,12 +1342,15 @@ mod tests {
     /// `http::stranger=off` cannot leave it out.
     #[tokio::test]
     async fn stranger_lines_can_be_turned_off_alone() {
-        let (_dir, app, _, _, _) = node();
+        let (_directory, application, _, _, _) = node();
         let both = || async {
             let keyed = request("POST", "/graphql", Some(OPERATOR), query(READ), PEER);
-            assert_eq!(answer(&app, keyed).await.0, StatusCode::OK);
+            assert_eq!(answer(&application, keyed).await.0, StatusCode::OK);
             let wrong = request("POST", "/graphql", Some("wrong"), query(READ), PEER);
-            assert_eq!(answer(&app, wrong).await.0, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                answer(&application, wrong).await.0,
+                StatusCode::UNAUTHORIZED
+            );
         };
         let ((), logged) = capture_logs(crate::DEFAULT_LOG_FILTER, both()).await;
         let lines = http_lines(&logged);

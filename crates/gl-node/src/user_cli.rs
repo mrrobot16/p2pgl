@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::config::NodeConfig;
+use crate::config::NodeConfiguration;
 
 /// The usage line for `gl-node user`.
 pub const USAGE: &str = "Usage:
@@ -46,17 +46,19 @@ pub enum UserCommand {
 }
 
 /// Parse the arguments after `gl-node user`.
-pub fn parse(args: &[String]) -> Result<UserCommand, String> {
-    let (command, rest) = args.split_first().ok_or("no user command given")?;
+pub fn parse(arguments: &[String]) -> Result<UserCommand, String> {
+    let (command, rest) = arguments.split_first().ok_or("no user command given")?;
     let mut positional = Vec::new();
     let mut options = std::collections::BTreeMap::new();
     let mut rest = rest.iter();
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
             "--name" | "--role" | "--expires" | "--user" => {
-                let value = rest.next().ok_or_else(|| format!("{arg} needs a value"))?;
-                if options.insert(arg.as_str(), value.clone()).is_some() {
-                    return Err(format!("{arg} given twice"));
+                let value = rest
+                    .next()
+                    .ok_or_else(|| format!("{argument} needs a value"))?;
+                if options.insert(argument.as_str(), value.clone()).is_some() {
+                    return Err(format!("{argument} given twice"));
                 }
             }
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
@@ -216,23 +218,23 @@ fn render(command: &UserCommand, data: &Value) -> String {
 
 /// The bound on a response the CLI reads: an access list of thousands of
 /// people fits many times over.
-const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+const MAXIMUM_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// `--ledger NAME` taken out of `args` (003), anywhere in them, with the rest:
 /// the ledger the command is for — `default`, the config file's own, unless
 /// named.
-pub fn take_ledger(args: &[String]) -> Result<(String, Vec<String>), String> {
+pub fn take_ledger(arguments: &[String]) -> Result<(String, Vec<String>), String> {
     let mut ledger = None;
     let mut rest = Vec::new();
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        if arg == "--ledger" {
-            let name = args.next().ok_or("--ledger needs a value")?;
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        if argument == "--ledger" {
+            let name = arguments.next().ok_or("--ledger needs a value")?;
             if ledger.replace(name.clone()).is_some() {
                 return Err("--ledger given twice".to_owned());
             }
         } else {
-            rest.push(arg.clone());
+            rest.push(argument.clone());
         }
     }
     let ledger = ledger.unwrap_or_else(|| crate::config::DEFAULT_LEDGER.to_owned());
@@ -295,7 +297,7 @@ pub(crate) fn exchange(
         .map_err(|error| format!("sending to the node: {error}"))?;
     let mut raw = Vec::new();
     (&mut stream)
-        .take(MAX_RESPONSE_BYTES)
+        .take(MAXIMUM_RESPONSE_BYTES)
         .read_to_end(&mut raw)
         .map_err(|error| format!("reading the node's answer: {error}"))?;
     let (status, content) = split_response(&raw)?;
@@ -415,29 +417,32 @@ pub(crate) struct OperatorTarget {
 impl OperatorTarget {
     /// Read the node's config for its port and operator key — `auth.apiKey`,
     /// `GL_NODE_API_KEY` or the key file, which is read and never created.
-    pub(crate) fn from_config() -> Result<Self, String> {
-        let config_path =
+    pub(crate) fn from_configuration() -> Result<Self, String> {
+        let configuration_path =
             std::env::var("GL_NODE_CONFIG").unwrap_or_else(|_| "gl-node.config.json".to_owned());
-        let config = NodeConfig::load_from_path(&std::path::PathBuf::from(&config_path))
-            .map_err(|error| format!("failed to load config {config_path}: {error}"))?;
-        let api_key = if !config.auth.enabled {
+        let configuration =
+            NodeConfiguration::load_from_path(&std::path::PathBuf::from(&configuration_path))
+                .map_err(|error| format!("failed to load config {configuration_path}: {error}"))?;
+        let api_key = if !configuration.authentication.enabled {
             None
-        } else if config.uses_api_key_file() {
+        } else if configuration.uses_api_key_file() {
             Some(crate::auth::read_existing_api_key(std::path::Path::new(
-                &config.auth.api_key_path,
+                &configuration.authentication.api_key_path,
             ))?)
         } else {
-            Some(zeroize::Zeroizing::new(config.auth.api_key.clone()))
+            Some(zeroize::Zeroizing::new(
+                configuration.authentication.api_key.clone(),
+            ))
         };
         // A wildcard bind is reached on loopback, as `--health-check` does.
-        let host = match config.bind_address.as_str() {
+        let host = match configuration.bind_address.as_str() {
             "0.0.0.0" | "*" | "" => "127.0.0.1",
             "::" => "::1",
             other => other,
         };
         Ok(OperatorTarget {
             host: host.to_owned(),
-            port: config.port,
+            port: configuration.port,
             api_key,
         })
     }
@@ -448,22 +453,22 @@ impl OperatorTarget {
 }
 
 /// `gl-node user …`: parse, find the node and its operator key, run, exit.
-pub fn run(args: &[String]) -> ! {
-    let (ledger, args) = match take_ledger(args) {
+pub fn run(arguments: &[String]) -> ! {
+    let (ledger, arguments) = match take_ledger(arguments) {
         Ok(taken) => taken,
         Err(error) => {
             eprintln!("user: {error}\n{USAGE}");
             std::process::exit(2);
         }
     };
-    let command = match parse(&args) {
+    let command = match parse(&arguments) {
         Ok(command) => command,
         Err(error) => {
             eprintln!("user: {error}\n{USAGE}");
             std::process::exit(2);
         }
     };
-    let node = match OperatorTarget::from_config() {
+    let node = match OperatorTarget::from_configuration() {
         Ok(node) => node,
         Err(error) => {
             eprintln!("user: {error}");
@@ -492,7 +497,7 @@ pub fn run(args: &[String]) -> ! {
 mod tests {
     use super::*;
 
-    fn args(text: &str) -> Vec<String> {
+    fn arguments(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
     }
 
@@ -506,7 +511,9 @@ mod tests {
     #[test]
     fn user_commands_parse_as_the_usage_says() {
         assert_eq!(
-            parse(&args("add --name Ana --role write --expires 2026-12-31")),
+            parse(&arguments(
+                "add --name Ana --role write --expires 2026-12-31"
+            )),
             Ok(UserCommand::Add {
                 name: Some("Ana".to_owned()),
                 role: "write".to_owned(),
@@ -515,7 +522,7 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&args("add --user u_0123456789abcdef --role read")),
+            parse(&arguments("add --user u_0123456789abcdef --role read")),
             Ok(UserCommand::Add {
                 name: None,
                 role: "read".to_owned(),
@@ -523,16 +530,16 @@ mod tests {
                 user: Some("u_0123456789abcdef".to_owned()),
             })
         );
-        assert_eq!(parse(&args("list")), Ok(UserCommand::List));
+        assert_eq!(parse(&arguments("list")), Ok(UserCommand::List));
         assert_eq!(
-            parse(&args("rename u_1 --name Bea")),
+            parse(&arguments("rename u_1 --name Bea")),
             Ok(UserCommand::Rename {
                 user: "u_1".to_owned(),
                 name: "Bea".to_owned()
             })
         );
         assert_eq!(
-            parse(&args("revoke u_1")),
+            parse(&arguments("revoke u_1")),
             Ok(UserCommand::Revoke {
                 user: "u_1".to_owned()
             })
@@ -567,7 +574,7 @@ mod tests {
             "promote u_1",
             "add --name Ana --role read --colour blue",
         ] {
-            assert!(parse(&args(bad)).is_err(), "{bad:?} should be refused");
+            assert!(parse(&arguments(bad)).is_err(), "{bad:?} should be refused");
         }
     }
 
@@ -609,13 +616,13 @@ mod tests {
             .await
             .expect("bind loopback");
         let port = listener.local_addr().expect("address").port();
-        let app = node.app.clone();
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        let application = node.application.clone();
+        tokio::spawn(async move { axum::serve(listener, application).await });
         // The client is blocking, so each command runs off the runtime.
         let run = |key: &str, line: String| {
             let key = key.to_owned();
             tokio::task::spawn_blocking(move || {
-                let command = parse(&args(&line)).expect("parses");
+                let command = parse(&arguments(&line)).expect("parses");
                 execute("127.0.0.1", port, Some(&key), &command)
             })
         };

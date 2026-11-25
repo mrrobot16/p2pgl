@@ -167,7 +167,7 @@ if docker info >/dev/null 2>&1; then
         export GL_NODE_CONFIG=/tmp/c.json
         gl-node --version
         gl-node > node.log 2>&1 &
-        for i in $(seq 120); do gl-node --health-check >/dev/null 2>&1 && exit 0; sleep 1; done
+        for attempt in $(seq 120); do gl-node --health-check >/dev/null 2>&1 && exit 0; sleep 1; done
         cat node.log; exit 1' \
       || fail "the linux-$other binary did not boot and pass its health check (emulated)"
     unset GL_NODE_API_KEY

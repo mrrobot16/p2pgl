@@ -11,7 +11,7 @@ use ledger::model::{Amount, Flag};
 use ledger::service::{PostingInput, TransactionInput};
 
 use super::SharedLedger;
-use crate::access_control::{Caller, CallerId};
+use crate::access_control::{Caller, CallerIdentifier};
 use crate::plaid::{BankConnection, PlaidError, PlaidService};
 
 /// What the client app opens Plaid Link with. Short-lived (Plaid: 4 hours).
@@ -27,7 +27,8 @@ pub struct PlaidLinkToken {
 #[derive(SimpleObject, Debug, Clone)]
 pub struct ConnectedBank {
     /// Plaid's id for the connection; `disconnectBank` takes it.
-    pub item_id: String,
+    #[graphql(name = "itemId")]
+    pub item_identifier: String,
     pub institution_name: Option<String>,
     /// The UTC date it was connected (`YYYY-MM-DD`); null when its
     /// description could not be stored or read.
@@ -51,7 +52,8 @@ pub struct ConnectedBank {
 
 #[derive(SimpleObject, Debug, Clone)]
 pub struct BankAccount {
-    pub account_id: String,
+    #[graphql(name = "accountId")]
+    pub account_identifier: String,
     pub name: String,
     pub mask: Option<String>,
     /// Plaid's account type (`depository`, `credit`, `loan`, …).
@@ -68,7 +70,7 @@ pub struct BankAccount {
 impl From<BankConnection> for ConnectedBank {
     fn from(connection: BankConnection) -> Self {
         Self {
-            item_id: connection.item_id,
+            item_identifier: connection.item_identifier,
             institution_name: connection.institution_name,
             connected_on: connection.connected_on,
             last_synced_at: connection.last_synced_at,
@@ -79,7 +81,7 @@ impl From<BankConnection> for ConnectedBank {
                 .accounts
                 .into_iter()
                 .map(|account| BankAccount {
-                    account_id: account.account_id,
+                    account_identifier: account.account_identifier,
                     name: account.name,
                     mask: account.mask,
                     kind: account.kind,
@@ -94,13 +96,13 @@ impl From<BankConnection> for ConnectedBank {
 
 /// This ledger's Plaid service on this node, or the refusal every other node
 /// gives.
-pub(super) fn service<'a>(ctx: &Context<'a>) -> Result<&'a Arc<PlaidService>> {
-    ctx.data_opt::<Arc<PlaidService>>().ok_or_else(|| {
+pub(super) fn service<'a>(context: &Context<'a>) -> Result<&'a Arc<PlaidService>> {
+    context.data_opt::<Arc<PlaidService>>().ok_or_else(|| {
         async_graphql::Error::new(
             "Plaid is not enabled for this ledger on this node: one node per company holds its \
              bank connections (plaid.enabled in that ledger's config)",
         )
-        .extend_with(|_, ext| ext.set("code", "PLAID_NOT_ENABLED"))
+        .extend_with(|_, extension| extension.set("code", "PLAID_NOT_ENABLED"))
     })
 }
 
@@ -123,28 +125,28 @@ pub(super) fn failed(error: PlaidError) -> async_graphql::Error {
         }
         _ => error.to_string(),
     };
-    async_graphql::Error::new(message).extend_with(|_, ext| {
-        ext.set("code", code);
+    async_graphql::Error::new(message).extend_with(|_, extension| {
+        extension.set("code", code);
         if let Some(plaid_code) = &plaid_code {
-            ext.set("plaidCode", plaid_code.as_str());
+            extension.set("plaidCode", plaid_code.as_str());
         }
     })
 }
 
 /// Plaid's `client_user_id` for the caller: their user id, or `operator`.
-pub(super) fn client_user_id(ctx: &Context<'_>) -> String {
-    match ctx.data_opt::<Caller>().map(|caller| &caller.who) {
-        Some(CallerId::User(id)) => id.clone(),
+pub(super) fn client_user_identifier(context: &Context<'_>) -> String {
+    match context.data_opt::<Caller>().map(|caller| &caller.who) {
+        Some(CallerIdentifier::User(identifier)) => identifier.clone(),
         _ => "operator".to_owned(),
     }
 }
 
 pub(super) async fn create_link_token(
-    ctx: &Context<'_>,
-    item_id: Option<String>,
+    context: &Context<'_>,
+    item_identifier: Option<String>,
 ) -> Result<PlaidLinkToken> {
-    let token = service(ctx)?
-        .create_link_token(&client_user_id(ctx), item_id.as_deref())
+    let token = service(context)?
+        .create_link_token(&client_user_identifier(context), item_identifier.as_deref())
         .await
         .map_err(failed)?;
     Ok(PlaidLinkToken {
@@ -153,73 +155,88 @@ pub(super) async fn create_link_token(
     })
 }
 
-pub(super) async fn connect_bank(ctx: &Context<'_>, public_token: String) -> Result<ConnectedBank> {
-    let connection = service(ctx)?.connect(public_token).await.map_err(failed)?;
+pub(super) async fn connect_bank(
+    context: &Context<'_>,
+    public_token: String,
+) -> Result<ConnectedBank> {
+    let connection = service(context)?
+        .connect(public_token)
+        .await
+        .map_err(failed)?;
     Ok(connection.into())
 }
 
 pub(super) async fn refresh_bank_accounts(
-    ctx: &Context<'_>,
-    item_id: String,
+    context: &Context<'_>,
+    item_identifier: String,
 ) -> Result<ConnectedBank> {
-    let connection = service(ctx)?
-        .refresh_accounts(&item_id)
+    let connection = service(context)?
+        .refresh_accounts(&item_identifier)
         .await
         .map_err(failed)?;
     Ok(connection.into())
 }
 
 pub(super) async fn unmap_bank_account(
-    ctx: &Context<'_>,
-    item_id: String,
-    account_id: String,
+    context: &Context<'_>,
+    item_identifier: String,
+    account_identifier: String,
 ) -> Result<ConnectedBank> {
-    let connection = service(ctx)?
-        .unmap_account(&item_id, &account_id)
+    let connection = service(context)?
+        .unmap_account(&item_identifier, &account_identifier)
         .await
         .map_err(failed)?;
     Ok(connection.into())
 }
 
 pub(super) async fn connect_sandbox_bank(
-    ctx: &Context<'_>,
-    institution_id: String,
+    context: &Context<'_>,
+    institution_identifier: String,
 ) -> Result<ConnectedBank> {
-    let connection = service(ctx)?
-        .connect_sandbox(&institution_id)
+    let connection = service(context)?
+        .connect_sandbox(&institution_identifier)
         .await
         .map_err(failed)?;
     Ok(connection.into())
 }
 
-pub(super) async fn update_bank_webhooks(ctx: &Context<'_>) -> Result<i32> {
-    let updated = service(ctx)?.update_webhooks().await.map_err(failed)?;
+pub(super) async fn update_bank_webhooks(context: &Context<'_>) -> Result<i32> {
+    let updated = service(context)?.update_webhooks().await.map_err(failed)?;
     Ok(i32::try_from(updated).unwrap_or(i32::MAX))
 }
 
 pub(super) async fn fire_sandbox_webhook(
-    ctx: &Context<'_>,
-    item_id: String,
+    context: &Context<'_>,
+    item_identifier: String,
     webhook_code: String,
 ) -> Result<bool> {
-    service(ctx)?
-        .fire_sandbox_webhook(&item_id, &webhook_code)
+    service(context)?
+        .fire_sandbox_webhook(&item_identifier, &webhook_code)
         .await
         .map_err(failed)?;
     Ok(true)
 }
 
-pub(super) async fn reset_sandbox_login(ctx: &Context<'_>, item_id: String) -> Result<bool> {
-    service(ctx)?
-        .reset_sandbox_login(&item_id)
+pub(super) async fn reset_sandbox_login(
+    context: &Context<'_>,
+    item_identifier: String,
+) -> Result<bool> {
+    service(context)?
+        .reset_sandbox_login(&item_identifier)
         .await
         .map_err(failed)?;
     Ok(true)
 }
 
-pub(super) async fn disconnect_bank(ctx: &Context<'_>, item_id: String) -> Result<bool> {
-    let plaid = service(ctx)?;
-    let disconnected = plaid.disconnect(item_id.clone()).await.map_err(failed)?;
+pub(super) async fn disconnect_bank(
+    context: &Context<'_>,
+    item_identifier: String,
+) -> Result<bool> {
+    let plaid = service(context)?;
+    let disconnected = plaid
+        .disconnect(item_identifier.clone())
+        .await
+        .map_err(failed)?;
     if disconnected {
         // Its transactions still waiting in the bank inbox (008) can no longer
         // be booked — the bank's accounts and mappings are gone — and would
@@ -230,7 +247,7 @@ pub(super) async fn disconnect_bank(ctx: &Context<'_>, item_id: String) -> Resul
                 let before = contents.waiting.len();
                 contents
                     .waiting
-                    .retain(|_, transaction| transaction.item_id != item_id);
+                    .retain(|_, transaction| transaction.item_identifier != item_identifier);
                 before - contents.waiting.len()
             }),
             Err(_) => Ok(0),
@@ -238,24 +255,25 @@ pub(super) async fn disconnect_bank(ctx: &Context<'_>, item_id: String) -> Resul
         match dropped {
             Ok(0) => {}
             Ok(dropped) => {
-                tracing::info!(item_id = %item_id, dropped, "a disconnected bank's waiting transactions were dropped from the bank inbox")
+                tracing::info!(item_id = %item_identifier, dropped, "a disconnected bank's waiting transactions were dropped from the bank inbox")
             }
             Err(error) => {
-                tracing::warn!(item_id = %item_id, %error, "a disconnected bank's waiting transactions stay in the bank inbox")
+                tracing::warn!(item_id = %item_identifier, %error, "a disconnected bank's waiting transactions stay in the bank inbox")
             }
         }
     }
     Ok(disconnected)
 }
 
-pub(super) async fn connected_banks(ctx: &Context<'_>) -> Result<Vec<ConnectedBank>> {
-    let connections = service(ctx)?.connections().await.map_err(failed)?;
+pub(super) async fn connected_banks(context: &Context<'_>) -> Result<Vec<ConnectedBank>> {
+    let connections = service(context)?.connections().await.map_err(failed)?;
     Ok(connections.into_iter().map(ConnectedBank::from).collect())
 }
 
 /// What one `syncBank` did.
 #[derive(SimpleObject, Debug, Clone, Default)]
-pub struct BankSync {
+#[graphql(name = "BankSync")]
+pub struct BankSynchronize {
     /// Entries written, each flagged `!` for review.
     pub imported: usize,
     /// Transactions whose entry (`^plaid-<transaction id>`) the books already
@@ -276,7 +294,7 @@ pub struct BankSync {
     /// (and why), one without a currency or amount, one this node could not
     /// read. Nothing is reversed or retried for them; enter what is needed
     /// by hand.
-    pub needs_review: Vec<BankSyncNote>,
+    pub needs_review: Vec<BankSynchronizeNote>,
     /// Why the sync stopped before the end, when it stopped once a page was
     /// stored (Plaid unreachable, the node's disk): what it did is kept, and
     /// the next sync goes on from its last page. Null when it finished.
@@ -285,33 +303,33 @@ pub struct BankSync {
 
 /// One transaction for review, and why.
 #[derive(SimpleObject, Debug, Clone)]
-pub struct BankSyncNote {
+#[graphql(name = "BankSyncNote")]
+pub struct BankSynchronizeNote {
     /// Plaid's transaction id, when there is one this node can repeat.
-    pub transaction_id: Option<String>,
+    #[graphql(name = "transactionId")]
+    pub transaction_identifier: Option<String>,
     pub reason: String,
 }
 
 /// Note `transaction_id` for review, once, and log it at once: a sync that
 /// fails later still leaves the note in the node's log.
 fn note(
-    sync: &mut BankSync,
-    item_id: &str,
-    transaction_id: Option<&str>,
+    synchronize: &mut BankSynchronize,
+    item_identifier: &str,
+    transaction_identifier: Option<&str>,
     reason: impl Into<String>,
 ) {
-    let note = BankSyncNote {
-        transaction_id: transaction_id.map(str::to_owned),
+    let note = BankSynchronizeNote {
+        transaction_identifier: transaction_identifier.map(str::to_owned),
         reason: reason.into(),
     };
-    if sync
-        .needs_review
-        .iter()
-        .any(|other| other.transaction_id == note.transaction_id && other.reason == note.reason)
-    {
+    if synchronize.needs_review.iter().any(|other| {
+        other.transaction_identifier == note.transaction_identifier && other.reason == note.reason
+    }) {
         return;
     }
-    tracing::warn!(item_id = %item_id, transaction_id = note.transaction_id.as_deref().unwrap_or("-"), reason = %note.reason, "a bank transaction for review");
-    sync.needs_review.push(note);
+    tracing::warn!(item_id = %item_identifier, transaction_id = note.transaction_identifier.as_deref().unwrap_or("-"), reason = %note.reason, "a bank transaction for review");
+    synchronize.needs_review.push(note);
 }
 
 /// The codes `appendTransaction` gives when it refuses **this entry** for
@@ -335,13 +353,13 @@ const ENTRY_REFUSALS: &[&str] = &[
 ];
 
 pub(super) fn refused(code: &'static str, message: String) -> async_graphql::Error {
-    async_graphql::Error::new(message).extend_with(|_, ext| ext.set("code", code))
+    async_graphql::Error::new(message).extend_with(|_, extension| extension.set("code", code))
 }
 
-pub(super) fn ledger<'a>(ctx: &Context<'a>) -> Result<&'a SharedLedger> {
-    ctx.data::<SharedLedger>().map_err(|_| {
+pub(super) fn ledger<'a>(context: &Context<'a>) -> Result<&'a SharedLedger> {
+    context.data::<SharedLedger>().map_err(|_| {
         async_graphql::Error::new("Ledger service not initialized")
-            .extend_with(|_, ext| ext.set("code", "INTERNAL"))
+            .extend_with(|_, extension| extension.set("code", "INTERNAL"))
     })
 }
 
@@ -358,13 +376,13 @@ async fn opened_on(ledger: &SharedLedger, account: &str) -> Option<chrono::Naive
 }
 
 pub(super) async fn map_bank_account(
-    ctx: &Context<'_>,
-    item_id: String,
-    account_id: String,
+    context: &Context<'_>,
+    item_identifier: String,
+    account_identifier: String,
     ledger_account: String,
     import_from: Option<chrono::NaiveDate>,
 ) -> Result<ConnectedBank> {
-    let plaid = service(ctx)?;
+    let plaid = service(context)?;
     if ledger_account == plaid.suspense_account() {
         return Err(refused(
             "INVALID_INPUT",
@@ -374,7 +392,7 @@ pub(super) async fn map_bank_account(
             ),
         ));
     }
-    let Some(opened) = opened_on(ledger(ctx)?, &ledger_account).await else {
+    let Some(opened) = opened_on(ledger(context)?, &ledger_account).await else {
         return Err(refused(
             "ACCOUNT_NOT_OPEN",
             format!("{ledger_account} is not an open account of this ledger: open it first"),
@@ -382,15 +400,20 @@ pub(super) async fn map_bank_account(
     };
     let import_from = import_from.unwrap_or(opened);
     let connection = plaid
-        .map_account(&item_id, &account_id, &ledger_account, import_from)
+        .map_account(
+            &item_identifier,
+            &account_identifier,
+            &ledger_account,
+            import_from,
+        )
         .await
         .map_err(failed)?;
     Ok(connection.into())
 }
 
 /// The link an imported transaction carries: how a repeated sync knows it.
-pub(super) fn import_link(transaction_id: &str) -> String {
-    format!("plaid-{transaction_id}")
+pub(super) fn import_link(transaction_identifier: &str) -> String {
+    format!("plaid-{transaction_identifier}")
 }
 
 /// Fetch what Plaid has for bank `item_id` since the last sync and write one
@@ -405,9 +428,12 @@ pub(super) fn import_link(transaction_id: &str) -> String {
 /// failure) goes on from the last page written next time, and writes nothing
 /// twice. A sync that stops once a page is stored answers with what it did
 /// and `stoppedBy`, so the notes of the pages it stored are not lost.
-pub(super) async fn sync_bank(ctx: &Context<'_>, item_id: String) -> Result<BankSync> {
-    let plaid = service(ctx)?;
-    let ledger = ledger(ctx)?;
+pub(super) async fn synchronize_bank(
+    context: &Context<'_>,
+    item_identifier: String,
+) -> Result<BankSynchronize> {
+    let plaid = service(context)?;
+    let ledger = ledger(context)?;
     let suspense = plaid.suspense_account().to_owned();
     let Some(suspense_opened) = opened_on(ledger, &suspense).await else {
         return Err(refused(
@@ -418,13 +444,13 @@ pub(super) async fn sync_bank(ctx: &Context<'_>, item_id: String) -> Result<Bank
             ),
         ));
     };
-    let Some(_syncing) = plaid.begin_sync(&item_id) else {
+    let Some(_syncing) = plaid.begin_synchronize(&item_identifier) else {
         return Err(refused(
             "SYNC_IN_PROGRESS",
-            format!("bank {item_id} is being synced or fetched already; try again once that ends"),
+            format!("bank {item_identifier} is being synced or fetched already; try again once that ends"),
         ));
     };
-    let mut session = plaid.begin_fetch(&item_id).await.map_err(failed)?;
+    let mut session = plaid.begin_fetch(&item_identifier).await.map_err(failed)?;
     // The first day an entry can be written: on or after the mapping's
     // `importFrom`, and not before the suspense account was opened (it is
     // one side of every entry).
@@ -437,13 +463,13 @@ pub(super) async fn sync_bank(ctx: &Context<'_>, item_id: String) -> Result<Bank
                 .import_from
                 .map_or(suspense_opened, |first| first.max(suspense_opened));
             Some((
-                account.account_id.clone(),
+                account.account_identifier.clone(),
                 (account.ledger_account.clone()?, start),
             ))
         })
         .collect();
     let mut held = held_imports(ledger, &suspense).await;
-    let mut sync = BankSync::default();
+    let mut synchronize = BankSynchronize::default();
     let mut stored_a_page = false;
     let mut finished = false;
     loop {
@@ -455,28 +481,33 @@ pub(super) async fn sync_bank(ctx: &Context<'_>, item_id: String) -> Result<Bank
             }
             Err(error) => {
                 if let Some(code) = error.plaid_code() {
-                    plaid.note_health(&item_id, Some(code)).await;
+                    plaid.note_health(&item_identifier, Some(code)).await;
                 }
-                return stopped(sync, &item_id, stored_a_page, failed(error));
+                return stopped(synchronize, &item_identifier, stored_a_page, failed(error));
             }
         };
-        sync.skipped_pending += page.pending;
-        for (id, reason) in &page.unreadable {
-            note(&mut sync, &item_id, id.as_deref(), reason.clone());
+        synchronize.skipped_pending += page.pending;
+        for (identifier, reason) in &page.unreadable {
+            note(
+                &mut synchronize,
+                &item_identifier,
+                identifier.as_deref(),
+                reason.clone(),
+            );
         }
         for transaction in &page.added {
-            let id = transaction.transaction_id.as_str();
-            let Some((account, start)) = mapped.get(&transaction.account_id) else {
-                sync.skipped_unmapped += 1;
+            let identifier = transaction.transaction_identifier.as_str();
+            let Some((account, start)) = mapped.get(&transaction.account_identifier) else {
+                synchronize.skipped_unmapped += 1;
                 continue;
             };
             if transaction.date < *start {
-                sync.skipped_before_start += 1;
+                synchronize.skipped_before_start += 1;
                 continue;
             }
-            let link = import_link(id);
+            let link = import_link(identifier);
             if let Some(entry) = held.get(&link) {
-                sync.already_imported += 1;
+                synchronize.already_imported += 1;
                 // Sent again with another date or amount (a restart from an
                 // earlier cursor, or Plaid revising it): the books keep what
                 // was written, the accountant is told.
@@ -486,9 +517,9 @@ pub(super) async fn sync_bank(ctx: &Context<'_>, item_id: String) -> Result<Bank
                         .is_some_and(|amount| amount != -transaction.amount)
                 {
                     note(
-                        &mut sync,
-                        &item_id,
-                        Some(id),
+                        &mut synchronize,
+                        &item_identifier,
+                        Some(identifier),
                         "changed at Plaid after it was imported (another date or amount)",
                     );
                 }
@@ -496,18 +527,18 @@ pub(super) async fn sync_bank(ctx: &Context<'_>, item_id: String) -> Result<Bank
             }
             let Some(currency) = &transaction.currency else {
                 note(
-                    &mut sync,
-                    &item_id,
-                    Some(id),
+                    &mut synchronize,
+                    &item_identifier,
+                    Some(identifier),
                     "no currency from Plaid: not imported",
                 );
                 continue;
             };
             if transaction.amount.is_zero() {
                 note(
-                    &mut sync,
-                    &item_id,
-                    Some(id),
+                    &mut synchronize,
+                    &item_identifier,
+                    Some(identifier),
                     "a zero amount: nothing to book",
                 );
                 continue;
@@ -517,14 +548,16 @@ pub(super) async fn sync_bank(ctx: &Context<'_>, item_id: String) -> Result<Bank
             // it since this sync read the books is not imported again.
             let open = match plaid.open_inbox().await {
                 Ok(open) => open,
-                Err(error) => return stopped(sync, &item_id, stored_a_page, failed(error)),
+                Err(error) => {
+                    return stopped(synchronize, &item_identifier, stored_a_page, failed(error))
+                }
             };
-            if open.inbox.contents().holds(id) {
-                sync.in_inbox += 1;
+            if open.inbox.contents().holds(identifier) {
+                synchronize.in_inbox += 1;
                 continue;
             }
-            if open.inbox.booked_lately(id) {
-                sync.already_imported += 1;
+            if open.inbox.booked_lately(identifier) {
+                synchronize.already_imported += 1;
                 continue;
             }
             let entry = TransactionInput {
@@ -552,26 +585,26 @@ pub(super) async fn sync_bank(ctx: &Context<'_>, item_id: String) -> Result<Bank
                     },
                 ],
             };
-            match super::mutation::append_transaction_input(ctx, ledger, entry).await {
-                Ok(appended) if appended.already_existed => sync.already_imported += 1,
-                Ok(_) => sync.imported += 1,
+            match super::mutation::append_transaction_input(context, ledger, entry).await {
+                Ok(appended) if appended.already_existed => synchronize.already_imported += 1,
+                Ok(_) => synchronize.imported += 1,
                 Err(error) => {
                     let code = error
                         .extensions
                         .as_ref()
-                        .and_then(|ext| ext.get("code"))
+                        .and_then(|extension| extension.get("code"))
                         .and_then(|code| match code {
                             async_graphql::Value::String(code) => Some(code.clone()),
                             _ => None,
                         })
                         .unwrap_or_default();
                     if !ENTRY_REFUSALS.contains(&code.as_str()) {
-                        return stopped(sync, &item_id, stored_a_page, error);
+                        return stopped(synchronize, &item_identifier, stored_a_page, error);
                     }
                     note(
-                        &mut sync,
-                        &item_id,
-                        Some(id),
+                        &mut synchronize,
+                        &item_identifier,
+                        Some(identifier),
                         format!("refused by the ledger ({code}): {}", error.message),
                     );
                     continue;
@@ -585,12 +618,12 @@ pub(super) async fn sync_bank(ctx: &Context<'_>, item_id: String) -> Result<Bank
                 },
             );
         }
-        for id in &page.changed {
-            if held.contains_key(&import_link(id)) {
+        for identifier in &page.changed {
+            if held.contains_key(&import_link(identifier)) {
                 note(
-                    &mut sync,
-                    &item_id,
-                    Some(id),
+                    &mut synchronize,
+                    &item_identifier,
+                    Some(identifier),
                     "changed or removed at Plaid after it was imported",
                 );
             }
@@ -611,33 +644,37 @@ pub(super) async fn sync_bank(ctx: &Context<'_>, item_id: String) -> Result<Bank
         match taken {
             Ok((0, 0)) => {}
             Ok((updated, dropped)) => {
-                tracing::info!(item_id = %item_id, updated, dropped, "Plaid's changes taken in the bank inbox")
+                tracing::info!(item_id = %item_identifier, updated, dropped, "Plaid's changes taken in the bank inbox")
             }
-            Err(error) => return stopped(sync, &item_id, stored_a_page, failed(error)),
+            Err(error) => {
+                return stopped(synchronize, &item_identifier, stored_a_page, failed(error))
+            }
         }
         match plaid.commit_page(&mut session, &page).await {
             Ok(true) => stored_a_page = true,
             Ok(false) => break,
-            Err(error) => return stopped(sync, &item_id, stored_a_page, failed(error)),
+            Err(error) => {
+                return stopped(synchronize, &item_identifier, stored_a_page, failed(error))
+            }
         }
     }
     // Only a sync that read Plaid to the end clears the bank's error code:
     // one ended by a disconnect or a moved cursor says nothing of its health.
     if finished {
-        plaid.note_health(&item_id, None).await;
+        plaid.note_health(&item_identifier, None).await;
     }
     tracing::info!(
-        item_id = %item_id,
-        imported = sync.imported,
-        already_imported = sync.already_imported,
-        skipped_pending = sync.skipped_pending,
-        skipped_unmapped = sync.skipped_unmapped,
-        skipped_before_start = sync.skipped_before_start,
-        needs_review = sync.needs_review.len(),
+        item_id = %item_identifier,
+        imported = synchronize.imported,
+        already_imported = synchronize.already_imported,
+        skipped_pending = synchronize.skipped_pending,
+        skipped_unmapped = synchronize.skipped_unmapped,
+        skipped_before_start = synchronize.skipped_before_start,
+        needs_review = synchronize.needs_review.len(),
         restarted = session.restarted,
         "bank synced"
     );
-    Ok(sync)
+    Ok(synchronize)
 }
 
 /// An imported entry as the books hold it: its date and the bank leg.
@@ -681,17 +718,17 @@ pub(super) async fn held_imports(
 /// does it all again), or — once a page is stored — what it did, with
 /// `stoppedBy`, so the notes of the pages stored are not lost with it.
 fn stopped(
-    mut sync: BankSync,
-    item_id: &str,
+    mut synchronize: BankSynchronize,
+    item_identifier: &str,
     stored_a_page: bool,
     error: async_graphql::Error,
-) -> Result<BankSync> {
-    tracing::warn!(item_id = %item_id, error = %error.message, "a bank sync stopped; the pages written are kept, the next sync goes on from there");
+) -> Result<BankSynchronize> {
+    tracing::warn!(item_id = %item_identifier, error = %error.message, "a bank sync stopped; the pages written are kept, the next sync goes on from there");
     if !stored_a_page {
         return Err(error);
     }
-    sync.stopped_by = Some(error.message);
-    Ok(sync)
+    synchronize.stopped_by = Some(error.message);
+    Ok(synchronize)
 }
 
 #[cfg(test)]
@@ -701,17 +738,17 @@ pub(super) mod tests {
     use serde_json::Value;
     use tokio::sync::RwLock;
 
-    use crate::access_control::{Caller, CallerId, Role};
+    use crate::access_control::{Caller, CallerIdentifier, Role};
     use crate::graphql::broadcast::TransactionBroadcast;
-    use crate::graphql::{build_schema_with_access, AppSchema, SharedLedger};
+    use crate::graphql::{build_schema_with_access, ApplicationSchema, SharedLedger};
     use crate::plaid::tests::{
-        self as mock, MockPlaid, ACCESS_TOKEN, ERROR_MESSAGE_MARKER, ITEM_ID,
+        self as mock, MockPlaid, ACCESS_TOKEN, ERROR_MESSAGE_MARKER, ITEM_IDENTIFIER,
     };
     use crate::plaid::PlaidService;
 
     pub(in crate::graphql) struct Fixture {
-        pub(in crate::graphql) _dir: tempfile::TempDir,
-        pub(in crate::graphql) schema: AppSchema,
+        pub(in crate::graphql) _directory: tempfile::TempDir,
+        pub(in crate::graphql) schema: ApplicationSchema,
         pub(in crate::graphql) mock: MockPlaid,
         pub(in crate::graphql) plaid: Option<Arc<PlaidService>>,
         /// The ledger's task list a webhook's work joins.
@@ -725,20 +762,26 @@ pub(super) mod tests {
 
     /// [`fixture`] with Plaid on under `config`, or off.
     pub(in crate::graphql) async fn fixture_with(
-        config: Option<crate::config::PlaidConfig>,
+        configuration: Option<crate::config::PlaidConfiguration>,
     ) -> Fixture {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let service = ledger::service::LedgerService::boot(
-            dir.path().join("ledger.bean"),
+            directory.path().join("ledger.bean"),
             "test-node".to_owned(),
         )
         .unwrap();
         let ledger: SharedLedger = Arc::new(RwLock::new(service));
         let mock = MockPlaid::default();
-        let plaid = if let Some(config) = config {
+        let plaid = if let Some(configuration) = configuration {
             let url = mock.serve().await;
-            let service =
-                PlaidService::start_at("acme", dir.path(), &config, &mock::env(), &url).unwrap();
+            let service = PlaidService::start_at(
+                "acme",
+                directory.path(),
+                &configuration,
+                &mock::environment(),
+                &url,
+            )
+            .unwrap();
             Some(Arc::new(service))
         } else {
             None
@@ -747,14 +790,14 @@ pub(super) mod tests {
             ledger,
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             false,
             None,
             None,
             plaid.clone(),
         );
         Fixture {
-            _dir: dir,
+            _directory: directory,
             schema,
             mock,
             plaid,
@@ -762,9 +805,13 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::graphql) async fn run(schema: &AppSchema, role: Role, query: &str) -> Value {
+    pub(in crate::graphql) async fn run(
+        schema: &ApplicationSchema,
+        role: Role,
+        query: &str,
+    ) -> Value {
         let caller = Caller {
-            who: CallerId::User("u_0123456789abcdef".to_owned()),
+            who: CallerIdentifier::User("u_0123456789abcdef".to_owned()),
             role,
         };
         let response = schema
@@ -790,26 +837,27 @@ pub(super) mod tests {
     #[tokio::test]
     async fn plaid_mutations_need_an_admin_key() {
         let fixture = fixture(true).await;
-        let disconnect = format!(r#"mutation {{ disconnectBank(itemId: "{ITEM_ID}") }}"#);
+        let disconnect = format!(r#"mutation {{ disconnectBank(itemId: "{ITEM_IDENTIFIER}") }}"#);
         let map = format!(
-            r#"mutation {{ mapBankAccount(itemId: "{ITEM_ID}", accountId: "acc1", ledgerAccount: "Assets:Bank") {{ itemId }} }}"#
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1", ledgerAccount: "Assets:Bank") {{ itemId }} }}"#
         );
-        let sync = sync();
-        let refresh =
-            format!(r#"mutation {{ refreshBankAccounts(itemId: "{ITEM_ID}") {{ itemId }} }}"#);
+        let synchronize = synchronize();
+        let refresh = format!(
+            r#"mutation {{ refreshBankAccounts(itemId: "{ITEM_IDENTIFIER}") {{ itemId }} }}"#
+        );
         let unmap = format!(
-            r#"mutation {{ unmapBankAccount(itemId: "{ITEM_ID}", accountId: "acc1") {{ itemId }} }}"#
+            r#"mutation {{ unmapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1") {{ itemId }} }}"#
         );
         let sandbox = "mutation { connectSandboxBank { itemId } }";
-        let reset = format!(r#"mutation {{ resetSandboxLogin(itemId: "{ITEM_ID}") }}"#);
+        let reset = format!(r#"mutation {{ resetSandboxLogin(itemId: "{ITEM_IDENTIFIER}") }}"#);
         let webhooks = "mutation { updateBankWebhooks }";
-        let fire = format!(r#"mutation {{ fireSandboxWebhook(itemId: "{ITEM_ID}") }}"#);
+        let fire = format!(r#"mutation {{ fireSandboxWebhook(itemId: "{ITEM_IDENTIFIER}") }}"#);
         for query in [
             LINK,
             CONNECT,
             disconnect.as_str(),
             map.as_str(),
-            sync.as_str(),
+            synchronize.as_str(),
             refresh.as_str(),
             unmap.as_str(),
             sandbox,
@@ -839,7 +887,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn plaid_fields_are_refused_where_plaid_is_off() {
         let fixture = fixture(false).await;
-        let disconnect = format!(r#"mutation {{ disconnectBank(itemId: "{ITEM_ID}") }}"#);
+        let disconnect = format!(r#"mutation {{ disconnectBank(itemId: "{ITEM_IDENTIFIER}") }}"#);
         for query in [LINK, CONNECT, BANKS, disconnect.as_str()] {
             let body = run(&fixture.schema, Role::Admin, query).await;
             assert_eq!(code(&body), Some("PLAID_NOT_ENABLED"), "{query}: {body}");
@@ -887,7 +935,7 @@ pub(super) mod tests {
         tracing::callsite::rebuild_interest_cache();
 
         let fixture = fixture(true).await;
-        let disconnect = format!(r#"mutation {{ disconnectBank(itemId: "{ITEM_ID}") }}"#);
+        let disconnect = format!(r#"mutation {{ disconnectBank(itemId: "{ITEM_IDENTIFIER}") }}"#);
         let mut bodies = Vec::new();
         for query in [LINK, CONNECT, BANKS, disconnect.as_str(), BANKS] {
             let body = run(&fixture.schema, Role::Admin, query).await;
@@ -931,7 +979,7 @@ pub(super) mod tests {
         assert!(!body.to_string().contains(ERROR_MESSAGE_MARKER), "{body}");
     }
 
-    pub(in crate::graphql) async fn operator(schema: &AppSchema, query: &str) -> Value {
+    pub(in crate::graphql) async fn operator(schema: &ApplicationSchema, query: &str) -> Value {
         let response = schema
             .execute(async_graphql::Request::new(query).data(Caller::operator()))
             .await;
@@ -948,9 +996,9 @@ pub(super) mod tests {
     /// [`mapped`] with Plaid on under `config`.
     pub(in crate::graphql) async fn mapped_with(
         suspense: bool,
-        config: crate::config::PlaidConfig,
+        configuration: crate::config::PlaidConfiguration,
     ) -> Fixture {
-        let fixture = fixture_with(Some(config)).await;
+        let fixture = fixture_with(Some(configuration)).await;
         let mut accounts = vec!["Assets:Bank:Checking"];
         if suspense {
             accounts.push("Expenses:Uncategorized");
@@ -966,7 +1014,7 @@ pub(super) mod tests {
         let body = operator(&fixture.schema, CONNECT).await;
         assert!(body["errors"].is_null(), "{body}");
         let map = format!(
-            r#"mutation {{ mapBankAccount(itemId: "{ITEM_ID}", accountId: "acc1", ledgerAccount: "Assets:Bank:Checking") {{ accounts {{ accountId ledgerAccount }} }} }}"#
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1", ledgerAccount: "Assets:Bank:Checking") {{ accounts {{ accountId ledgerAccount }} }} }}"#
         );
         let body = operator(&fixture.schema, &map).await;
         assert!(body["errors"].is_null(), "{body}");
@@ -977,9 +1025,9 @@ pub(super) mod tests {
         fixture
     }
 
-    fn sync() -> String {
+    fn synchronize() -> String {
         format!(
-            r#"mutation {{ syncBank(itemId: "{ITEM_ID}") {{ imported alreadyImported skippedPending skippedUnmapped skippedBeforeStart needsReview {{ transactionId reason }} stoppedBy }} }}"#
+            r#"mutation {{ syncBank(itemId: "{ITEM_IDENTIFIER}") {{ imported alreadyImported skippedPending skippedUnmapped skippedBeforeStart needsReview {{ transactionId reason }} stoppedBy }} }}"#
         )
     }
 
@@ -993,7 +1041,7 @@ pub(super) mod tests {
     ) -> Value {
         serde_json::json!({
             "added": added, "modified": changed,
-            "removed": removed.iter().map(|id| serde_json::json!({ "transaction_id": id })).collect::<Vec<_>>(),
+            "removed": removed.iter().map(|identifier| serde_json::json!({ "transaction_id": identifier })).collect::<Vec<_>>(),
             "next_cursor": "c1", "has_more": false,
         })
     }
@@ -1005,20 +1053,20 @@ pub(super) mod tests {
     ///
     /// Bug-catch: keeping Plaid's sign posts every payment as a deposit.
     #[tokio::test]
-    async fn a_sync_writes_one_entry_per_posted_transaction() {
+    async fn a_synchronize_writes_one_entry_per_posted_transaction() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![
-                mock::sync_transaction("t1", "acc1", 12.34, "2026-11-01", false),
-                mock::sync_transaction("t2", "acc1", 3.0, "2026-11-02", true),
-                mock::sync_transaction("t3", "acc2", 50.0, "2026-11-02", false),
-                mock::sync_transaction("t4", "acc1", -200.0, "2026-11-03", false),
+                mock::synchronize_transaction("t1", "acc1", 12.34, "2026-11-01", false),
+                mock::synchronize_transaction("t2", "acc1", 3.0, "2026-11-02", true),
+                mock::synchronize_transaction("t3", "acc2", 50.0, "2026-11-02", false),
+                mock::synchronize_transaction("t4", "acc1", -200.0, "2026-11-03", false),
             ],
             vec![],
             vec![],
         ));
 
-        let body = operator(&fixture.schema, &sync()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         assert!(body["errors"].is_null(), "{body}");
         let counts = &body["data"]["syncBank"];
         assert_eq!(counts["imported"], 2, "{body}");
@@ -1070,10 +1118,10 @@ pub(super) mod tests {
     /// Bug-catch: without the link check, a second admin's sync doubles the
     /// books (the content id alone only catches the same person twice).
     #[tokio::test]
-    async fn a_repeated_sync_imports_nothing_twice() {
+    async fn a_repeated_synchronize_imports_nothing_twice() {
         let fixture = mapped(true).await;
         let added = || {
-            vec![mock::sync_transaction(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 12.34,
@@ -1081,12 +1129,12 @@ pub(super) mod tests {
                 false,
             )]
         };
-        fixture.mock.sync_page(page(added(), vec![], vec![]));
-        fixture.mock.sync_page(page(added(), vec![], vec![]));
+        fixture.mock.synchronize_page(page(added(), vec![], vec![]));
+        fixture.mock.synchronize_page(page(added(), vec![], vec![]));
 
-        let first = operator(&fixture.schema, &sync()).await;
+        let first = operator(&fixture.schema, &synchronize()).await;
         assert_eq!(first["data"]["syncBank"]["imported"], 1, "{first}");
-        let second = run(&fixture.schema, Role::Admin, &sync()).await;
+        let second = run(&fixture.schema, Role::Admin, &synchronize()).await;
         assert_eq!(second["data"]["syncBank"]["imported"], 0, "{second}");
         assert_eq!(second["data"]["syncBank"]["alreadyImported"], 1);
         let journal = operator(&fixture.schema, JOURNAL).await;
@@ -1107,16 +1155,16 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_transaction_before_the_start_date_is_skipped() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![
-                mock::sync_transaction("t1", "acc1", 1.0, "2026-11-01", false),
-                mock::sync_transaction("t2", "acc1", 2.0, "2025-06-01", false),
+                mock::synchronize_transaction("t1", "acc1", 1.0, "2026-11-01", false),
+                mock::synchronize_transaction("t2", "acc1", 2.0, "2025-06-01", false),
             ],
             vec![],
             vec![],
         ));
 
-        let body = operator(&fixture.schema, &sync()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         assert!(body["errors"].is_null(), "{body}");
         assert_eq!(body["data"]["syncBank"]["imported"], 1, "{body}");
         assert_eq!(body["data"]["syncBank"]["skippedBeforeStart"], 1);
@@ -1132,41 +1180,41 @@ pub(super) mod tests {
     /// Bug-catch: stopping at the refused entry leaves the cursor where it
     /// was, and every later sync of the bank stops at the same entry.
     #[tokio::test]
-    async fn an_entry_the_ledger_refuses_is_noted_and_the_sync_goes_on() {
+    async fn an_entry_the_ledger_refuses_is_noted_and_the_synchronize_goes_on() {
         let fixture = mapped(true).await;
         let open = r#"mutation { openAccount(name: "Assets:Bank:Dollars", date: "2026-01-01", currencies: ["USD"]) }"#;
         let body = operator(&fixture.schema, open).await;
         assert!(body["errors"].is_null(), "{body}");
         let map = format!(
-            r#"mutation {{ mapBankAccount(itemId: "{ITEM_ID}", accountId: "acc1", ledgerAccount: "Assets:Bank:Dollars") {{ itemId }} }}"#
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1", ledgerAccount: "Assets:Bank:Dollars") {{ itemId }} }}"#
         );
         let body = operator(&fixture.schema, &map).await;
         assert!(body["errors"].is_null(), "{body}");
-        let mut euros = mock::sync_transaction("t2", "acc1", 2.0, "2026-10-01", false);
+        let mut euros = mock::synchronize_transaction("t2", "acc1", 2.0, "2026-10-01", false);
         euros["iso_currency_code"] = serde_json::json!("EUR");
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![
                 euros,
-                mock::sync_transaction("t1", "acc1", 1.0, "2026-11-01", false),
+                mock::synchronize_transaction("t1", "acc1", 1.0, "2026-11-01", false),
             ],
             vec![],
             vec![],
         ));
 
-        let body = operator(&fixture.schema, &sync()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         assert!(body["errors"].is_null(), "{body}");
-        let sync_result = &body["data"]["syncBank"];
-        assert_eq!(sync_result["imported"], 1, "{body}");
-        assert_eq!(sync_result["needsReview"][0]["transactionId"], "t2");
+        let synchronize_result = &body["data"]["syncBank"];
+        assert_eq!(synchronize_result["imported"], 1, "{body}");
+        assert_eq!(synchronize_result["needsReview"][0]["transactionId"], "t2");
         assert!(
-            sync_result["needsReview"][0]["reason"]
+            synchronize_result["needsReview"][0]["reason"]
                 .as_str()
                 .unwrap()
                 .contains("ACCOUNT_CURRENCY_MISMATCH"),
             "{body}"
         );
-        operator(&fixture.schema, &sync()).await;
-        let bodies = fixture.mock.sync_bodies();
+        operator(&fixture.schema, &synchronize()).await;
+        let bodies = fixture.mock.synchronize_bodies();
         assert_eq!(bodies[1]["cursor"], "c1", "the cursor was stored");
     }
 
@@ -1178,8 +1226,8 @@ pub(super) mod tests {
     #[tokio::test]
     async fn changed_imported_transactions_are_counted_for_review() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 1.0,
@@ -1189,9 +1237,9 @@ pub(super) mod tests {
             vec![],
             vec![],
         ));
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![],
-            vec![mock::sync_transaction(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 1.5,
@@ -1200,8 +1248,8 @@ pub(super) mod tests {
             )],
             vec!["t1", "pending-never-imported"],
         ));
-        operator(&fixture.schema, &sync()).await;
-        let body = operator(&fixture.schema, &sync()).await;
+        operator(&fixture.schema, &synchronize()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         let review = body["data"]["syncBank"]["needsReview"]
             .as_array()
             .unwrap()
@@ -1217,14 +1265,14 @@ pub(super) mod tests {
     /// Bug-catch: syncing anyway asks Plaid for the history and then refuses
     /// every entry, one by one.
     #[tokio::test]
-    async fn a_sync_and_a_mapping_need_open_accounts() {
+    async fn a_synchronize_and_a_mapping_need_open_accounts() {
         let fixture = mapped(false).await;
-        let body = operator(&fixture.schema, &sync()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         assert_eq!(code(&body), Some("ACCOUNT_NOT_OPEN"), "{body}");
-        assert!(fixture.mock.sync_bodies().is_empty());
+        assert!(fixture.mock.synchronize_bodies().is_empty());
 
         let map = format!(
-            r#"mutation {{ mapBankAccount(itemId: "{ITEM_ID}", accountId: "acc2", ledgerAccount: "Assets:Bank:Savings") {{ itemId }} }}"#
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc2", ledgerAccount: "Assets:Bank:Savings") {{ itemId }} }}"#
         );
         let body = operator(&fixture.schema, &map).await;
         assert_eq!(code(&body), Some("ACCOUNT_NOT_OPEN"), "{body}");
@@ -1237,8 +1285,8 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_zero_amount_is_noted() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 0.0,
@@ -1248,7 +1296,7 @@ pub(super) mod tests {
             vec![],
             vec![],
         ));
-        let body = operator(&fixture.schema, &sync()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         assert_eq!(body["data"]["syncBank"]["imported"], 0, "{body}");
         let reason = body["data"]["syncBank"]["needsReview"][0]["reason"]
             .as_str()
@@ -1265,23 +1313,23 @@ pub(super) mod tests {
     /// than the request timeout start over at every sync, and never arrive;
     /// answering with the error alone loses the stored page's notes for good.
     #[tokio::test]
-    async fn a_sync_cut_short_goes_on_from_its_last_page() {
+    async fn a_synchronize_cut_short_goes_on_from_its_last_page() {
         let fixture = mapped(true).await;
-        let mut euros = mock::sync_transaction("t0", "acc1", 2.0, "2026-10-01", false);
+        let mut euros = mock::synchronize_transaction("t0", "acc1", 2.0, "2026-10-01", false);
         euros["iso_currency_code"] = serde_json::json!("EUR");
         let open = r#"mutation { openAccount(name: "Assets:Bank:Dollars", date: "2026-01-01", currencies: ["USD"]) }"#;
         assert!(operator(&fixture.schema, open).await["errors"].is_null());
         let map = format!(
-            r#"mutation {{ mapBankAccount(itemId: "{ITEM_ID}", accountId: "acc1", ledgerAccount: "Assets:Bank:Dollars") {{ itemId }} }}"#
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1", ledgerAccount: "Assets:Bank:Dollars") {{ itemId }} }}"#
         );
         assert!(operator(&fixture.schema, &map).await["errors"].is_null());
-        fixture.mock.sync_page(serde_json::json!({
-            "added": [euros, mock::sync_transaction("t1", "acc1", 1.0, "2026-11-01", false)],
+        fixture.mock.synchronize_page(serde_json::json!({
+            "added": [euros, mock::synchronize_transaction("t1", "acc1", 1.0, "2026-11-01", false)],
             "modified": [], "removed": [], "next_cursor": "c1", "has_more": true,
         }));
-        fixture.mock.sync_error(500, "INTERNAL_SERVER_ERROR");
+        fixture.mock.synchronize_error(500, "INTERNAL_SERVER_ERROR");
 
-        let body = operator(&fixture.schema, &sync()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         assert!(body["errors"].is_null(), "{body}");
         let result = &body["data"]["syncBank"];
         assert!(
@@ -1297,8 +1345,8 @@ pub(super) mod tests {
             journal.to_string().contains("plaid-t1"),
             "page one written: {journal}"
         );
-        operator(&fixture.schema, &sync()).await;
-        let bodies = fixture.mock.sync_bodies();
+        operator(&fixture.schema, &synchronize()).await;
+        let bodies = fixture.mock.synchronize_bodies();
         assert_eq!(bodies.last().unwrap()["cursor"], "c1", "{bodies:?}");
     }
 
@@ -1322,19 +1370,19 @@ pub(super) mod tests {
         }
         operator(&fixture.schema, CONNECT).await;
         let map = format!(
-            r#"mutation {{ mapBankAccount(itemId: "{ITEM_ID}", accountId: "acc1", ledgerAccount: "Assets:Bank:Checking") {{ itemId }} }}"#
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1", ledgerAccount: "Assets:Bank:Checking") {{ itemId }} }}"#
         );
         assert!(operator(&fixture.schema, &map).await["errors"].is_null());
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![
-                mock::sync_transaction("t1", "acc1", 1.0, "2026-03-01", false),
-                mock::sync_transaction("t2", "acc1", 1.0, "2026-07-01", false),
+                mock::synchronize_transaction("t1", "acc1", 1.0, "2026-03-01", false),
+                mock::synchronize_transaction("t2", "acc1", 1.0, "2026-07-01", false),
             ],
             vec![],
             vec![],
         ));
 
-        let body = operator(&fixture.schema, &sync()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         let result = &body["data"]["syncBank"];
         assert_eq!(result["imported"], 1, "{body}");
         assert_eq!(result["skippedBeforeStart"], 1);
@@ -1349,7 +1397,7 @@ pub(super) mod tests {
     async fn a_bank_account_is_not_mapped_to_the_suspense_account() {
         let fixture = mapped(true).await;
         let map = format!(
-            r#"mutation {{ mapBankAccount(itemId: "{ITEM_ID}", accountId: "acc2", ledgerAccount: "Expenses:Uncategorized") {{ itemId }} }}"#
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc2", ledgerAccount: "Expenses:Uncategorized") {{ itemId }} }}"#
         );
         let body = operator(&fixture.schema, &map).await;
         assert_eq!(code(&body), Some("INVALID_INPUT"), "{body}");
@@ -1362,14 +1410,16 @@ pub(super) mod tests {
     #[tokio::test]
     async fn an_over_long_description_is_cut_and_imported() {
         let fixture = mapped(true).await;
-        let mut long = mock::sync_transaction("t1", "acc1", 1.0, "2026-11-01", false);
+        let mut long = mock::synchronize_transaction("t1", "acc1", 1.0, "2026-11-01", false);
         // One byte, then two-byte characters: the cut at 10,000 bytes falls
         // inside one, and must step back to its start.
         long["name"] = serde_json::json!(format!("a{}", "é".repeat(8_000)));
         long["merchant_name"] = serde_json::json!("m".repeat(5_000));
-        fixture.mock.sync_page(page(vec![long], vec![], vec![]));
+        fixture
+            .mock
+            .synchronize_page(page(vec![long], vec![], vec![]));
 
-        let body = operator(&fixture.schema, &sync()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         assert_eq!(body["data"]["syncBank"]["imported"], 1, "{body}");
         let journal = operator(&fixture.schema, JOURNAL).await;
         let entry = &journal["data"]["journal"].as_array().unwrap()[0];
@@ -1391,10 +1441,10 @@ pub(super) mod tests {
     /// page's store look like a cursor moved under the sync, which then stops
     /// after one page while answering as if it had finished.
     #[tokio::test]
-    async fn a_sync_stores_every_page() {
+    async fn a_synchronize_stores_every_page() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(more(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(more(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 1.0,
@@ -1403,16 +1453,19 @@ pub(super) mod tests {
             )],
             "c1",
         ));
-        fixture.mock.sync_page(serde_json::json!({
-            "added": [mock::sync_transaction("t2", "acc1", 2.0, "2026-11-02", false)],
+        fixture.mock.synchronize_page(serde_json::json!({
+            "added": [mock::synchronize_transaction("t2", "acc1", 2.0, "2026-11-02", false)],
             "modified": [], "removed": [], "next_cursor": "c2", "has_more": false,
         }));
 
-        let body = operator(&fixture.schema, &sync()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         assert_eq!(body["data"]["syncBank"]["imported"], 2, "{body}");
         assert!(body["data"]["syncBank"]["stoppedBy"].is_null());
-        operator(&fixture.schema, &sync()).await;
-        assert_eq!(fixture.mock.sync_bodies().last().unwrap()["cursor"], "c2");
+        operator(&fixture.schema, &synchronize()).await;
+        assert_eq!(
+            fixture.mock.synchronize_bodies().last().unwrap()["cursor"],
+            "c2"
+        );
     }
 
     /// When Plaid restarts the pages, a transaction written before the
@@ -1423,8 +1476,8 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_restart_notes_what_changed_under_it() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(more(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(more(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 10.0,
@@ -1435,9 +1488,9 @@ pub(super) mod tests {
         ));
         fixture
             .mock
-            .sync_error(400, "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION");
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+            .synchronize_error(400, "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION");
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 12.0,
@@ -1448,13 +1501,13 @@ pub(super) mod tests {
             vec![],
         ));
 
-        let body = operator(&fixture.schema, &sync()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         let result = &body["data"]["syncBank"];
         assert_eq!(result["imported"], 1, "{body}");
         assert_eq!(result["alreadyImported"], 1);
         assert_eq!(result["needsReview"][0]["transactionId"], "t1", "{body}");
         assert!(
-            fixture.mock.sync_bodies()[2].get("cursor").is_none(),
+            fixture.mock.synchronize_bodies()[2].get("cursor").is_none(),
             "restarted"
         );
     }
@@ -1467,10 +1520,10 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_restart_goes_back_to_the_last_finished_series() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(page(vec![], vec![], vec![]));
-        operator(&fixture.schema, &sync()).await;
-        fixture.mock.sync_page(more(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(vec![], vec![], vec![]));
+        operator(&fixture.schema, &synchronize()).await;
+        fixture.mock.synchronize_page(more(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 1.0,
@@ -1479,18 +1532,22 @@ pub(super) mod tests {
             )],
             "c2",
         ));
-        fixture.mock.sync_error(500, "INTERNAL_SERVER_ERROR");
-        operator(&fixture.schema, &sync()).await;
+        fixture.mock.synchronize_error(500, "INTERNAL_SERVER_ERROR");
+        operator(&fixture.schema, &synchronize()).await;
         fixture
             .mock
-            .sync_error(400, "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION");
+            .synchronize_error(400, "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION");
 
-        operator(&fixture.schema, &sync()).await;
-        let bodies = fixture.mock.sync_bodies();
-        let n = bodies.len();
-        assert_eq!(bodies[n - 2]["cursor"], "c2", "went on from its last page");
+        operator(&fixture.schema, &synchronize()).await;
+        let bodies = fixture.mock.synchronize_bodies();
+        let count = bodies.len();
         assert_eq!(
-            bodies[n - 1]["cursor"],
+            bodies[count - 2]["cursor"],
+            "c2",
+            "went on from its last page"
+        );
+        assert_eq!(
+            bodies[count - 1]["cursor"],
             "c1",
             "restarted from the finished series"
         );
@@ -1506,7 +1563,7 @@ pub(super) mod tests {
         let fixture = fixture(true).await;
         assert!(operator(&fixture.schema, CONNECT).await["errors"].is_null());
         let query = format!(
-            r#"mutation {{ createPlaidLinkToken(itemId: "{ITEM_ID}") {{ linkToken expiration }} }}"#
+            r#"mutation {{ createPlaidLinkToken(itemId: "{ITEM_IDENTIFIER}") {{ linkToken expiration }} }}"#
         );
 
         let body = run(&fixture.schema, Role::Write, &query).await;
@@ -1540,15 +1597,15 @@ pub(super) mod tests {
             "{banks}"
         );
 
-        operator(&fixture.schema, &sync()).await;
+        operator(&fixture.schema, &synchronize()).await;
         let banks = operator(&fixture.schema, HEALTH).await;
         assert!(
             banks["data"]["connectedBanks"][0]["lastSyncedAt"].is_string(),
             "{banks}"
         );
 
-        fixture.mock.sync_error(400, "ITEM_LOGIN_REQUIRED");
-        let body = operator(&fixture.schema, &sync()).await;
+        fixture.mock.synchronize_error(400, "ITEM_LOGIN_REQUIRED");
+        let body = operator(&fixture.schema, &synchronize()).await;
         assert_eq!(
             body["errors"][0]["extensions"]["plaidCode"],
             "ITEM_LOGIN_REQUIRED"
@@ -1559,7 +1616,7 @@ pub(super) mod tests {
             "{banks}"
         );
 
-        operator(&fixture.schema, &sync()).await;
+        operator(&fixture.schema, &synchronize()).await;
         let banks = operator(&fixture.schema, HEALTH).await;
         assert!(
             banks["data"]["connectedBanks"][0]["lastErrorCode"].is_null(),
@@ -1589,15 +1646,15 @@ pub(super) mod tests {
         )
         .await;
         assert_eq!(
-            body["data"]["connectSandboxBank"]["itemId"], ITEM_ID,
+            body["data"]["connectSandboxBank"]["itemId"], ITEM_IDENTIFIER,
             "{body}"
         );
         let map = format!(
-            r#"mutation {{ mapBankAccount(itemId: "{ITEM_ID}", accountId: "acc1", ledgerAccount: "Assets:Bank:Checking") {{ itemId }} }}"#
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1", ledgerAccount: "Assets:Bank:Checking") {{ itemId }} }}"#
         );
         assert!(operator(&fixture.schema, &map).await["errors"].is_null());
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 4.5,
@@ -1607,19 +1664,20 @@ pub(super) mod tests {
             vec![],
             vec![],
         ));
-        let body = operator(&fixture.schema, &sync()).await;
+        let body = operator(&fixture.schema, &synchronize()).await;
         assert_eq!(body["data"]["syncBank"]["imported"], 1, "{body}");
 
-        let reset = format!(r#"mutation {{ resetSandboxLogin(itemId: "{ITEM_ID}") }}"#);
+        let reset = format!(r#"mutation {{ resetSandboxLogin(itemId: "{ITEM_IDENTIFIER}") }}"#);
         assert_eq!(
             operator(&fixture.schema, &reset).await["data"]["resetSandboxLogin"],
             true
         );
-        let relink =
-            format!(r#"mutation {{ createPlaidLinkToken(itemId: "{ITEM_ID}") {{ linkToken }} }}"#);
+        let relink = format!(
+            r#"mutation {{ createPlaidLinkToken(itemId: "{ITEM_IDENTIFIER}") {{ linkToken }} }}"#
+        );
         assert!(operator(&fixture.schema, &relink).await["errors"].is_null());
         let refresh = format!(
-            r#"mutation {{ refreshBankAccounts(itemId: "{ITEM_ID}") {{ accounts {{ accountId ledgerAccount }} }} }}"#
+            r#"mutation {{ refreshBankAccounts(itemId: "{ITEM_IDENTIFIER}") {{ accounts {{ accountId ledgerAccount }} }} }}"#
         );
         let body = operator(&fixture.schema, &refresh).await;
         assert_eq!(
@@ -1628,7 +1686,7 @@ pub(super) mod tests {
             "{body}"
         );
         let unmap = format!(
-            r#"mutation {{ unmapBankAccount(itemId: "{ITEM_ID}", accountId: "acc1") {{ accounts {{ ledgerAccount }} }} }}"#
+            r#"mutation {{ unmapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1") {{ accounts {{ ledgerAccount }} }} }}"#
         );
         let body = operator(&fixture.schema, &unmap).await;
         assert!(
@@ -1649,11 +1707,11 @@ pub(super) mod tests {
         // A key of its own each time: the node caches a key by its id, as it
         // should, so a second key under one id would be refused.
         static KEYS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = KEYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let signer = crate::plaid_webhook::tests::Signer::new(&format!("k{n}"));
+        let number = KEYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let signer = crate::plaid_webhook::tests::Signer::new(&format!("k{number}"));
         *fixture.mock.webhook_key.lock().unwrap() = Some(signer.jwk(None));
         let mut body = serde_json::json!({
-            "webhook_type": kind, "webhook_code": code, "item_id": ITEM_ID,
+            "webhook_type": kind, "webhook_code": code, "item_id": ITEM_IDENTIFIER,
             "environment": "sandbox",
         });
         if let Some(error) = error {
@@ -1720,8 +1778,8 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_webhook_fills_the_inbox_by_default() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 3.0,
@@ -1760,14 +1818,14 @@ pub(super) mod tests {
     async fn a_webhook_syncs_the_bank_on_its_own() {
         let fixture = mapped_with(
             true,
-            crate::config::PlaidConfig {
+            crate::config::PlaidConfiguration {
                 webhook_import: crate::config::WebhookImport::Entries,
                 ..mock::enabled()
             },
         )
         .await;
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 3.0,
@@ -1837,7 +1895,7 @@ pub(super) mod tests {
         let (headers, _) = signed_webhook(&fixture, "ITEM", "ERROR", Some("ITEM_LOGIN_REQUIRED"));
         let forged = axum::body::Bytes::from(
             serde_json::json!({
-                "webhook_type": "ITEM", "webhook_code": "ERROR", "item_id": ITEM_ID,
+                "webhook_type": "ITEM", "webhook_code": "ERROR", "item_id": ITEM_IDENTIFIER,
                 "error": { "error_code": "FORGED" },
             })
             .to_string(),
@@ -1868,7 +1926,7 @@ pub(super) mod tests {
     /// days before the bank's access ends; work outside the ledger's tasks
     /// goes on writing after the ledger stops.
     #[tokio::test]
-    async fn a_consent_notice_outlives_a_sync() {
+    async fn a_consent_notice_outlives_a_synchronize() {
         let fixture = mapped(true).await;
         let (headers, body) = signed_webhook(&fixture, "ITEM", "PENDING_EXPIRATION", None);
         assert_eq!(
@@ -1887,7 +1945,7 @@ pub(super) mod tests {
         .await;
         assert!(noted);
 
-        operator(&fixture.schema, &sync()).await;
+        operator(&fixture.schema, &synchronize()).await;
         let banks = operator(&fixture.schema, NOTICE).await;
         assert_eq!(
             banks["data"]["connectedBanks"][0]["lastNotice"], "PENDING_EXPIRATION",
@@ -1955,10 +2013,12 @@ pub(super) mod tests {
     /// Bug-catch: the clearing done only with a sync of its own is lost
     /// whenever a sync is queued, and the notice stays.
     #[tokio::test]
-    async fn a_repaired_login_clears_the_notice_with_a_sync_queued() {
+    async fn a_repaired_login_clears_the_notice_with_a_synchronize_queued() {
         let fixture = noticed().await;
         let plaid = Arc::clone(fixture.plaid.as_ref().unwrap());
-        let mut queued = plaid.queue_webhook_sync(ITEM_ID).expect("free");
+        let mut queued = plaid
+            .queue_webhook_synchronize(ITEM_IDENTIFIER)
+            .expect("free");
         let (headers, body) = signed_webhook(&fixture, "ITEM", "LOGIN_REPAIRED", None);
         assert_eq!(
             deliver(&fixture, &headers, body).await,

@@ -23,23 +23,23 @@ pub const ANTI_ENTROPY_ALPN_V2: &[u8] = b"openledger/anti-entropy/2";
 pub const WIRE_VERSION_V2: u64 = 2;
 
 /// Maximum message size (16 MiB per §3.4.1).
-pub const MAX_MESSAGE_SIZE: u32 = 16 * 1024 * 1024;
+pub const MAXIMUM_MESSAGE_SIZE: u32 = 16 * 1024 * 1024;
 
 /// Maximum `Supply.entries` in one message (H-2).
-pub const MAX_SUPPLY_ENTRIES: usize = 256;
+pub const MAXIMUM_SUPPLY_ENTRIES: usize = 256;
 
 /// Maximum `Want.ids` in one message (H-2).
-pub const MAX_WANT_IDS: usize = 1024;
+pub const MAXIMUM_WANT_IDENTIFIERS: usize = 1024;
 
 /// Maximum `HaveHeads` id lists in one message (H-2).
-pub const MAX_HAVE_HEADS: usize = 4096;
+pub const MAXIMUM_HAVE_HEADS: usize = 4096;
 
 /// Characters in a content id.
 ///
-/// `ledger::hash::compute_content_id` is a SHA-256 rendered as lowercase hex,
+/// `ledger::hash::compute_content_identifier` is a SHA-256 rendered as lowercase hex,
 /// so every txid and every directive id is exactly this long — which is what
 /// lets a receiver state an id budget in BYTES rather than only in ids (M-26).
-pub const CONTENT_ID_LEN: usize = 64;
+pub const CONTENT_IDENTIFIER_LENGTH: usize = 64;
 
 /// Is `id` a well-formed content id — exactly `^[0-9a-f]{64}$` (L-29, M-26, L-53)?
 ///
@@ -58,24 +58,24 @@ pub const CONTENT_ID_LEN: usize = 64;
 /// Byte-wise rather than `char`-wise on purpose: the length test is on bytes, so
 /// a multi-byte character would otherwise make `len()` and "64 characters"
 /// disagree. Restricting to ASCII hex makes the two the same statement.
-pub fn is_content_id(id: &str) -> bool {
-    id.len() == CONTENT_ID_LEN
-        && id
+pub fn is_content_identifier(identifier: &str) -> bool {
+    identifier.len() == CONTENT_IDENTIFIER_LENGTH
+        && identifier
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Sender-side byte budget for one `Supply` frame (H-02).
 ///
-/// `MAX_SUPPLY_ENTRIES` alone does not bound the frame: 256 entries with a
-/// 1 MiB `economic_bean` each is far past `MAX_MESSAGE_SIZE`. Senders fill a
+/// `MAXIMUM_SUPPLY_ENTRIES` alone does not bound the frame: 256 entries with a
+/// 1 MiB `economic_bean` each is far past `MAXIMUM_MESSAGE_SIZE`. Senders fill a
 /// `Supply` up to this budget, leaving 1 MiB of headroom under the 16 MiB
 /// receive cap for CBOR framing overhead.
 pub const SUPPLY_FRAME_BUDGET_BYTES: usize = 15 * 1024 * 1024;
 
-/// Per-value cap on an envelope value, as `union_merge::MAX_ENVELOPE_VALUE_LEN`
+/// Per-value cap on an envelope value, as `union_merge::MAXIMUM_ENVELOPE_VALUE_LENGTH`
 /// enforces it on every arriving entry (M-4). Restated here only because that
-/// constant is module-private; it feeds [`MAX_LEGAL_SUPPLY_ENTRY_BYTES`] and
+/// constant is module-private; it feeds [`MAXIMUM_LEGAL_SUPPLY_ENTRY_BYTES`] and
 /// must be kept in step with it (making that one `pub(crate)` and aliasing it
 /// here would remove the restatement).
 const LEGAL_ENVELOPE_VALUE_BYTES: usize = 32 * 1024;
@@ -100,10 +100,10 @@ const fn envelope_key_bytes(keys: &[&str]) -> usize {
 /// `anti_entropy::truncate_supply` measures it: the economic body at its cap,
 /// every allowed envelope key present with its value at the cap, a content id,
 /// and the per-entry CBOR framing allowance.
-const MAX_LEGAL_SUPPLY_ENTRY_BYTES: usize = ledger::service::MAX_ECONOMIC_BEAN_LENGTH
+const MAXIMUM_LEGAL_SUPPLY_ENTRY_BYTES: usize = ledger::service::MAXIMUM_ECONOMIC_BEAN_LENGTH
     + envelope_key_bytes(ledger::service::ENVELOPE_KEYS)
     + ledger::service::ENVELOPE_KEYS.len() * LEGAL_ENVELOPE_VALUE_BYTES
-    + CONTENT_ID_LEN
+    + CONTENT_IDENTIFIER_LENGTH
     + LEGAL_SUPPLY_ENTRY_FRAMING_BYTES;
 
 // Pins the cross-crate coupling between the ledger's body cap and this frame
@@ -116,7 +116,7 @@ const MAX_LEGAL_SUPPLY_ENTRY_BYTES: usize = ledger::service::MAX_ECONOMIC_BEAN_L
 // that directive never propagates and the two ledgers diverge for good, quietly
 // — an H-03-class silent divergence.
 // It cannot happen today only because the largest legal entry (~1.1 MiB, set by
-// `ledger::service::MAX_ECONOMIC_BEAN_LENGTH`) is far below the 15 MiB budget,
+// `ledger::service::MAXIMUM_ECONOMIC_BEAN_LENGTH`) is far below the 15 MiB budget,
 // and those two numbers live in different crates with nothing else tying them
 // together. This makes the build fail instead of the mesh.
 //
@@ -125,7 +125,7 @@ const MAX_LEGAL_SUPPLY_ENTRY_BYTES: usize = ledger::service::MAX_ECONOMIC_BEAN_L
 // the budget, or teach `truncate_supply`/the requester to carry an oversized
 // entry rather than silently dropping it.
 const _: () = assert!(
-    MAX_LEGAL_SUPPLY_ENTRY_BYTES <= SUPPLY_FRAME_BUDGET_BYTES,
+    MAXIMUM_LEGAL_SUPPLY_ENTRY_BYTES <= SUPPLY_FRAME_BUDGET_BYTES,
     "the largest legal SupplyEntry no longer fits SUPPLY_FRAME_BUDGET_BYTES: \
      truncate_supply would send an empty Supply for it and the peer would abandon it (T60)"
 );
@@ -175,20 +175,25 @@ pub enum WireMessage {
     /// Gossip/push hint for a new directive.
     #[serde(rename = "announce")]
     Announce {
-        v: u64,
-        id: String,
+        #[serde(rename = "v")]
+        version: u64,
+        #[serde(rename = "id")]
+        identifier: String,
         kind: DirectiveKind,
     },
 
     /// Advertise the local DAG frontier.
     #[serde(rename = "have_heads")]
     HaveHeads {
-        v: u64,
-        head_txids: Vec<String>,
+        #[serde(rename = "v")]
+        version: u64,
+        #[serde(rename = "head_txids")]
+        head_transaction_identifiers: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        directive_ids: Vec<String>,
+        #[serde(rename = "directive_ids")]
+        directive_identifiers: Vec<String>,
         /// More pages of this advert follow (H-02). A ledger with more than
-        /// `MAX_HAVE_HEADS` ids cannot be advertised in one frame, so the
+        /// `MAXIMUM_HAVE_HEADS` ids cannot be advertised in one frame, so the
         /// advert is paginated. Absent on the wire when `false`, and defaulted
         /// to `false` on decode, so both directions stay compatible with peers
         /// that predate the field.
@@ -198,11 +203,20 @@ pub enum WireMessage {
 
     /// Request missing directives by ID.
     #[serde(rename = "want")]
-    Want { v: u64, ids: Vec<String> },
+    Want {
+        #[serde(rename = "v")]
+        version: u64,
+        #[serde(rename = "ids")]
+        identifiers: Vec<String>,
+    },
 
     /// Supply requested directives.
     #[serde(rename = "supply")]
-    Supply { v: u64, entries: Vec<SupplyEntry> },
+    Supply {
+        #[serde(rename = "v")]
+        version: u64,
+        entries: Vec<SupplyEntry>,
+    },
 }
 
 impl WireMessage {
@@ -241,7 +255,8 @@ pub enum DirectiveKind {
 /// A single entry in a `supply` message.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SupplyEntry {
-    pub id: String,
+    #[serde(rename = "id")]
+    pub identifier: String,
     pub kind: DirectiveKind,
     /// Economic canonical text (without envelope metadata).
     pub economic_bean: String,
@@ -251,47 +266,50 @@ pub struct SupplyEntry {
 
 impl WireMessage {
     /// Create an announce message.
-    pub fn announce(id: String, kind: DirectiveKind) -> Self {
+    pub fn announce(identifier: String, kind: DirectiveKind) -> Self {
         WireMessage::Announce {
-            v: WIRE_VERSION,
-            id,
+            version: WIRE_VERSION,
+            identifier,
             kind,
         }
     }
 
     /// Create a have_heads message (single, final page).
-    pub fn have_heads(head_txids: Vec<String>, directive_ids: Vec<String>) -> Self {
-        Self::have_heads_page(head_txids, directive_ids, false)
+    pub fn have_heads(
+        head_transaction_identifiers: Vec<String>,
+        directive_identifiers: Vec<String>,
+    ) -> Self {
+        Self::have_heads_page(head_transaction_identifiers, directive_identifiers, false)
     }
 
     /// Create one page of a paginated have_heads advert (H-02).
     ///
     /// `more` is `true` on every page but the last.
     pub fn have_heads_page(
-        head_txids: Vec<String>,
-        directive_ids: Vec<String>,
+        head_transaction_identifiers: Vec<String>,
+        directive_identifiers: Vec<String>,
         more: bool,
     ) -> Self {
         WireMessage::HaveHeads {
-            v: WIRE_VERSION,
-            head_txids,
-            directive_ids,
+            version: WIRE_VERSION,
+            head_transaction_identifiers,
+            directive_identifiers,
             more,
         }
     }
 
     /// Create a want message.
-    pub fn want(ids: Vec<String>) -> Self {
+    pub fn want(identifiers: Vec<String>) -> Self {
         WireMessage::Want {
-            v: WIRE_VERSION,
-            ids,
+            version: WIRE_VERSION,
+            identifiers,
         }
     }
 
     /// Create a supply message.
     pub fn supply(entries: Vec<SupplyEntry>) -> Self {
         WireMessage::Supply {
-            v: WIRE_VERSION,
+            version: WIRE_VERSION,
             entries,
         }
     }
@@ -299,10 +317,10 @@ impl WireMessage {
     /// Get the protocol version from any message.
     pub fn version(&self) -> u64 {
         match self {
-            WireMessage::Announce { v, .. }
-            | WireMessage::HaveHeads { v, .. }
-            | WireMessage::Want { v, .. }
-            | WireMessage::Supply { v, .. } => *v,
+            WireMessage::Announce { version, .. }
+            | WireMessage::HaveHeads { version, .. }
+            | WireMessage::Want { version, .. }
+            | WireMessage::Supply { version, .. } => *version,
         }
     }
 
@@ -316,29 +334,35 @@ impl WireMessage {
     /// shared with `NON_SUPPLY_ARRAY_BOUNDS` so both points refuse identically.
     fn check_cardinality(&self) -> Result<(), WireError> {
         match self {
-            WireMessage::Supply { entries, .. } if entries.len() > MAX_SUPPLY_ENTRIES => {
+            WireMessage::Supply { entries, .. } if entries.len() > MAXIMUM_SUPPLY_ENTRIES => {
                 Err(WireError::BatchTooLarge {
                     kind: "supply",
                     count: entries.len(),
-                    max: MAX_SUPPLY_ENTRIES,
+                    maximum: MAXIMUM_SUPPLY_ENTRIES,
                 })
             }
-            WireMessage::Want { ids, .. } if ids.len() > MAX_WANT_IDS => {
+            WireMessage::Want { identifiers, .. }
+                if identifiers.len() > MAXIMUM_WANT_IDENTIFIERS =>
+            {
                 Err(WireError::BatchTooLarge {
                     kind: "want",
-                    count: ids.len(),
-                    max: MAX_WANT_IDS,
+                    count: identifiers.len(),
+                    maximum: MAXIMUM_WANT_IDENTIFIERS,
                 })
             }
             WireMessage::HaveHeads {
-                head_txids,
-                directive_ids,
+                head_transaction_identifiers,
+                directive_identifiers,
                 ..
-            } if head_txids.len() > MAX_HAVE_HEADS || directive_ids.len() > MAX_HAVE_HEADS => {
+            } if head_transaction_identifiers.len() > MAXIMUM_HAVE_HEADS
+                || directive_identifiers.len() > MAXIMUM_HAVE_HEADS =>
+            {
                 Err(WireError::BatchTooLarge {
                     kind: "have_heads",
-                    count: head_txids.len().max(directive_ids.len()),
-                    max: MAX_HAVE_HEADS,
+                    count: head_transaction_identifiers
+                        .len()
+                        .max(directive_identifiers.len()),
+                    maximum: MAXIMUM_HAVE_HEADS,
                 })
             }
             _ => Ok(()),
@@ -371,7 +395,7 @@ impl WireMessage {
     /// prefix at all. T43b widened the same gate to `Want` and `HaveHeads`
     /// without moving it: see [`prescan_frame`].
     pub fn decode_checked(data: &[u8]) -> Result<Self, WireError> {
-        if data.len() > MAX_MESSAGE_SIZE as usize {
+        if data.len() > MAXIMUM_MESSAGE_SIZE as usize {
             return Err(WireError::MessageTooLarge(data.len()));
         }
         prescan_frame(data)?;
@@ -391,31 +415,31 @@ impl WireMessage {
     /// so this is a backstop, not the primary bound.
     pub fn to_wire(&self) -> Result<Vec<u8>, String> {
         let cbor = self.to_cbor()?;
-        if cbor.len() > MAX_MESSAGE_SIZE as usize {
+        if cbor.len() > MAXIMUM_MESSAGE_SIZE as usize {
             return Err(format!(
-                "wire message is {} bytes (max {MAX_MESSAGE_SIZE})",
+                "wire message is {} bytes (max {MAXIMUM_MESSAGE_SIZE})",
                 cbor.len()
             ));
         }
         // T41: the cast is explicit about why it cannot lose bits, instead of
-        // an `as u32` that silently would. `MAX_MESSAGE_SIZE` is 16 MiB and the
+        // an `as u32` that silently would. `MAXIMUM_MESSAGE_SIZE` is 16 MiB and the
         // check immediately above has already refused anything larger, so the
         // conversion is unreachable-on-failure — but a truncating `as` here
         // would be the worst possible bug to reintroduce: the length prefix
         // would name a fraction of the body, and the receiver would decode a
         // short frame and then resynchronize on the remaining bytes as if they
         // were the next frame. Two things keep that unreachable today — the
-        // byte check above, and `MAX_MESSAGE_SIZE` being typed `u32` — and
+        // byte check above, and `MAXIMUM_MESSAGE_SIZE` being typed `u32` — and
         // `try_into` states the dependency so that relaxing either one is a
         // loud local panic rather than a silent protocol desync.
-        let len: u32 = cbor
+        let length: u32 = cbor
             .len()
             .try_into()
             .expect("frame length fits u32: MAX_MESSAGE_SIZE (16 MiB) is checked above");
-        let mut buf = Vec::with_capacity(4 + cbor.len());
-        buf.extend_from_slice(&len.to_be_bytes());
-        buf.extend_from_slice(&cbor);
-        Ok(buf)
+        let mut buffer = Vec::with_capacity(4 + cbor.len());
+        buffer.extend_from_slice(&length.to_be_bytes());
+        buffer.extend_from_slice(&cbor);
+        Ok(buffer)
     }
 
     /// Decode from the length-prefixed wire format.
@@ -423,15 +447,15 @@ impl WireMessage {
         if data.len() < 4 {
             return Err(WireError::InsufficientData);
         }
-        let len = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
-        if len > MAX_MESSAGE_SIZE as usize {
-            return Err(WireError::MessageTooLarge(len));
+        let length = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
+        if length > MAXIMUM_MESSAGE_SIZE as usize {
+            return Err(WireError::MessageTooLarge(length));
         }
-        if data.len() < 4 + len {
+        if data.len() < 4 + length {
             return Err(WireError::InsufficientData);
         }
-        let message = Self::decode_checked(&data[4..4 + len])?;
-        Ok((message, 4 + len))
+        let message = Self::decode_checked(&data[4..4 + length])?;
+        Ok((message, 4 + length))
     }
 }
 
@@ -476,7 +500,7 @@ impl WireCodec {
     }
 
     /// How many leading bytes [`carries_supply_discriminator_in`] reads.
-    pub fn supply_peek_len(self) -> usize {
+    pub fn supply_peek_length(self) -> usize {
         match self {
             WireCodec::V1 => 1 + SUPPLY_TYPE_DISCRIMINATOR.len(),
             WireCodec::V2 => 1 + SUPPLY_VARIANT_DISCRIMINATOR_V2.len(),
@@ -512,23 +536,37 @@ pub(crate) const SUPPLY_V2_BODY_KEYS: &[&[u8]] = &[b"v", b"entries"];
 enum WireFrameV2 {
     #[serde(rename = "announce")]
     Announce {
-        v: u64,
-        id: String,
+        #[serde(rename = "v")]
+        version: u64,
+        #[serde(rename = "id")]
+        identifier: String,
         kind: DirectiveKind,
     },
     #[serde(rename = "have_heads")]
     HaveHeads {
-        v: u64,
-        head_txids: Vec<String>,
+        #[serde(rename = "v")]
+        version: u64,
+        #[serde(rename = "head_txids")]
+        head_transaction_identifiers: Vec<String>,
         #[serde(default)]
-        directive_ids: Vec<String>,
+        #[serde(rename = "directive_ids")]
+        directive_identifiers: Vec<String>,
         #[serde(default)]
         more: bool,
     },
     #[serde(rename = "want")]
-    Want { v: u64, ids: Vec<String> },
+    Want {
+        #[serde(rename = "v")]
+        version: u64,
+        #[serde(rename = "ids")]
+        identifiers: Vec<String>,
+    },
     #[serde(rename = "supply")]
-    Supply { v: u64, entries: Vec<SupplyEntry> },
+    Supply {
+        #[serde(rename = "v")]
+        version: u64,
+        entries: Vec<SupplyEntry>,
+    },
 }
 
 /// The wire-v2 frame, for encoding (borrowed, so a 16 MiB `Supply` is not
@@ -537,23 +575,37 @@ enum WireFrameV2 {
 enum WireFrameV2Ref<'a> {
     #[serde(rename = "announce")]
     Announce {
-        v: u64,
-        id: &'a str,
+        #[serde(rename = "v")]
+        version: u64,
+        #[serde(rename = "id")]
+        identifier: &'a str,
         kind: &'a DirectiveKind,
     },
     #[serde(rename = "have_heads")]
     HaveHeads {
-        v: u64,
-        head_txids: &'a [String],
+        #[serde(rename = "v")]
+        version: u64,
+        #[serde(rename = "head_txids")]
+        head_transaction_identifiers: &'a [String],
         #[serde(skip_serializing_if = "<[String]>::is_empty")]
-        directive_ids: &'a [String],
+        #[serde(rename = "directive_ids")]
+        directive_identifiers: &'a [String],
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         more: bool,
     },
     #[serde(rename = "want")]
-    Want { v: u64, ids: &'a [String] },
+    Want {
+        #[serde(rename = "v")]
+        version: u64,
+        #[serde(rename = "ids")]
+        identifiers: &'a [String],
+    },
     #[serde(rename = "supply")]
-    Supply { v: u64, entries: &'a [SupplyEntry] },
+    Supply {
+        #[serde(rename = "v")]
+        version: u64,
+        entries: &'a [SupplyEntry],
+    },
 }
 
 impl WireFrameV2 {
@@ -561,22 +613,33 @@ impl WireFrameV2 {
     /// says `v: 2`; the in-memory message keeps [`WIRE_VERSION`], which is what
     /// every in-memory reader of `v` compares against.
     fn into_message(self) -> Result<WireMessage, WireError> {
-        let (v, message) = match self {
-            WireFrameV2::Announce { v, id, kind } => (v, WireMessage::announce(id, kind)),
+        let (version, message) = match self {
+            WireFrameV2::Announce {
+                version,
+                identifier,
+                kind,
+            } => (version, WireMessage::announce(identifier, kind)),
             WireFrameV2::HaveHeads {
-                v,
-                head_txids,
-                directive_ids,
+                version,
+                head_transaction_identifiers,
+                directive_identifiers,
                 more,
             } => (
-                v,
-                WireMessage::have_heads_page(head_txids, directive_ids, more),
+                version,
+                WireMessage::have_heads_page(
+                    head_transaction_identifiers,
+                    directive_identifiers,
+                    more,
+                ),
             ),
-            WireFrameV2::Want { v, ids } => (v, WireMessage::want(ids)),
-            WireFrameV2::Supply { v, entries } => (v, WireMessage::supply(entries)),
+            WireFrameV2::Want {
+                version,
+                identifiers,
+            } => (version, WireMessage::want(identifiers)),
+            WireFrameV2::Supply { version, entries } => (version, WireMessage::supply(entries)),
         };
-        if v != WIRE_VERSION_V2 {
-            return Err(WireError::UnsupportedVersion(v));
+        if version != WIRE_VERSION_V2 {
+            return Err(WireError::UnsupportedVersion(version));
         }
         Ok(message)
     }
@@ -585,28 +648,30 @@ impl WireFrameV2 {
 impl WireMessage {
     fn as_v2(&self) -> WireFrameV2Ref<'_> {
         match self {
-            WireMessage::Announce { id, kind, .. } => WireFrameV2Ref::Announce {
-                v: WIRE_VERSION_V2,
-                id,
+            WireMessage::Announce {
+                identifier, kind, ..
+            } => WireFrameV2Ref::Announce {
+                version: WIRE_VERSION_V2,
+                identifier,
                 kind,
             },
             WireMessage::HaveHeads {
-                head_txids,
-                directive_ids,
+                head_transaction_identifiers,
+                directive_identifiers,
                 more,
                 ..
             } => WireFrameV2Ref::HaveHeads {
-                v: WIRE_VERSION_V2,
-                head_txids,
-                directive_ids,
+                version: WIRE_VERSION_V2,
+                head_transaction_identifiers,
+                directive_identifiers,
                 more: *more,
             },
-            WireMessage::Want { ids, .. } => WireFrameV2Ref::Want {
-                v: WIRE_VERSION_V2,
-                ids,
+            WireMessage::Want { identifiers, .. } => WireFrameV2Ref::Want {
+                version: WIRE_VERSION_V2,
+                identifiers,
             },
             WireMessage::Supply { entries, .. } => WireFrameV2Ref::Supply {
-                v: WIRE_VERSION_V2,
+                version: WIRE_VERSION_V2,
                 entries,
             },
         }
@@ -631,7 +696,7 @@ impl WireMessage {
         match codec {
             WireCodec::V1 => Self::decode_checked(data),
             WireCodec::V2 => {
-                if data.len() > MAX_MESSAGE_SIZE as usize {
+                if data.len() > MAXIMUM_MESSAGE_SIZE as usize {
                     return Err(WireError::MessageTooLarge(data.len()));
                 }
                 prescan_frame_v2(data)?;
@@ -650,20 +715,20 @@ impl WireMessage {
             WireCodec::V1 => self.to_wire(),
             WireCodec::V2 => {
                 let cbor = self.to_cbor_in(codec)?;
-                if cbor.len() > MAX_MESSAGE_SIZE as usize {
+                if cbor.len() > MAXIMUM_MESSAGE_SIZE as usize {
                     return Err(format!(
-                        "wire message is {} bytes (max {MAX_MESSAGE_SIZE})",
+                        "wire message is {} bytes (max {MAXIMUM_MESSAGE_SIZE})",
                         cbor.len()
                     ));
                 }
-                let len: u32 = cbor
+                let length: u32 = cbor
                     .len()
                     .try_into()
                     .expect("frame length fits u32: MAX_MESSAGE_SIZE (16 MiB) is checked above");
-                let mut buf = Vec::with_capacity(4 + cbor.len());
-                buf.extend_from_slice(&len.to_be_bytes());
-                buf.extend_from_slice(&cbor);
-                Ok(buf)
+                let mut buffer = Vec::with_capacity(4 + cbor.len());
+                buffer.extend_from_slice(&length.to_be_bytes());
+                buffer.extend_from_slice(&cbor);
+                Ok(buffer)
             }
         }
     }
@@ -702,11 +767,11 @@ fn prescan_frame_v2(data: &[u8]) -> Result<(), WireError> {
         ScanOutcome::OverBound {
             label,
             claimed,
-            max,
+            maximum,
         } => Err(WireError::BatchTooLarge {
             kind: label,
             count: saturating_count(claimed),
-            max,
+            maximum,
         }),
     }
 }
@@ -727,19 +792,19 @@ fn prescan_frame_v2(data: &[u8]) -> Result<(), WireError> {
 pub(crate) const NON_SUPPLY_ARRAY_BOUNDS: &[ArrayBound] = &[
     ArrayBound {
         key: b"ids",
-        max: MAX_WANT_IDS,
+        maximum: MAXIMUM_WANT_IDENTIFIERS,
         label: "want",
         elements: ElementKind::Text,
     },
     ArrayBound {
         key: b"head_txids",
-        max: MAX_HAVE_HEADS,
+        maximum: MAXIMUM_HAVE_HEADS,
         label: "have_heads",
         elements: ElementKind::Text,
     },
     ArrayBound {
         key: b"directive_ids",
-        max: MAX_HAVE_HEADS,
+        maximum: MAXIMUM_HAVE_HEADS,
         label: "have_heads",
         elements: ElementKind::Text,
     },
@@ -759,11 +824,11 @@ const SUPPLY_ENTRY_ITEMS: usize = 9 + 2 * ledger::service::ENVELOPE_KEYS.len();
 /// Maximum CBOR items the pre-scan will let one `Supply` entry spend (H-09).
 ///
 /// The bound that stops a frame from hiding its amplification INSIDE `entries`
-/// rather than beside it. `MAX_SUPPLY_ENTRIES` caps how many entries a frame may
+/// rather than beside it. `MAXIMUM_SUPPLY_ENTRIES` caps how many entries a frame may
 /// declare but says nothing about what one entry may contain, and a single entry
 /// holding a sixteen-million-element array is a 50× `Content` tree that the
 /// entry cap passes by a factor of 256. With this, the whole frame is worth at
-/// most `MAX_SUPPLY_ENTRIES × MAX_SUPPLY_ENTRY_ITEMS` = 17,408 `Content` nodes
+/// most `MAXIMUM_SUPPLY_ENTRIES × MAXIMUM_SUPPLY_ENTRY_ITEMS` = 17,408 `Content` nodes
 /// whatever its bytes look like.
 ///
 /// 4× what the real encoding spends. The headroom is for a future field or a
@@ -771,7 +836,7 @@ const SUPPLY_ENTRY_ITEMS: usize = 9 + 2 * ledger::service::ENVELOPE_KEYS.len();
 /// `prescan_accepts_an_entry_with_every_envelope_key` measures the honest cost
 /// against real encoded bytes, so drift is a test failure rather than a refused
 /// peer.
-pub(crate) const MAX_SUPPLY_ENTRY_ITEMS: usize = 4 * SUPPLY_ENTRY_ITEMS;
+pub(crate) const MAXIMUM_SUPPLY_ENTRY_ITEMS: usize = 4 * SUPPLY_ENTRY_ITEMS;
 
 /// The `Supply` frame's one unbounded-cardinality array (T43, H-09).
 ///
@@ -784,10 +849,10 @@ pub(crate) const MAX_SUPPLY_ENTRY_ITEMS: usize = 4 * SUPPLY_ENTRY_ITEMS;
 /// by construction.
 pub(crate) const SUPPLY_ARRAY_BOUNDS: &[ArrayBound] = &[ArrayBound {
     key: b"entries",
-    max: MAX_SUPPLY_ENTRIES,
+    maximum: MAXIMUM_SUPPLY_ENTRIES,
     label: "supply",
     elements: ElementKind::Struct {
-        items: MAX_SUPPLY_ENTRY_ITEMS,
+        items: MAXIMUM_SUPPLY_ENTRY_ITEMS,
     },
 }];
 
@@ -846,11 +911,11 @@ fn prescan_frame(data: &[u8]) -> Result<(), WireError> {
         ScanOutcome::OverBound {
             label,
             claimed,
-            max,
+            maximum,
         } => Err(WireError::BatchTooLarge {
             kind: label,
             count: saturating_count(claimed),
-            max,
+            maximum,
         }),
     }
 }
@@ -869,7 +934,7 @@ fn saturating_count(claimed: u64) -> usize {
 /// worth using as a channel. Since T66 it is also the budget every
 /// attacker-reachable error is rendered under on the intake path (H-18, M-41):
 /// one number for "how much of a peer's text may reach a log line".
-pub const MAX_DECODE_ERROR_CHARS: usize = 256;
+pub const MAXIMUM_DECODE_ERROR_CHARS: usize = 256;
 
 /// What [`BoundedSink::finish`] appends when the budget cut something off.
 pub const TRUNCATION_MARKER: &str = "… (error truncated)";
@@ -953,7 +1018,7 @@ impl std::fmt::Write for BoundedSink {
     }
 }
 
-/// Render a decode error, truncated to [`MAX_DECODE_ERROR_CHARS`] (T49).
+/// Render a decode error, truncated to [`MAXIMUM_DECODE_ERROR_CHARS`] (T49).
 ///
 /// serde's type-mismatch errors embed the value that did not fit the field —
 /// `invalid type: string "…", expected u64` — and ciborium hands that message
@@ -974,7 +1039,7 @@ impl std::fmt::Write for BoundedSink {
 /// itself. That is `Content` buffering plus serde's own message, both inside
 /// ciborium, and bounding it belongs with the frame caps (M-16/H-09), not here.
 pub fn elide_decode_error(error: &impl std::fmt::Display) -> String {
-    bounded_display(error, MAX_DECODE_ERROR_CHARS)
+    bounded_display(error, MAXIMUM_DECODE_ERROR_CHARS)
 }
 
 /// Wire protocol errors.
@@ -995,26 +1060,36 @@ pub enum WireError {
     BatchTooLarge {
         kind: &'static str,
         count: usize,
-        max: usize,
+        maximum: usize,
     },
 }
 
 impl std::fmt::Display for WireError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            WireError::InsufficientData => write!(f, "Insufficient data for wire message"),
-            WireError::MessageTooLarge(len) => {
-                write!(f, "Message too large: {len} bytes (max {MAX_MESSAGE_SIZE})")
+            WireError::InsufficientData => write!(formatter, "Insufficient data for wire message"),
+            WireError::MessageTooLarge(length) => {
+                write!(
+                    formatter,
+                    "Message too large: {length} bytes (max {MAXIMUM_MESSAGE_SIZE})"
+                )
             }
-            WireError::CborDecode(e) => write!(f, "CBOR decode error: {e}"),
-            WireError::UnsupportedVersion(v) => {
-                write!(f, "Unsupported wire version: {v} (expected {WIRE_VERSION})")
+            WireError::CborDecode(error) => write!(formatter, "CBOR decode error: {error}"),
+            WireError::UnsupportedVersion(version) => {
+                write!(
+                    formatter,
+                    "Unsupported wire version: {version} (expected {WIRE_VERSION})"
+                )
             }
             WireError::FramePrescan(error) => {
-                write!(f, "frame refused by pre-scan: {error}")
+                write!(formatter, "frame refused by pre-scan: {error}")
             }
-            WireError::BatchTooLarge { kind, count, max } => {
-                write!(f, "{kind} batch too large: {count} (max {max})")
+            WireError::BatchTooLarge {
+                kind,
+                count,
+                maximum,
+            } => {
+                write!(formatter, "{kind} batch too large: {count} (max {maximum})")
             }
         }
     }
@@ -1051,35 +1126,35 @@ mod tests {
 
     #[test]
     fn test_announce_roundtrip() {
-        let msg = WireMessage::announce("abc123".to_owned(), DirectiveKind::Transaction);
-        let cbor = msg.to_cbor().unwrap();
+        let message = WireMessage::announce("abc123".to_owned(), DirectiveKind::Transaction);
+        let cbor = message.to_cbor().unwrap();
         let decoded = WireMessage::from_cbor(&cbor).unwrap();
-        assert_eq!(msg, decoded);
+        assert_eq!(message, decoded);
     }
 
     #[test]
     fn test_have_heads_roundtrip() {
-        let msg = WireMessage::have_heads(
+        let message = WireMessage::have_heads(
             vec!["tx1".to_owned(), "tx2".to_owned()],
             vec!["dir1".to_owned()],
         );
-        let cbor = msg.to_cbor().unwrap();
+        let cbor = message.to_cbor().unwrap();
         let decoded = WireMessage::from_cbor(&cbor).unwrap();
-        assert_eq!(msg, decoded);
+        assert_eq!(message, decoded);
     }
 
     #[test]
     fn test_want_roundtrip() {
-        let msg = WireMessage::want(vec!["id1".to_owned(), "id2".to_owned()]);
-        let cbor = msg.to_cbor().unwrap();
+        let message = WireMessage::want(vec!["id1".to_owned(), "id2".to_owned()]);
+        let cbor = message.to_cbor().unwrap();
         let decoded = WireMessage::from_cbor(&cbor).unwrap();
-        assert_eq!(msg, decoded);
+        assert_eq!(message, decoded);
     }
 
     #[test]
     fn test_supply_roundtrip() {
         let entry = SupplyEntry {
-            id: "txid123".to_owned(),
+            identifier: "txid123".to_owned(),
             kind: DirectiveKind::Transaction,
             economic_bean:
                 "2024-01-15 * \"Test\"\n  Assets:Cash 100 USD\n  Equity:Opening -100 USD".to_owned(),
@@ -1088,23 +1163,23 @@ mod tests {
                 ("openledger-lamport".to_owned(), "1".to_owned()),
             ]),
         };
-        let msg = WireMessage::supply(vec![entry]);
-        let cbor = msg.to_cbor().unwrap();
+        let message = WireMessage::supply(vec![entry]);
+        let cbor = message.to_cbor().unwrap();
         let decoded = WireMessage::from_cbor(&cbor).unwrap();
-        assert_eq!(msg, decoded);
+        assert_eq!(message, decoded);
     }
 
     #[test]
     fn test_wire_format_roundtrip() {
-        let msg = WireMessage::announce("test".to_owned(), DirectiveKind::Open);
-        let wire = msg.to_wire().unwrap();
+        let message = WireMessage::announce("test".to_owned(), DirectiveKind::Open);
+        let wire = message.to_wire().unwrap();
 
         // First 4 bytes = length.
-        let len = u32::from_be_bytes([wire[0], wire[1], wire[2], wire[3]]) as usize;
-        assert_eq!(wire.len(), 4 + len);
+        let length = u32::from_be_bytes([wire[0], wire[1], wire[2], wire[3]]) as usize;
+        assert_eq!(wire.len(), 4 + length);
 
         let (decoded, consumed) = WireMessage::from_wire(&wire).unwrap();
-        assert_eq!(decoded, msg);
+        assert_eq!(decoded, message);
         assert_eq!(consumed, wire.len());
     }
 
@@ -1124,12 +1199,12 @@ mod tests {
 
     #[test]
     fn test_unsupported_version_rejected() {
-        let msg = WireMessage::Announce {
-            v: 99,
-            id: "test".to_owned(),
+        let message = WireMessage::Announce {
+            version: 99,
+            identifier: "test".to_owned(),
             kind: DirectiveKind::Transaction,
         };
-        let wire = msg.to_wire().unwrap();
+        let wire = message.to_wire().unwrap();
         let result = WireMessage::from_wire(&wire);
         assert_eq!(result.unwrap_err(), WireError::UnsupportedVersion(99));
     }
@@ -1146,7 +1221,7 @@ mod tests {
 
     #[test]
     fn test_decode_checked_rejects_oversize() {
-        let oversized = vec![0u8; MAX_MESSAGE_SIZE as usize + 1];
+        let oversized = vec![0u8; MAXIMUM_MESSAGE_SIZE as usize + 1];
         assert!(matches!(
             WireMessage::decode_checked(&oversized),
             Err(WireError::MessageTooLarge(_))
@@ -1155,12 +1230,12 @@ mod tests {
 
     #[test]
     fn test_decode_checked_rejects_unsupported_version() {
-        let msg = WireMessage::Announce {
-            v: 99,
-            id: "test".to_owned(),
+        let message = WireMessage::Announce {
+            version: 99,
+            identifier: "test".to_owned(),
             kind: DirectiveKind::Transaction,
         };
-        let cbor = msg.to_cbor().unwrap();
+        let cbor = message.to_cbor().unwrap();
         assert_eq!(
             WireMessage::decode_checked(&cbor).unwrap_err(),
             WireError::UnsupportedVersion(99)
@@ -1171,15 +1246,15 @@ mod tests {
     fn test_decode_checked_rejects_oversized_supply_batch() {
         let entries = vec![
             SupplyEntry {
-                id: "x".to_owned(),
+                identifier: "x".to_owned(),
                 kind: DirectiveKind::Open,
                 economic_bean: "open".to_owned(),
                 envelope: BTreeMap::new(),
             };
-            MAX_SUPPLY_ENTRIES + 1
+            MAXIMUM_SUPPLY_ENTRIES + 1
         ];
-        let msg = WireMessage::supply(entries);
-        let cbor = msg.to_cbor().unwrap();
+        let message = WireMessage::supply(entries);
+        let cbor = message.to_cbor().unwrap();
         assert!(matches!(
             WireMessage::decode_checked(&cbor),
             Err(WireError::BatchTooLarge { kind: "supply", .. })
@@ -1190,13 +1265,13 @@ mod tests {
     /// by one that predates the field (and vice versa: it defaults to false).
     #[test]
     fn test_have_heads_more_is_wire_compatible() {
-        let msg = WireMessage::have_heads(vec!["tx1".to_owned()], vec!["dir1".to_owned()]);
-        let cbor = msg.to_cbor().unwrap();
+        let message = WireMessage::have_heads(vec!["tx1".to_owned()], vec!["dir1".to_owned()]);
+        let cbor = message.to_cbor().unwrap();
         assert!(
             !cbor.windows(4).any(|window| window == b"more"),
             "more: false must not appear on the wire"
         );
-        assert_eq!(WireMessage::decode_checked(&cbor).unwrap(), msg);
+        assert_eq!(WireMessage::decode_checked(&cbor).unwrap(), message);
 
         let paged =
             WireMessage::have_heads_page(vec!["tx1".to_owned()], vec!["dir1".to_owned()], true);
@@ -1209,7 +1284,7 @@ mod tests {
     fn test_to_wire_rejects_oversized_frame() {
         let entries: Vec<SupplyEntry> = (0..17)
             .map(|index| SupplyEntry {
-                id: format!("{index:064x}"),
+                identifier: format!("{index:064x}"),
                 kind: DirectiveKind::Open,
                 economic_bean: "x".repeat(1024 * 1024),
                 envelope: BTreeMap::new(),
@@ -1225,7 +1300,7 @@ mod tests {
     /// Every byte-level rule passes it: the `Supply` discriminator is genuine,
     /// `v` is a key the variant defines (so H-09's unknown-key gate does not
     /// fire), `entries` is present and empty (so no array is over-count), and
-    /// the frame is inside `MAX_MESSAGE_SIZE`. The only thing wrong with it is
+    /// the frame is inside `MAXIMUM_MESSAGE_SIZE`. The only thing wrong with it is
     /// the CBOR *type* of `v` — which is discovered by serde, which reports it
     /// by quoting the offending value.
     fn wrong_typed_declared_key_frame(payload_bytes: usize) -> Vec<u8> {
@@ -1244,7 +1319,7 @@ mod tests {
         let mut bytes = Vec::new();
         ciborium::into_writer(&frame, &mut bytes).expect("encode the forged frame");
         assert!(carries_supply_discriminator(&bytes));
-        assert!(bytes.len() <= MAX_MESSAGE_SIZE as usize);
+        assert!(bytes.len() <= MAXIMUM_MESSAGE_SIZE as usize);
         bytes
     }
 
@@ -1254,7 +1329,7 @@ mod tests {
     /// before [`elide_decode_error`] this frame produced a multi-megabyte
     /// `WireError::CborDecode(String)` — which the anti-entropy serve loop and
     /// the gossip loop then hand to `warn!`, turning a 4 MiB frame into a 4 MiB
-    /// log line written by a peer. (At the full `MAX_MESSAGE_SIZE` the same
+    /// log line written by a peer. (At the full `MAXIMUM_MESSAGE_SIZE` the same
     /// shape was measured at 80,000,161 bytes of peak allocation, 5.00× the
     /// frame — most of it this string.) 4 MiB here keeps the test quick; the
     /// property is a constant bound, so the payload size cannot matter.
@@ -1271,7 +1346,7 @@ mod tests {
 
         assert!(
             detail.chars().count()
-                <= MAX_DECODE_ERROR_CHARS + "… (error truncated)".chars().count(),
+                <= MAXIMUM_DECODE_ERROR_CHARS + "… (error truncated)".chars().count(),
             "the decode error is {} characters — it is carrying the payload",
             detail.chars().count()
         );
@@ -1308,8 +1383,10 @@ mod tests {
     /// discriminator, a constant far under the 512-char bar for every variant.
     #[test]
     fn a_full_have_heads_page_logs_as_its_variant_name() {
-        let ids: Vec<String> = (0..MAX_HAVE_HEADS).map(|i| format!("{i:064x}")).collect();
-        let page = WireMessage::have_heads_page(ids.clone(), ids, true);
+        let identifiers: Vec<String> = (0..MAXIMUM_HAVE_HEADS)
+            .map(|index| format!("{index:064x}"))
+            .collect();
+        let page = WireMessage::have_heads_page(identifiers.clone(), identifiers, true);
         assert!(
             format!("{page:?}").len() > 512 * 1024,
             "the frame itself is huge"
@@ -1319,7 +1396,7 @@ mod tests {
         assert_eq!(WireMessage::want(Vec::new()).variant_name(), "want");
         assert_eq!(
             WireMessage::Supply {
-                v: WIRE_VERSION,
+                version: WIRE_VERSION,
                 entries: Vec::new()
             }
             .variant_name(),
@@ -1327,8 +1404,8 @@ mod tests {
         );
         assert_eq!(
             WireMessage::Announce {
-                v: WIRE_VERSION,
-                id: String::new(),
+                version: WIRE_VERSION,
+                identifier: String::new(),
                 kind: DirectiveKind::Open
             }
             .variant_name(),
@@ -1388,28 +1465,34 @@ mod tests {
     /// The content-id rule the wire, the advert reader and the parents check all
     /// share (L-29, M-26, L-53).
     #[test]
-    fn content_id_rule_is_exactly_sixty_four_lowercase_hex() {
-        assert!(is_content_id(&"0".repeat(CONTENT_ID_LEN)));
-        assert!(is_content_id(&"abcdef0123456789".repeat(4)));
+    fn content_identifier_rule_is_exactly_sixty_four_lowercase_hexadecimal() {
+        assert!(is_content_identifier(
+            &"0".repeat(CONTENT_IDENTIFIER_LENGTH)
+        ));
+        assert!(is_content_identifier(&"abcdef0123456789".repeat(4)));
 
-        assert!(!is_content_id(""));
-        assert!(!is_content_id(&"0".repeat(CONTENT_ID_LEN - 1)));
-        assert!(!is_content_id(&"0".repeat(CONTENT_ID_LEN + 1)));
-        assert!(!is_content_id(&"0".repeat(255)));
+        assert!(!is_content_identifier(""));
+        assert!(!is_content_identifier(
+            &"0".repeat(CONTENT_IDENTIFIER_LENGTH - 1)
+        ));
+        assert!(!is_content_identifier(
+            &"0".repeat(CONTENT_IDENTIFIER_LENGTH + 1)
+        ));
+        assert!(!is_content_identifier(&"0".repeat(255)));
         // Uppercase would pass a case-insensitive check and then resolve to
         // nothing, forever — L-29's reasoning, pinned.
-        assert!(!is_content_id(&format!(
+        assert!(!is_content_identifier(&format!(
             "{}A",
-            "0".repeat(CONTENT_ID_LEN - 1)
+            "0".repeat(CONTENT_IDENTIFIER_LENGTH - 1)
         )));
-        assert!(!is_content_id(&format!(
+        assert!(!is_content_identifier(&format!(
             "{}g",
-            "0".repeat(CONTENT_ID_LEN - 1)
+            "0".repeat(CONTENT_IDENTIFIER_LENGTH - 1)
         )));
         // 63 chars + one two-byte character is 64 BYTES but not 64 hex digits.
-        assert!(!is_content_id(&format!(
+        assert!(!is_content_identifier(&format!(
             "{}é",
-            "0".repeat(CONTENT_ID_LEN - 2)
+            "0".repeat(CONTENT_IDENTIFIER_LENGTH - 2)
         )));
     }
 
@@ -1427,7 +1510,7 @@ mod tests {
 
         // A real Supply (with an entry, to exercise the populated shape) matches.
         let supply = WireMessage::supply(vec![SupplyEntry {
-            id: "id".to_owned(),
+            identifier: "id".to_owned(),
             kind: DirectiveKind::Open,
             economic_bean: "2024-01-01 open Assets:Cash".to_owned(),
             envelope: BTreeMap::new(),
@@ -1464,7 +1547,7 @@ mod tests {
 
     fn supply_entry(index: usize) -> SupplyEntry {
         SupplyEntry {
-            id: format!("{index:064x}"),
+            identifier: format!("{index:064x}"),
             kind: DirectiveKind::Open,
             economic_bean: "2024-01-01 open Assets:Cash USD".to_owned(),
             envelope: BTreeMap::new(),
@@ -1509,26 +1592,27 @@ mod tests {
             WireError::BatchTooLarge {
                 kind: "supply",
                 count: 10_000_000,
-                max: MAX_SUPPLY_ENTRIES,
+                maximum: MAXIMUM_SUPPLY_ENTRIES,
             }
         );
     }
 
     /// The boundary is inclusive both ways, against REAL encoded frames: exactly
-    /// `MAX_SUPPLY_ENTRIES` still round-trips, and one more is refused.
+    /// `MAXIMUM_SUPPLY_ENTRIES` still round-trips, and one more is refused.
     #[test]
     fn prescan_accepts_the_entry_cap_and_rejects_one_over() {
-        let at_cap = WireMessage::supply((0..MAX_SUPPLY_ENTRIES).map(supply_entry).collect());
+        let at_cap = WireMessage::supply((0..MAXIMUM_SUPPLY_ENTRIES).map(supply_entry).collect());
         let cbor = at_cap.to_cbor().unwrap();
         assert_eq!(WireMessage::decode_checked(&cbor).unwrap(), at_cap);
 
-        let over_cap = WireMessage::supply((0..MAX_SUPPLY_ENTRIES + 1).map(supply_entry).collect());
+        let over_cap =
+            WireMessage::supply((0..MAXIMUM_SUPPLY_ENTRIES + 1).map(supply_entry).collect());
         assert_eq!(
             WireMessage::decode_checked(&over_cap.to_cbor().unwrap()).unwrap_err(),
             WireError::BatchTooLarge {
                 kind: "supply",
-                count: MAX_SUPPLY_ENTRIES + 1,
-                max: MAX_SUPPLY_ENTRIES,
+                count: MAXIMUM_SUPPLY_ENTRIES + 1,
+                maximum: MAXIMUM_SUPPLY_ENTRIES,
             }
         );
     }
@@ -1672,17 +1756,17 @@ mod tests {
 
     /// The same payload hidden INSIDE `entries` rather than after it.
     ///
-    /// One element is inside `MAX_SUPPLY_ENTRIES` by a factor of 256, so the
+    /// One element is inside `MAXIMUM_SUPPLY_ENTRIES` by a factor of 256, so the
     /// entry-count cap passes this frame however it is enforced: the header's
-    /// claim of `1` is perfectly true. Only `MAX_SUPPLY_ENTRY_ITEMS` — a bound
+    /// claim of `1` is perfectly true. Only `MAXIMUM_SUPPLY_ENTRY_ITEMS` — a bound
     /// on what one entry may be WORTH, which T43 had no notion of — refuses it.
     #[test]
     fn prescan_rejects_a_supply_frame_that_hides_its_payload_inside_entries() {
         // {"type": "supply", "v": 1, "entries": [[1,000 empty strings]]}
-        let mut ids_tail = vec![0x81, 0x99];
-        ids_tail.extend_from_slice(&1000u16.to_be_bytes());
-        ids_tail.extend(std::iter::repeat_n(0x60u8, 1000));
-        let frame = forged_supply_frame(&ids_tail);
+        let mut identifiers_tail = vec![0x81, 0x99];
+        identifiers_tail.extend_from_slice(&1000u16.to_be_bytes());
+        identifiers_tail.extend(std::iter::repeat_n(0x60u8, 1000));
+        let frame = forged_supply_frame(&identifiers_tail);
         assert_eq!(
             WireMessage::decode_checked(&frame).unwrap_err(),
             WireError::FramePrescan(CborScanError::VisitBudgetExhausted)
@@ -1693,17 +1777,17 @@ mod tests {
     /// `Supply` whose every entry carries every envelope key the protocol allows
     /// still passes the walk, at the cap, through the full wire path.
     ///
-    /// This is what `MAX_SUPPLY_ENTRY_ITEMS` is sized against. The per-entry item
+    /// This is what `MAXIMUM_SUPPLY_ENTRY_ITEMS` is sized against. The per-entry item
     /// budget is the one bound H-09 added that an honest sender can reach, so
     /// the frame it has to pass is the widest one `gossip::to_wire_entry` can
-    /// produce: `ENVELOPE_KEYS` in full, `MAX_SUPPLY_ENTRIES` times over. A
+    /// produce: `ENVELOPE_KEYS` in full, `MAXIMUM_SUPPLY_ENTRIES` times over. A
     /// budget the encoder could outgrow would refuse live traffic rather than an
     /// attack.
     #[test]
     fn prescan_accepts_an_entry_with_every_envelope_key() {
-        let entries: Vec<SupplyEntry> = (0..MAX_SUPPLY_ENTRIES)
+        let entries: Vec<SupplyEntry> = (0..MAXIMUM_SUPPLY_ENTRIES)
             .map(|index| SupplyEntry {
-                id: format!("{index:064x}"),
+                identifier: format!("{index:064x}"),
                 kind: DirectiveKind::Transaction,
                 economic_bean: "2024-01-15 * \"x\"\n  Assets:Cash 1 USD".to_owned(),
                 envelope: ledger::service::ENVELOPE_KEYS
@@ -1721,14 +1805,14 @@ mod tests {
         );
         // And the budget has real headroom over it, rather than just clearing.
         assert!(
-            MAX_SUPPLY_ENTRY_ITEMS >= 4 * (9 + 2 * ledger::service::ENVELOPE_KEYS.len()),
+            MAXIMUM_SUPPLY_ENTRY_ITEMS >= 4 * (9 + 2 * ledger::service::ENVELOPE_KEYS.len()),
             "MAX_SUPPLY_ENTRY_ITEMS has lost its margin over the real encoding"
         );
     }
 
     // ─── T43b: the same gate over `Want` and `HaveHeads` id arrays ──────────
 
-    fn hex_ids(count: usize) -> Vec<String> {
+    fn hexadecimal_identifiers(count: usize) -> Vec<String> {
         (0..count).map(|index| format!("{index:064x}")).collect()
     }
 
@@ -1741,14 +1825,14 @@ mod tests {
     }
 
     /// `{"type": "want", "v": 1, "ids": ` exactly as ciborium emits it, then
-    /// whatever `ids_tail` claims. Pinned against real bytes by
+    /// whatever `identifiers_tail` claims. Pinned against real bytes by
     /// `cbor_scan::tests::crafted_non_supply_prefixes_match_real_encodings`.
-    fn forged_want_frame(ids_tail: &[u8]) -> Vec<u8> {
+    fn forged_want_frame(identifiers_tail: &[u8]) -> Vec<u8> {
         let mut frame = vec![0xa3];
         frame.extend_from_slice(b"\x64type\x64want");
         frame.extend_from_slice(b"\x61v\x01");
         frame.extend_from_slice(b"\x63ids");
-        frame.extend_from_slice(ids_tail);
+        frame.extend_from_slice(identifiers_tail);
         frame
     }
 
@@ -1770,19 +1854,26 @@ mod tests {
     ///
     /// The compatibility half of T43b: `paginate_have_heads` really does emit
     /// pages that are full in BOTH id arrays with `more` set, and
-    /// `MAX_WANT_IDS` really is the size of a maximal request, so these are the
+    /// `MAXIMUM_WANT_IDENTIFIERS` really is the size of a maximal request, so these are the
     /// frames a gate this strict is most likely to break. None of them may
     /// change behaviour by so much as a byte.
     #[test]
     fn prescan_accepts_honest_want_and_have_heads_frames_at_their_caps() {
         let frames = [
-            WireMessage::want(hex_ids(1)),
-            WireMessage::want(hex_ids(MAX_WANT_IDS)),
+            WireMessage::want(hexadecimal_identifiers(1)),
+            WireMessage::want(hexadecimal_identifiers(MAXIMUM_WANT_IDENTIFIERS)),
             // A full intermediate page, exactly as `paginate_have_heads` emits
             // it: both arrays at the cap, `more` set because a page follows.
-            WireMessage::have_heads_page(hex_ids(MAX_HAVE_HEADS), hex_ids(MAX_HAVE_HEADS), true),
+            WireMessage::have_heads_page(
+                hexadecimal_identifiers(MAXIMUM_HAVE_HEADS),
+                hexadecimal_identifiers(MAXIMUM_HAVE_HEADS),
+                true,
+            ),
             // …and the final page, where `more` is false and omitted entirely.
-            WireMessage::have_heads(hex_ids(MAX_HAVE_HEADS), hex_ids(MAX_HAVE_HEADS)),
+            WireMessage::have_heads(
+                hexadecimal_identifiers(MAXIMUM_HAVE_HEADS),
+                hexadecimal_identifiers(MAXIMUM_HAVE_HEADS),
+            ),
         ];
         for message in frames {
             let cbor = message.to_cbor().unwrap();
@@ -1805,7 +1896,7 @@ mod tests {
     /// `Vec<Content>` and reported a decode error. The refusal now names the
     /// claimed count, with the same `kind` the post-decode cap uses.
     #[test]
-    fn prescan_rejects_a_forged_want_id_count_before_serde_sees_the_body() {
+    fn prescan_rejects_a_forged_want_identifier_count_before_serde_sees_the_body() {
         let frame = forged_want_frame(&array_header_claiming(10_000_000));
         assert!(frame.len() < 64, "the whole attack fits in a tiny frame");
         assert_eq!(
@@ -1813,18 +1904,18 @@ mod tests {
             WireError::BatchTooLarge {
                 kind: "want",
                 count: 10_000_000,
-                max: MAX_WANT_IDS,
+                maximum: MAXIMUM_WANT_IDENTIFIERS,
             }
         );
     }
 
     /// The same, for each of `HaveHeads`' two id arrays independently.
     #[test]
-    fn prescan_rejects_forged_have_heads_id_counts_before_serde_sees_the_body() {
+    fn prescan_rejects_forged_have_heads_identifier_counts_before_serde_sees_the_body() {
         let expected = WireError::BatchTooLarge {
             kind: "have_heads",
             count: 10_000_000,
-            max: MAX_HAVE_HEADS,
+            maximum: MAXIMUM_HAVE_HEADS,
         };
         // Forged first array; the second is never reached.
         let head_forged = forged_have_heads_frame(&array_header_claiming(10_000_000), &[0x80][..]);
@@ -1853,9 +1944,10 @@ mod tests {
     /// through all of it reaches the `directive_ids` header that lies.
     #[test]
     fn prescan_reaches_the_second_have_heads_array_through_a_full_first() {
-        let mut frame = WireMessage::have_heads(hex_ids(MAX_HAVE_HEADS), Vec::new())
-            .to_cbor()
-            .unwrap();
+        let mut frame =
+            WireMessage::have_heads(hexadecimal_identifiers(MAXIMUM_HAVE_HEADS), Vec::new())
+                .to_cbor()
+                .unwrap();
         // `directive_ids` is omitted when empty, so the real frame is a 3-pair
         // map; widen the header and splice the forged fourth pair on.
         assert_eq!(frame[0], 0xa3, "expected a 3-pair have_heads map");
@@ -1867,7 +1959,7 @@ mod tests {
             WireError::BatchTooLarge {
                 kind: "have_heads",
                 count: 10_000_000,
-                max: MAX_HAVE_HEADS,
+                maximum: MAXIMUM_HAVE_HEADS,
             }
         );
     }
@@ -1884,9 +1976,9 @@ mod tests {
     #[test]
     fn prescan_refuses_one_over_cap_with_the_post_decode_verdict() {
         let over_cap = [
-            WireMessage::want(hex_ids(MAX_WANT_IDS + 1)),
-            WireMessage::have_heads(hex_ids(MAX_HAVE_HEADS + 1), Vec::new()),
-            WireMessage::have_heads(Vec::new(), hex_ids(MAX_HAVE_HEADS + 1)),
+            WireMessage::want(hexadecimal_identifiers(MAXIMUM_WANT_IDENTIFIERS + 1)),
+            WireMessage::have_heads(hexadecimal_identifiers(MAXIMUM_HAVE_HEADS + 1), Vec::new()),
+            WireMessage::have_heads(Vec::new(), hexadecimal_identifiers(MAXIMUM_HAVE_HEADS + 1)),
         ];
         for message in over_cap {
             let post_decode = message
@@ -1907,12 +1999,12 @@ mod tests {
     /// have decoded; refusing it keeps the element walk exactly one header per
     /// element, which is what the allowance is sized for.
     #[test]
-    fn prescan_rejects_a_nesting_bomb_inside_a_want_id_element() {
+    fn prescan_rejects_a_nesting_bomb_inside_a_want_identifier_element() {
         // "ids": [ [[[[…]]]] ] — one element, 64 arrays deep.
-        let mut ids_tail = vec![0x81];
-        ids_tail.extend(std::iter::repeat_n(0x81u8, 64));
-        ids_tail.push(0x00);
-        let frame = forged_want_frame(&ids_tail);
+        let mut identifiers_tail = vec![0x81];
+        identifiers_tail.extend(std::iter::repeat_n(0x81u8, 64));
+        identifiers_tail.push(0x00);
+        let frame = forged_want_frame(&identifiers_tail);
         assert!(frame.len() < 128, "a tiny frame, however deep it nests");
         assert_eq!(
             WireMessage::decode_checked(&frame).unwrap_err(),
@@ -1923,7 +2015,7 @@ mod tests {
     /// An `Announce` carries no bounded array at all, and passes untouched —
     /// the tolerance that lets one gate cover every non-`Supply` variant.
     #[test]
-    fn prescan_tolerates_variants_with_no_id_arrays() {
+    fn prescan_tolerates_variants_with_no_identifier_arrays() {
         let announce = WireMessage::announce("f".repeat(64), DirectiveKind::Price);
         let cbor = announce.to_cbor().unwrap();
         assert!(!carries_supply_discriminator(&cbor));
@@ -1966,7 +2058,7 @@ mod tests {
             WireMessage::have_heads(vec!["h".repeat(64)], Vec::new()),
             WireMessage::want(vec!["w".repeat(64)]),
             WireMessage::supply(vec![SupplyEntry {
-                id: "s".repeat(64),
+                identifier: "s".repeat(64),
                 kind: DirectiveKind::Open,
                 economic_bean: "2024-01-01 open Assets:Cash USD".to_owned(),
                 envelope: BTreeMap::from([("openledger-lamport".to_owned(), "1".to_owned())]),
@@ -2033,7 +2125,7 @@ mod tests {
     /// saw the frame.
     #[test]
     fn wire_v2_prescan_refuses_over_count_arrays_before_decoding() {
-        let over = u32::try_from(MAX_SUPPLY_ENTRIES + 1).expect("small");
+        let over = u32::try_from(MAXIMUM_SUPPLY_ENTRIES + 1).expect("small");
         let frame = forged_v2_supply(&array_header_claiming(over));
         assert!(matches!(
             WireMessage::decode_checked_in(WireCodec::V2, &frame),
@@ -2042,7 +2134,7 @@ mod tests {
         let mut want = vec![0xA1];
         want.extend_from_slice(b"\x64want\xA2\x61v\x02\x63ids");
         want.extend_from_slice(&array_header_claiming(
-            u32::try_from(MAX_WANT_IDS + 1).expect("small"),
+            u32::try_from(MAXIMUM_WANT_IDENTIFIERS + 1).expect("small"),
         ));
         assert!(matches!(
             WireMessage::decode_checked_in(WireCodec::V2, &want),
@@ -2118,9 +2210,9 @@ mod tests {
     /// a `Want` at the id cap.
     #[test]
     fn wire_v2_admits_honest_frames_at_the_caps() {
-        let entries = (0..MAX_SUPPLY_ENTRIES)
+        let entries = (0..MAXIMUM_SUPPLY_ENTRIES)
             .map(|index| SupplyEntry {
-                id: format!("{index:064x}"),
+                identifier: format!("{index:064x}"),
                 kind: DirectiveKind::Open,
                 economic_bean: "2024-01-01 open Assets:Cash USD".to_owned(),
                 envelope: ledger::service::ENVELOPE_KEYS
@@ -2129,7 +2221,7 @@ mod tests {
                     .collect(),
             })
             .collect();
-        let want = (0..MAX_WANT_IDS)
+        let want = (0..MAXIMUM_WANT_IDENTIFIERS)
             .map(|index| format!("{index:064x}"))
             .collect();
         for message in [WireMessage::supply(entries), WireMessage::want(want)] {

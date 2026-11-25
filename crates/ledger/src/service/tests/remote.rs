@@ -6,29 +6,36 @@ use super::*;
 
 #[test]
 fn test_full_genesis_flow() {
-    let (mut svc, path) = boot_empty();
+    let (mut service, path) = boot_empty();
 
     // Step 1: Open accounts.
-    svc.open_account(
-        "Assets:Cash".to_owned(),
-        make_date(2024, 1, 1),
-        vec!["USD".to_owned()],
-    )
-    .unwrap();
-    svc.open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
+    service
+        .open_account(
+            "Assets:Cash".to_owned(),
+            make_date(2024, 1, 1),
+            vec!["USD".to_owned()],
+        )
         .unwrap();
-    assert_eq!(svc.directive_count(), 2);
+    service
+        .open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
+        .unwrap();
+    assert_eq!(service.directive_count(), 2);
 
     // Step 2: Genesis transaction.
-    let txid = svc.append_transaction(balanced_input()).unwrap().txid;
-    assert_eq!(svc.directive_count(), 3);
-    assert_eq!(svc.head_count(), 1);
+    let transaction_identifier = service
+        .append_transaction(balanced_input())
+        .unwrap()
+        .transaction_identifier;
+    assert_eq!(service.directive_count(), 3);
+    assert_eq!(service.head_count(), 1);
 
     // Step 3: Verify genesis has empty parents.
-    if let Some(Directive::Transaction(txn)) = svc.get_directive(&txid) {
-        assert!(txn.parent_ids().is_empty());
-        assert_eq!(txn.author(), Some("test-peer"));
-        assert_eq!(txn.lamport_clock(), Some(3)); // 2 opens + 1 txn
+    if let Some(Directive::Transaction(transaction)) =
+        service.get_directive(&transaction_identifier)
+    {
+        assert!(transaction.parent_identifiers().is_empty());
+        assert_eq!(transaction.author(), Some("test-peer"));
+        assert_eq!(transaction.lamport_clock(), Some(3)); // 2 opens + 1 txn
     }
 
     // Step 4: File was written.
@@ -42,31 +49,34 @@ fn test_full_genesis_flow() {
 
 // ── H-16 / T64: bounded parent choice, per-author head bound ─────────
 
-/// Manifest item 5 (T64 / H-16). `MAX_PARENTS + 1` parentless remote
+/// Manifest item 5 (T64 / H-16). `MAXIMUM_PARENTS + 1` parentless remote
 /// transactions, then a local append: the append names at most
-/// `MAX_PARENTS` parents (author-diverse, then smallest — T72 / L-68),
+/// `MAXIMUM_PARENTS` parents (author-diverse, then smallest — T72 / L-68),
 /// passes the fan-in check every peer applies, is accepted by a second
 /// service, and survives a reboot — nothing quarantined, the victim's own
 /// posting still in its balances.
 #[test]
 fn test_h16_parentless_flood_cannot_make_a_local_append_over_cap() {
-    let (mut svc, path) = setup_with_accounts();
-    let flood = stage_parentless_flood(&mut svc);
-    let mut heads: Vec<String> = svc.head_txids().into_iter().collect();
+    let (mut service, path) = setup_with_accounts();
+    let flood = stage_parentless_flood(&mut service);
+    let mut heads: Vec<String> = service.head_transaction_identifiers().into_iter().collect();
     heads.sort();
 
-    let outcome = svc.append_transaction(balanced_input()).unwrap();
-    let appended = svc.get_directive(&outcome.txid).unwrap().clone();
+    let outcome = service.append_transaction(balanced_input()).unwrap();
+    let appended = service
+        .get_directive(&outcome.transaction_identifier)
+        .unwrap()
+        .clone();
     let Directive::Transaction(transaction) = &appended else {
         panic!("an append stores a transaction")
     };
     validate_parent_fan_in(&appended).expect("every peer's fan-in check passes");
     let parents: Vec<String> = transaction
-        .parent_ids()
+        .parent_identifiers()
         .into_iter()
         .map(str::to_owned)
         .collect();
-    assert_eq!(parents.len(), MAX_PARENTS);
+    assert_eq!(parents.len(), MAXIMUM_PARENTS);
     assert!(
         parents.windows(2).all(|pair| pair[0] < pair[1]),
         "sorted ascending"
@@ -77,17 +87,17 @@ fn test_h16_parentless_flood_cannot_make_a_local_append_over_cap() {
     );
     // T72 / L-68: the one head left over is one of peer-a's 256, never
     // peer-b's single head — author diversity before smallest id.
-    let peer_b_head = LedgerService::content_id(flood.last().unwrap());
+    let peer_b_head = LedgerService::content_identifier(flood.last().unwrap());
     assert!(
         parents.contains(&peer_b_head),
         "the other author's head is named"
     );
     assert_eq!(
-        svc.head_count(),
+        service.head_count(),
         2,
         "the appended one plus the one left over"
     );
-    svc.persist_or_reload().unwrap();
+    service.persist_or_reload().unwrap();
 
     // A second service holding the same history accepts it.
     let (mut peer, peer_path) = setup_with_accounts();
@@ -99,10 +109,12 @@ fn test_h16_parentless_flood_cannot_make_a_local_append_over_cap() {
         .expect("the peer accepts the victim's append");
 
     // Reboot quarantines nothing, and the victim's own posting stays.
-    drop(svc);
+    drop(service);
     let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     assert_eq!(rebooted.quarantined_count(), 0);
-    assert!(rebooted.get_directive(&outcome.txid).is_some());
+    assert!(rebooted
+        .get_directive(&outcome.transaction_identifier)
+        .is_some());
     assert_eq!(rebooted.head_count(), 2);
 
     // The leftover head is merged by the next append.
@@ -120,24 +132,25 @@ fn test_h16_parentless_flood_cannot_make_a_local_append_over_cap() {
 /// 257th parentless remote transaction from one author is admitted like the
 /// first, whatever order the flood arrives in, so two replicas served
 /// disjoint subsets hold the same DAG — and the local append still names
-/// at most `MAX_PARENTS` parents, passes every peer's fan-in check and is
+/// at most `MAXIMUM_PARENTS` parents, passes every peer's fan-in check and is
 /// accepted by a peer. T64's bound refused the 257th here
 /// (`UNMERGED_HEAD_LIMIT`), which made membership depend on which 256 a
 /// peer chose to serve first.
 #[test]
 fn test_h21_the_257th_parentless_remote_transaction_from_one_author_is_admitted() {
-    let (mut svc, path) = setup_with_accounts();
-    let flood: Vec<Directive> = (0..=MAX_PARENTS)
+    let (mut service, path) = setup_with_accounts();
+    let flood: Vec<Directive> = (0..=MAXIMUM_PARENTS)
         .map(|index| flood_transaction("peer-a", index, ""))
         .collect();
-    let clock = svc.lamport_clock();
+    let clock = service.lamport_clock();
     for (index, directive) in flood.iter().enumerate() {
-        svc.stage_remote_directive(directive.clone())
+        service
+            .stage_remote_directive(directive.clone())
             .unwrap_or_else(|error| panic!("head #{}: {error}", index + 1))
             .unwrap_or_else(|| panic!("head #{} is new", index + 1));
     }
-    assert_eq!(svc.head_count(), MAX_PARENTS + 1);
-    assert!(svc.lamport_clock() > clock, "adoption moved the clock");
+    assert_eq!(service.head_count(), MAXIMUM_PARENTS + 1);
+    assert!(service.lamport_clock() > clock, "adoption moved the clock");
 
     // The same flood in the opposite order on a second service: identical
     // membership, no local authoring — the H-21 property, single-process.
@@ -148,19 +161,22 @@ fn test_h21_the_257th_parentless_remote_transaction_from_one_author_is_admitted(
             .expect("admitted in any order");
     }
     assert_eq!(
-        svc.all_directive_ids(),
-        peer.all_directive_ids(),
+        service.all_directive_identifiers(),
+        peer.all_directive_identifiers(),
         "same available set, same DAG"
     );
 
     // The local half of H-16 still holds without the remote bound.
-    let outcome = svc.append_transaction(balanced_input()).unwrap();
-    let appended = svc.get_directive(&outcome.txid).unwrap().clone();
+    let outcome = service.append_transaction(balanced_input()).unwrap();
+    let appended = service
+        .get_directive(&outcome.transaction_identifier)
+        .unwrap()
+        .clone();
     validate_parent_fan_in(&appended).expect("every peer's fan-in check passes");
     let Directive::Transaction(transaction) = &appended else {
         panic!("an append stores a transaction")
     };
-    assert_eq!(transaction.parent_ids().len(), MAX_PARENTS);
+    assert_eq!(transaction.parent_identifiers().len(), MAXIMUM_PARENTS);
     peer.stage_remote_directive(appended)
         .unwrap()
         .expect("the peer accepts the victim's append");
@@ -177,46 +193,49 @@ fn test_h21_the_257th_parentless_remote_transaction_from_one_author_is_admitted(
 /// pins determinism: a second service holding the same heads, delivered in
 /// the opposite order, names the same parents.
 #[test]
-fn test_l68_parent_choice_names_the_honest_head_among_256_planted_small_ids() {
-    let (mut svc, path) = setup_with_accounts();
+fn test_l68_parent_choice_names_the_honest_head_among_256_planted_small_identifiers() {
+    let (mut service, path) = setup_with_accounts();
     // Grind: of 600 candidate bodies keep the MAX_PARENTS smallest ids.
     let mut ground: Vec<(String, Directive)> = (0..600)
         .map(|index| {
             let directive = flood_transaction("grinder", index, "");
-            (LedgerService::content_id(&directive), directive)
+            (LedgerService::content_identifier(&directive), directive)
         })
         .collect();
-    ground.sort_by(|a, b| a.0.cmp(&b.0));
-    ground.truncate(MAX_PARENTS);
+    ground.sort_by(|first, second| first.0.cmp(&second.0));
+    ground.truncate(MAXIMUM_PARENTS);
     let largest_planted = ground.last().unwrap().0.clone();
     let honest = (1_000..)
         .map(|index| flood_transaction("honest", index, ""))
-        .find(|directive| LedgerService::content_id(directive) > largest_planted)
+        .find(|directive| LedgerService::content_identifier(directive) > largest_planted)
         .expect("an honest body with an id above every planted one");
-    let honest_id = LedgerService::content_id(&honest);
-    let mut heads: Vec<Directive> = ground.into_iter().map(|(_, d)| d).collect();
+    let honest_identifier = LedgerService::content_identifier(&honest);
+    let mut heads: Vec<Directive> = ground.into_iter().map(|(_, directive)| directive).collect();
     heads.push(honest);
     for directive in &heads {
-        svc.stage_remote_directive(directive.clone())
+        service
+            .stage_remote_directive(directive.clone())
             .unwrap()
             .expect("planted");
     }
-    assert_eq!(svc.head_count(), MAX_PARENTS + 1);
+    assert_eq!(service.head_count(), MAXIMUM_PARENTS + 1);
 
-    let outcome = svc.append_transaction(balanced_input()).unwrap();
-    let Some(Directive::Transaction(appended)) = svc.get_directive(&outcome.txid) else {
+    let outcome = service.append_transaction(balanced_input()).unwrap();
+    let Some(Directive::Transaction(appended)) =
+        service.get_directive(&outcome.transaction_identifier)
+    else {
         panic!("an append stores a transaction")
     };
-    let parents: Vec<&str> = appended.parent_ids();
-    assert_eq!(parents.len(), MAX_PARENTS);
+    let parents: Vec<&str> = appended.parent_identifiers();
+    assert_eq!(parents.len(), MAXIMUM_PARENTS);
     assert!(
-        parents.contains(&honest_id.as_str()),
+        parents.contains(&honest_identifier.as_str()),
         "the honest head is named although every planted id is smaller"
     );
     assert!(
         parents
             .iter()
-            .all(|parent| *parent < honest_id.as_str() || *parent == honest_id),
+            .all(|parent| *parent < honest_identifier.as_str() || *parent == honest_identifier),
         "the slots not owed to diversity go to the smallest ids"
     );
 
@@ -229,10 +248,12 @@ fn test_l68_parent_choice_names_the_honest_head_among_256_planted_small_ids() {
             .expect("planted");
     }
     let peer_outcome = peer.append_transaction(balanced_input()).unwrap();
-    let Some(Directive::Transaction(peer_appended)) = peer.get_directive(&peer_outcome.txid) else {
+    let Some(Directive::Transaction(peer_appended)) =
+        peer.get_directive(&peer_outcome.transaction_identifier)
+    else {
         panic!("an append stores a transaction")
     };
-    assert_eq!(peer_appended.parent_ids(), parents);
+    assert_eq!(peer_appended.parent_identifiers(), parents);
 
     std::fs::remove_file(path).ok();
     std::fs::remove_file(peer_path).ok();
@@ -241,79 +262,86 @@ fn test_l68_parent_choice_names_the_honest_head_among_256_planted_small_ids() {
 /// T72 / L-68: `select_parents` alone — the rule on synthetic head sets.
 #[test]
 fn test_l68_select_parents_is_author_diverse_then_smallest_and_deterministic() {
-    let id = |n: usize| format!("{n:064x}");
+    let identifier = |number: usize| format!("{number:064x}");
     // Fits: everything, sorted, whatever the order given.
-    let few: Vec<String> = (0..5).rev().map(id).collect();
-    let mut candidates: Vec<(&str, Option<&str>)> =
-        few.iter().map(|s| (s.as_str(), Some("a"))).collect();
+    let few: Vec<String> = (0..5).rev().map(identifier).collect();
+    let mut candidates: Vec<(&str, Option<&str>)> = few
+        .iter()
+        .map(|identifier| (identifier.as_str(), Some("a")))
+        .collect();
     let chosen = select_parents(&mut candidates);
     assert_eq!(chosen.len(), 5);
     assert!(chosen.windows(2).all(|pair| pair[0] < pair[1]));
 
     // One grinder with 300 small ids, one honest author with the largest.
-    let ids: Vec<String> = (0..301).map(id).collect();
-    let mut candidates: Vec<(&str, Option<&str>)> = ids[..300]
+    let identifiers: Vec<String> = (0..301).map(identifier).collect();
+    let mut candidates: Vec<(&str, Option<&str>)> = identifiers[..300]
         .iter()
-        .map(|s| (s.as_str(), Some("grinder")))
+        .map(|identifier| (identifier.as_str(), Some("grinder")))
         .collect();
-    candidates.push((ids[300].as_str(), Some("honest")));
+    candidates.push((identifiers[300].as_str(), Some("honest")));
     let chosen = select_parents(&mut candidates);
-    assert_eq!(chosen.len(), MAX_PARENTS);
+    assert_eq!(chosen.len(), MAXIMUM_PARENTS);
     assert!(
-        chosen.contains(&ids[300].as_str()),
+        chosen.contains(&identifiers[300].as_str()),
         "the honest head is named"
     );
     assert_eq!(
-        chosen.iter().filter(|c| **c != ids[300].as_str()).count(),
-        MAX_PARENTS - 1,
+        chosen
+            .iter()
+            .filter(|candidate| **candidate != identifiers[300].as_str())
+            .count(),
+        MAXIMUM_PARENTS - 1,
         "the grinder gets every other slot, smallest first"
     );
     assert_eq!(
-        chosen[..MAX_PARENTS - 1].to_vec(),
-        ids[..MAX_PARENTS - 1]
+        chosen[..MAXIMUM_PARENTS - 1].to_vec(),
+        identifiers[..MAXIMUM_PARENTS - 1]
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>()
     );
 
     // Three authors: A floods, B has two, C one, all of B's and C's named.
-    let mut candidates: Vec<(&str, Option<&str>)> = ids[3..300]
+    let mut candidates: Vec<(&str, Option<&str>)> = identifiers[3..300]
         .iter()
-        .map(|s| (s.as_str(), Some("A")))
+        .map(|identifier| (identifier.as_str(), Some("A")))
         .collect();
-    candidates.push((ids[300].as_str(), Some("B")));
-    candidates.push((ids[2].as_str(), Some("B")));
-    candidates.push((ids[1].as_str(), None));
+    candidates.push((identifiers[300].as_str(), Some("B")));
+    candidates.push((identifiers[2].as_str(), Some("B")));
+    candidates.push((identifiers[1].as_str(), None));
     let chosen = select_parents(&mut candidates);
-    assert_eq!(chosen.len(), MAX_PARENTS);
-    for must in [&ids[300], &ids[2], &ids[1]] {
+    assert_eq!(chosen.len(), MAXIMUM_PARENTS);
+    for must in [&identifiers[300], &identifiers[2], &identifiers[1]] {
         assert!(chosen.contains(&must.as_str()), "{must} is named");
     }
 
     // More authors than slots: one head each, the smallest ids win.
-    let mut candidates: Vec<(&str, Option<&str>)> =
-        ids.iter().map(|s| (s.as_str(), Some(s.as_str()))).collect();
+    let mut candidates: Vec<(&str, Option<&str>)> = identifiers
+        .iter()
+        .map(|identifier| (identifier.as_str(), Some(identifier.as_str())))
+        .collect();
     let chosen = select_parents(&mut candidates);
     assert_eq!(
         chosen,
-        ids[..MAX_PARENTS]
+        identifiers[..MAXIMUM_PARENTS]
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>()
     );
 
     // Deterministic: shuffled input, same answer.
-    let mut shuffled: Vec<(&str, Option<&str>)> = ids[..300]
+    let mut shuffled: Vec<(&str, Option<&str>)> = identifiers[..300]
         .iter()
         .rev()
-        .map(|s| (s.as_str(), Some("grinder")))
+        .map(|identifier| (identifier.as_str(), Some("grinder")))
         .collect();
-    shuffled.insert(7, (ids[300].as_str(), Some("honest")));
-    let mut ordered: Vec<(&str, Option<&str>)> = ids[..300]
+    shuffled.insert(7, (identifiers[300].as_str(), Some("honest")));
+    let mut ordered: Vec<(&str, Option<&str>)> = identifiers[..300]
         .iter()
-        .map(|s| (s.as_str(), Some("grinder")))
+        .map(|identifier| (identifier.as_str(), Some("grinder")))
         .collect();
-    ordered.push((ids[300].as_str(), Some("honest")));
+    ordered.push((identifiers[300].as_str(), Some("honest")));
     assert_eq!(select_parents(&mut shuffled), select_parents(&mut ordered));
 }
 
@@ -322,19 +350,19 @@ fn test_l68_select_parents_is_author_diverse_then_smallest_and_deterministic() {
 /// is capped too — it is signed and served like a local append.
 #[test]
 fn test_h16_file_adoption_caps_stamped_parents() {
-    let (mut svc, path) = setup_with_accounts();
-    stage_parentless_flood(&mut svc);
-    svc.persist_or_reload().unwrap();
+    let (mut service, path) = setup_with_accounts();
+    stage_parentless_flood(&mut service);
+    service.persist_or_reload().unwrap();
 
     let mut text = std::fs::read_to_string(&path).unwrap();
     text.push_str(
         "\n2024-01-20 * \"hand typed\"\n  Assets:Cash  2 USD\n  Equity:Opening  -2 USD\n",
     );
     std::fs::write(&path, text).unwrap();
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.new_directives, 1);
 
-    let adopted = svc
+    let adopted = service
         .dag()
         .directives()
         .into_iter()
@@ -348,9 +376,9 @@ fn test_h16_file_adoption_caps_stamped_parents() {
     let Directive::Transaction(transaction) = &adopted else {
         unreachable!()
     };
-    assert_eq!(transaction.parent_ids().len(), MAX_PARENTS);
+    assert_eq!(transaction.parent_identifiers().len(), MAXIMUM_PARENTS);
 
-    drop(svc);
+    drop(service);
     let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     assert_eq!(rebooted.quarantined_count(), 0);
     std::fs::remove_file(path).ok();
@@ -368,13 +396,13 @@ fn test_h16_file_adoption_caps_stamped_parents() {
 #[test]
 fn h19_the_join_window_lifts_the_ratchet_for_the_join_peer_only() {
     let date = make_date(2024, 1, 1);
-    let (mut svc, path) = boot_empty();
+    let (mut service, path) = boot_empty();
     assert!(
-        svc.open_join_trust(),
+        service.open_join_trust(),
         "a node with no records of its own opens it"
     );
-    let far = MAX_LAMPORT_ADVANCE + 10;
-    let error = svc
+    let far = MAXIMUM_LAMPORT_ADVANCE + 10;
+    let error = service
         .stage_remote_directive_from(remote_open("Assets:Other", date, far), RemoteSource::Peer)
         .unwrap_err();
     assert_eq!(
@@ -382,13 +410,14 @@ fn h19_the_join_window_lifts_the_ratchet_for_the_join_peer_only() {
         "LAMPORT_ADVANCE",
         "any other peer is ratcheted"
     );
-    svc.stage_remote_directive_from(
-        remote_open("Assets:Joined", date, far),
-        RemoteSource::JoinPeer,
-    )
-    .expect("the join peer's history is adopted past the gap");
-    assert_eq!(svc.lamport_clock(), far + 1);
-    let error = svc
+    service
+        .stage_remote_directive_from(
+            remote_open("Assets:Joined", date, far),
+            RemoteSource::JoinPeer,
+        )
+        .expect("the join peer's history is adopted past the gap");
+    assert_eq!(service.lamport_clock(), far + 1);
+    let error = service
         .stage_remote_directive_from(
             remote_open("Assets:Ceiling", date, LAMPORT_CEILING),
             RemoteSource::JoinPeer,
@@ -400,11 +429,11 @@ fn h19_the_join_window_lifts_the_ratchet_for_the_join_peer_only() {
         "the ceiling still applies"
     );
 
-    svc.close_join_trust();
-    assert!(!svc.join_trust_open());
-    let error = svc
+    service.close_join_trust();
+    assert!(!service.join_trust_open());
+    let error = service
         .stage_remote_directive_from(
-            remote_open("Assets:Later", date, far + 1 + MAX_LAMPORT_ADVANCE),
+            remote_open("Assets:Later", date, far + 1 + MAXIMUM_LAMPORT_ADVANCE),
             RemoteSource::JoinPeer,
         )
         .unwrap_err();
@@ -488,7 +517,10 @@ fn ct9_two_nodes_converge_after_partition() {
             },
         ],
     };
-    let txid_alpha = node_a.append_transaction(input_alpha).unwrap().txid;
+    let transaction_identifier_alpha = node_a
+        .append_transaction(input_alpha)
+        .unwrap()
+        .transaction_identifier;
 
     // One half of the tied pair on each side of the partition (R-11).
     let coffee = |amount: rust_decimal::Decimal| TransactionInput {
@@ -519,7 +551,10 @@ fn ct9_two_nodes_converge_after_partition() {
             },
         ],
     };
-    let txid_tie_a = node_a.append_transaction(coffee(dec!(3.50))).unwrap().txid;
+    let transaction_identifier_tie_a = node_a
+        .append_transaction(coffee(dec!(3.50)))
+        .unwrap()
+        .transaction_identifier;
 
     let input_beta = TransactionInput {
         date: make_date(2024, 2, 15),
@@ -549,17 +584,30 @@ fn ct9_two_nodes_converge_after_partition() {
             },
         ],
     };
-    let txid_beta = node_b.append_transaction(input_beta).unwrap().txid;
-    let txid_tie_b = node_b.append_transaction(coffee(dec!(4.75))).unwrap().txid;
-    assert_ne!(txid_tie_a, txid_tie_b, "the tied pair is two directives");
+    let transaction_identifier_beta = node_b
+        .append_transaction(input_beta)
+        .unwrap()
+        .transaction_identifier;
+    let transaction_identifier_tie_b = node_b
+        .append_transaction(coffee(dec!(4.75)))
+        .unwrap()
+        .transaction_identifier;
+    assert_ne!(
+        transaction_identifier_tie_a, transaction_identifier_tie_b,
+        "the tied pair is two directives"
+    );
 
     // Verify divergence.
     assert_eq!(node_a.directive_count(), 4);
     assert_eq!(node_b.directive_count(), 4);
-    assert!(node_a.get_directive(&txid_alpha).is_some());
-    assert!(node_a.get_directive(&txid_beta).is_none());
-    assert!(node_b.get_directive(&txid_beta).is_some());
-    assert!(node_b.get_directive(&txid_alpha).is_none());
+    assert!(node_a
+        .get_directive(&transaction_identifier_alpha)
+        .is_some());
+    assert!(node_a.get_directive(&transaction_identifier_beta).is_none());
+    assert!(node_b.get_directive(&transaction_identifier_beta).is_some());
+    assert!(node_b
+        .get_directive(&transaction_identifier_alpha)
+        .is_none());
 
     // ── Reconnect: exchange directives via file merge ────────────
 
@@ -588,36 +636,54 @@ fn ct9_two_nodes_converge_after_partition() {
     );
 
     // Both should have both transactions.
-    assert!(node_a.get_directive(&txid_alpha).is_some(), "A has Alpha");
-    assert!(node_a.get_directive(&txid_beta).is_some(), "A has Beta");
-    assert!(node_b.get_directive(&txid_alpha).is_some(), "B has Alpha");
-    assert!(node_b.get_directive(&txid_beta).is_some(), "B has Beta");
+    assert!(
+        node_a
+            .get_directive(&transaction_identifier_alpha)
+            .is_some(),
+        "A has Alpha"
+    );
+    assert!(
+        node_a.get_directive(&transaction_identifier_beta).is_some(),
+        "A has Beta"
+    );
+    assert!(
+        node_b
+            .get_directive(&transaction_identifier_alpha)
+            .is_some(),
+        "B has Alpha"
+    );
+    assert!(
+        node_b.get_directive(&transaction_identifier_beta).is_some(),
+        "B has Beta"
+    );
 
     // The fixture really does exercise the tie: both nodes hold both
     // halves, in opposite insertion orders (R-11).
-    let arrival = |node: &LedgerService, id: &str| {
+    let arrival = |node: &LedgerService, identifier: &str| {
         node.dag()
-            .content_ids()
+            .content_identifiers()
             .iter()
-            .position(|candidate| *candidate == id)
+            .position(|candidate| *candidate == identifier)
             .expect("both halves of the tied pair must be present on both nodes")
     };
     assert!(
-        arrival(&node_a, &txid_tie_a) < arrival(&node_a, &txid_tie_b),
+        arrival(&node_a, &transaction_identifier_tie_a)
+            < arrival(&node_a, &transaction_identifier_tie_b),
         "A must hold its own coffee first"
     );
     assert!(
-        arrival(&node_b, &txid_tie_b) < arrival(&node_b, &txid_tie_a),
+        arrival(&node_b, &transaction_identifier_tie_b)
+            < arrival(&node_b, &transaction_identifier_tie_a),
         "B must hold its own coffee first"
     );
 
     // Content ID sets should be identical.
-    let mut ids_a: Vec<&str> = node_a.dag().content_ids().into_iter().collect();
-    let mut ids_b: Vec<&str> = node_b.dag().content_ids().into_iter().collect();
-    ids_a.sort();
-    ids_b.sort();
+    let mut identifiers_a: Vec<&str> = node_a.dag().content_identifiers().into_iter().collect();
+    let mut identifiers_b: Vec<&str> = node_b.dag().content_identifiers().into_iter().collect();
+    identifiers_a.sort();
+    identifiers_b.sort();
     assert_eq!(
-        ids_a, ids_b,
+        identifiers_a, identifiers_b,
         "CT-9: Content ID sets must be identical after convergence"
     );
 
@@ -631,10 +697,16 @@ fn ct9_two_nodes_converge_after_partition() {
 
     // Trial balances should match.
     let date = make_date(2024, 12, 31);
-    let tb_a = node_a.read_model().trial_balance(date);
-    let tb_b = node_b.read_model().trial_balance(date);
-    assert_eq!(tb_a.total_debit, tb_b.total_debit, "CT-9: Debits match");
-    assert_eq!(tb_a.total_credit, tb_b.total_credit, "CT-9: Credits match");
+    let trial_balance_a = node_a.read_model().trial_balance(date);
+    let trial_balance_b = node_b.read_model().trial_balance(date);
+    assert_eq!(
+        trial_balance_a.total_debit, trial_balance_b.total_debit,
+        "CT-9: Debits match"
+    );
+    assert_eq!(
+        trial_balance_a.total_credit, trial_balance_b.total_credit,
+        "CT-9: Credits match"
+    );
 
     std::fs::remove_file(path_a).ok();
     std::fs::remove_file(path_b).ok();
@@ -642,23 +714,23 @@ fn ct9_two_nodes_converge_after_partition() {
 
 #[test]
 fn test_signature_is_on_disk_after_first_persist() {
-    let (mut svc, path) = setup_with_accounts();
-    let txid = svc
+    let (mut service, path) = setup_with_accounts();
+    let transaction_identifier = service
         .append_transaction_signing(balanced_input(), |_, _, _| Some("aa".repeat(64)))
         .unwrap()
-        .txid;
+        .transaction_identifier;
     let on_disk = std::fs::read_to_string(&path).unwrap();
     assert!(
         on_disk.contains("openledger-signature:"),
         "signed append must persist signature on the first write"
     );
-    assert!(svc.get_directive(&txid).is_some());
+    assert!(service.get_directive(&transaction_identifier).is_some());
     std::fs::remove_file(path).ok();
 }
 
 #[test]
-fn test_remote_insert_rejects_malformed_parent_id() {
-    let (mut svc, path) = setup_with_accounts();
+fn test_remote_insert_rejects_malformed_parent_identifier() {
+    let (mut service, path) = setup_with_accounts();
     let mut metadata = BTreeMap::new();
     metadata.insert("openledger-author".to_owned(), "peer-remote".to_owned());
     metadata.insert("openledger-lamport".to_owned(), "1".to_owned());
@@ -694,7 +766,7 @@ fn test_remote_insert_rejects_malformed_parent_id() {
         ],
         metadata,
     });
-    let error = svc.insert_remote_directive(remote).unwrap_err();
+    let error = service.insert_remote_directive(remote).unwrap_err();
     assert_eq!(error.error_code(), "INVALID_INPUT");
     std::fs::remove_file(path).ok();
 }
@@ -704,7 +776,7 @@ fn test_boot_rejects_oversized_ledger_file() {
     let path = test_file_path();
     {
         let file = std::fs::File::create(&path).unwrap();
-        file.set_len(MAX_LEDGER_FILE_BYTES + 1).unwrap();
+        file.set_len(MAXIMUM_LEDGER_FILE_BYTES + 1).unwrap();
     }
     let error = match LedgerService::boot(path.clone(), "test-peer".to_owned()) {
         Ok(_) => panic!("oversized ledger file should not boot"),
@@ -719,8 +791,8 @@ fn test_boot_rejects_oversized_ledger_file() {
 fn test_persisted_ledger_is_owner_only() {
     use std::os::unix::fs::PermissionsExt;
 
-    let (mut svc, path) = setup_with_accounts();
-    svc.append_transaction(balanced_input()).unwrap();
+    let (mut service, path) = setup_with_accounts();
+    service.append_transaction(balanced_input()).unwrap();
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "persisted .bean must be 0600");
     std::fs::remove_file(path).ok();
@@ -728,7 +800,7 @@ fn test_persisted_ledger_is_owner_only() {
 
 #[cfg(unix)]
 #[test]
-fn test_persist_does_not_follow_tmp_symlink() {
+fn test_persist_does_not_follow_temporary_symlink() {
     // L6 regression: a pre-planted `<name>.tmp` symlink must not be followed,
     // so a persist cannot truncate/overwrite the link's target.
     let ledger_path = test_file_path();
@@ -737,11 +809,11 @@ fn test_persist_does_not_follow_tmp_symlink() {
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    let tmp_path = ledger_path.with_file_name(format!("{file_name}.tmp"));
+    let temporary_path = ledger_path.with_file_name(format!("{file_name}.tmp"));
     let victim_path = ledger_path.with_extension("victim");
 
     std::fs::write(&victim_path, "SENSITIVE").unwrap();
-    std::os::unix::fs::symlink(&victim_path, &tmp_path).unwrap();
+    std::os::unix::fs::symlink(&victim_path, &temporary_path).unwrap();
 
     persist_atomically(&ledger_path, "ledger contents\n").unwrap();
 
@@ -757,7 +829,7 @@ fn test_persist_does_not_follow_tmp_symlink() {
 
     std::fs::remove_file(&ledger_path).ok();
     std::fs::remove_file(&victim_path).ok();
-    std::fs::remove_file(&tmp_path).ok();
+    std::fs::remove_file(&temporary_path).ok();
 }
 
 /// L-44: the persist must never chmod anything but the file it wrote.
@@ -846,46 +918,46 @@ fn l44_persist_never_chmods_a_symlink_planted_at_the_ledger_path() {
 /// the node built itself. And had it been admitted, the next boot's T47
 /// pre-scan would have quarantined both.
 #[test]
-fn l40_a_dangling_parent_naming_a_future_txid_does_not_block_that_append() {
-    let victim_id = predicted_txid(balanced_input());
+fn l40_a_dangling_parent_naming_a_future_transaction_identifier_does_not_block_that_append() {
+    let victim_identifier = predicted_transaction_identifier(balanced_input());
 
-    let (svc, path) = setup_with_accounts();
-    drop(svc);
-    append_to_file(&path, &planted_dangling_parent(&victim_id));
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let (service, path) = setup_with_accounts();
+    drop(service);
+    append_to_file(&path, &planted_dangling_parent(&victim_identifier));
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     // T84 / H-23: a parent that exists nowhere makes the planted entry a
     // record no peer could adopt, so boot holds it rather than serving it
     // as a head — the pointer never reaches the parent choice at all.
     assert_eq!(
-        svc.quarantined_count(),
+        service.quarantined_count(),
         1,
         "the planted entry is held, not served"
     );
-    let planted_id = svc.quarantined_ids()[0].to_owned();
+    let planted_identifier = service.quarantined_identifiers()[0].to_owned();
 
-    let outcome = svc
+    let outcome = service
         .append_transaction(balanced_input())
         .expect("L-40: the predicted append must not be refused as a cycle");
-    assert_eq!(outcome.txid, victim_id);
-    let parents = svc
-        .get_directive(&victim_id)
+    assert_eq!(outcome.transaction_identifier, victim_identifier);
+    let parents = service
+        .get_directive(&victim_identifier)
         .unwrap()
         .metadata()
         .get("openledger-parents")
         .cloned()
         .unwrap_or_default();
     assert!(
-        !parents.contains(&planted_id),
+        !parents.contains(&planted_identifier),
         "the new transaction must not name the entry that names it: {parents:?}"
     );
 
     // The file this leaves behind is acyclic: a reboot quarantines nothing
     // and holds both.
-    svc.compact().unwrap();
+    service.compact().unwrap();
     let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     assert_eq!(rebooted.quarantined_count(), 0);
-    assert!(rebooted.get_directive(&victim_id).is_some());
-    assert!(rebooted.get_directive(&planted_id).is_some());
+    assert!(rebooted.get_directive(&victim_identifier).is_some());
+    assert!(rebooted.get_directive(&planted_identifier).is_some());
     remove_ledger_and_journal(&path);
 }
 
@@ -894,7 +966,7 @@ fn l40_a_dangling_parent_naming_a_future_txid_does_not_block_that_append() {
 /// planted pointer at ITS id must not get it refused either.
 #[test]
 fn l40_a_dangling_parent_does_not_block_a_reconciled_hand_edit() {
-    let victim_id = compute_content_id(
+    let victim_identifier = compute_content_identifier(
         &parse_file(HAND_EDITED_TRANSACTION)
             .unwrap()
             .into_iter()
@@ -902,84 +974,88 @@ fn l40_a_dangling_parent_does_not_block_a_reconciled_hand_edit() {
             .unwrap(),
     );
 
-    let (mut svc, path) = setup_with_accounts();
-    append_to_file(&path, &planted_dangling_parent(&victim_id));
+    let (mut service, path) = setup_with_accounts();
+    append_to_file(&path, &planted_dangling_parent(&victim_identifier));
     // T85 / H-23: the live path holds a complete envelope whose parent it
     // does not serve, as boot does since T84 — in the quarantine, kept in
     // the file — so the pointer never reaches the parent choice.
-    let planted = svc.reconcile_file().unwrap();
-    assert_eq!((planted.new_directives, svc.quarantined_count()), (0, 1));
+    let planted = service.reconcile_file().unwrap();
+    assert_eq!(
+        (planted.new_directives, service.quarantined_count()),
+        (0, 1)
+    );
 
     append_to_file(&path, HAND_EDITED_TRANSACTION);
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     // The hand edit, and — its parent now resolving — the held entry.
     assert_eq!(
         (result.new_directives, result.rejected),
         (2, 0),
         "L-40: the hand edit must be adopted, not refused as a cycle"
     );
-    assert!(svc.get_directive(&victim_id).is_some());
-    assert_eq!(svc.quarantined_count(), 0);
-    let victim_parents = svc
-        .get_directive(&victim_id)
+    assert!(service.get_directive(&victim_identifier).is_some());
+    assert_eq!(service.quarantined_count(), 0);
+    let victim_parents = service
+        .get_directive(&victim_identifier)
         .unwrap()
         .metadata()
         .get("openledger-parents")
         .cloned()
         .unwrap_or_default();
-    let planted_id = svc
-        .head_txids()
+    let planted_identifier = service
+        .head_transaction_identifiers()
         .into_iter()
         .next()
         .expect("the planted entry is the head, naming the hand edit");
     assert!(
-        !victim_parents.contains(&planted_id),
+        !victim_parents.contains(&planted_identifier),
         "acyclic: the hand edit does not name the entry that names it"
     );
 
     let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     assert_eq!(rebooted.quarantined_count(), 0);
-    assert_eq!(rebooted.directive_count(), svc.directive_count());
+    assert_eq!(rebooted.directive_count(), service.directive_count());
     remove_ledger_and_journal(&path);
 }
 
 // ── L-35: cheap id views for anti-entropy ────────────────────────────
 
-/// The new views agree with `all_directive_ids()` exactly, and the sorted
+/// The new views agree with `all_directive_identifiers()` exactly, and the sorted
 /// snapshot is reused until the DAG grows — then rebuilt, never stale.
 #[test]
-fn l35_id_views_agree_with_all_directive_ids_and_track_growth() {
-    let (mut svc, path) = setup_with_accounts();
-    svc.append_transaction(balanced_input()).unwrap();
+fn l35_identifier_views_agree_with_all_directive_identifiers_and_track_growth() {
+    let (mut service, path) = setup_with_accounts();
+    service.append_transaction(balanced_input()).unwrap();
 
-    let owned = svc.all_directive_ids();
-    let first = svc.sorted_directive_ids();
+    let owned = service.all_directive_identifiers();
+    let first = service.sorted_directive_identifiers();
     let mut expected: Vec<String> = owned.iter().cloned().collect();
     expected.sort();
     assert_eq!(&*first, expected.as_slice());
-    for id in &owned {
-        assert!(svc.contains_directive(id));
+    for identifier in &owned {
+        assert!(service.contains_directive(identifier));
     }
-    assert!(!svc.contains_directive(&"0".repeat(64)));
-    for head in svc.head_txids() {
-        assert!(svc.is_head(&head));
+    assert!(!service.contains_directive(&"0".repeat(64)));
+    for head in service.head_transaction_identifiers() {
+        assert!(service.is_head(&head));
     }
-    assert!(!svc.is_head(&"0".repeat(64)));
+    assert!(!service.is_head(&"0".repeat(64)));
 
     assert!(
-        std::sync::Arc::ptr_eq(&first, &svc.sorted_directive_ids()),
+        std::sync::Arc::ptr_eq(&first, &service.sorted_directive_identifiers()),
         "L-35: an unchanged DAG must be answered from the snapshot, not re-cloned"
     );
 
-    svc.stage_remote_directive(remote_open("Assets:Later", make_date(2024, 3, 1), 40))
+    service
+        .stage_remote_directive(remote_open("Assets:Later", make_date(2024, 3, 1), 40))
         .unwrap();
-    let grown = svc.sorted_directive_ids();
+    let grown = service.sorted_directive_identifiers();
     assert!(
         !std::sync::Arc::ptr_eq(&first, &grown),
         "growth must invalidate"
     );
     assert_eq!(grown.len(), first.len() + 1);
-    let mut expected: Vec<String> = svc.all_directive_ids().into_iter().collect();
+    let mut expected: Vec<String> = service.all_directive_identifiers().into_iter().collect();
     expected.sort();
     assert_eq!(&*grown, expected.as_slice());
     remove_ledger_and_journal(&path);
@@ -989,15 +1065,18 @@ fn l35_id_views_agree_with_all_directive_ids_and_track_growth() {
 /// from a snapshot of the larger, rolled-back set.
 #[test]
 fn l35_the_snapshot_does_not_survive_a_reload() {
-    let (mut svc, path) = setup_with_accounts();
-    svc.compact().unwrap();
-    svc.stage_remote_directive(remote_open("Assets:Undurable", make_date(2024, 3, 1), 41))
+    let (mut service, path) = setup_with_accounts();
+    service.compact().unwrap();
+    service
+        .stage_remote_directive(remote_open("Assets:Undurable", make_date(2024, 3, 1), 41))
         .unwrap();
-    let before = svc.sorted_directive_ids();
-    svc.recover_failed_commit();
-    let after = svc.sorted_directive_ids();
+    let before = service.sorted_directive_identifiers();
+    service.recover_failed_commit();
+    let after = service.sorted_directive_identifiers();
     assert_eq!(after.len(), before.len() - 1);
-    assert!(after.iter().all(|id| svc.contains_directive(id)));
+    assert!(after
+        .iter()
+        .all(|identifier| service.contains_directive(identifier)));
     remove_ledger_and_journal(&path);
 }
 
@@ -1030,8 +1109,8 @@ fn r15_a_peers_balance_waits_for_its_account_and_lands_after_the_open() {
     let ghost = remote_balance("Assets:Ghost", make_date(2024, 3, 2), 12);
 
     let path = test_file_path();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    let refused = svc.stage_remote_directive(balance.clone());
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let refused = service.stage_remote_directive(balance.clone());
     assert!(
         matches!(
             refused,
@@ -1041,21 +1120,24 @@ fn r15_a_peers_balance_waits_for_its_account_and_lands_after_the_open() {
         ),
         "before its open: {refused:?}"
     );
-    assert!(svc.stage_remote_directive(open.clone()).unwrap().is_some());
-    assert!(svc
+    assert!(service
+        .stage_remote_directive(open.clone())
+        .unwrap()
+        .is_some());
+    assert!(service
         .stage_remote_directive(balance.clone())
         .unwrap()
         .is_some());
     assert!(
         matches!(
-            svc.stage_remote_directive(ghost.clone()),
+            service.stage_remote_directive(ghost.clone()),
             Err(ServiceError::Validation(
                 ValidationError::AccountNotOpen { .. }
             ))
         ),
         "an account that was never opened takes no assertion"
     );
-    let first: BTreeSet<String> = svc.all_directive_ids().into_iter().collect();
+    let first: BTreeSet<String> = service.all_directive_identifiers().into_iter().collect();
     remove_ledger_and_journal(&path);
 
     // The other order reaches the same set.
@@ -1063,7 +1145,7 @@ fn r15_a_peers_balance_waits_for_its_account_and_lands_after_the_open() {
     let mut other = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     assert!(other.stage_remote_directive(open).unwrap().is_some());
     assert!(other.stage_remote_directive(balance).unwrap().is_some());
-    let second: BTreeSet<String> = other.all_directive_ids().into_iter().collect();
+    let second: BTreeSet<String> = other.all_directive_identifiers().into_iter().collect();
     assert_eq!(first, second);
     assert_eq!(first.len(), 2, "the open and its assertion");
     remove_ledger_and_journal(&path);

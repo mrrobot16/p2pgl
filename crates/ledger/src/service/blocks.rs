@@ -254,7 +254,7 @@ pub(super) fn salvage_unparsable_blocks(content: &str) -> (Vec<Directive>, Vec<U
 /// the amount cap was the reason. `None` for any other unparsable block
 /// (a Unicode account name, a split record). Nothing it returns is admitted:
 /// the ids only let boot find the records that name the block as a parent.
-pub(super) fn amount_cap_refused_block_ids(text: &str) -> Option<Vec<String>> {
+pub(super) fn amount_cap_refused_block_identifiers(text: &str) -> Option<Vec<String>> {
     if text.starts_with(crate::parse::BYTE_ORDER_MARK) {
         return None;
     }
@@ -263,7 +263,7 @@ pub(super) fn amount_cap_refused_block_ids(text: &str) -> Option<Vec<String>> {
     if directives.is_empty() {
         return None;
     }
-    Some(directives.iter().map(compute_content_id).collect())
+    Some(directives.iter().map(compute_content_identifier).collect())
 }
 
 pub(super) fn parse_block(text: &str) -> Result<Vec<Directive>, Vec<ParseError>> {
@@ -303,17 +303,17 @@ pub(super) fn parse_block(text: &str) -> Result<Vec<Directive>, Vec<ParseError>>
 /// Returns an empty set for every well-formed file, which is the only case that
 /// costs anything on a normal boot.
 pub(super) fn directives_blocked_by_parent_cycles(directives: &[&Directive]) -> BTreeSet<String> {
-    let mut parents_by_id: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut parents_by_identifier: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for directive in directives {
         if let Directive::Transaction(transaction) = directive {
             // First occurrence wins, exactly like the DAG's G-Set dedup: a
             // second line with the same economic body is the same directive and
             // never reaches `insert`.
-            parents_by_id
-                .entry(compute_content_id(directive))
+            parents_by_identifier
+                .entry(compute_content_identifier(directive))
                 .or_insert_with(|| {
                     transaction
-                        .parent_ids()
+                        .parent_identifiers()
                         .iter()
                         .map(|parent| (*parent).to_owned())
                         .collect()
@@ -325,25 +325,25 @@ pub(super) fn directives_blocked_by_parent_cycles(directives: &[&Directive]) -> 
     let mut children_of: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut ready: Vec<&str> = Vec::new();
 
-    for (content_id, parents) in &parents_by_id {
+    for (content_identifier, parents) in &parents_by_identifier {
         let mut in_file_parents = 0usize;
         for parent in parents {
-            if parents_by_id.contains_key(parent.as_str()) {
+            if parents_by_identifier.contains_key(parent.as_str()) {
                 in_file_parents += 1;
                 children_of
                     .entry(parent.as_str())
                     .or_default()
-                    .push(content_id.as_str());
+                    .push(content_identifier.as_str());
             }
         }
         if in_file_parents == 0 {
-            ready.push(content_id.as_str());
+            ready.push(content_identifier.as_str());
         }
-        unordered_parents.insert(content_id.as_str(), in_file_parents);
+        unordered_parents.insert(content_identifier.as_str(), in_file_parents);
     }
 
-    while let Some(content_id) = ready.pop() {
-        let Some(children) = children_of.get(content_id) else {
+    while let Some(content_identifier) = ready.pop() {
+        let Some(children) = children_of.get(content_identifier) else {
             continue;
         };
         for child in children {
@@ -359,6 +359,6 @@ pub(super) fn directives_blocked_by_parent_cycles(directives: &[&Directive]) -> 
     unordered_parents
         .into_iter()
         .filter(|(_, remaining)| *remaining > 0)
-        .map(|(content_id, _)| content_id.to_owned())
+        .map(|(content_identifier, _)| content_identifier.to_owned())
         .collect()
 }

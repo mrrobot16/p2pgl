@@ -21,7 +21,7 @@ use security::signing::{SignableMessage, SignatureProvider};
 use super::mutation::{gossip_after_unlock, service_error_to_graphql};
 use super::scalars::DateScalar;
 use super::SharedLedger;
-use crate::access_control::{Caller, CallerId, Role};
+use crate::access_control::{Caller, CallerIdentifier, Role};
 use crate::access_list::{self, AccessList};
 use crate::auth::AccessSource;
 use crate::ledger_commit::{
@@ -64,7 +64,8 @@ impl AccessRole {
 /// What `grantAccess` returns: the person and, this once, their key.
 #[derive(SimpleObject)]
 pub struct GrantedAccess {
-    pub user_id: String,
+    #[graphql(name = "userId")]
+    pub user_identifier: String,
     pub name: String,
     pub role: AccessRole,
     /// The last day the key is accepted; none, it does not expire.
@@ -77,7 +78,8 @@ pub struct GrantedAccess {
 /// One person on the access list.
 #[derive(SimpleObject)]
 pub struct PersonAccess {
-    pub user_id: String,
+    #[graphql(name = "userId")]
+    pub user_identifier: String,
     pub name: String,
     pub role: AccessRole,
     pub expires: Option<DateScalar>,
@@ -87,20 +89,20 @@ pub struct PersonAccess {
 
 /// What an admin asked for.
 pub(super) enum AccessChange {
-    /// A new person (`user_id` none) or a new role, expiry and key for one on
+    /// A new person (`user_identifier` none) or a new role, expiry and key for one on
     /// the list.
     Grant {
-        user_id: Option<String>,
+        user_identifier: Option<String>,
         name: Option<String>,
         role: AccessRole,
         expires: Option<NaiveDate>,
     },
     Rename {
-        user_id: String,
+        user_identifier: String,
         name: String,
     },
     Revoke {
-        user_id: String,
+        user_identifier: String,
     },
 }
 
@@ -113,7 +115,7 @@ struct PlannedRecord {
 }
 
 fn refusal(code: &'static str, message: String) -> async_graphql::Error {
-    async_graphql::Error::new(message).extend_with(|_, ext| ext.set("code", code))
+    async_graphql::Error::new(message).extend_with(|_, extension| extension.set("code", code))
 }
 
 fn invalid(message: String) -> ServiceError {
@@ -121,8 +123,8 @@ fn invalid(message: String) -> ServiceError {
 }
 
 /// This node's access list source, or the refusal a node without one gives.
-fn access_source<'a>(ctx: &Context<'a>) -> Result<&'a AccessSource> {
-    ctx.data_opt::<AccessSource>().ok_or_else(|| {
+fn access_source<'a>(context: &Context<'a>) -> Result<&'a AccessSource> {
+    context.data_opt::<AccessSource>().ok_or_else(|| {
         refusal(
             "NO_ACCESS_LIST",
             "this node keeps no access list, so it cannot manage people: that needs \
@@ -143,7 +145,7 @@ fn checked_name(name: &str) -> Result<String, ServiceError> {
     } else {
         Err(invalid(format!(
             "a name must be 1 to {} characters with no control characters",
-            access_list::MAX_NAME_CHARS
+            access_list::MAXIMUM_NAME_CHARS
         )))
     }
 }
@@ -154,17 +156,17 @@ fn plan(
     change: AccessChange,
     today: NaiveDate,
 ) -> Result<PlannedRecord, ServiceError> {
-    let on_the_list = |user_id: &str| {
-        list.users.get(user_id).ok_or_else(|| {
+    let on_the_list = |user_identifier: &str| {
+        list.users.get(user_identifier).ok_or_else(|| {
             invalid(format!(
-                "no one with user id {user_id:?} is on the access list"
+                "no one with user id {user_identifier:?} is on the access list"
             ))
         })
     };
     let mut fields = Metadata::new();
     match change {
         AccessChange::Grant {
-            user_id,
+            user_identifier,
             name,
             role,
             expires,
@@ -174,14 +176,14 @@ fn plan(
                     "expires {last} is in the past; a key is accepted through its expiry day"
                 )));
             }
-            let (user_id, name) = match user_id {
-                Some(user_id) => {
-                    let current = on_the_list(&user_id)?;
+            let (user_identifier, name) = match user_identifier {
+                Some(user_identifier) => {
+                    let current = on_the_list(&user_identifier)?;
                     let name = match name {
                         Some(name) => checked_name(&name)?,
                         None => current.name.clone(),
                     };
-                    (user_id, name)
+                    (user_identifier, name)
                 }
                 None => {
                     let name = checked_name(
@@ -189,17 +191,20 @@ fn plan(
                     )?;
                     // 64 random bits; drawn again on the (never seen)
                     // chance it is taken.
-                    let user_id = std::iter::repeat_with(access_list::new_user_id)
-                        .find(|id| !list.users.contains_key(id))
+                    let user_identifier = std::iter::repeat_with(access_list::new_user_identifier)
+                        .find(|identifier| !list.users.contains_key(identifier))
                         .expect("an unbounded iterator");
-                    (user_id, name)
+                    (user_identifier, name)
                 }
             };
             let key = access_list::new_key();
-            fields.insert("user".to_owned(), user_id.clone());
+            fields.insert("user".to_owned(), user_identifier.clone());
             fields.insert("name".to_owned(), name.clone());
             fields.insert("role".to_owned(), role.as_record().to_owned());
-            fields.insert("key-sha256".to_owned(), access_list::sha256_hex(&key));
+            fields.insert(
+                "key-sha256".to_owned(),
+                access_list::sha256_hexadecimal(&key),
+            );
             if let Some(last) = expires {
                 fields.insert("expires".to_owned(), last.format("%Y-%m-%d").to_string());
             }
@@ -207,7 +212,7 @@ fn plan(
                 action: "grant",
                 fields,
                 granted: Some(GrantedAccess {
-                    user_id,
+                    user_identifier,
                     name,
                     role,
                     expires: expires.map(DateScalar),
@@ -215,9 +220,12 @@ fn plan(
                 }),
             })
         }
-        AccessChange::Rename { user_id, name } => {
-            on_the_list(&user_id)?;
-            fields.insert("user".to_owned(), user_id);
+        AccessChange::Rename {
+            user_identifier,
+            name,
+        } => {
+            on_the_list(&user_identifier)?;
+            fields.insert("user".to_owned(), user_identifier);
             fields.insert("name".to_owned(), checked_name(&name)?);
             Ok(PlannedRecord {
                 action: "rename",
@@ -225,9 +233,9 @@ fn plan(
                 granted: None,
             })
         }
-        AccessChange::Revoke { user_id } => {
-            on_the_list(&user_id)?;
-            fields.insert("user".to_owned(), user_id);
+        AccessChange::Revoke { user_identifier } => {
+            on_the_list(&user_identifier)?;
+            fields.insert("user".to_owned(), user_identifier);
             Ok(PlannedRecord {
                 action: "revoke",
                 fields,
@@ -244,16 +252,16 @@ fn plan(
 /// and the change — so two admins revoking the same person at once get one
 /// record and one refusal.
 pub(super) async fn change_access(
-    ctx: &Context<'_>,
+    context: &Context<'_>,
     change: AccessChange,
 ) -> Result<Option<GrantedAccess>> {
-    let ledger = ctx
+    let ledger = context
         .data::<SharedLedger>()
         .map_err(|_| refusal("INTERNAL", "Ledger service not initialized".to_owned()))?;
-    let source = access_source(ctx)?;
-    let by = match ctx.data::<Caller>().map(|caller| &caller.who) {
-        Ok(CallerId::Operator) => "operator".to_owned(),
-        Ok(CallerId::User(user_id)) => user_id.clone(),
+    let source = access_source(context)?;
+    let by = match context.data::<Caller>().map(|caller| &caller.who) {
+        Ok(CallerIdentifier::Operator) => "operator".to_owned(),
+        Ok(CallerIdentifier::User(user_identifier)) => user_identifier.clone(),
         Err(_) => {
             return Err(refusal(
                 "FORBIDDEN",
@@ -262,16 +270,16 @@ pub(super) async fn change_access(
         }
     };
     let today = chrono::Utc::now().date_naive();
-    let signer = ctx.data::<Arc<dyn SignatureProvider>>().ok().cloned();
+    let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
 
     let permit = acquire_write_permit(ledger).await;
-    let mut svc = ledger.write().await;
+    let mut service = ledger.write().await;
     // A record from a node outside `auth.adminNodes` counts on no node, this
     // one included: say so rather than write it.
     if source
         .admin_nodes
         .as_ref()
-        .is_some_and(|nodes| !nodes.contains(svc.author_id()))
+        .is_some_and(|nodes| !nodes.contains(service.author_identifier()))
     {
         return Err(refusal(
             "NOT_AN_ADMIN_NODE",
@@ -280,7 +288,10 @@ pub(super) async fn change_access(
                 .to_owned(),
         ));
     }
-    let list = AccessList::fold(svc.dag().access_records(), source.admin_nodes.as_deref());
+    let list = AccessList::fold(
+        service.dag().access_records(),
+        source.admin_nodes.as_deref(),
+    );
     // The role check judged the caller when the request was parsed; a person
     // revoked, demoted or expired while it waited for the permit is judged
     // again here, against the same list as the change (step 3 review).
@@ -307,7 +318,7 @@ pub(super) async fn change_access(
     );
     // T77 / L-71: see `append_transaction`.
     refuse_if_local_write_cannot_fit(
-        &svc,
+        &service,
         LocalWrite::Access {
             date: today,
             action,
@@ -317,11 +328,11 @@ pub(super) async fn change_access(
         signer.as_deref(),
     )
     .map_err(service_error_to_graphql)?;
-    let content_id = svc
-        .record_access_event_staged(today, action, fields, |id, parents, lamport| {
+    let content_id = service
+        .record_access_event_staged(today, action, fields, |identifier, parents, lamport| {
             signer.as_ref().and_then(|provider| {
                 provider.sign(&SignableMessage {
-                    content_id: id,
+                    content_identifier: identifier,
                     is_transaction: false,
                     parents,
                     lamport,
@@ -330,28 +341,28 @@ pub(super) async fn change_access(
         })
         .map_err(service_error_to_graphql)?;
     // M-39: see `append_transaction`.
-    let (svc, pending, permit) = prepare_or_recover(ledger, svc, false, permit)
+    let (service, pending, permit) = prepare_or_recover(ledger, service, false, permit)
         .await
         .map_err(service_error_to_graphql)?;
     // L-18: gossip after the lock is dropped, as every mutation does.
-    let to_gossip = svc.get_directive(&content_id).cloned();
-    drop(svc);
+    let to_gossip = service.get_directive(&content_id).cloned();
+    drop(service);
     commit_pending(ledger, pending, permit)
         .await
         .map_err(service_error_to_graphql)?;
-    gossip_after_unlock(ctx, to_gossip).await;
+    gossip_after_unlock(context, to_gossip).await;
     Ok(granted)
 }
 
 /// Everyone on the access list, by user id.
-pub(super) async fn access_list(ctx: &Context<'_>) -> Result<Vec<PersonAccess>> {
-    let list = access_source(ctx)?.current().await;
+pub(super) async fn access_list(context: &Context<'_>) -> Result<Vec<PersonAccess>> {
+    let list = access_source(context)?.current().await;
     let today = chrono::Utc::now().date_naive();
     Ok(list
         .users
         .iter()
-        .map(|(user_id, entry)| PersonAccess {
-            user_id: user_id.clone(),
+        .map(|(user_identifier, entry)| PersonAccess {
+            user_identifier: user_identifier.clone(),
             name: entry.name.clone(),
             role: entry.role.into(),
             expires: entry.expires.map(DateScalar),
@@ -376,7 +387,7 @@ pub(crate) mod test_node {
     use tower::ServiceExt;
     use tower_http::cors::CorsLayer;
 
-    use crate::auth::{AccessSource, AuthState};
+    use crate::auth::{AccessSource, AuthenticationState};
     use crate::graphql::broadcast::TransactionBroadcast;
     use crate::graphql::{build_schema_with_access, SharedLedger};
     use crate::health::HealthState;
@@ -385,17 +396,17 @@ pub(crate) mod test_node {
     pub(crate) const OPERATOR: &str = "operator-key-for-the-access-tests-0123456789abcdef";
 
     pub(crate) struct TestNode {
-        pub dir: tempfile::TempDir,
+        pub directory: tempfile::TempDir,
         pub ledger: SharedLedger,
-        pub schema: crate::graphql::AppSchema,
-        pub app: Router,
+        pub schema: crate::graphql::ApplicationSchema,
+        pub application: Router,
     }
 
     /// `signing`: whether the node keeps an access list at all; `admin_nodes`:
     /// `auth.adminNodes` (the node's own id is `test-node`).
     pub(crate) fn node(signing: bool, admin_nodes: Option<&[&str]>) -> TestNode {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let bean_path = dir.path().join("access.bean");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let bean_path = directory.path().join("access.bean");
         let service =
             ledger::service::LedgerService::boot(&bean_path, "test-node".to_owned()).expect("boot");
         let ledger: SharedLedger = Arc::new(RwLock::new(service));
@@ -413,25 +424,25 @@ pub(crate) mod test_node {
             ledger.clone(),
             TransactionBroadcast::new(),
             peer_registry.clone(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
             access.clone(),
             None,
         );
-        let auth = AuthState {
+        let authentication = AuthenticationState {
             enabled: true,
             api_key: OPERATOR.to_owned(),
             access,
         };
-        let app = crate::build_application(
+        let application = crate::build_application(
             schema.clone(),
-            auth.clone(),
+            authentication.clone(),
             HealthState {
                 ledger: ledger.clone(),
                 peer_registry,
                 public_bind: false,
-                auth,
+                authentication,
             },
             RequestGuardState {
                 allowed_hosts: Arc::new(["127.0.0.1".to_owned()].into()),
@@ -442,10 +453,10 @@ pub(crate) mod test_node {
             true,
         );
         TestNode {
-            dir,
+            directory,
             ledger,
             schema,
-            app,
+            application,
         }
     }
 
@@ -458,7 +469,12 @@ pub(crate) mod test_node {
                 .header("x-api-key", key)
                 .body(Body::from(body.to_string()))
                 .expect("request");
-            let response = self.app.clone().oneshot(request).await.expect("response");
+            let response = self
+                .application
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("response");
             let status = response.status();
             let bytes = response
                 .into_body()
@@ -480,7 +496,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::test_node::{node, TestNode, OPERATOR};
-    use crate::access_list::{is_user_id, AccessList};
+    use crate::access_list::{is_user_identifier, AccessList};
 
     const GRANT: &str =
         "mutation($name: String, $role: AccessRole!, $expires: Date, $user: String) \
@@ -530,7 +546,7 @@ mod tests {
         let node = node(true, None);
         let (ana, ana_key) =
             granted(&node, OPERATOR, grant(Some("  Ana Ruiz "), "WRITE", None)).await;
-        assert!(is_user_id(&ana), "{ana}");
+        assert!(is_user_identifier(&ana), "{ana}");
         assert_eq!(ana_key.len(), 64);
 
         let (status, body) = node.post(&ana_key, query(OPEN)).await;
@@ -566,7 +582,7 @@ mod tests {
         let text = listed.to_string();
         assert!(!text.contains(&ana_key), "no key in the list");
         assert!(
-            !text.contains(&crate::access_list::sha256_hex(&ana_key)),
+            !text.contains(&crate::access_list::sha256_hexadecimal(&ana_key)),
             "no key hash in the list"
         );
 
@@ -598,8 +614,8 @@ mod tests {
             let user = user.to_owned();
             let ledger = node.ledger.clone();
             async move {
-                let svc = ledger.read().await;
-                let by: Vec<String> = svc
+                let service = ledger.read().await;
+                let by: Vec<String> = service
                     .dag()
                     .access_records()
                     .filter_map(|(_, record)| match record {
@@ -726,9 +742,9 @@ mod tests {
 
     async fn grant_near_the_cap(format: ledger::hash::RecordFormat) {
         use crate::graphql::ExecuteAsOperator;
-        let dir = tempfile::tempdir().expect("tempdir");
+        let directory = tempfile::tempdir().expect("tempdir");
         let ledger = crate::ledger_commit::near_cap::near_cap_ledger_emitting(
-            &dir.path().join("cap.bean"),
+            &directory.path().join("cap.bean"),
             200,
             format,
         );
@@ -736,7 +752,7 @@ mod tests {
             ledger.clone(),
             crate::graphql::broadcast::TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            std::sync::Arc::new(security::signing::NoopSignatureProvider),
+            std::sync::Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
             Some(crate::auth::AccessSource::new(ledger.clone(), None)),
@@ -770,7 +786,7 @@ mod tests {
     /// admin's queued grant is written in their name.
     #[tokio::test]
     async fn a_caller_no_longer_an_admin_is_refused_under_the_lock() {
-        use crate::access_control::{Caller, CallerId, Role};
+        use crate::access_control::{Caller, CallerIdentifier, Role};
         let node = node(true, None);
         let (reader, _) = granted(&node, OPERATOR, grant(Some("Rita"), "READ", None)).await;
         for who in ["u_0123456789abcdef".to_owned(), reader] {
@@ -779,7 +795,7 @@ mod tests {
                     json!({ "name": "Mallory", "role": "ADMIN" }),
                 ))
                 .data(Caller {
-                    who: CallerId::User(who.clone()),
+                    who: CallerIdentifier::User(who.clone()),
                     role: Role::Admin,
                 });
             let response = node.schema.execute(request).await;
@@ -791,7 +807,7 @@ mod tests {
                         .extensions
                         .as_ref()?
                         .get("code")
-                        .map(|c| c.to_string())
+                        .map(|code| code.to_string())
                 })
                 .collect();
             assert_eq!(codes, vec!["\"FORBIDDEN\"".to_owned()], "{who}");
@@ -821,11 +837,11 @@ mod tests {
                     .await
                     .dag()
                     .access_records()
-                    .map(|(id, record)| (id.to_owned(), record.clone()))
+                    .map(|(identifier, record)| (identifier.to_owned(), record.clone()))
                     .collect();
                 let mut to = to.write().await;
-                for (id, record) in records {
-                    if !to.contains_directive(&id) {
+                for (identifier, record) in records {
+                    if !to.contains_directive(&identifier) {
                         to.stage_remote_directive(record).expect("a peer's record");
                     }
                 }
@@ -969,12 +985,13 @@ mod tests {
         assert_eq!(before.users[&user].name, name);
 
         let rebooted = ledger::service::LedgerService::boot(
-            node.dir.path().join("access.bean"),
+            node.directory.path().join("access.bean"),
             "test-node".to_owned(),
         )
         .expect("reboot");
-        let bean = std::fs::read_to_string(node.dir.path().join("access.bean")).expect("bean");
-        assert!(bean.contains(&crate::access_list::sha256_hex(&key)));
+        let bean =
+            std::fs::read_to_string(node.directory.path().join("access.bean")).expect("bean");
+        assert!(bean.contains(&crate::access_list::sha256_hexadecimal(&key)));
         assert!(!bean.contains(&key), "the key itself is never in the books");
         let after = AccessList::fold(rebooted.dag().access_records(), None);
         assert_eq!(after, before);

@@ -17,9 +17,9 @@ tools:
   schema           rewrite the published GraphQL schemas in docs/api from the code";
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    let tool = args.next();
-    let rest: Vec<String> = args.collect();
+    let mut arguments = std::env::args().skip(1);
+    let tool = arguments.next();
+    let rest: Vec<String> = arguments.collect();
     match tool.as_deref() {
         Some("revert-check") => revert_check::main(&rest),
         Some("measure-ledgers") => measure::main(&rest),
@@ -32,7 +32,7 @@ fn main() -> ExitCode {
 }
 
 /// The repository root: the parent of this crate.
-fn repo_root() -> std::path::PathBuf {
+fn repository_root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask lives in the repository root")

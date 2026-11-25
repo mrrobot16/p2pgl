@@ -15,8 +15,8 @@
   },
   "SB-R2-env-api-key-ignored": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "Self::load_from_path_with_env_api_key(config_path, std::env::var(API_KEY_ENV_VAR).ok())",
-    "new": "Self::load_from_path_with_env_api_key(config_path, None)",
+    "old": "            configuration_path,\n            std::env::var(API_KEY_ENVIRONMENT_VARIABLE).ok(),\n        )",
+    "new": "            configuration_path,\n            None,\n        )",
     "runs": [
       [
         "-p",

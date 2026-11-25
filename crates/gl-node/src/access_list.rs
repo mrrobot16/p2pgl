@@ -24,7 +24,7 @@ use chrono::NaiveDate;
 use ledger::model::Directive;
 use sha2::{Digest, Sha256};
 
-use crate::access_control::{Caller, CallerId, Role};
+use crate::access_control::{Caller, CallerIdentifier, Role};
 
 /// One person's current access.
 #[derive(Clone, PartialEq, Eq)]
@@ -83,7 +83,7 @@ impl AccessList {
     ) -> AccessList {
         let mut ordered: Vec<(u64, &str, Change)> = records
             .into_iter()
-            .filter_map(|(id, directive)| {
+            .filter_map(|(identifier, directive)| {
                 let Directive::Event(event) = directive else {
                     return None;
                 };
@@ -94,12 +94,12 @@ impl AccessList {
                 let lamport = event.metadata.get("openledger-lamport")?.parse().ok()?;
                 Some((
                     lamport,
-                    id,
+                    identifier,
                     parse_change(&event.description, &event.metadata)?,
                 ))
             })
             .collect();
-        ordered.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        ordered.sort_by(|first, second| (first.0, first.1).cmp(&(second.0, second.1)));
         // A revoked user id is never granted again: the API only ever revokes
         // someone on the list and gives a new person a new id, so a grant of a
         // revoked id is a rotation that raced the revoke — and the revoke wins.
@@ -151,7 +151,7 @@ impl AccessList {
     /// a key could cause it) belongs to neither — fail closed.
     pub fn authenticate(&self, key: &str, today: NaiveDate) -> Option<Caller> {
         use subtle::ConstantTimeEq;
-        let hash = sha256_hex(key);
+        let hash = sha256_hexadecimal(key);
         let mut matched = None;
         let mut matches = 0usize;
         for (user, entry) in &self.users {
@@ -165,14 +165,14 @@ impl AccessList {
             return None;
         }
         Some(Caller {
-            who: CallerId::User(user.clone()),
+            who: CallerIdentifier::User(user.clone()),
             role: entry.role,
         })
     }
 }
 
 /// SHA-256 of `key`, lowercase hex — what an access record stores.
-pub fn sha256_hex(key: &str) -> String {
+pub fn sha256_hexadecimal(key: &str) -> String {
     hex::encode(Sha256::digest(key.as_bytes()))
 }
 
@@ -190,7 +190,7 @@ pub fn new_key() -> String {
 }
 
 /// A new user id: `u_` and 64 random bits, hex.
-pub fn new_user_id() -> String {
+pub fn new_user_identifier() -> String {
     format!("u_{}", hex::encode(&random_bytes()[..8]))
 }
 
@@ -201,38 +201,38 @@ pub fn new_record_nonce() -> String {
 }
 
 /// The longest name an access record may carry, in characters.
-pub const MAX_NAME_CHARS: usize = 100;
+pub const MAXIMUM_NAME_CHARS: usize = 100;
 
 /// A person's name as an access record may carry it: not blank, no longer than
-/// [`MAX_NAME_CHARS`], no space at either end, and no control or invisible
+/// [`MAXIMUM_NAME_CHARS`], no space at either end, and no control or invisible
 /// formatting character — a bidi override or a zero-width character would let
 /// a name read as someone else's in `user list` and the journal.
 pub fn is_valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.trim() == name
-        && name.chars().count() <= MAX_NAME_CHARS
+        && name.chars().count() <= MAXIMUM_NAME_CHARS
         && !name
             .chars()
-            .any(|c| c.is_control() || is_invisible_format(c))
+            .any(|character| character.is_control() || is_invisible_format(character))
 }
 
 /// The Unicode format characters that change how text around them reads
 /// without showing: bidi marks, embeddings, overrides and isolates;
 /// zero-width spaces and joiners; the byte-order mark.
-fn is_invisible_format(c: char) -> bool {
+fn is_invisible_format(character: char) -> bool {
     matches!(
-        c,
+        character,
         '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
     )
 }
 
 /// A user id: `u_` and 16 lowercase hex digits.
-pub fn is_user_id(text: &str) -> bool {
-    text.strip_prefix("u_").is_some_and(|hex| {
-        hex.len() == 16
-            && hex
+pub fn is_user_identifier(text: &str) -> bool {
+    text.strip_prefix("u_").is_some_and(|hexadecimal| {
+        hexadecimal.len() == 16
+            && hexadecimal
                 .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     })
 }
 
@@ -245,9 +245,12 @@ fn parse_change(action: &str, fields: &BTreeMap<String, String>) -> Option<Chang
     {
         return None;
     }
-    let user = fields.get("user").filter(|user| is_user_id(user))?.clone();
+    let user = fields
+        .get("user")
+        .filter(|user| is_user_identifier(user))?
+        .clone();
     let by = fields.get("by")?;
-    if by != "operator" && !is_user_id(by) {
+    if by != "operator" && !is_user_identifier(by) {
         return None;
     }
     let name = || {
@@ -269,7 +272,7 @@ fn parse_change(action: &str, fields: &BTreeMap<String, String>) -> Option<Chang
             if key_sha256.len() != 64
                 || !key_sha256
                     .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             {
                 return None;
             }
@@ -326,7 +329,7 @@ mod tests {
     }
 
     fn grant(lamport: u64, key: &str, role: &str, expires: Option<&str>) -> Directive {
-        let hash = sha256_hex(key);
+        let hash = sha256_hexadecimal(key);
         let mut fields = vec![
             ("user", USER),
             ("name", "Ana Ruiz"),
@@ -392,7 +395,8 @@ mod tests {
             "the old key is gone"
         );
         assert_eq!(
-            list.authenticate("key-two", day(1)).map(|c| c.role),
+            list.authenticate("key-two", day(1))
+                .map(|access| access.role),
             Some(Role::Read)
         );
 
@@ -485,7 +489,7 @@ mod tests {
             "a rename after the revoke brings no one back"
         );
 
-        let too_long = "x".repeat(MAX_NAME_CHARS + 1);
+        let too_long = "x".repeat(MAXIMUM_NAME_CHARS + 1);
         for bad in [
             "",
             " Ana",
@@ -501,7 +505,7 @@ mod tests {
                 "Ana Ruiz",
                 "{bad:?}"
             );
-            let hash = sha256_hex("key");
+            let hash = sha256_hexadecimal("key");
             let bad_grant = record(
                 1,
                 "node-a",
@@ -516,7 +520,7 @@ mod tests {
             );
             assert!(fold(&[("x", &bad_grant)]).users.is_empty(), "{bad:?}");
         }
-        let longest = "x".repeat(MAX_NAME_CHARS);
+        let longest = "x".repeat(MAXIMUM_NAME_CHARS);
         let fits = rename(6, &longest);
         assert_eq!(
             fold(&[("g", &granted), ("r", &fits)]).users[USER].name,
@@ -535,7 +539,7 @@ mod tests {
     /// unknown role; ignore `adminNodes` and any node can grant access.
     #[test]
     fn malformed_records_and_other_nodes_records_change_nothing() {
-        let hash = sha256_hex("key");
+        let hash = sha256_hexadecimal("key");
         let bad = [
             record(
                 1,
@@ -628,7 +632,7 @@ mod tests {
         }
 
         // One key hash held by two people belongs to neither (fail closed).
-        let hash = sha256_hex("shared");
+        let hash = sha256_hexadecimal("shared");
         let (first, second) = (
             record(
                 1,
@@ -686,10 +690,10 @@ mod tests {
     /// peer's records never reach its access list.
     #[test]
     fn two_nodes_converge_on_the_same_access_list() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let directory = tempfile::tempdir().expect("tempdir");
         let boot = |name: &str| {
             ledger::service::LedgerService::boot(
-                dir.path().join(format!("{name}.bean")),
+                directory.path().join(format!("{name}.bean")),
                 name.to_owned(),
             )
             .expect("boot")
@@ -700,7 +704,7 @@ mod tests {
             static NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1000);
             let mut fields: BTreeMap<String, String> = pairs
                 .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect();
             fields.insert(
                 "record".to_owned(),
@@ -711,8 +715,8 @@ mod tests {
             );
             fields
         };
-        let hash = sha256_hex("person-key");
-        let grant_id = node_a
+        let hash = sha256_hexadecimal("person-key");
+        let grant_identifier = node_a
             .record_access_event_staged(
                 date,
                 "grant",
@@ -726,7 +730,7 @@ mod tests {
                 |_, _, _| None,
             )
             .expect("grant");
-        let revoke_id = node_b
+        let revoke_identifier = node_b
             .record_access_event_staged(
                 date,
                 "revoke",
@@ -734,8 +738,16 @@ mod tests {
                 |_, _, _| None,
             )
             .expect("revoke");
-        let grant_record = node_a.dag().get(&grant_id).expect("granted").clone();
-        let revoke_record = node_b.dag().get(&revoke_id).expect("revoked").clone();
+        let grant_record = node_a
+            .dag()
+            .get(&grant_identifier)
+            .expect("granted")
+            .clone();
+        let revoke_record = node_b
+            .dag()
+            .get(&revoke_identifier)
+            .expect("revoked")
+            .clone();
         node_b
             .stage_remote_directive(grant_record)
             .expect("b takes a's grant");

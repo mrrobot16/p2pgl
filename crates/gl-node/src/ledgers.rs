@@ -29,12 +29,12 @@ use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt;
 use tracing::{warn, Instrument};
 
-use crate::auth::{self, AuthState};
-use crate::config::{is_valid_ledger_name, LedgerConfig, DEFAULT_LEDGER};
-use crate::graphql::{graphiql_handler, graphql_handler, AppSchema};
+use crate::auth::{self, AuthenticationState};
+use crate::config::{is_valid_ledger_name, LedgerConfiguration, DEFAULT_LEDGER};
+use crate::graphql::{graphiql_handler, graphql_handler, ApplicationSchema};
 use crate::health::{health_handler, HealthState};
 use crate::ledger_runtime::RunningLedger;
-use crate::rate_limit::{peer_of, too_many_requests, RateLimiter, LEDGER_MAX_BUCKETS};
+use crate::rate_limit::{peer_of, too_many_requests, RateLimiter, LEDGER_MAXIMUM_BUCKETS};
 use crate::request_log::RequestNote;
 
 /// A ledger's request slots (003, step 3): GraphQL requests it serves at once.
@@ -44,14 +44,14 @@ type Slots = Arc<tokio::sync::Semaphore>;
 enum Served {
     Running {
         router: Router,
-        auth: AuthState,
+        authentication: AuthenticationState,
         /// The same slots the router's `/graphql` takes from; all of them
         /// taken back is every request it was serving finished (step 4).
         slots: Slots,
         /// The settings it was started with and its node id (`None` for a
         /// ledger built from parts): the node endpoint's checks and list.
-        config: Option<Box<LedgerConfig>>,
-        node_id: Option<String>,
+        configuration: Option<Box<LedgerConfiguration>>,
+        node_identifier: Option<String>,
         /// This ledger's own GraphQL rate limit: a client's budget is per
         /// ledger (003 step 3, the maintainer's choice).
         limiter: RateLimiter,
@@ -76,14 +76,15 @@ pub(crate) struct LedgerState {
     pub name: String,
     /// Why it is not served; `None` when it is.
     pub reason: Option<String>,
-    pub node_id: Option<String>,
+    pub node_identifier: Option<String>,
     /// Its P2P endpoint's UDP port, when fixed.
     pub listen_port: Option<u16>,
 }
 
 /// `config`'s fixed P2P port: none with P2P off, or a random port (`0`).
-pub(crate) fn fixed_listen_port(config: &LedgerConfig) -> Option<u16> {
-    (config.p2p.enabled && config.p2p.listen_port != 0).then_some(config.p2p.listen_port)
+pub(crate) fn fixed_listen_port(configuration: &LedgerConfiguration) -> Option<u16> {
+    (configuration.peer_to_peer.enabled && configuration.peer_to_peer.listen_port != 0)
+        .then_some(configuration.peer_to_peer.listen_port)
 }
 
 /// The node's ledgers, by name.
@@ -91,9 +92,9 @@ pub(crate) fn fixed_listen_port(config: &LedgerConfig) -> Option<u16> {
 pub(crate) struct Ledgers {
     by_name: Arc<RwLock<BTreeMap<String, Arc<Served>>>>,
     /// The operator key's check: the node's own key, admin of every ledger.
-    operator: AuthState,
+    operator: AuthenticationState,
     /// `http.maxRequestsPerLedger`.
-    max_requests: usize,
+    maximum_requests: usize,
     /// The GraphQL limiter every ledger's own is a twin of.
     template: RateLimiter,
     /// The budget every caller no ledger accepts shares, per client — no key,
@@ -107,8 +108,8 @@ pub(crate) struct Ledgers {
 /// can neither fill a ledger's slots nor tell a busy ledger from no ledger),
 /// and `/health`.
 pub(crate) fn ledger_router(
-    schema: AppSchema,
-    auth: AuthState,
+    schema: ApplicationSchema,
+    authentication: AuthenticationState,
     health: HealthState,
     graphiql: bool,
     slots: Slots,
@@ -121,7 +122,10 @@ pub(crate) fn ledger_router(
     graphql
         .with_state(schema)
         .layer(middleware::from_fn_with_state(slots, take_a_slot))
-        .layer(middleware::from_fn_with_state(auth, auth::auth_middleware))
+        .layer(middleware::from_fn_with_state(
+            authentication,
+            auth::authentication_middleware,
+        ))
         .merge(
             Router::new()
                 .route("/health", get(health_handler))
@@ -164,40 +168,40 @@ async fn take_a_slot(
 
 impl Ledgers {
     /// No ledgers yet; `operator_enabled` and `operator_key` are `auth.enabled`
-    /// and the node's key; `max_requests` is `http.maxRequestsPerLedger`.
+    /// and the node's key; `maximum_requests` is `http.maxRequestsPerLedger`.
     pub(crate) fn new(
         operator_enabled: bool,
         operator_key: String,
-        max_requests: usize,
+        maximum_requests: usize,
         limiter: RateLimiter,
     ) -> Self {
         Ledgers {
             strangers: limiter.twin(),
             template: limiter,
             by_name: Arc::default(),
-            operator: AuthState {
+            operator: AuthenticationState {
                 enabled: operator_enabled,
                 api_key: operator_key,
                 access: None,
             },
-            max_requests,
+            maximum_requests,
         }
     }
 
     /// A ledger's own GraphQL limiter: the config file's ledger keeps the full
     /// table it always had; a folder ledger's holds fewer clients
-    /// ([`LEDGER_MAX_BUCKETS`]), so a node of many is bounded as one was.
+    /// ([`LEDGER_MAXIMUM_BUCKETS`]), so a node of many is bounded as one was.
     fn limiter_for(&self, name: &str) -> RateLimiter {
         let limiter = self.template.twin();
         if name == DEFAULT_LEDGER {
             limiter
         } else {
-            limiter.with_max_buckets(LEDGER_MAX_BUCKETS)
+            limiter.with_maximum_buckets(LEDGER_MAXIMUM_BUCKETS)
         }
     }
 
     fn slots(&self) -> Slots {
-        Arc::new(tokio::sync::Semaphore::new(self.max_requests))
+        Arc::new(tokio::sync::Semaphore::new(self.maximum_requests))
     }
 
     /// Serve `running` as `name`. GraphiQL is the `default` ledger's only (its
@@ -216,17 +220,17 @@ impl Ledgers {
         let slots = self.slots();
         let router = ledger_router(
             running.schema.clone(),
-            running.auth.clone(),
+            running.authentication.clone(),
             running.health.clone(),
             graphiql && name == DEFAULT_LEDGER,
             slots.clone(),
         );
         let served = Served::Running {
             router,
-            auth: running.auth.clone(),
+            authentication: running.authentication.clone(),
             slots,
-            config: Some(Box::new(running.config.clone())),
-            node_id: running.node_id.clone(),
+            configuration: Some(Box::new(running.configuration.clone())),
+            node_identifier: running.node_identifier.clone(),
             limiter: self.limiter_for(name),
             running: Mutex::new(Some(Box::new(running))),
         };
@@ -240,18 +244,24 @@ impl Ledgers {
     pub(crate) fn insert_parts(
         &self,
         name: &str,
-        schema: AppSchema,
-        auth: AuthState,
+        schema: ApplicationSchema,
+        authentication: AuthenticationState,
         health: HealthState,
         graphiql: bool,
     ) {
         let slots = self.slots();
         let served = Served::Running {
-            router: ledger_router(schema, auth.clone(), health, graphiql, slots.clone()),
-            auth,
+            router: ledger_router(
+                schema,
+                authentication.clone(),
+                health,
+                graphiql,
+                slots.clone(),
+            ),
+            authentication,
             slots,
-            config: None,
-            node_id: None,
+            configuration: None,
+            node_identifier: None,
             limiter: self.limiter_for(name),
             running: Mutex::new(None),
         };
@@ -324,7 +334,7 @@ impl Ledgers {
         let served = self.by_name.write().await.remove(name)?;
         match &*served {
             Served::Running { slots, running, .. } => {
-                let all = u32::try_from(self.max_requests).unwrap_or(u32::MAX);
+                let all = u32::try_from(self.maximum_requests).unwrap_or(u32::MAX);
                 // Never closed but here, after this ledger left the map.
                 if let Ok(drained) = slots.acquire_many(all).await {
                     drained.forget();
@@ -366,7 +376,8 @@ impl Ledgers {
         // The body first, for every name alike: a cap met only for a served
         // ledger would tell one from a name not served.
         let (parts, body) = request.into_parts();
-        let Ok(body) = axum::body::to_bytes(body, crate::plaid_webhook::MAX_WEBHOOK_BYTES).await
+        let Ok(body) =
+            axum::body::to_bytes(body, crate::plaid_webhook::MAXIMUM_WEBHOOK_BYTES).await
         else {
             return StatusCode::PAYLOAD_TOO_LARGE.into_response();
         };
@@ -406,17 +417,19 @@ impl Ledgers {
             .iter()
             .map(|(name, served)| match &**served {
                 Served::Running {
-                    node_id, config, ..
+                    node_identifier,
+                    configuration,
+                    ..
                 } => LedgerState {
                     name: name.clone(),
                     reason: None,
-                    node_id: node_id.clone(),
-                    listen_port: config.as_deref().and_then(fixed_listen_port),
+                    node_identifier: node_identifier.clone(),
+                    listen_port: configuration.as_deref().and_then(fixed_listen_port),
                 },
                 Served::Failed(reason) => LedgerState {
                     name: name.clone(),
                     reason: Some(reason.clone()),
-                    node_id: None,
+                    node_identifier: None,
                     listen_port: None,
                 },
             })
@@ -425,21 +438,24 @@ impl Ledgers {
 
     /// The settings of every served ledger but `except`, the config file's
     /// first: what a ledger added or restarted must not conflict with.
-    pub(crate) async fn served_configs(&self, except: &str) -> Vec<(String, LedgerConfig)> {
+    pub(crate) async fn served_configurations(
+        &self,
+        except: &str,
+    ) -> Vec<(String, LedgerConfiguration)> {
         let by_name = self.by_name.read().await;
-        let mut configs: Vec<(String, LedgerConfig)> = by_name
+        let mut configurations: Vec<(String, LedgerConfiguration)> = by_name
             .iter()
             .filter(|(name, _)| name.as_str() != except)
             .filter_map(|(name, served)| match &**served {
                 Served::Running {
-                    config: Some(config),
+                    configuration: Some(configuration),
                     ..
-                } => Some((name.clone(), (**config).clone())),
+                } => Some((name.clone(), (**configuration).clone())),
                 _ => None,
             })
             .collect();
-        configs.sort_by_key(|(name, _)| name != DEFAULT_LEDGER);
-        configs
+        configurations.sort_by_key(|(name, _)| name != DEFAULT_LEDGER);
+        configurations
     }
 
     /// Whether `headers` carry the operator key (or auth is off).
@@ -471,8 +487,15 @@ impl Ledgers {
         // before anything but the key checks runs.
         if !health {
             let accepted = match served.as_deref() {
-                Some(Served::Running { auth, limiter, .. }) => (operator
-                    || auth.authenticate(request.headers()).await.is_some())
+                Some(Served::Running {
+                    authentication,
+                    limiter,
+                    ..
+                }) => (operator
+                    || authentication
+                        .authenticate(request.headers())
+                        .await
+                        .is_some())
                 .then_some(limiter),
                 _ => None,
             };
@@ -492,8 +515,12 @@ impl Ledgers {
                 return too_many_requests();
             }
         }
-        let (router, auth) = match served.as_deref() {
-            Some(Served::Running { router, auth, .. }) => (router.clone(), auth),
+        let (router, authentication) = match served.as_deref() {
+            Some(Served::Running {
+                router,
+                authentication,
+                ..
+            }) => (router.clone(), authentication),
             Some(Served::Failed(reason)) if operator => {
                 return refusal(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -513,7 +540,10 @@ impl Ledgers {
         if health
             && name != DEFAULT_LEDGER
             && !operator
-            && auth.authenticate(request.headers()).await.is_none()
+            && authentication
+                .authenticate(request.headers())
+                .await
+                .is_none()
         {
             return auth::unauthorized();
         }
@@ -614,7 +644,7 @@ pub(crate) mod test_node {
     use tower_http::cors::CorsLayer;
 
     use super::{Ledgers, Served};
-    use crate::auth::{AccessSource, AuthState};
+    use crate::auth::{AccessSource, AuthenticationState};
     use crate::graphql::broadcast::TransactionBroadcast;
     use crate::graphql::{build_schema_with_access, SharedLedger};
     use crate::health::HealthState;
@@ -660,7 +690,7 @@ pub(crate) mod test_node {
             Served::Running { slots, .. } => slots.clone(),
             Served::Failed(_) => panic!("{name} is served"),
         };
-        let all = u32::try_from(ledgers.max_requests).expect("slots");
+        let all = u32::try_from(ledgers.maximum_requests).expect("slots");
         slots.try_acquire_many_owned(all).expect("every slot")
     }
 
@@ -674,12 +704,12 @@ pub(crate) mod test_node {
         SharedLedger,
         Ledgers,
     ) {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let directory = tempfile::tempdir().expect("tempdir");
         let ledgers = Ledgers::new(true, OPERATOR.to_owned(), 64, ledgers_limiter);
         let mut shared = Vec::new();
         for name in ["default", "acme"] {
             let service = ledger::service::LedgerService::boot(
-                dir.path().join(format!("{name}.bean")),
+                directory.path().join(format!("{name}.bean")),
                 format!("{name}-node"),
             )
             .expect("boot");
@@ -690,13 +720,13 @@ pub(crate) mod test_node {
                 ledger.clone(),
                 TransactionBroadcast::new(),
                 peer_registry.clone(),
-                Arc::new(security::signing::NoopSignatureProvider),
+                Arc::new(security::signing::DisabledSignatureProvider),
                 false,
                 None,
                 Some(access.clone()),
                 None,
             );
-            let auth = AuthState {
+            let authentication = AuthenticationState {
                 enabled: true,
                 api_key: OPERATOR.to_owned(),
                 access: Some(access),
@@ -705,9 +735,9 @@ pub(crate) mod test_node {
                 ledger: ledger.clone(),
                 peer_registry,
                 public_bind: false,
-                auth: auth.clone(),
+                authentication: authentication.clone(),
             };
-            ledgers.insert_parts(name, schema, auth, health, false);
+            ledgers.insert_parts(name, schema, authentication, health, false);
             shared.push(ledger);
         }
         ledgers.by_name.try_write().expect("free").insert(
@@ -719,7 +749,7 @@ pub(crate) mod test_node {
             allowed_origins: Arc::new(HashSet::new()),
             tls_terminated: false,
         };
-        let app = crate::build_application_with_limiter(
+        let application = crate::build_application_with_limiter(
             ledgers.clone(),
             guard,
             CorsLayer::new(),
@@ -729,7 +759,7 @@ pub(crate) mod test_node {
         );
         let acme = shared.pop().expect("acme");
         let default = shared.pop().expect("default");
-        (dir, app, default, acme, ledgers)
+        (directory, application, default, acme, ledgers)
     }
 }
 
@@ -746,14 +776,14 @@ mod tests {
 
     use super::test_node::{node, OPERATOR};
     use super::Ledgers;
-    use crate::auth::AuthState;
+    use crate::auth::AuthenticationState;
     use crate::graphql::broadcast::TransactionBroadcast;
     use crate::graphql::SharedLedger;
     use crate::health::HealthState;
     use crate::rate_limit::RateLimiter;
 
     async fn send(
-        app: &Router,
+        application: &Router,
         method: &str,
         path: &str,
         key: Option<&str>,
@@ -772,7 +802,7 @@ mod tests {
         } else {
             Body::empty()
         };
-        let response = app
+        let response = application
             .clone()
             .oneshot(request.body(body).expect("request"))
             .await
@@ -790,8 +820,13 @@ mod tests {
         )
     }
 
-    async fn post(app: &Router, path: &str, key: Option<&str>, query: &str) -> (StatusCode, Value) {
-        send(app, "POST", path, key, query).await
+    async fn post(
+        application: &Router,
+        path: &str,
+        key: Option<&str>,
+        query: &str,
+    ) -> (StatusCode, Value) {
+        send(application, "POST", path, key, query).await
     }
 
     fn grant(name: &str) -> String {
@@ -808,12 +843,12 @@ mod tests {
     /// entries land in another's books, and its keys open the other's.
     #[tokio::test]
     async fn each_ledger_answers_with_its_own_books_and_keys() {
-        let (_dir, app, default, acme, _) = node();
+        let (_directory, application, default, acme, _) = node();
         let open = |account: &str| {
             format!(r#"mutation {{ openAccount(name: "{account}", date: "2026-01-01") }}"#)
         };
         let (status, body) = post(
-            &app,
+            &application,
             "/ledgers/acme/graphql",
             Some(OPERATOR),
             &open("Assets:Acme"),
@@ -823,7 +858,13 @@ mod tests {
             status == StatusCode::OK && body["errors"].is_null(),
             "{body}"
         );
-        let (status, body) = post(&app, "/graphql", Some(OPERATOR), &open("Assets:Home")).await;
+        let (status, body) = post(
+            &application,
+            "/graphql",
+            Some(OPERATOR),
+            &open("Assets:Home"),
+        )
+        .await;
         assert!(
             status == StatusCode::OK && body["errors"].is_null(),
             "{body}"
@@ -833,32 +874,44 @@ mod tests {
         assert!(default.read().await.accounts().is_open("Assets:Home"));
         assert!(!default.read().await.accounts().is_open("Assets:Acme"));
 
-        let (_, body) = post(&app, "/ledgers/acme/graphql", Some(OPERATOR), &grant("Ana")).await;
+        let (_, body) = post(
+            &application,
+            "/ledgers/acme/graphql",
+            Some(OPERATOR),
+            &grant("Ana"),
+        )
+        .await;
         let acme_key = body["data"]["grantAccess"]["key"]
             .as_str()
             .expect("key")
             .to_owned();
-        let (_, body) = post(&app, "/graphql", Some(OPERATOR), &grant("Bea")).await;
+        let (_, body) = post(&application, "/graphql", Some(OPERATOR), &grant("Bea")).await;
         let default_key = body["data"]["grantAccess"]["key"]
             .as_str()
             .expect("key")
             .to_owned();
         let read = "{ verify { ok } }";
-        let (status, _) = post(&app, "/ledgers/acme/graphql", Some(&acme_key), read).await;
+        let (status, _) = post(&application, "/ledgers/acme/graphql", Some(&acme_key), read).await;
         assert_eq!(status, StatusCode::OK, "acme's key on acme");
-        let (status, _) = post(&app, "/graphql", Some(&acme_key), read).await;
+        let (status, _) = post(&application, "/graphql", Some(&acme_key), read).await;
         assert_eq!(
             status,
             StatusCode::UNAUTHORIZED,
             "acme's key on the default ledger"
         );
-        let (status, _) = post(&app, "/ledgers/acme/graphql", Some(&default_key), read).await;
+        let (status, _) = post(
+            &application,
+            "/ledgers/acme/graphql",
+            Some(&default_key),
+            read,
+        )
+        .await;
         assert_eq!(
             status,
             StatusCode::UNAUTHORIZED,
             "the default ledger's key on acme"
         );
-        let (status, _) = post(&app, "/graphql", Some(&default_key), read).await;
+        let (status, _) = post(&application, "/graphql", Some(&default_key), read).await;
         assert_eq!(status, StatusCode::OK);
     }
 
@@ -872,7 +925,7 @@ mod tests {
     /// flood stops every company on the node.
     #[tokio::test]
     async fn a_busy_ledger_slows_only_itself() {
-        let (_dir, app, _, _, ledgers) = node();
+        let (_directory, application, _, _, ledgers) = node();
         let slots = match &*ledgers.get("acme").await.expect("acme") {
             super::Served::Running { slots, .. } => slots.clone(),
             super::Served::Failed(_) => panic!("acme is served"),
@@ -882,7 +935,7 @@ mod tests {
             .try_acquire_many_owned(64)
             .expect("every slot");
         let read = "{ verify { ok } }";
-        let response = app
+        let response = application
             .clone()
             .oneshot(
                 Request::post("/ledgers/acme/graphql")
@@ -896,16 +949,16 @@ mod tests {
             .expect("response");
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(response.headers()["retry-after"], "1");
-        let (status, _) = post(&app, "/graphql", Some(OPERATOR), read).await;
+        let (status, _) = post(&application, "/graphql", Some(OPERATOR), read).await;
         assert_eq!(status, StatusCode::OK, "the other ledger is untouched");
-        let (status, _) = post(&app, "/ledgers/acme/graphql", None, read).await;
+        let (status, _) = post(&application, "/ledgers/acme/graphql", None, read).await;
         assert_eq!(
             status,
             StatusCode::UNAUTHORIZED,
             "a stranger still gets 401"
         );
         drop(held);
-        let (status, _) = post(&app, "/ledgers/acme/graphql", Some(OPERATOR), read).await;
+        let (status, _) = post(&application, "/ledgers/acme/graphql", Some(OPERATOR), read).await;
         assert_eq!(status, StatusCode::OK, "served again once a slot is free");
     }
 
@@ -922,16 +975,16 @@ mod tests {
     /// ones still answer 401 once the strangers' budget is spent.
     #[tokio::test]
     async fn the_rate_limit_is_per_client_and_ledger() {
-        let (_dir, app, _, _, _) = node();
+        let (_directory, application, _, _, _) = node();
         let read = "{ verify { ok } }";
         let limit = crate::rate_limit::GRAPHQL_RATE_LIMIT;
         for _ in 0..limit {
-            let (status, _) = post(&app, "/graphql", Some(OPERATOR), read).await;
+            let (status, _) = post(&application, "/graphql", Some(OPERATOR), read).await;
             assert_eq!(status, StatusCode::OK);
         }
-        let (status, body) = post(&app, "/graphql", Some(OPERATOR), read).await;
+        let (status, body) = post(&application, "/graphql", Some(OPERATOR), read).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-        let (status, _) = post(&app, "/ledgers/acme/graphql", Some(OPERATOR), read).await;
+        let (status, _) = post(&application, "/ledgers/acme/graphql", Some(OPERATOR), read).await;
         assert_eq!(
             status,
             StatusCode::OK,
@@ -940,7 +993,7 @@ mod tests {
 
         for index in 0..limit {
             let (status, _) = post(
-                &app,
+                &application,
                 &format!("/ledgers/made-up-{index}/graphql"),
                 None,
                 read,
@@ -948,7 +1001,7 @@ mod tests {
             .await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
-        let (status, _) = post(&app, "/ledgers/another-made-up/graphql", None, read).await;
+        let (status, _) = post(&application, "/ledgers/another-made-up/graphql", None, read).await;
         assert_eq!(
             status,
             StatusCode::TOO_MANY_REQUESTS,
@@ -958,14 +1011,14 @@ mod tests {
         // same strangers' budget — 429 like the made-up ones, not a fresh
         // budget's 401 that would say the name is served.
         for path in ["/ledgers/acme/graphql", "/graphql"] {
-            let (status, _) = post(&app, path, None, read).await;
+            let (status, _) = post(&application, path, None, read).await;
             assert_eq!(
                 status,
                 StatusCode::TOO_MANY_REQUESTS,
                 "{path} without a key"
             );
         }
-        let (status, _) = post(&app, "/ledgers/acme/graphql", Some(OPERATOR), read).await;
+        let (status, _) = post(&application, "/ledgers/acme/graphql", Some(OPERATOR), read).await;
         assert_eq!(
             status,
             StatusCode::OK,
@@ -980,15 +1033,18 @@ mod tests {
     /// across 100 ledgers holds 100 of them.
     #[tokio::test]
     async fn a_folder_ledgers_limiter_is_smaller() {
-        let (_dir, _app, _, _, ledgers) = node();
-        let max_buckets = |served: &super::Served| match served {
-            super::Served::Running { limiter, .. } => limiter.max_buckets(),
+        let (_directory, _application, _, _, ledgers) = node();
+        let maximum_buckets = |served: &super::Served| match served {
+            super::Served::Running { limiter, .. } => limiter.maximum_buckets(),
             super::Served::Failed(_) => 0,
         };
         let acme = ledgers.get("acme").await.expect("acme");
         let default = ledgers.get("default").await.expect("default");
-        assert_eq!(max_buckets(&acme), crate::rate_limit::LEDGER_MAX_BUCKETS);
-        assert!(max_buckets(&default) > crate::rate_limit::LEDGER_MAX_BUCKETS);
+        assert_eq!(
+            maximum_buckets(&acme),
+            crate::rate_limit::LEDGER_MAXIMUM_BUCKETS
+        );
+        assert!(maximum_buckets(&default) > crate::rate_limit::LEDGER_MAXIMUM_BUCKETS);
     }
 
     /// Review I-1: a refusal recorded under a name already served — a folder
@@ -1000,12 +1056,12 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_never_replaces_a_served_ledger() {
         let ledgers = Ledgers::new(true, OPERATOR.to_owned(), 64, RateLimiter::graphql());
-        let dir = tempfile::tempdir().expect("tempdir");
+        let directory = tempfile::tempdir().expect("tempdir");
         let service =
-            ledger::service::LedgerService::boot(dir.path().join("x.bean"), "x".to_owned())
+            ledger::service::LedgerService::boot(directory.path().join("x.bean"), "x".to_owned())
                 .expect("boot");
         let ledger: SharedLedger = Arc::new(tokio::sync::RwLock::new(service));
-        let auth = AuthState {
+        let authentication = AuthenticationState {
             enabled: true,
             api_key: OPERATOR.to_owned(),
             access: None,
@@ -1014,7 +1070,7 @@ mod tests {
             ledger.clone(),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             false,
             None,
         );
@@ -1022,9 +1078,9 @@ mod tests {
             ledger,
             peer_registry: p2p::node::PeerRegistry::new(),
             public_bind: false,
-            auth: auth.clone(),
+            authentication: authentication.clone(),
         };
-        ledgers.insert_parts("default", schema, auth, health, false);
+        ledgers.insert_parts("default", schema, authentication, health, false);
         ledgers
             .insert_failed("default", "a folder named default".to_owned())
             .await;
@@ -1047,7 +1103,7 @@ mod tests {
     /// starting a line of its own.
     #[tokio::test]
     async fn an_invalid_name_never_reaches_the_dispatch_span() {
-        let (_dir, app, _, _, _) = node();
+        let (_directory, application, _, _, _) = node();
         let forged = "2026-11-16T00:00:00.000000Z ERROR gl_node: forged";
         let path = format!("/ledgers/x%0A{}/graphql", forged.replace(' ', "%20"));
         let request = Request::builder()
@@ -1061,7 +1117,7 @@ mod tests {
             ))
             .expect("request");
         let (response, logged) =
-            crate::test_support::capture_warnings_async(app.oneshot(request)).await;
+            crate::test_support::capture_warnings_async(application.oneshot(request)).await;
         assert_eq!(
             response.expect("response").status(),
             StatusCode::UNAUTHORIZED
@@ -1092,8 +1148,14 @@ mod tests {
     /// companies a node serves, name by name.
     #[tokio::test]
     async fn a_ledger_not_served_is_told_only_to_the_operator() {
-        let (_dir, app, _, _, _) = node();
-        let (_, body) = post(&app, "/ledgers/acme/graphql", Some(OPERATOR), &grant("Ana")).await;
+        let (_directory, application, _, _, _) = node();
+        let (_, body) = post(
+            &application,
+            "/ledgers/acme/graphql",
+            Some(OPERATOR),
+            &grant("Ana"),
+        )
+        .await;
         let acme_key = body["data"]["grantAccess"]["key"]
             .as_str()
             .expect("key")
@@ -1109,7 +1171,7 @@ mod tests {
                 Some("wrong-key-0123456789abcdef"),
                 Some(acme_key.as_str()),
             ] {
-                let (status, body) = post(&app, path, key, read).await;
+                let (status, body) = post(&application, path, key, read).await;
                 assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} {key:?}: {body}");
                 assert_eq!(body["errors"][0]["extensions"]["code"], "UNAUTHORIZED");
             }
@@ -1131,22 +1193,40 @@ mod tests {
                 "LEDGER_NOT_SERVED",
             ),
         ] {
-            let (got, body) = post(&app, path, Some(OPERATOR), read).await;
+            let (got, body) = post(&application, path, Some(OPERATOR), read).await;
             assert_eq!(got, status, "{path}: {body}");
             assert_eq!(body["errors"][0]["extensions"]["code"], code);
         }
 
         let health = |key: Option<&'static str>| {
-            let app = app.clone();
-            async move { send(&app, "GET", "/ledgers/acme/health", key, "").await.0 }
+            let application = application.clone();
+            async move {
+                send(&application, "GET", "/ledgers/acme/health", key, "")
+                    .await
+                    .0
+            }
         };
         assert_eq!(health(None).await, StatusCode::UNAUTHORIZED, "a stranger");
         assert_eq!(health(Some(OPERATOR)).await, StatusCode::OK);
-        let (status, _) = send(&app, "GET", "/ledgers/acme/health", Some(&acme_key), "").await;
+        let (status, _) = send(
+            &application,
+            "GET",
+            "/ledgers/acme/health",
+            Some(&acme_key),
+            "",
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "acme's own key");
-        let (status, _) = send(&app, "GET", "/ledgers/nope/health", Some(OPERATOR), "").await;
+        let (status, _) = send(
+            &application,
+            "GET",
+            "/ledgers/nope/health",
+            Some(OPERATOR),
+            "",
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let (status, _) = send(&app, "GET", "/health", None, "").await;
+        let (status, _) = send(&application, "GET", "/health", None, "").await;
         assert_eq!(status, StatusCode::OK, "/health stays open");
     }
 }

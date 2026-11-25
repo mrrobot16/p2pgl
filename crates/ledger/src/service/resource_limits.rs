@@ -6,23 +6,25 @@ use super::*;
 // ─── Resource limits (§3.12) ─────────────────────────────────────────────────
 
 /// Maximum number of postings per transaction.
-pub const MAX_POSTINGS_PER_TRANSACTION: usize = 1000;
+pub const MAXIMUM_POSTINGS_PER_TRANSACTION: usize = 1000;
 /// Maximum narration length in UTF-8 bytes.
-pub const MAX_NARRATION_LENGTH: usize = 10_000;
+pub const MAXIMUM_NARRATION_LENGTH: usize = 10_000;
 /// Maximum payee length in UTF-8 bytes.
-pub const MAX_PAYEE_LENGTH: usize = 1_000;
+pub const MAXIMUM_PAYEE_LENGTH: usize = 1_000;
 /// Maximum tags per transaction.
-pub const MAX_TAGS_PER_TRANSACTION: usize = 100;
+pub const MAXIMUM_TAGS_PER_TRANSACTION: usize = 100;
 /// Maximum links per transaction.
-pub const MAX_LINKS_PER_TRANSACTION: usize = 100;
+pub const MAXIMUM_LINKS_PER_TRANSACTION: usize = 100;
 /// Maximum metadata keys per directive.
-pub const MAX_METADATA_KEYS_PER_DIRECTIVE: usize = 100;
+pub const MAXIMUM_METADATA_KEYS_PER_DIRECTIVE: usize = 100;
 /// Maximum UTF-8 bytes of a remote `economic_bean` body (M-4).
-pub const MAX_ECONOMIC_BEAN_LENGTH: usize = 1_048_576;
+pub const MAXIMUM_ECONOMIC_BEAN_LENGTH: usize = 1_048_576;
 /// The two §3.12 limits T75 added (L-78, M-48). They are defined in
 /// [`crate::limits`] so the parser can count them without the numbers moving
 /// here; re-exported so every §3.12 limit is still readable in one place.
-pub use crate::limits::{MAX_CURRENCIES_PER_OPEN, MAX_POSTING_METADATA_KEYS_PER_TRANSACTION};
+pub use crate::limits::{
+    MAXIMUM_CURRENCIES_PER_OPEN, MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION,
+};
 /// Maximum ledger file size on boot, reconcile, and persist (§3.12).
 ///
 /// T44: this bounds the canonical `.bean` **and** the commit journal together —
@@ -30,7 +32,7 @@ pub use crate::limits::{MAX_CURRENCIES_PER_OPEN, MAX_POSTING_METADATA_KEYS_PER_T
 /// file, and an append that would push the pair past it is refused before any
 /// bytes are written. So the compacted file can never exceed the cap, and a
 /// journal this node wrote can always be booted.
-pub const MAX_LEDGER_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAXIMUM_LEDGER_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Canonical-file size below which every commit simply rewrites the whole
 /// `.bean` and no journal is created (T44).
@@ -43,7 +45,7 @@ pub const MAX_LEDGER_FILE_BYTES: u64 = 64 * 1024 * 1024;
 ///
 /// A ledger therefore behaves *exactly* as it did before T44 until it grows
 /// past this point: same bytes, same write path, no sidecar on disk.
-pub const COMPACTION_MIN_CANONICAL_BYTES: u64 = 64 * 1024;
+pub const COMPACTION_MINIMUM_CANONICAL_BYTES: u64 = 64 * 1024;
 
 /// Compact once the journal reaches 1/this of the canonical file's size (T44).
 ///
@@ -62,8 +64,8 @@ pub(super) const COMPACTION_JOURNAL_RATIO: u64 = 2;
 /// AUTHORS keeps T75's caps (64, 100); what it takes as HISTORY — a peer's
 /// directive on the wire and at staging, an enveloped record at boot or
 /// pasted into the file — is held to the legacy ceilings
-/// ([`crate::limits::MAX_CURRENCIES_PER_OPEN_LEGACY`],
-/// [`crate::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY`]), so
+/// ([`crate::limits::MAXIMUM_CURRENCIES_PER_OPEN_LEGACY`],
+/// [`crate::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY`]), so
 /// history written before T75 replicates instead of partitioning every
 /// replica that lacks it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,22 +114,22 @@ pub fn enforce_resource_limits_for(
     directive: &Directive,
     rule: ResourceRule,
 ) -> Result<(), ServiceError> {
-    let (max_currencies, max_posting_metadata_keys) = match rule {
+    let (maximum_currencies, maximum_posting_metadata_keys) = match rule {
         ResourceRule::Authoring => (
-            MAX_CURRENCIES_PER_OPEN,
-            MAX_POSTING_METADATA_KEYS_PER_TRANSACTION,
+            MAXIMUM_CURRENCIES_PER_OPEN,
+            MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION,
         ),
         ResourceRule::History => (
-            crate::limits::MAX_CURRENCIES_PER_OPEN_LEGACY,
-            crate::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
+            crate::limits::MAXIMUM_CURRENCIES_PER_OPEN_LEGACY,
+            crate::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
         ),
     };
-    if directive.metadata().len() > MAX_METADATA_KEYS_PER_DIRECTIVE {
+    if directive.metadata().len() > MAXIMUM_METADATA_KEYS_PER_DIRECTIVE {
         return Err(ServiceError::ResourceLimitExceeded {
             message: format!(
                 "Too many metadata keys: {} (max {})",
                 directive.metadata().len(),
-                MAX_METADATA_KEYS_PER_DIRECTIVE
+                MAXIMUM_METADATA_KEYS_PER_DIRECTIVE
             ),
         });
     }
@@ -137,10 +139,10 @@ pub fn enforce_resource_limits_for(
     // The wire's parser refuses the same count while it reads
     // (`ParseLimits::RESOURCE`); this is the rule for every write path.
     if let Directive::Open(open) = directive {
-        if open.currencies.len() > max_currencies {
+        if open.currencies.len() > maximum_currencies {
             return Err(ServiceError::ResourceLimitExceeded {
                 message: format!(
-                    "Too many currencies in one open: {} (max {max_currencies})",
+                    "Too many currencies in one open: {} (max {maximum_currencies})",
                     open.currencies.len(),
                 ),
             });
@@ -156,57 +158,57 @@ pub fn enforce_resource_limits_for(
         return Ok(());
     };
 
-    if transaction.postings.len() > MAX_POSTINGS_PER_TRANSACTION {
+    if transaction.postings.len() > MAXIMUM_POSTINGS_PER_TRANSACTION {
         return Err(ServiceError::ResourceLimitExceeded {
             message: format!(
                 "Too many postings: {} (max {})",
                 transaction.postings.len(),
-                MAX_POSTINGS_PER_TRANSACTION
+                MAXIMUM_POSTINGS_PER_TRANSACTION
             ),
         });
     }
     if let Some(ref narration) = transaction.narration {
-        if narration.len() > MAX_NARRATION_LENGTH {
+        if narration.len() > MAXIMUM_NARRATION_LENGTH {
             return Err(ServiceError::ResourceLimitExceeded {
                 message: format!(
                     "Narration too long: {} bytes (max {})",
                     narration.len(),
-                    MAX_NARRATION_LENGTH
+                    MAXIMUM_NARRATION_LENGTH
                 ),
             });
         }
     }
     if let Some(ref payee) = transaction.payee {
-        if payee.len() > MAX_PAYEE_LENGTH {
+        if payee.len() > MAXIMUM_PAYEE_LENGTH {
             return Err(ServiceError::ResourceLimitExceeded {
                 message: format!(
                     "Payee too long: {} bytes (max {})",
                     payee.len(),
-                    MAX_PAYEE_LENGTH
+                    MAXIMUM_PAYEE_LENGTH
                 ),
             });
         }
     }
-    if transaction.tags.len() > MAX_TAGS_PER_TRANSACTION {
+    if transaction.tags.len() > MAXIMUM_TAGS_PER_TRANSACTION {
         return Err(ServiceError::ResourceLimitExceeded {
             message: format!(
                 "Too many tags: {} (max {})",
                 transaction.tags.len(),
-                MAX_TAGS_PER_TRANSACTION
+                MAXIMUM_TAGS_PER_TRANSACTION
             ),
         });
     }
-    if transaction.links.len() > MAX_LINKS_PER_TRANSACTION {
+    if transaction.links.len() > MAXIMUM_LINKS_PER_TRANSACTION {
         return Err(ServiceError::ResourceLimitExceeded {
             message: format!(
                 "Too many links: {} (max {})",
                 transaction.links.len(),
-                MAX_LINKS_PER_TRANSACTION
+                MAXIMUM_LINKS_PER_TRANSACTION
             ),
         });
     }
     // T75 / M-48: posting-level metadata, summed over the postings — see
-    // `MAX_POSTING_METADATA_KEYS_PER_TRANSACTION` for why a sum. Nothing
+    // `MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION` for why a sum. Nothing
     // counted these before; the local API cannot write them, so this meets
     // only reconciled hand edits and peers.
     let posting_metadata_keys: usize = transaction
@@ -214,11 +216,11 @@ pub fn enforce_resource_limits_for(
         .iter()
         .map(|posting| posting.metadata.len())
         .sum();
-    if posting_metadata_keys > max_posting_metadata_keys {
+    if posting_metadata_keys > maximum_posting_metadata_keys {
         return Err(ServiceError::ResourceLimitExceeded {
             message: format!(
                 "Too many posting metadata keys in one transaction: {posting_metadata_keys} \
-                 (max {max_posting_metadata_keys})"
+                 (max {maximum_posting_metadata_keys})"
             ),
         });
     }
@@ -227,7 +229,7 @@ pub fn enforce_resource_limits_for(
 
 /// Refuse a directive whose canonical economic body exceeds the wire cap (L-02).
 ///
-/// [`MAX_ECONOMIC_BEAN_LENGTH`] is the limit `p2p::union_merge::
+/// [`MAXIMUM_ECONOMIC_BEAN_LENGTH`] is the limit `p2p::union_merge::
 /// validate_supply_entry` applies to every arriving `economic_bean`, and it is
 /// the *same constant* here on purpose: a directive this node writes but no peer
 /// will accept is worse than a rejected write. It persists locally, it is served
@@ -239,14 +241,14 @@ pub fn enforce_resource_limits_for(
 /// existing check and still produce a megabytes-long body.
 ///
 /// Costs one canonical serialization of the directive. That is the same order as
-/// the `compute_content_id` the caller is about to do anyway and far less than
+/// the `compute_content_identifier` the caller is about to do anyway and far less than
 /// the whole-file rewrite the persist does, so it is not worth caching.
 pub fn enforce_economic_bean_limit(directive: &Directive) -> Result<(), ServiceError> {
     let length = crate::serialize::economic_canonical_serialize(directive).len();
-    if length > MAX_ECONOMIC_BEAN_LENGTH {
+    if length > MAXIMUM_ECONOMIC_BEAN_LENGTH {
         return Err(ServiceError::ResourceLimitExceeded {
             message: format!(
-                "economic body is {length} bytes (max {MAX_ECONOMIC_BEAN_LENGTH}); \
+                "economic body is {length} bytes (max {MAXIMUM_ECONOMIC_BEAN_LENGTH}); \
                  a larger directive would be refused by every peer"
             ),
         });
@@ -256,7 +258,7 @@ pub fn enforce_economic_bean_limit(directive: &Directive) -> Result<(), ServiceE
 
 /// Reject an `openledger-parents` entry that is not a well-formed txid (L-29).
 ///
-/// [`parent_txid_is_well_formed`] had exactly **one** production call site —
+/// [`parent_transaction_identifier_is_well_formed`] had exactly **one** production call site —
 /// `stage_remote_directive` — so the rule was a wire rule only, and the file was
 /// a sibling ingest path with no form check at all. `openledger-parents` is
 /// envelope metadata, stripped before the content hash is taken, so a text
@@ -265,16 +267,18 @@ pub fn enforce_economic_bean_limit(directive: &Directive) -> Result<(), ServiceE
 /// `LedgerDag::insert` does not check form either.
 ///
 /// Only transactions carry parents, so nothing else can fail this.
-pub(super) fn validate_parent_txid_form(directive: &Directive) -> Result<(), ServiceError> {
+pub(super) fn validate_parent_transaction_identifier_form(
+    directive: &Directive,
+) -> Result<(), ServiceError> {
     let Directive::Transaction(transaction) = directive else {
         return Ok(());
     };
-    for parent_id in transaction.parent_ids() {
-        if !parent_txid_is_well_formed(parent_id) {
+    for parent_identifier in transaction.parent_identifiers() {
+        if !parent_transaction_identifier_is_well_formed(parent_identifier) {
             return Err(ServiceError::InvalidInput {
                 message: format!(
                     "openledger-parents entry must be a 64-character lowercase hex txid, \
-                     got {parent_id}"
+                     got {parent_identifier}"
                 ),
             });
         }
@@ -343,7 +347,7 @@ pub(super) fn validate_envelope_lamport_form(directive: &Directive) -> Result<()
 /// Costs two metadata lookups.
 pub(super) fn validate_file_envelope_form(directive: &Directive) -> Result<(), ServiceError> {
     // L-29.
-    validate_parent_txid_form(directive)?;
+    validate_parent_transaction_identifier_form(directive)?;
     // M-20's lamport half.
     validate_envelope_lamport_form(directive)?;
     // Format v2: the marker's one value, and the author its id depends on.
@@ -411,7 +415,7 @@ pub fn validate_envelope_format_form(
 ///
 /// Costs one canonical serialization on top of
 /// [`validate_file_envelope_form`] — the same order as the
-/// `compute_content_id` the caller does anyway.
+/// `compute_content_identifier` the caller does anyway.
 pub(super) fn validate_file_ingest_parity(directive: &Directive) -> Result<(), ServiceError> {
     // L-02: nothing else bounds body length on this path — the parser caps
     // charsets, not lengths.
@@ -470,9 +474,9 @@ pub fn validate_body_names(directive: &Directive) -> Result<(), ServiceError> {
 // ─── Date range (H-04) ───────────────────────────────────────────────────────
 
 /// Smallest year the `.bean` file grammar can express.
-pub const MIN_LEDGER_YEAR: i32 = 1;
+pub const MINIMUM_LEDGER_YEAR: i32 = 1;
 /// Largest year the `.bean` file grammar can express.
-pub const MAX_LEDGER_YEAR: i32 = 9999;
+pub const MAXIMUM_LEDGER_YEAR: i32 = 9999;
 
 /// Reject a date the ledger file grammar could never read back (H-04).
 ///
@@ -483,7 +487,7 @@ pub const MAX_LEDGER_YEAR: i32 = 9999;
 /// brick. The GraphQL `Date` scalar is the reachable injection point and clamps
 /// first; this is the same guarantee for direct callers of the library API.
 pub(super) fn validate_ledger_date(date: NaiveDate) -> Result<(), ServiceError> {
-    if (MIN_LEDGER_YEAR..=MAX_LEDGER_YEAR).contains(&date.year()) {
+    if (MINIMUM_LEDGER_YEAR..=MAXIMUM_LEDGER_YEAR).contains(&date.year()) {
         Ok(())
     } else {
         Err(ServiceError::DateOutOfRange { date })

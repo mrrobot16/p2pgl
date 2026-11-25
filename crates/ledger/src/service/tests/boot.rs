@@ -8,10 +8,10 @@ use super::*;
 fn test_boot_creates_empty_file() {
     let path = test_file_path();
     assert!(!path.exists());
-    let svc = LedgerService::boot(path.clone(), "peer-1".to_owned()).unwrap();
+    let service = LedgerService::boot(path.clone(), "peer-1".to_owned()).unwrap();
     assert!(path.exists());
-    assert_eq!(svc.directive_count(), 0);
-    assert_eq!(svc.lamport_clock(), 0);
+    assert_eq!(service.directive_count(), 0);
+    assert_eq!(service.lamport_clock(), 0);
     std::fs::remove_file(path).ok();
 }
 
@@ -23,10 +23,10 @@ fn test_boot_from_existing_file() {
         "2024-01-01 open Assets:Cash USD\n\n2024-01-01 open Equity:Opening\n",
     )
     .unwrap();
-    let svc = LedgerService::boot(path.clone(), "peer-1".to_owned()).unwrap();
-    assert_eq!(svc.directive_count(), 2);
-    assert!(svc.accounts().is_open("Assets:Cash"));
-    assert!(svc.accounts().is_open("Equity:Opening"));
+    let service = LedgerService::boot(path.clone(), "peer-1".to_owned()).unwrap();
+    assert_eq!(service.directive_count(), 2);
+    assert!(service.accounts().is_open("Assets:Cash"));
+    assert!(service.accounts().is_open("Equity:Opening"));
     std::fs::remove_file(path).ok();
 }
 
@@ -36,15 +36,15 @@ fn test_boot_from_golden_fixture() {
     let fixture = include_str!("../../../../../testfixtures/fixture-simple.bean");
     let path = test_file_path();
     std::fs::write(&path, fixture).unwrap();
-    let svc = LedgerService::boot(path.clone(), "peer-1".to_owned()).unwrap();
+    let service = LedgerService::boot(path.clone(), "peer-1".to_owned()).unwrap();
     // T84 / H-23: 16 records, one of which ("Pending refund") names the
     // §3.3.3 worked example's id as its parent — a record this fixture does
     // not hold, so no peer could adopt it. Held, not served.
-    assert_eq!(svc.directive_count(), 15);
-    assert_eq!(svc.quarantined_count(), 1);
-    assert!(transaction_named(&svc, "Pending refund").is_none());
-    assert!(svc.accounts().is_open("Assets:Cash"));
-    assert!(!svc.accounts().is_open("Expenses:Food")); // closed in fixture
+    assert_eq!(service.directive_count(), 15);
+    assert_eq!(service.quarantined_count(), 1);
+    assert!(transaction_named(&service, "Pending refund").is_none());
+    assert!(service.accounts().is_open("Assets:Cash"));
+    assert!(!service.accounts().is_open("Expenses:Food")); // closed in fixture
     std::fs::remove_file(path).ok();
 }
 
@@ -70,7 +70,7 @@ fn test_adversarial_parent_chain_boots_in_bounded_time() {
     // against the very code this closes). A generous absolute ceiling is
     // kept as a backstop against a pathology that slows *both* files.
     const LINKS: usize = 5_000;
-    const MAX_OVERHEAD: u32 = 4;
+    const MAXIMUM_OVERHEAD: u32 = 4;
     const CEILING: std::time::Duration = std::time::Duration::from_secs(120);
 
     let (honest_elapsed, honest_count) = time_boot(&chain_file(LINKS, None));
@@ -79,16 +79,16 @@ fn test_adversarial_parent_chain_boots_in_bounded_time() {
     // The worst decoy that is still LEGAL after T41's file-path fan-in cap.
     // This is the cost test proper: the directive loads, so the ancestor
     // walk really does run against it.
-    let (crafted_elapsed, crafted_count) = time_boot(&chain_file(LINKS, Some(MAX_PARENTS)));
+    let (crafted_elapsed, crafted_count) = time_boot(&chain_file(LINKS, Some(MAXIMUM_PARENTS)));
     assert_eq!(
         crafted_count,
         LINKS + 1 + CHAIN_OPENS,
         "a decoy within the fan-in cap must still load — otherwise this measures nothing"
     );
     assert!(
-        crafted_elapsed < honest_elapsed * MAX_OVERHEAD,
+        crafted_elapsed < honest_elapsed * MAXIMUM_OVERHEAD,
         "the crafted file booted in {crafted_elapsed:?} against {honest_elapsed:?} for the \
-             same chain without the decoy ({MAX_OVERHEAD}× allowed) — one extra parents line \
+             same chain without the decoy ({MAXIMUM_OVERHEAD}× allowed) — one extra parents line \
              must not change the cost class"
     );
     assert!(
@@ -97,7 +97,7 @@ fn test_adversarial_parent_chain_boots_in_bounded_time() {
     );
 
     // T41: a decoy of the ORIGINAL L-14 shape — naming every link in its
-    // chain — no longer even loads. It exceeds `MAX_PARENTS`, which until
+    // chain — no longer even loads. It exceeds `MAXIMUM_PARENTS`, which until
     // now was enforced on the wire path only, so a hand-written file could
     // carry unbounded fan-in that every peer would refuse forever. Boot
     // skips it with a warning (T35's tolerant rule) and loads the rest.
@@ -107,7 +107,7 @@ fn test_adversarial_parent_chain_boots_in_bounded_time() {
     // pure cost — this suite already runs alongside the crate's wall-clock
     // network tests. The full-length version is what the timing assertion
     // above exercises.
-    const SHORT_CHAIN: usize = MAX_PARENTS + 8;
+    const SHORT_CHAIN: usize = MAXIMUM_PARENTS + 8;
     let (_, unbounded_count) = time_boot(&chain_file(SHORT_CHAIN, Some(SHORT_CHAIN)));
     assert_eq!(
         unbounded_count,
@@ -136,8 +136,8 @@ fn test_boot_tolerates_a_utf8_byte_order_mark() {
 
     assert_eq!(marked.directive_count(), plain.directive_count());
     assert_eq!(
-        marked.dag().content_ids(),
-        plain.dag().content_ids(),
+        marked.dag().content_identifiers(),
+        plain.dag().content_identifiers(),
         "L-28: a BOM must not change a single content id"
     );
     assert!(marked.accounts().is_open("Assets:Cash"));
@@ -157,8 +157,8 @@ fn test_persist_removes_a_byte_order_mark_from_disk() {
     )
     .unwrap();
 
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.persist_or_reload().unwrap();
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service.persist_or_reload().unwrap();
 
     let bytes = std::fs::read(&path).unwrap();
     assert!(
@@ -166,7 +166,7 @@ fn test_persist_removes_a_byte_order_mark_from_disk() {
         "L-28: a persist must write canonical, BOM-free bytes"
     );
     assert_eq!(
-        svc.external_reconcile_count(),
+        service.external_reconcile_count(),
         0,
         "a BOM alone is not a hand edit — hashes are taken over the stripped text"
     );
@@ -183,9 +183,9 @@ fn test_boot_with_child_listed_before_its_parent_keeps_the_right_heads() {
     // stable, so same-date transactions load in file order: the child really
     // is inserted first.
     let parent = transaction_with_parents("Parent", make_date(2024, 2, 1), "");
-    let parent_id = compute_content_id(&parent);
-    let child = transaction_with_parents("Child", make_date(2024, 2, 1), &parent_id);
-    let child_id = compute_content_id(&child);
+    let parent_identifier = compute_content_identifier(&parent);
+    let child = transaction_with_parents("Child", make_date(2024, 2, 1), &parent_identifier);
+    let child_identifier = compute_content_identifier(&child);
 
     let path = test_file_path();
     std::fs::write(
@@ -199,19 +199,20 @@ fn test_boot_with_child_listed_before_its_parent_keeps_the_right_heads() {
     )
     .unwrap();
 
-    let svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
 
-    assert_eq!(svc.directive_count(), 4);
+    assert_eq!(service.directive_count(), 4);
     assert_eq!(
-        svc.head_txids(),
-        std::collections::HashSet::from([child_id.clone()]),
+        service.head_transaction_identifiers(),
+        std::collections::HashSet::from([child_identifier.clone()]),
         "L-17: the late-arriving parent must not be left in the frontier"
     );
     assert!(
-        svc.dag()
-            .children_of(&parent_id)
+        service
+            .dag()
+            .children_of(&parent_identifier)
             .unwrap()
-            .contains(&child_id),
+            .contains(&child_identifier),
         "L-17: the parent must adopt the reverse edge its child parked"
     );
 
@@ -226,20 +227,20 @@ fn test_boot_skips_a_planted_parent_cycle_and_names_both_members() {
     // DAG's cycle error and abort, so one edited pair bricked the node.
     let bare_a = transaction_with_parents("Cycle A", make_date(2024, 2, 1), "");
     let bare_b = transaction_with_parents("Cycle B", make_date(2024, 2, 1), "");
-    let id_a = compute_content_id(&bare_a);
-    let id_b = compute_content_id(&bare_b);
+    let identifier_a = compute_content_identifier(&bare_a);
+    let identifier_b = compute_content_identifier(&bare_b);
 
-    let cycle_a = transaction_with_parents("Cycle A", make_date(2024, 2, 1), &id_b);
-    let cycle_b = transaction_with_parents("Cycle B", make_date(2024, 2, 1), &id_a);
+    let cycle_a = transaction_with_parents("Cycle A", make_date(2024, 2, 1), &identifier_b);
+    let cycle_b = transaction_with_parents("Cycle B", make_date(2024, 2, 1), &identifier_a);
     assert_eq!(
-        compute_content_id(&cycle_a),
-        id_a,
+        compute_content_identifier(&cycle_a),
+        identifier_a,
         "premise of L-17: envelope parents are outside the content hash"
     );
-    assert_eq!(compute_content_id(&cycle_b), id_b);
+    assert_eq!(compute_content_identifier(&cycle_b), identifier_b);
 
     let honest = transaction_with_parents("Honest", make_date(2024, 3, 1), "");
-    let honest_id = compute_content_id(&honest);
+    let honest_identifier = compute_content_identifier(&honest);
 
     let path = test_file_path();
     std::fs::write(
@@ -256,25 +257,30 @@ fn test_boot_skips_a_planted_parent_cycle_and_names_both_members() {
 
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()));
-    let svc = booted.expect("L-17: a planted cycle must not abort boot");
+    let service = booted.expect("L-17: a planted cycle must not abort boot");
 
     assert!(
-        svc.get_directive(&id_a).is_none() && svc.get_directive(&id_b).is_none(),
+        service.get_directive(&identifier_a).is_none()
+            && service.get_directive(&identifier_b).is_none(),
         "L-17: both cycle members are rejected"
     );
     assert!(
-        logged.contains(&id_a) && logged.contains(&id_b),
+        logged.contains(&identifier_a) && logged.contains(&identifier_b),
         "L-17: the warning must name both cycle members, got: {logged}"
     );
     assert!(
-        svc.get_directive(&honest_id).is_some(),
+        service.get_directive(&honest_identifier).is_some(),
         "L-17: everything outside the cycle still loads"
     );
-    assert_eq!(svc.directive_count(), 3, "two opens plus the honest txn");
-    assert!(svc.accounts().is_open("Assets:Cash"));
     assert_eq!(
-        svc.head_txids(),
-        std::collections::HashSet::from([honest_id])
+        service.directive_count(),
+        3,
+        "two opens plus the honest txn"
+    );
+    assert!(service.accounts().is_open("Assets:Cash"));
+    assert_eq!(
+        service.head_transaction_identifiers(),
+        std::collections::HashSet::from([honest_identifier])
     );
 
     std::fs::remove_file(path).ok();
@@ -284,21 +290,21 @@ fn test_boot_skips_a_planted_parent_cycle_and_names_both_members() {
 fn test_boot_of_an_in_order_file_is_untouched_by_the_cycle_scan() {
     // The pre-scan must be invisible on every well-formed ledger: same
     // directives, same heads, byte-identical re-persist, no warning.
-    let (mut svc, path) = setup_with_accounts();
-    svc.append_transaction(balanced_input()).unwrap();
+    let (mut service, path) = setup_with_accounts();
+    service.append_transaction(balanced_input()).unwrap();
     let mut second = balanced_input();
     second.narration = Some("Second".to_owned());
     second.date = make_date(2024, 2, 1);
-    svc.append_transaction(second).unwrap();
+    service.append_transaction(second).unwrap();
     let before = std::fs::read(&path).unwrap();
-    let heads_before = svc.head_txids();
-    let ids_before: Vec<String> = svc
+    let heads_before = service.head_transaction_identifiers();
+    let identifiers_before: Vec<String> = service
         .dag()
-        .content_ids()
+        .content_identifiers()
         .into_iter()
         .map(str::to_owned)
         .collect();
-    drop(svc);
+    drop(service);
 
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()));
@@ -307,15 +313,15 @@ fn test_boot_of_an_in_order_file_is_untouched_by_the_cycle_scan() {
         logged.is_empty(),
         "an in-order file must produce no warnings, got: {logged}"
     );
-    assert_eq!(rebooted.head_txids(), heads_before);
+    assert_eq!(rebooted.head_transaction_identifiers(), heads_before);
     assert_eq!(
         rebooted
             .dag()
-            .content_ids()
+            .content_identifiers()
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<String>>(),
-        ids_before
+        identifiers_before
     );
 
     rebooted.persist_or_reload().unwrap();
@@ -354,15 +360,20 @@ fn test_a_planted_parent_cycle_cannot_erase_the_ledger_at_the_next_compaction() 
     //
     // Before H-08 the reboot-then-compact that `gl-node` performs at every
     // startup left TWO directives on disk (the opens) and zero transactions.
-    let (mut svc, path) = setup_with_accounts();
-    let mut txids = Vec::new();
+    let (mut service, path) = setup_with_accounts();
+    let mut transaction_identifiers = Vec::new();
     for day in 1..=6u32 {
         let mut input = balanced_input();
         input.date = make_date(2024, 2, day);
         input.narration = Some(format!("Transaction {day}"));
-        txids.push(svc.append_transaction(input).unwrap().txid);
+        transaction_identifiers.push(
+            service
+                .append_transaction(input)
+                .unwrap()
+                .transaction_identifier,
+        );
     }
-    drop(svc);
+    drop(service);
 
     assert_eq!(
         transactions_on_disk(&path).len(),
@@ -375,7 +386,7 @@ fn test_a_planted_parent_cycle_cannot_erase_the_ledger_at_the_next_compaction() 
     // appended when the DAG had no heads), so this rewrites precisely its
     // line: point the oldest at the newest txid and the chain closes.
     let content = std::fs::read_to_string(&path).unwrap();
-    let newest = txids.last().unwrap().clone();
+    let newest = transaction_identifiers.last().unwrap().clone();
     assert!(
         content.contains("openledger-parents: \"\""),
         "premise: the first append had no heads to point at"
@@ -393,13 +404,13 @@ fn test_a_planted_parent_cycle_cannot_erase_the_ledger_at_the_next_compaction() 
 
     // The premise of L-17, re-asserted on the real file: the edit changed no
     // identity at all, which is why nothing downstream can notice it.
-    let ids_after_edit: Vec<String> = transactions_on_disk(&path)
+    let identifiers_after_edit: Vec<String> = transactions_on_disk(&path)
         .into_iter()
-        .map(|t| compute_content_id(&Directive::Transaction(t)))
+        .map(|transaction| compute_content_identifier(&Directive::Transaction(transaction)))
         .collect();
-    for txid in &txids {
+    for transaction_identifier in &transaction_identifiers {
         assert!(
-            ids_after_edit.contains(txid),
+            identifiers_after_edit.contains(transaction_identifier),
             "the envelope edit must not change any content id"
         );
     }
@@ -426,18 +437,18 @@ fn test_a_planted_parent_cycle_cannot_erase_the_ledger_at_the_next_compaction() 
         "H-08: the startup compaction must not erase the records the boot skipped — \
              this is the assertion that failed before the quarantine, with 0 left on disk"
     );
-    let surviving_ids: Vec<String> = survivors
+    let surviving_identifiers: Vec<String> = survivors
         .iter()
-        .map(|t| compute_content_id(&Directive::Transaction(t.clone())))
+        .map(|transaction| compute_content_identifier(&Directive::Transaction(transaction.clone())))
         .collect();
-    for txid in &txids {
+    for transaction_identifier in &transaction_identifiers {
         assert!(
-            surviving_ids.contains(txid),
-            "transaction {txid} was erased from disk by the compaction"
+            surviving_identifiers.contains(transaction_identifier),
+            "transaction {transaction_identifier} was erased from disk by the compaction"
         );
     }
     assert_eq!(
-        surviving_ids.iter().collect::<BTreeSet<_>>().len(),
+        surviving_identifiers.iter().collect::<BTreeSet<_>>().len(),
         6,
         "a quarantined record must be written back exactly once"
     );
@@ -467,15 +478,18 @@ fn test_a_planted_parent_cycle_cannot_erase_the_ledger_at_the_next_compaction() 
     );
     let after_edit: Vec<String> = transactions_on_disk(&path)
         .iter()
-        .map(|t| compute_content_id(&Directive::Transaction(t.clone())))
+        .map(|transaction| compute_content_identifier(&Directive::Transaction(transaction.clone())))
         .collect();
     assert_eq!(
         after_edit.iter().collect::<BTreeSet<_>>().len(),
         6,
         "H-08: the adopt-then-rewrite path must keep all six, and keep one copy each"
     );
-    for txid in &txids {
-        assert!(after_edit.contains(txid), "{txid} lost to the adopt path");
+    for transaction_identifier in &transaction_identifiers {
+        assert!(
+            after_edit.contains(transaction_identifier),
+            "{transaction_identifier} lost to the adopt path"
+        );
     }
 
     std::fs::remove_file(path).ok();
@@ -483,30 +497,30 @@ fn test_a_planted_parent_cycle_cannot_erase_the_ledger_at_the_next_compaction() 
 
 #[test]
 fn test_an_over_fan_in_directive_survives_the_upgrade_compaction() {
-    // The skip site that needs no attacker at all (T41). `MAX_PARENTS` was
+    // The skip site that needs no attacker at all (T41). `MAXIMUM_PARENTS` was
     // a wire rule until T41 put it on the file path, so any `.bean` written
     // before that upgrade can legitimately carry an over-cap
     // `openledger-parents` — and on the first boot after the upgrade, boot
     // skips it and the startup compaction deleted it. No hand edit, no
     // crafted file, no peer: just an upgrade.
     let path = test_file_path();
-    std::fs::write(&path, file_with_parent_fan_in(MAX_PARENTS + 1)).unwrap();
+    std::fs::write(&path, file_with_parent_fan_in(MAXIMUM_PARENTS + 1)).unwrap();
 
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "peer-1".to_owned()));
-    let mut svc = booted.expect("an over-cap fan-in must not brick boot (T35)");
+    let mut service = booted.expect("an over-cap fan-in must not brick boot (T35)");
     assert_eq!(
-        svc.directive_count(),
+        service.directive_count(),
         2,
         "T41 stands: the over-cap transaction is still kept OUT of the DAG"
     );
-    assert_eq!(svc.quarantined_count(), 1, "…and kept for the file");
+    assert_eq!(service.quarantined_count(), 1, "…and kept for the file");
     assert!(
         logged.contains("openledger-parents has"),
         "boot must still say what it refused and why: {logged}"
     );
 
-    svc.compact().unwrap();
+    service.compact().unwrap();
 
     let survivors = transactions_on_disk(&path);
     assert_eq!(
@@ -515,8 +529,8 @@ fn test_an_over_fan_in_directive_survives_the_upgrade_compaction() {
         "H-08: the upgrade's first compaction must not delete the pre-T41 record"
     );
     assert_eq!(
-        survivors[0].parent_ids().len(),
-        MAX_PARENTS + 1,
+        survivors[0].parent_identifiers().len(),
+        MAXIMUM_PARENTS + 1,
         "the record must be written back verbatim — including the over-cap parents \
              list the operator has to repair"
     );
@@ -531,25 +545,27 @@ fn test_a_cycle_check_exhaustion_survives_the_next_compaction() {
     // than a proven cycle — so the directive it refuses may be perfectly
     // legitimate, and deleting it at the next compaction is the worst of
     // the three cases.
-    let (content, exhaust_id) = cycle_check_exhaustion_file();
+    let (content, exhaust_identifier) = cycle_check_exhaustion_file();
     let path = test_file_path();
     std::fs::write(&path, &content).unwrap();
     let total_before = transactions_on_disk(&path).len();
 
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "peer-1".to_owned()));
-    let mut svc = booted.expect("a DAG refusal must not brick boot (L-17)");
+    let mut service = booted.expect("a DAG refusal must not brick boot (L-17)");
     assert!(
         logged.contains("exceeded 16384 node visits"),
         "the I8 visit budget — not a proven cycle — must be what refused this \
              directive, at the PRODUCTION budget, got: {logged}"
     );
     assert!(
-        svc.get_directive(&exhaust_id).is_none(),
+        service.get_directive(&exhaust_identifier).is_none(),
         "premise: the refused directive is not in the DAG"
     );
     assert!(
-        svc.quarantined_ids().contains(&exhaust_id.as_str()),
+        service
+            .quarantined_identifiers()
+            .contains(&exhaust_identifier.as_str()),
         "the refused directive is quarantined"
     );
     // T84 / H-23: so is what descends from it (the seed and the chain below
@@ -557,12 +573,12 @@ fn test_a_cycle_check_exhaustion_survives_the_next_compaction() {
     // above) — no peer could adopt any of them. Every one keeps its place
     // in the file, which is what this test is about.
     assert_eq!(
-        svc.directive_count() + svc.quarantined_count(),
+        service.directive_count() + service.quarantined_count(),
         total_before + 2,
         "every transaction is either served or held, and the two opens load"
     );
 
-    svc.compact().unwrap();
+    service.compact().unwrap();
 
     assert_eq!(
         transactions_on_disk(&path).len(),
@@ -581,27 +597,30 @@ fn test_repairing_the_parents_line_releases_the_quarantine() {
     // (that is L-17's premise), so the repaired directive is adopted by the
     // ordinary reconcile path and drops out of the quarantine — the file
     // then holds one copy, the DAG's, not two.
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let mut input = balanced_input();
     input.date = make_date(2024, 2, 1);
     input.narration = Some("Self parent".to_owned());
-    let txid = svc.append_transaction(input).unwrap().txid;
-    drop(svc);
+    let transaction_identifier = service
+        .append_transaction(input)
+        .unwrap()
+        .transaction_identifier;
+    drop(service);
 
     let content = std::fs::read_to_string(&path).unwrap();
     let broken = content.replace(
         "openledger-parents: \"\"",
-        &format!("openledger-parents: \"{txid}\""),
+        &format!("openledger-parents: \"{transaction_identifier}\""),
     );
     assert_ne!(broken, content, "the parents line must have been rewritten");
     std::fs::write(&path, &broken).unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     assert_eq!(
-        svc.quarantined_count(),
+        service.quarantined_count(),
         1,
         "a transaction naming itself as a parent is a one-node cycle"
     );
-    svc.compact().unwrap();
+    service.compact().unwrap();
     assert_eq!(
         transactions_on_disk(&path).len(),
         1,
@@ -611,19 +630,19 @@ fn test_repairing_the_parents_line_releases_the_quarantine() {
     // Repair it the way the warning asks: drop the bad parents pointer.
     let on_disk = std::fs::read_to_string(&path).unwrap();
     let repaired = on_disk.replace(
-        &format!("openledger-parents: \"{txid}\""),
+        &format!("openledger-parents: \"{transaction_identifier}\""),
         "openledger-parents: \"\"",
     );
     assert_ne!(repaired, on_disk, "the repair must have changed the file");
     std::fs::write(&path, &repaired).unwrap();
 
-    svc.reconcile_file().unwrap();
+    service.reconcile_file().unwrap();
     assert_eq!(
-        svc.quarantined_count(),
+        service.quarantined_count(),
         0,
         "the repaired directive is in the DAG now, so nothing is quarantined"
     );
-    assert!(svc.get_directive(&txid).is_some());
+    assert!(service.get_directive(&transaction_identifier).is_some());
     assert_eq!(
         transactions_on_disk(&path).len(),
         1,
@@ -637,14 +656,14 @@ fn test_repairing_the_parents_line_releases_the_quarantine() {
 fn test_a_well_formed_ledger_is_untouched_by_the_quarantine() {
     // The quarantine must be invisible on every healthy file: no entries, no
     // extra bytes, and a byte-identical re-persist.
-    let (mut svc, path) = setup_with_accounts();
-    svc.append_transaction(balanced_input()).unwrap();
+    let (mut service, path) = setup_with_accounts();
+    service.append_transaction(balanced_input()).unwrap();
     let before = std::fs::read(&path).unwrap();
-    drop(svc);
+    drop(service);
 
     let mut rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     assert_eq!(rebooted.quarantined_count(), 0);
-    assert!(rebooted.quarantined_ids().is_empty());
+    assert!(rebooted.quarantined_identifiers().is_empty());
     rebooted.compact().unwrap();
     assert_eq!(
         std::fs::read(&path).unwrap(),
@@ -658,46 +677,56 @@ fn test_a_well_formed_ledger_is_untouched_by_the_quarantine() {
 // ── T78: L-67, the placeholder boot author ───────────────────────────
 
 /// L-67 (the audit's D3 `h5`): `gl-node` boots under the placeholder
-/// `"local"` and calls `set_author_id` once the key is loaded. Boot folds
+/// `"local"` and calls `set_author_identifier` once the key is loaded. Boot folds
 /// an out-of-DAG record into the clock only when it is the boot author's,
 /// so the node's own quarantined record at 12 was ignored, the clock
 /// resumed at 7, and six local writes stamped 8..=13 — re-issuing the pair
-/// `(REALENDPOINTID, 12)` it had already signed (M-18). `set_author_id`
+/// `(REALENDPOINTID, 12)` it had already signed (M-18). `set_author_identifier`
 /// now folds it: the clock resumes where a boot under the real id resumes,
 /// and no stamp repeats a quarantined own pair.
 ///
-/// Bug-catch: make `set_author_id` only assign the author again and the
+/// Bug-catch: make `set_author_identifier` only assign the author again and the
 /// clock stays at 7 and the stamps include 12.
 #[test]
-fn l67_set_author_id_resumes_the_clock_above_own_quarantined_records() {
+fn l67_set_author_identifier_resumes_the_clock_above_own_quarantined_records() {
     let path = l67_file("");
-    let mut svc = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
-    assert_eq!(svc.quarantined_count(), 1, "the own record is quarantined");
+    let mut service = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
     assert_eq!(
-        svc.lamport_clock(),
+        service.quarantined_count(),
+        1,
+        "the own record is quarantined"
+    );
+    assert_eq!(
+        service.lamport_clock(),
         7,
         "boot under the placeholder: DAG max + 1"
     );
-    svc.set_author_id(L67_REAL.to_owned());
+    service.set_author_identifier(L67_REAL.to_owned());
     let control = LedgerService::boot(path.clone(), L67_REAL.to_owned()).unwrap();
     assert_eq!(
-        svc.lamport_clock(),
+        service.lamport_clock(),
         control.lamport_clock(),
         "the clock a boot under the real author resumes at"
     );
-    assert!(svc.lamport_clock() > 12);
+    assert!(service.lamport_clock() > 12);
     drop(control);
 
     let mut stamped = Vec::new();
     for index in 0..6 {
-        let id = svc
+        let identifier = service
             .open_account(
                 format!("Assets:N{index}"),
                 make_date(2024, 1, 1),
                 Vec::new(),
             )
             .unwrap();
-        stamped.push(svc.get_directive(&id).unwrap().lamport_clock().unwrap());
+        stamped.push(
+            service
+                .get_directive(&identifier)
+                .unwrap()
+                .lamport_clock()
+                .unwrap(),
+        );
     }
     assert!(
         stamped.iter().all(|lamport| *lamport > 12),
@@ -712,31 +741,32 @@ fn l67_set_author_id_resumes_the_clock_above_own_quarantined_records() {
 /// above the own quarantined record (13 + 1). Which envelope the mesh saw
 /// depended on whether a startup compaction ever failed. Since T84 the
 /// lamport is stamped by `finalize_operator_input` from the clock
-/// `set_author_id` raised, so the two agree, and the signed pair is never
+/// `set_author_identifier` raised, so the two agree, and the signed pair is never
 /// an own quarantined one.
 ///
-/// Bug-catch: skip the clock raise in `set_author_id` and the placeholder
+/// Bug-catch: skip the clock raise in `set_author_identifier` and the placeholder
 /// path finalises the hand line at 8, the reload at 14.
 #[test]
 fn l67_operator_input_gets_the_same_lamport_on_a_placeholder_boot_and_a_reload() {
     let path =
         l67_file("\n2024-01-20 * \"hand typed\"\n  Assets:Cash  2 USD\n  Equity:Opening  -2 USD\n");
-    let hand = |svc: &LedgerService| {
-        svc.dag()
+    let hand = |service: &LedgerService| {
+        service
+            .dag()
             .directives()
             .into_iter()
             .find(|directive| {
-                matches!(directive, Directive::Transaction(txn)
-                        if txn.narration.as_deref() == Some("hand typed"))
+                matches!(directive, Directive::Transaction(transaction)
+                        if transaction.narration.as_deref() == Some("hand typed"))
             })
             .cloned()
             .expect("the hand line is adopted")
     };
-    let hand_lamport = |svc: &LedgerService| hand(svc).lamport_clock().unwrap();
+    let hand_lamport = |service: &LedgerService| hand(service).lamport_clock().unwrap();
 
     let mut placeholder = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
     assert_eq!(placeholder.unsigned_operator_input_count(), 1);
-    placeholder.set_author_id(L67_REAL.to_owned());
+    placeholder.set_author_identifier(L67_REAL.to_owned());
     assert_eq!(placeholder.finalize_operator_input(), 1);
     let via_placeholder = hand_lamport(&placeholder);
 
@@ -750,7 +780,7 @@ fn l67_operator_input_gets_the_same_lamport_on_a_placeholder_boot_and_a_reload()
     // The read model serves what the DAG holds.
     let served = placeholder
         .read_model()
-        .transaction(&compute_content_id(&hand(&placeholder)))
+        .transaction(&compute_content_identifier(&hand(&placeholder)))
         .and_then(|indexed| {
             indexed
                 .transaction
@@ -765,7 +795,7 @@ fn l67_operator_input_gets_the_same_lamport_on_a_placeholder_boot_and_a_reload()
 /// T78: an envelope naming this node inside a block boot could not parse
 /// — a node-written record held as raw text — is a pair this node signed.
 /// It now feeds the clock at boot, under the real author and through
-/// `set_author_id` alike; a foreign envelope in the same text does not.
+/// `set_author_identifier` alike; a foreign envelope in the same text does not.
 ///
 /// Bug-catch: drop the `note_text_if_own` loop in `boot_with` and both
 /// clocks resume at 13, below the own raw record at 40.
@@ -792,7 +822,7 @@ fn t78_an_own_envelope_in_unparsable_text_feeds_the_clock() {
     drop(real);
     let mut placeholder = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
     assert_eq!(placeholder.lamport_clock(), 7);
-    placeholder.set_author_id(L67_REAL.to_owned());
+    placeholder.set_author_identifier(L67_REAL.to_owned());
     assert_eq!(placeholder.lamport_clock(), 41);
     remove_ledger_and_journal(&path);
 }
@@ -830,36 +860,37 @@ fn h22_a_hand_line_appended_with_an_edit_is_rebased_before_it_is_signed() {
     let (path, first, _second) = two_signed_transactions_file();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, content.replace("\"T2\"", "\"T2 edited\"")).unwrap();
-    let edited = edited_t2_id(&path);
+    let edited = edited_t2_identifier(&path);
     append_to_file(&path, &h22_hand_line("appended with the fix", None));
 
     // gl-node's order.
-    let mut svc = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
-    svc.set_author_id("test-peer".to_owned());
+    let mut service = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
+    service.set_author_identifier("test-peer".to_owned());
     assert_eq!(
-        parents_of_named(&svc, "appended with the fix"),
+        parents_of_named(&service, "appended with the fix"),
         vec![edited.clone()],
         "premise: boot stamped the edited record as the parent"
     );
-    let (_, logged) = capture_warnings(|| svc.set_signer(marker_signer()));
-    assert_eq!(svc.quarantined_ids(), vec![edited.as_str()]);
-    assert!(logged.contains("(H-22)") || svc.unsigned_operator_input_count() == 1);
-    assert_eq!(svc.finalize_operator_input(), 1);
+    let (_, logged) = capture_warnings(|| service.set_signer(marker_signer()));
+    assert_eq!(service.quarantined_identifiers(), vec![edited.as_str()]);
+    assert!(logged.contains("(H-22)") || service.unsigned_operator_input_count() == 1);
+    assert_eq!(service.finalize_operator_input(), 1);
 
     assert_eq!(
-        parents_of_named(&svc, "appended with the fix"),
+        parents_of_named(&service, "appended with the fix"),
         vec![first.clone()],
         "re-chosen from what survives: T1 is the head once T2 edited is quarantined"
     );
-    let hand = transaction_named(&svc, "appended with the fix").unwrap();
+    let hand = transaction_named(&service, "appended with the fix").unwrap();
     assert_eq!(
         hand.metadata().get(ENVELOPE_KEY_SIGNATURE),
         Some(&marker_signature(hand)),
         "signed over the rebased parents"
     );
     assert_eq!(
-        svc.read_model()
-            .transaction(&compute_content_id(hand))
+        service
+            .read_model()
+            .transaction(&compute_content_identifier(hand))
             .and_then(|indexed| {
                 indexed
                     .transaction
@@ -871,10 +902,10 @@ fn h22_a_hand_line_appended_with_an_edit_is_rebased_before_it_is_signed() {
         "L-74: the read model serves the rebased envelope"
     );
 
-    svc.compact().unwrap();
+    service.compact().unwrap();
     let mut rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     rebooted.set_signer(marker_signer());
-    assert_eq!(rebooted.quarantined_ids(), vec![edited.as_str()]);
+    assert_eq!(rebooted.quarantined_identifiers(), vec![edited.as_str()]);
     assert_eq!(
         parents_of_named(&rebooted, "appended with the fix"),
         vec![first],
@@ -899,25 +930,25 @@ fn h22_a_hand_parent_on_a_record_quarantined_at_boot_is_refused_and_the_refusal_
     let (path, first, _second) = two_signed_transactions_file();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, content.replace("\"T2\"", "\"T2 edited\"")).unwrap();
-    let edited = edited_t2_id(&path);
+    let edited = edited_t2_identifier(&path);
     append_to_file(&path, &h22_hand_line("names the edit", Some(&edited)));
     append_to_file(&path, &h22_hand_line("stamped on top", None));
 
-    let mut svc = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
-    svc.set_author_id("test-peer".to_owned());
-    assert_eq!(svc.unsigned_operator_input_count(), 2, "premise");
-    let (_, logged) = capture_warnings(|| svc.set_signer(marker_signer()));
-    assert!(transaction_named(&svc, "names the edit").is_none());
+    let mut service = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
+    service.set_author_identifier("test-peer".to_owned());
+    assert_eq!(service.unsigned_operator_input_count(), 2, "premise");
+    let (_, logged) = capture_warnings(|| service.set_signer(marker_signer()));
+    assert!(transaction_named(&service, "names the edit").is_none());
     assert!(
         logged.contains("(L-75)") && logged.contains(&edited),
         "the refusal names the parent: {logged}"
     );
-    let held = svc
+    let held = service
         .quarantined
         .values()
         .find(|directive| {
-            matches!(directive, Directive::Transaction(txn)
-                    if txn.narration.as_deref() == Some("names the edit"))
+            matches!(directive, Directive::Transaction(transaction)
+                    if transaction.narration.as_deref() == Some("names the edit"))
         })
         .expect("held in the quarantine");
     assert!(
@@ -926,16 +957,16 @@ fn h22_a_hand_parent_on_a_record_quarantined_at_boot_is_refused_and_the_refusal_
         "as the file spelled it, never half-stamped"
     );
     assert_eq!(
-        parents_of_named(&svc, "stamped on top"),
+        parents_of_named(&service, "stamped on top"),
         vec![first.clone()],
         "rebased off the refused line"
     );
-    assert_eq!(svc.finalize_operator_input(), 1);
+    assert_eq!(service.finalize_operator_input(), 1);
 
     // Live: a hand parent that is only in the quarantine is refused.
-    svc.compact().unwrap();
+    service.compact().unwrap();
     append_to_file(&path, &h22_hand_line("live on the edit", Some(&edited)));
-    let (result, logged) = capture_warnings(|| svc.reconcile_file().unwrap());
+    let (result, logged) = capture_warnings(|| service.reconcile_file().unwrap());
     assert_eq!(result.new_directives, 0);
     assert_eq!(
         result.rejected, 3,
@@ -950,7 +981,7 @@ fn h22_a_hand_parent_on_a_record_quarantined_at_boot_is_refused_and_the_refusal_
         logged.contains("held in this node's quarantine"),
         "{logged}"
     );
-    assert!(transaction_named(&svc, "live on the edit").is_none());
+    assert!(transaction_named(&service, "live on the edit").is_none());
     remove_ledger_and_journal(&path);
 }
 
@@ -978,24 +1009,25 @@ fn m54_a_foreign_author_open_is_refused_at_finalisation_and_what_relied_on_it_go
              \x20 Assets:Pasted                                        5.00 USD\n\
              \x20 Equity:Opening                                      -5.00 USD\n",
     );
-    let mut svc = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
-    svc.set_author_id("test-peer".to_owned());
-    svc.set_signer(marker_signer());
+    let mut service = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
+    service.set_author_identifier("test-peer".to_owned());
+    service.set_signer(marker_signer());
     assert_eq!(
-        svc.unsigned_operator_input_count(),
+        service.unsigned_operator_input_count(),
         2,
         "premise: both adopted"
     );
 
-    let (finalized, logged) = capture_warnings(|| svc.finalize_operator_input());
+    let (finalized, logged) = capture_warnings(|| service.finalize_operator_input());
     assert_eq!(finalized, 0);
     assert!(logged.contains("(M-54)"), "{logged}");
     assert!(logged.contains("no longer validates"), "{logged}");
-    assert!(!svc.accounts().is_open("Assets:Pasted"));
-    assert!(transaction_named(&svc, "on the pasted account").is_none());
-    assert_eq!(svc.quarantined_count(), 2);
+    assert!(!service.accounts().is_open("Assets:Pasted"));
+    assert!(transaction_named(&service, "on the pasted account").is_none());
+    assert_eq!(service.quarantined_count(), 2);
     assert!(
-        svc.quarantined
+        service
+            .quarantined
             .values()
             .all(|directive| { !directive.metadata().contains_key(ENVELOPE_KEY_LAMPORT) }),
         "both held as the file spelled them"
@@ -1020,22 +1052,23 @@ fn r15_a_hand_balance_goes_with_the_foreign_author_open_it_relied_on() {
              \x20 openledger-author: \"a-different-node\"\n",
     );
     append_to_file(&path, "\n2024-01-26 balance Assets:Pasted 0 USD\n");
-    let mut svc = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
-    svc.set_author_id("test-peer".to_owned());
+    let mut service = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
+    service.set_author_identifier("test-peer".to_owned());
     assert_eq!(
-        svc.unsigned_operator_input_count(),
+        service.unsigned_operator_input_count(),
         2,
         "premise: both adopted"
     );
 
-    let (finalized, logged) = capture_warnings(|| svc.finalize_operator_input());
+    let (finalized, logged) = capture_warnings(|| service.finalize_operator_input());
     assert_eq!(finalized, 0);
     assert!(logged.contains("(M-54)"), "{logged}");
     assert!(logged.contains("no longer validates"), "{logged}");
-    assert!(!svc.accounts().is_open("Assets:Pasted"));
-    assert_eq!(svc.quarantined_count(), 2);
+    assert!(!service.accounts().is_open("Assets:Pasted"));
+    assert_eq!(service.quarantined_count(), 2);
     assert!(
-        svc.quarantined
+        service
+            .quarantined
             .values()
             .any(|directive| matches!(directive, Directive::Balance(_))),
         "the assertion is held, not served"
@@ -1057,21 +1090,24 @@ fn h22_a_recovery_reload_verifies_before_it_finalises() {
     let (path, first, _second) = two_signed_transactions_file();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, content.replace("\"T2\"", "\"T2 edited\"")).unwrap();
-    let edited = edited_t2_id(&path);
+    let edited = edited_t2_identifier(&path);
     append_to_file(&path, &h22_hand_line("appended with the fix", None));
 
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.set_signer(marker_signer());
-    let (_, logged) = capture_warnings(|| svc.recover_failed_commit());
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service.set_signer(marker_signer());
+    let (_, logged) = capture_warnings(|| service.recover_failed_commit());
     assert!(logged.contains("L-13 reload installed"), "{logged}");
-    assert_eq!(svc.quarantined_ids(), vec![edited.as_str()]);
+    assert_eq!(service.quarantined_identifiers(), vec![edited.as_str()]);
     assert_eq!(
-        svc.unsigned_operator_input_count(),
+        service.unsigned_operator_input_count(),
         0,
         "finalised by the reload"
     );
-    assert_eq!(parents_of_named(&svc, "appended with the fix"), vec![first]);
-    let hand = transaction_named(&svc, "appended with the fix").unwrap();
+    assert_eq!(
+        parents_of_named(&service, "appended with the fix"),
+        vec![first]
+    );
+    let hand = transaction_named(&service, "appended with the fix").unwrap();
     assert_eq!(
         hand.metadata().get(ENVELOPE_KEY_SIGNATURE),
         Some(&marker_signature(hand))
@@ -1092,15 +1128,15 @@ fn h22_a_recovery_reload_verifies_before_it_finalises() {
 /// hand copy is held and gone from the file.
 #[test]
 fn l131_a_hand_copy_typed_beside_a_held_record_is_adopted_not_dropped() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
     let Directive::Transaction(mut flood) =
         signed_history_transaction("over the legacy ceiling", 1, ("Assets:Cash", "USD"), "", 11)
     else {
         unreachable!()
     };
     flood.postings[0].metadata = (0
-        ..=crate::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY)
+        ..=crate::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY)
         .map(|index| (format!("k{index}"), "v".to_owned()))
         .collect();
     let flood = marker_signed(Directive::Transaction(flood));
@@ -1108,20 +1144,27 @@ fn l131_a_hand_copy_typed_beside_a_held_record_is_adopted_not_dropped() {
         "child of the flood",
         2,
         ("Assets:Cash", "USD"),
-        &compute_content_id(&flood),
+        &compute_content_identifier(&flood),
         12,
     );
-    let id = compute_content_id(&held);
+    let identifier = compute_content_identifier(&held);
     let mut typed = held.clone();
     directive_metadata_mut(&mut typed).retain(|key, _| !key.starts_with("openledger-"));
-    assert_eq!(compute_content_id(&typed), id, "premise: same body");
+    assert_eq!(
+        compute_content_identifier(&typed),
+        identifier,
+        "premise: same body"
+    );
     append_to_file(
         &path,
         &format!("\n{}", full_file_serialize(&[flood, held, typed], &[])),
     );
-    let mut svc = t85_boot(&path);
-    assert!(svc.contains_directive(&id), "the typed copy is served");
-    let served = svc.get_directive(&id).unwrap();
+    let mut service = t85_boot(&path);
+    assert!(
+        service.contains_directive(&identifier),
+        "the typed copy is served"
+    );
+    let served = service.get_directive(&identifier).unwrap();
     assert_eq!(
         served
             .metadata()
@@ -1138,10 +1181,13 @@ fn l131_a_hand_copy_typed_beside_a_held_record_is_adopted_not_dropped() {
         Some(""),
         "parents this node serves, not the refused flood"
     );
-    svc.compact().unwrap();
-    drop(svc);
-    let svc = t85_boot(&path);
-    assert!(svc.contains_directive(&id), "and after a restart");
+    service.compact().unwrap();
+    drop(service);
+    let service = t85_boot(&path);
+    assert!(
+        service.contains_directive(&identifier),
+        "and after a restart"
+    );
     remove_ledger_and_journal(&path);
 }
 
@@ -1157,12 +1203,12 @@ fn l131_a_hand_copy_typed_beside_a_held_record_is_adopted_not_dropped() {
 /// and T3 is served (and advertised as a head) before its parent.
 #[test]
 fn l154_a_child_of_a_line_awaiting_its_rewrite_is_withheld_with_it() {
-    let (mut svc, path) = setup_with_signed_accounts();
-    let t2 = svc
+    let (mut service, path) = setup_with_signed_accounts();
+    let t2 = service
         .append_transaction_signing(balanced_input(), marker_sign(true))
         .unwrap()
-        .txid;
-    let t3 = svc
+        .transaction_identifier;
+    let t3 = service
         .append_transaction_signing(
             TransactionInput {
                 date: make_date(2024, 1, 20),
@@ -1172,9 +1218,9 @@ fn l154_a_child_of_a_line_awaiting_its_rewrite_is_withheld_with_it() {
             marker_sign(true),
         )
         .unwrap()
-        .txid;
-    svc.compact().unwrap();
-    drop(svc);
+        .transaction_identifier;
+    service.compact().unwrap();
+    drop(service);
     let text = std::fs::read_to_string(&path).unwrap();
     let stripped: Vec<String> = text
         .split("\n\n")
@@ -1191,24 +1237,24 @@ fn l154_a_child_of_a_line_awaiting_its_rewrite_is_withheld_with_it() {
         })
         .collect();
     std::fs::write(&path, stripped.join("\n\n")).unwrap();
-    let mut svc = t85_boot(&path);
+    let mut service = t85_boot(&path);
     assert!(
-        svc.contains_directive(&t2) && svc.contains_directive(&t3),
+        service.contains_directive(&t2) && service.contains_directive(&t3),
         "premise"
     );
     assert!(
-        svc.served_directive(&t2).is_none(),
+        service.served_directive(&t2).is_none(),
         "premise: T2 awaits its rewrite"
     );
     assert!(
-        svc.served_directive(&t3).is_none(),
+        service.served_directive(&t3).is_none(),
         "T3 is withheld with its parent"
     );
-    assert!(!svc.served_head_txids().contains(&t3));
-    assert!(!svc.served_sorted_directive_ids().contains(&t3));
-    svc.compact().unwrap();
-    assert!(svc.served_directive(&t2).is_some() && svc.served_directive(&t3).is_some());
-    assert!(svc.served_head_txids().contains(&t3));
+    assert!(!service.served_head_transaction_identifiers().contains(&t3));
+    assert!(!service.served_sorted_directive_identifiers().contains(&t3));
+    service.compact().unwrap();
+    assert!(service.served_directive(&t2).is_some() && service.served_directive(&t3).is_some());
+    assert!(service.served_head_transaction_identifiers().contains(&t3));
     remove_ledger_and_journal(&path);
 }
 
@@ -1223,14 +1269,20 @@ fn l154_a_child_of_a_line_awaiting_its_rewrite_is_withheld_with_it() {
 /// its child are held.
 #[test]
 fn m72_a_record_first_loaded_over_a_missing_parent_is_served_on_its_other_copy() {
-    let (mut svc, path) = setup_with_accounts();
-    let record = svc.append_transaction(balanced_input()).unwrap().txid;
+    let (mut service, path) = setup_with_accounts();
+    let record = service
+        .append_transaction(balanced_input())
+        .unwrap()
+        .transaction_identifier;
     let mut later = balanced_input();
     later.date = make_date(2024, 1, 20);
     later.narration = Some("the child".to_owned());
-    let child = svc.append_transaction(later).unwrap().txid;
-    svc.compact().unwrap();
-    drop(svc);
+    let child = service
+        .append_transaction(later)
+        .unwrap()
+        .transaction_identifier;
+    service.compact().unwrap();
+    drop(service);
     let text = std::fs::read_to_string(&path).unwrap();
     let block = text
         .split("\n\n")
@@ -1254,12 +1306,17 @@ fn m72_a_record_first_loaded_over_a_missing_parent_is_served_on_its_other_copy()
         text.replacen(&block, &format!("{dangling}\n\n{block}"), 1),
     )
     .unwrap();
-    let svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    assert!(svc.contains_directive(&record) && svc.contains_directive(&child));
-    assert_eq!(svc.quarantined_count(), 0, "{:?}", svc.quarantined_ids());
-    let parents = match svc.get_directive(&record) {
-        Some(Directive::Transaction(txn)) => txn
-            .parent_ids()
+    let service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    assert!(service.contains_directive(&record) && service.contains_directive(&child));
+    assert_eq!(
+        service.quarantined_count(),
+        0,
+        "{:?}",
+        service.quarantined_identifiers()
+    );
+    let parents = match service.get_directive(&record) {
+        Some(Directive::Transaction(transaction)) => transaction
+            .parent_identifiers()
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>(),
@@ -1285,15 +1342,15 @@ fn m72_a_record_first_loaded_over_a_missing_parent_is_served_on_its_other_copy()
 /// typed block is gone after the compaction.
 #[test]
 fn l145_a_typed_copy_refused_at_finalisation_stays_held_back_and_in_the_file() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
     let Directive::Transaction(mut flood) =
         signed_history_transaction("over the legacy ceiling", 1, ("Assets:Cash", "USD"), "", 11)
     else {
         unreachable!()
     };
     flood.postings[0].metadata = (0
-        ..=crate::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY)
+        ..=crate::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY)
         .map(|index| (format!("k{index}"), "v".to_owned()))
         .collect();
     let flood = marker_signed(Directive::Transaction(flood));
@@ -1301,10 +1358,10 @@ fn l145_a_typed_copy_refused_at_finalisation_stays_held_back_and_in_the_file() {
         "child of the flood",
         2,
         ("Assets:Cash", "USD"),
-        &compute_content_id(&flood),
+        &compute_content_identifier(&flood),
         12,
     );
-    let id = compute_content_id(&held);
+    let identifier = compute_content_identifier(&held);
     let mut typed = held.clone();
     directive_metadata_mut(&mut typed).retain(|key, _| !key.starts_with("openledger-"));
     directive_metadata_mut(&mut typed)
@@ -1313,16 +1370,16 @@ fn l145_a_typed_copy_refused_at_finalisation_stays_held_back_and_in_the_file() {
         &path,
         &format!("\n{}", full_file_serialize(&[flood, held, typed], &[])),
     );
-    let mut svc = t85_boot(&path);
+    let mut service = t85_boot(&path);
     assert!(
-        !svc.contains_directive(&id),
+        !service.contains_directive(&identifier),
         "premise: the typed copy is refused (M-54)"
     );
     let mut child = remote_transaction("a peer's child of the held record", false);
     child
         .metadata
-        .insert(ENVELOPE_KEY_PARENTS.to_owned(), id.clone());
-    let refused = svc
+        .insert(ENVELOPE_KEY_PARENTS.to_owned(), identifier.clone());
+    let refused = service
         .stage_remote_directive(Directive::Transaction(child))
         .unwrap_err();
     assert_eq!(
@@ -1330,8 +1387,8 @@ fn l145_a_typed_copy_refused_at_finalisation_stays_held_back_and_in_the_file() {
         "INVALID_INPUT",
         "the held record is still held back: {refused}"
     );
-    svc.compact().unwrap();
-    drop(svc);
+    service.compact().unwrap();
+    drop(service);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(
         text.contains("openledger-author: \"someone-else\""),
@@ -1353,36 +1410,47 @@ fn l145_a_typed_copy_refused_at_finalisation_stays_held_back_and_in_the_file() {
 /// `quarantine_unservable_history`) and C is served.
 #[test]
 fn m64_a_record_whose_hand_parent_the_rebuild_refuses_is_held_too() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
     let cash = ("Assets:Cash", "USD");
     let t1 = signed_history_transaction("T1", 1, cash, "", 20);
-    let r = signed_history_transaction("R", 2, cash, &compute_content_id(&t1), 21);
-    let t = signed_history_transaction("T", 3, cash, &compute_content_id(&r), 22);
-    let mut p = signed_history_transaction("P", 4, cash, &compute_content_id(&t), 23);
-    let c = signed_history_transaction("C", 5, cash, &compute_content_id(&p), 24);
-    let c_id = compute_content_id(&c);
-    let metadata = directive_metadata_mut(&mut p);
+    let record_r = signed_history_transaction("R", 2, cash, &compute_content_identifier(&t1), 21);
+    let record_t =
+        signed_history_transaction("T", 3, cash, &compute_content_identifier(&record_r), 22);
+    let mut record_p =
+        signed_history_transaction("P", 4, cash, &compute_content_identifier(&record_t), 23);
+    let record_c =
+        signed_history_transaction("C", 5, cash, &compute_content_identifier(&record_p), 24);
+    let c_identifier = compute_content_identifier(&record_c);
+    let metadata = directive_metadata_mut(&mut record_p);
     metadata.remove(ENVELOPE_KEY_LAMPORT);
     metadata.remove(ENVELOPE_KEY_SIGNATURE);
     assert!(
-        LedgerService::is_operator_input(&p),
+        LedgerService::is_operator_input(&record_p),
         "premise: a half envelope"
     );
     append_to_file(
         &path,
-        &format!("\n{}", full_file_serialize(&[t1, t, p, c], &[])),
+        &format!(
+            "\n{}",
+            full_file_serialize(&[t1, record_t, record_p, record_c], &[])
+        ),
     );
-    let svc = t85_boot(&path);
-    assert!(!svc.contains_directive(&c_id), "C is not served over P");
-    assert!(svc.quarantined_ids().contains(&c_id.as_str()));
-    for directive in svc.dag().directives() {
-        if let Directive::Transaction(txn) = directive {
-            for parent in txn.parent_ids() {
+    let service = t85_boot(&path);
+    assert!(
+        !service.contains_directive(&c_identifier),
+        "C is not served over P"
+    );
+    assert!(service
+        .quarantined_identifiers()
+        .contains(&c_identifier.as_str()));
+    for directive in service.dag().directives() {
+        if let Directive::Transaction(transaction) = directive {
+            for parent in transaction.parent_identifiers() {
                 assert!(
-                    svc.contains_directive(parent),
+                    service.contains_directive(parent),
                     "{} names {parent}, which this node does not serve",
-                    compute_content_id(directive)
+                    compute_content_identifier(directive)
                 );
             }
         }
@@ -1413,7 +1481,7 @@ fn h23_a_hand_line_is_never_signed_over_a_served_record_whose_parent_vanished() 
              \x20 Equity:Opening                                     -3.00 USD\n"
     );
     let signed = marker_signed(parse_file(&child).unwrap().remove(0));
-    let child_id = compute_content_id(&signed);
+    let child_identifier = compute_content_identifier(&signed);
     append_to_file(
         &path,
         &format!(
@@ -1426,32 +1494,34 @@ fn h23_a_hand_line_is_never_signed_over_a_served_record_whose_parent_vanished() 
     append_to_file(&path, &h22_hand_line("appended with the fix", None));
 
     // gl-node's order.
-    let (svc, logged) = capture_warnings(|| {
-        let mut svc = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
-        svc.set_author_id("test-peer".to_owned());
-        svc.set_signer(marker_signer());
-        svc.finalize_operator_input();
-        svc
+    let (service, logged) = capture_warnings(|| {
+        let mut service = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
+        service.set_author_identifier("test-peer".to_owned());
+        service.set_signer(marker_signer());
+        service.finalize_operator_input();
+        service
     });
     assert!(
-        svc.get_directive(&child_id).is_none(),
+        service.get_directive(&child_identifier).is_none(),
         "J is held, not served"
     );
-    assert!(svc.quarantined_ids().contains(&child_id.as_str()));
+    assert!(service
+        .quarantined_identifiers()
+        .contains(&child_identifier.as_str()));
     assert!(
-        logged.contains(&child_id) && logged.contains("exists nowhere on this node"),
+        logged.contains(&child_identifier) && logged.contains("exists nowhere on this node"),
         "{logged}"
     );
     assert_eq!(
-        parents_of_named(&svc, "appended with the fix"),
+        parents_of_named(&service, "appended with the fix"),
         vec![first.clone()],
         "the hand line is signed over T1, never over J"
     );
-    for directive in svc.dag().directives() {
-        if let Directive::Transaction(txn) = directive {
-            for parent in txn.parent_ids() {
+    for directive in service.dag().directives() {
+        if let Directive::Transaction(transaction) = directive {
+            for parent in transaction.parent_identifiers() {
                 assert!(
-                    svc.get_directive(parent).is_some(),
+                    service.get_directive(parent).is_some(),
                     "everything served names only what is served"
                 );
             }
@@ -1474,7 +1544,7 @@ fn h22_a_served_record_naming_a_quarantined_parent_is_quarantined_and_named() {
     let (path, _first, _second) = two_signed_transactions_file();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, content.replace("\"T2\"", "\"T2 edited\"")).unwrap();
-    let edited = edited_t2_id(&path);
+    let edited = edited_t2_identifier(&path);
     let unsigned = format!(
         "2024-01-26 * \"Hand\" \"signed by an older build\"\n\
              \x20 openledger-author: \"test-peer\"\n\
@@ -1501,17 +1571,21 @@ fn h22_a_served_record_naming_a_quarantined_parent_is_quarantined_and_named() {
         ),
     );
 
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     assert!(
-        transaction_named(&svc, "signed by an older build").is_some(),
+        transaction_named(&service, "signed by an older build").is_some(),
         "premise: before the signature pass its parent is served, so it is too"
     );
-    let (_, logged) = capture_warnings(|| svc.set_signer(marker_signer()));
+    let (_, logged) = capture_warnings(|| service.set_signer(marker_signer()));
     assert!(
-        transaction_named(&svc, "signed by an older build").is_none(),
+        transaction_named(&service, "signed by an older build").is_none(),
         "no peer lacking its parent can adopt it, so it is not served"
     );
-    assert_eq!(svc.quarantined_ids().len(), 2, "the edited record and it");
+    assert_eq!(
+        service.quarantined_identifiers().len(),
+        2,
+        "the edited record and it"
+    );
     assert!(
         logged.contains("no fresh replica could hold")
             && logged.contains("only in this node's quarantine")
@@ -1543,33 +1617,33 @@ fn m53_a_history_signed_under_the_placeholder_is_reattributed_not_quarantined() 
             .collect();
 
         // gl-node's order since T80.
-        let mut svc = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
-        svc.set_author_id("test-peer".to_owned());
+        let mut service = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
+        service.set_author_identifier("test-peer".to_owned());
         let (_, logged) = capture_warnings(|| {
-            svc.set_signer(marker_signer());
+            service.set_signer(marker_signer());
             if with_verifier {
-                svc.set_verifier(marker_verifier());
+                service.set_verifier(marker_verifier());
             }
-            svc.verify_own_history()
+            service.verify_own_history()
         });
         assert_eq!(
-            svc.quarantined_count(),
+            service.quarantined_count(),
             0,
             "with_verifier={with_verifier}: {logged}"
         );
-        assert_eq!(svc.signature_quarantined_total(), 0);
-        assert_eq!(svc.directive_count(), 3);
-        assert!(svc
+        assert_eq!(service.signature_quarantined_total(), 0);
+        assert_eq!(service.directive_count(), 3);
+        assert!(service
             .dag()
             .directives()
             .into_iter()
             .all(|directive| { directive_author(directive) == Some("test-peer") }));
         assert!(
-            svc.compaction_pending(),
+            service.compaction_pending(),
             "the file still spells the placeholder"
         );
 
-        svc.compact().unwrap();
+        service.compact().unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(!written.contains("openledger-author: \"local\""));
         let signatures_after: Vec<String> = parse_file(&written)
@@ -1603,19 +1677,23 @@ fn m53_a_placeholder_record_that_does_not_verify_as_ours_is_not_reattributed() {
     let path = pre_t80_placeholder_signed_file();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, content.replace("\"Funding\"", "\"Funding edited\"")).unwrap();
-    let mut svc = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
-    svc.set_author_id("test-peer".to_owned());
-    svc.set_signer(marker_signer());
-    svc.set_verifier(marker_verifier());
-    assert_eq!(svc.quarantined_count(), 1, "the edited record");
-    assert_eq!(svc.signature_quarantined_total(), 1);
-    assert!(transaction_named(&svc, "Funding edited").is_none());
-    assert_eq!(svc.directive_count(), 2, "the two opens are re-attributed");
+    let mut service = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
+    service.set_author_identifier("test-peer".to_owned());
+    service.set_signer(marker_signer());
+    service.set_verifier(marker_verifier());
+    assert_eq!(service.quarantined_count(), 1, "the edited record");
+    assert_eq!(service.signature_quarantined_total(), 1);
+    assert!(transaction_named(&service, "Funding edited").is_none());
+    assert_eq!(
+        service.directive_count(),
+        2,
+        "the two opens are re-attributed"
+    );
     remove_ledger_and_journal(&path);
 
     // Live: a pasted, validly signed placeholder record is re-attributed.
-    let (mut svc, path) = setup_with_signed_accounts();
-    svc.set_verifier(marker_verifier());
+    let (mut service, path) = setup_with_signed_accounts();
+    service.set_verifier(marker_verifier());
     let unsigned = "2024-01-25 * \"Hand\" \"pasted placeholder\"\n\
              \x20 openledger-author: \"local\"\n\
              \x20 openledger-lamport: \"40\"\n\
@@ -1634,8 +1712,8 @@ fn m53_a_placeholder_record_that_does_not_verify_as_ours_is_not_reattributed() {
             )
         ),
     );
-    assert_eq!(svc.reconcile_file().unwrap().new_directives, 1);
-    let adopted = transaction_named(&svc, "pasted placeholder").unwrap();
+    assert_eq!(service.reconcile_file().unwrap().new_directives, 1);
+    let adopted = transaction_named(&service, "pasted placeholder").unwrap();
     assert_eq!(directive_author(adopted), Some("test-peer"));
     assert_eq!(
         adopted.metadata().get(ENVELOPE_KEY_SIGNATURE),
@@ -1654,19 +1732,19 @@ fn m53_a_placeholder_record_that_does_not_verify_as_ours_is_not_reattributed() {
 #[test]
 fn t80_the_signature_quarantine_total_counts_every_pass_and_a_total_failure_names_the_domain() {
     let path = pre_t80_placeholder_signed_file();
-    let mut svc = LedgerService::boot(path.clone(), "another-key".to_owned()).unwrap();
+    let mut service = LedgerService::boot(path.clone(), "another-key".to_owned()).unwrap();
     // A verifier for a different key/domain: nothing verifies. Since T89
     // (L-98) the WARN is judged once, by `verify_own_history`, over every
     // pass.
     let (last, logged) = capture_warnings(|| {
-        svc.set_verifier(std::sync::Arc::new(
+        service.set_verifier(std::sync::Arc::new(
             |_: &str, _, _: &str, _: &str, _: &str, _: &str, _: crate::hash::RecordFormat| false,
         ));
-        svc.verify_own_history()
+        service.verify_own_history()
     });
-    assert_eq!(svc.quarantined_count(), 3);
+    assert_eq!(service.quarantined_count(), 3);
     assert_eq!(last, 0, "the last call finds nothing left");
-    assert_eq!(svc.signature_quarantined_total(), 3);
+    assert_eq!(service.signature_quarantined_total(), 3);
     assert!(
         logged.contains("EVERY signature this node checked failed")
             && logged.contains("p2p.meshId"),
@@ -1688,7 +1766,7 @@ fn t80_the_signature_quarantine_total_counts_every_pass_and_a_total_failure_name
 fn l96_a_boot_under_the_real_author_counts_the_placeholders_records_outside_the_dag() {
     let path = placeholder_history_with_a_text_held_record();
     let mut placeholder = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
-    placeholder.set_author_id("test-peer".to_owned());
+    placeholder.set_author_identifier("test-peer".to_owned());
     let under_the_key = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     assert_eq!(placeholder.lamport_clock(), 8);
     assert_eq!(
@@ -1700,11 +1778,11 @@ fn l96_a_boot_under_the_real_author_counts_the_placeholders_records_outside_the_
 }
 
 /// L-96 (T89, decision (31)): a placeholder record held as text at the
-/// ceiling is this node's own, so `set_author_id` gives L-91's WARN (this
+/// ceiling is this node's own, so `set_author_identifier` gives L-91's WARN (this
 /// node's own file is the source) and the ceiling refusal names this node,
 /// never "local" with the mesh-wide allowlist remedy (A2 `s5`).
 ///
-/// Bug-catch: drop the placeholder from `set_author_id`'s own high and the
+/// Bug-catch: drop the placeholder from `set_author_identifier`'s own high and the
 /// WARN is silent.
 #[test]
 fn l96_a_placeholder_record_at_the_ceiling_is_this_nodes_own() {
@@ -1719,8 +1797,8 @@ fn l96_a_placeholder_record_at_the_ceiling_is_this_nodes_own() {
             LAMPORT_CEILING - 3
         ),
     );
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    let error = svc
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let error = service
         .open_account("Assets:After".to_owned(), make_date(2024, 2, 1), vec![])
         .unwrap_err()
         .to_string();
@@ -1735,10 +1813,10 @@ fn l96_a_placeholder_record_at_the_ceiling_is_this_nodes_own() {
 /// says what it is — this node's own file — although the clock does not
 /// move (boot already counted the record).
 ///
-/// Bug-catch: look up only the real author id in `set_author_id` and no
+/// Bug-catch: look up only the real author id in `set_author_identifier` and no
 /// L-91 WARN is logged.
 #[test]
-fn l96_set_author_id_names_a_placeholder_record_at_the_ceiling_as_this_nodes_own() {
+fn l96_set_author_identifier_names_a_placeholder_record_at_the_ceiling_as_this_nodes_own() {
     let path = pre_t80_placeholder_signed_file();
     append_to_file(
         &path,
@@ -1750,10 +1828,13 @@ fn l96_set_author_id_names_a_placeholder_record_at_the_ceiling_as_this_nodes_own
             LAMPORT_CEILING - 3
         ),
     );
-    let mut svc = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
-    let clock = svc.lamport_clock;
-    let (_, logged) = capture_warnings(|| svc.set_author_id("test-peer".to_owned()));
-    assert_eq!(svc.lamport_clock, clock, "boot already counted the record");
+    let mut service = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
+    let clock = service.lamport_clock;
+    let (_, logged) = capture_warnings(|| service.set_author_identifier("test-peer".to_owned()));
+    assert_eq!(
+        service.lamport_clock, clock,
+        "boot already counted the record"
+    );
     assert!(
         logged.contains("OWN records outside the ledger")
             && logged.contains("(L-91, L-96")
@@ -1775,12 +1856,12 @@ fn l96_set_author_id_names_a_placeholder_record_at_the_ceiling_as_this_nodes_own
 fn l98_the_every_signature_failed_warning_is_judged_over_every_pass() {
     let (path, any_author) = edited_own_records_beside_verifying_foreign_ones();
     let (_, logged) = capture_warnings(|| {
-        let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-        svc.set_signer(marker_signer());
-        svc.set_verifier(any_author);
-        svc.verify_own_history();
-        assert_eq!(svc.quarantined_count(), 2, "the two edited own records");
-        assert!(svc.release_on_hold.is_empty(), "the held release ran");
+        let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+        service.set_signer(marker_signer());
+        service.set_verifier(any_author);
+        service.verify_own_history();
+        assert_eq!(service.quarantined_count(), 2, "the two edited own records");
+        assert!(service.release_on_hold.is_empty(), "the held release ran");
     });
     assert!(!logged.contains("EVERY signature"), "{logged}");
     remove_ledger_and_journal(&path);
@@ -1805,16 +1886,16 @@ fn l99_on_a_domain_mismatch_the_clock_is_kept_and_the_node_is_told_not_to_author
     );
     assert_ne!(content, edited, "premise");
     std::fs::write(&path, edited).unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "another-key".to_owned()).unwrap();
-    let clock = svc.lamport_clock();
+    let mut service = LedgerService::boot(path.clone(), "another-key".to_owned()).unwrap();
+    let clock = service.lamport_clock();
     let (_, logged) = capture_warnings(|| {
-        svc.set_verifier(std::sync::Arc::new(
+        service.set_verifier(std::sync::Arc::new(
             |_: &str, _, _: &str, _: &str, _: &str, _: &str, _: crate::hash::RecordFormat| false,
         ));
-        svc.verify_own_history();
+        service.verify_own_history();
     });
-    assert_eq!(svc.quarantined_count(), 3);
-    assert_eq!(svc.lamport_clock(), clock, "the clock is kept");
+    assert_eq!(service.quarantined_count(), 3);
+    assert_eq!(service.lamport_clock(), clock, "the clock is kept");
     assert!(
         logged.contains("EVERY signature") && logged.contains("Do not author"),
         "{logged}"
@@ -1843,13 +1924,13 @@ fn l100_the_gap_warning_ignores_a_record_the_same_boot_quarantines() {
     );
     assert_ne!(content, edited, "premise");
     std::fs::write(&path, edited).unwrap();
-    let (svc, logged) = capture_warnings(|| {
-        let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-        svc.set_signer(marker_signer());
-        svc.verify_own_history();
-        svc
+    let (service, logged) = capture_warnings(|| {
+        let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+        service.set_signer(marker_signer());
+        service.verify_own_history();
+        service
     });
-    assert_eq!(svc.quarantined_count(), 1, "premise: the edited record");
+    assert_eq!(service.quarantined_count(), 1, "premise: the edited record");
     assert!(!logged.contains("lamport gap"), "{logged}");
     remove_ledger_and_journal(&path);
 }
@@ -1863,26 +1944,29 @@ fn l100_the_gap_warning_ignores_a_record_the_same_boot_quarantines() {
 /// Bug-catch: adopt in plain canonical order and the child is refused.
 #[test]
 fn l108_a_hand_child_before_its_hand_parent_is_adopted_in_the_same_boot() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
     let parent_text = "2024-01-20 * \"Hand\" \"the parent\"\n\
                            \x20 Assets:Cash                                         5.00 USD\n\
                            \x20 Equity:Opening                                     -5.00 USD\n";
-    let parent_id = compute_content_id(&parse_file(parent_text).unwrap().remove(0));
+    let parent_identifier = compute_content_identifier(&parse_file(parent_text).unwrap().remove(0));
     append_to_file(
         &path,
         &format!(
                 "\n2024-01-20 * \"Hand\" \"the child\"\n\
-                 \x20 openledger-parents: \"{parent_id}\"\n\
+                 \x20 openledger-parents: \"{parent_identifier}\"\n\
                  \x20 Assets:Cash                                         2.00 USD\n\
                  \x20 Equity:Opening                                     -2.00 USD\n\n{parent_text}"
             ),
     );
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.set_signer(marker_signer());
-    svc.finalize_operator_input();
-    assert_eq!(svc.quarantined_count(), 0);
-    assert_eq!(parents_of_named(&svc, "the child"), vec![parent_id]);
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service.set_signer(marker_signer());
+    service.finalize_operator_input();
+    assert_eq!(service.quarantined_count(), 0);
+    assert_eq!(
+        parents_of_named(&service, "the child"),
+        vec![parent_identifier]
+    );
     remove_ledger_and_journal(&path);
 }
 
@@ -1897,8 +1981,8 @@ fn l108_a_hand_child_before_its_hand_parent_is_adopted_in_the_same_boot() {
 /// grandchild and child are refused.
 #[test]
 fn l108_a_hand_chain_written_backwards_is_adopted_in_the_same_boot() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
     let line = |narration: &str, parents: &str, amount: &str| {
         format!(
             "2024-01-20 * \"Hand\" \"{narration}\"\n\
@@ -1908,17 +1992,23 @@ fn l108_a_hand_chain_written_backwards_is_adopted_in_the_same_boot() {
         )
     };
     let parent = line("the parent", "", "5.00");
-    let parent_id = compute_content_id(&parse_file(&parent).unwrap().remove(0));
-    let child = line("the child", &parent_id, "2.00");
-    let child_id = compute_content_id(&parse_file(&child).unwrap().remove(0));
-    let grandchild = line("the grandchild", &child_id, "1.00");
+    let parent_identifier = compute_content_identifier(&parse_file(&parent).unwrap().remove(0));
+    let child = line("the child", &parent_identifier, "2.00");
+    let child_identifier = compute_content_identifier(&parse_file(&child).unwrap().remove(0));
+    let grandchild = line("the grandchild", &child_identifier, "1.00");
     append_to_file(&path, &format!("\n{grandchild}\n{child}\n{parent}"));
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.set_signer(marker_signer());
-    svc.finalize_operator_input();
-    assert_eq!(svc.quarantined_count(), 0);
-    assert_eq!(parents_of_named(&svc, "the child"), vec![parent_id]);
-    assert_eq!(parents_of_named(&svc, "the grandchild"), vec![child_id]);
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service.set_signer(marker_signer());
+    service.finalize_operator_input();
+    assert_eq!(service.quarantined_count(), 0);
+    assert_eq!(
+        parents_of_named(&service, "the child"),
+        vec![parent_identifier]
+    );
+    assert_eq!(
+        parents_of_named(&service, "the grandchild"),
+        vec![child_identifier]
+    );
     remove_ledger_and_journal(&path);
 }
 
@@ -1933,17 +2023,17 @@ fn l108_a_hand_chain_written_backwards_is_adopted_in_the_same_boot() {
 /// and gone from the file.
 #[test]
 fn l109_a_pasted_signed_block_with_a_stray_key_is_stripped_on_the_live_path_too() {
-    let (mut svc, path) = setup_with_signed_accounts();
-    svc.set_verifier(marker_verifier());
-    svc.compact().unwrap();
+    let (mut service, path) = setup_with_signed_accounts();
+    service.set_verifier(marker_verifier());
+    service.compact().unwrap();
     let mut pasted =
         signed_history_transaction("pasted peer record", 5, ("Assets:Cash", "USD"), "", 40);
     directive_metadata_mut(&mut pasted)
         .insert("openledger-note".to_owned(), "hand annotation".to_owned());
     append_to_file(&path, &format!("\n{}", full_file_serialize(&[pasted], &[])));
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.new_directives, 1, "{result:?}");
-    let served = transaction_named(&svc, "pasted peer record").expect("served");
+    let served = transaction_named(&service, "pasted peer record").expect("served");
     assert!(!served.metadata().contains_key("openledger-note"));
     let on_disk = std::fs::read_to_string(&path).unwrap();
     assert!(on_disk.contains("pasted peer record") && !on_disk.contains("openledger-note"));
@@ -1961,35 +2051,43 @@ fn l109_a_pasted_signed_block_with_a_stray_key_is_stripped_on_the_live_path_too(
 /// that record is gone from the file after the compaction.
 #[test]
 fn l126_a_pasted_record_over_the_body_cap_or_a_history_limit_stays_in_the_file() {
-    let (mut svc, path) = setup_with_signed_accounts();
-    svc.set_verifier(marker_verifier());
-    svc.compact().unwrap();
+    let (mut service, path) = setup_with_signed_accounts();
+    service.set_verifier(marker_verifier());
+    service.compact().unwrap();
     let long_narration = format!("over the body cap {}", "x".repeat(1_100_000));
     let over_cap = signed_history_transaction(&long_narration, 5, ("Assets:Cash", "USD"), "", 40);
     let mut over_limit =
         signed_history_transaction("over the key ceiling", 6, ("Assets:Cash", "USD"), "", 41);
-    if let Directive::Transaction(txn) = &mut over_limit {
-        for index in 0..=crate::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY {
-            txn.postings[0]
+    if let Directive::Transaction(transaction) = &mut over_limit {
+        for index in 0..=crate::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY {
+            transaction.postings[0]
                 .metadata
                 .insert(format!("k{index:05}"), "v".to_owned());
         }
     }
     let held: Vec<String> = [&over_cap, &over_limit]
         .into_iter()
-        .map(compute_content_id)
+        .map(compute_content_identifier)
         .collect();
     append_to_file(
         &path,
         &format!("\n{}", full_file_serialize(&[over_cap, over_limit], &[])),
     );
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.new_directives, 0, "{result:?}");
-    for id in &held {
-        assert!(!svc.contains_directive(id), "{id} is not served");
-        assert!(svc.quarantined_ids().contains(&id.as_str()), "{id} is held");
+    for identifier in &held {
+        assert!(
+            !service.contains_directive(identifier),
+            "{identifier} is not served"
+        );
+        assert!(
+            service
+                .quarantined_identifiers()
+                .contains(&identifier.as_str()),
+            "{identifier} is held"
+        );
     }
-    svc.compact().unwrap();
+    service.compact().unwrap();
     let on_disk = std::fs::read_to_string(&path).unwrap();
     assert!(
         on_disk.contains("over the body cap"),
@@ -2010,32 +2108,36 @@ fn l126_a_pasted_record_over_the_body_cap_or_a_history_limit_stays_in_the_file()
 /// Bug-catch: strip directive-level keys only and the posting keeps it.
 #[test]
 fn l112_a_posting_level_stray_key_is_stripped_at_boot() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
     let mut record =
         signed_history_transaction("posting annotated", 5, ("Assets:Cash", "USD"), "", 40);
-    let id = compute_content_id(&record);
-    if let Directive::Transaction(txn) = &mut record {
-        txn.postings[0]
+    let identifier = compute_content_identifier(&record);
+    if let Directive::Transaction(transaction) = &mut record {
+        transaction.postings[0]
             .metadata
             .insert("openledger-foo".to_owned(), "x".to_owned());
     }
-    assert_eq!(compute_content_id(&record), id, "premise: not hashed");
+    assert_eq!(
+        compute_content_identifier(&record),
+        identifier,
+        "premise: not hashed"
+    );
     append_to_file(&path, &format!("\n{}", full_file_serialize(&[record], &[])));
-    let (mut svc, logged) = capture_warnings(|| {
-        let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-        svc.set_signer(marker_signer());
-        svc
+    let (mut service, logged) = capture_warnings(|| {
+        let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+        service.set_signer(marker_signer());
+        service
     });
     assert!(logged.contains("posting:openledger-foo"), "{logged}");
-    let Some(Directive::Transaction(served)) = svc.get_directive(&id).cloned() else {
+    let Some(Directive::Transaction(served)) = service.get_directive(&identifier).cloned() else {
         panic!("served under its id");
     };
     assert!(served
         .postings
         .iter()
         .all(|posting| posting.metadata.is_empty()));
-    svc.compact().unwrap();
+    service.compact().unwrap();
     assert!(!std::fs::read_to_string(&path)
         .unwrap()
         .contains("openledger-foo"));
@@ -2043,15 +2145,15 @@ fn l112_a_posting_level_stray_key_is_stripped_at_boot() {
 }
 
 /// L-91 (T80): an own envelope held as unparsable text at the ceiling is
-/// folded into the clock only at `set_author_id` — boot ran under the
-/// placeholder — so `set_author_id` now says so, naming this node's own
+/// folded into the clock only at `set_author_identifier` — boot ran under the
+/// placeholder — so `set_author_identifier` now says so, naming this node's own
 /// file as the source; and the ceiling refusal no longer names the
 /// placeholder author.
 ///
-/// Bug-catch: drop the WARN in `set_author_id` and the boot is silent
+/// Bug-catch: drop the WARN in `set_author_identifier` and the boot is silent
 /// until the first refused write.
 #[test]
-fn l91_set_author_id_warns_when_own_records_outside_the_ledger_reach_the_ceiling() {
+fn l91_set_author_identifier_warns_when_own_records_outside_the_ledger_reach_the_ceiling() {
     let path = pre_t80_placeholder_signed_file();
     append_to_file(
         &path,
@@ -2063,15 +2165,15 @@ fn l91_set_author_id_warns_when_own_records_outside_the_ledger_reach_the_ceiling
             LAMPORT_CEILING - 3
         ),
     );
-    let mut svc = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
-    let (_, logged) = capture_warnings(|| svc.set_author_id("test-peer".to_owned()));
+    let mut service = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
+    let (_, logged) = capture_warnings(|| service.set_author_identifier("test-peer".to_owned()));
     assert!(
         logged.contains("OWN records outside the ledger") && logged.contains("(L-91"),
         "{logged}"
     );
-    svc.set_signer(marker_signer());
-    svc.set_verifier(marker_verifier());
-    let error = svc
+    service.set_signer(marker_signer());
+    service.set_verifier(marker_verifier());
+    let error = service
         .open_account("Assets:After".to_owned(), make_date(2024, 2, 1), vec![])
         .unwrap_err()
         .to_string();
@@ -2102,14 +2204,14 @@ fn l91_the_ceiling_refusal_names_an_own_record_held_as_text_when_it_is_the_only_
         ),
     )
     .unwrap();
-    let mut svc = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
-    svc.set_author_id("test-peer".to_owned());
+    let mut service = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
+    service.set_author_identifier("test-peer".to_owned());
     assert_eq!(
-        svc.directive_count(),
+        service.directive_count(),
         0,
         "premise: only the text-held record"
     );
-    match svc.open_account("Assets:After".to_owned(), make_date(2024, 2, 1), vec![]) {
+    match service.open_account("Assets:After".to_owned(), make_date(2024, 2, 1), vec![]) {
         Err(ServiceError::LamportCeiling { author, .. }) => {
             assert_eq!(author.as_deref(), Some("test-peer"));
         }
@@ -2130,7 +2232,7 @@ fn l91_the_ceiling_refusal_names_an_own_record_held_as_text_when_it_is_the_only_
 /// `openledger-note`.
 #[test]
 fn l89_a_stray_envelope_key_on_history_is_dropped_at_boot() {
-    let (path, txid) = signed_node_written_file();
+    let (path, transaction_identifier) = signed_node_written_file();
     let content = std::fs::read_to_string(&path).unwrap();
     let edited = content.replacen(
         "  openledger-author: \"test-peer\"\n",
@@ -2141,12 +2243,16 @@ fn l89_a_stray_envelope_key_on_history_is_dropped_at_boot() {
     std::fs::write(&path, &edited).unwrap();
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()));
-    let mut svc = booted.unwrap();
-    svc.set_signer(marker_signer());
-    assert_eq!(svc.quarantined_count(), 0, "{logged}");
-    assert!(svc.get_directive(&txid).is_some(), "still served");
+    let mut service = booted.unwrap();
+    service.set_signer(marker_signer());
+    assert_eq!(service.quarantined_count(), 0, "{logged}");
     assert!(
-        svc.dag()
+        service.get_directive(&transaction_identifier).is_some(),
+        "still served"
+    );
+    assert!(
+        service
+            .dag()
             .directives()
             .into_iter()
             .all(|directive| !directive.metadata().contains_key("openledger-note")),
@@ -2156,7 +2262,7 @@ fn l89_a_stray_envelope_key_on_history_is_dropped_at_boot() {
         logged.contains("openledger-note") && logged.contains("(L-89"),
         "{logged}"
     );
-    svc.compact().unwrap();
+    service.compact().unwrap();
     assert!(!std::fs::read_to_string(&path)
         .unwrap()
         .contains("openledger-note"));
@@ -2171,10 +2277,11 @@ fn l89_a_stray_envelope_key_on_history_is_dropped_at_boot() {
 /// count and named the honest peer.
 #[test]
 fn l83_an_honest_adoption_below_a_high_clock_does_not_warn() {
-    let (mut svc, path) = setup_with_accounts();
-    svc.lamport_clock = 2_003;
+    let (mut service, path) = setup_with_accounts();
+    service.lamport_clock = 2_003;
     let (_, logged) = capture_warnings(|| {
-        svc.stage_remote_directive(remote_open("Assets:Peer", make_date(2024, 1, 1), 1))
+        service
+            .stage_remote_directive(remote_open("Assets:Peer", make_date(2024, 1, 1), 1))
             .unwrap()
             .expect("adopted");
     });
@@ -2198,16 +2305,20 @@ fn c8_a_block_repeating_a_served_record_is_named_when_it_is_dropped() {
          openledger-lamport: \"1\"\n\n2024-01-01 open Assets:Cash USD\n",
     )
     .unwrap();
-    let (svc, logged) = capture_logs_at(tracing::Level::INFO, || {
-        let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-        svc.finalize_operator_input();
-        svc
+    let (service, logged) = capture_logs_at(tracing::Level::INFO, || {
+        let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+        service.finalize_operator_input();
+        service
     });
-    assert_eq!(svc.directive_count(), 1, "one record, served once");
-    let id = svc.all_directive_ids().into_iter().next().unwrap();
+    assert_eq!(service.directive_count(), 1, "one record, served once");
+    let identifier = service
+        .all_directive_identifiers()
+        .into_iter()
+        .next()
+        .unwrap();
     assert!(
         logged.contains("repeats a record this node already holds and serves")
-            && logged.contains(&id),
+            && logged.contains(&identifier),
         "the dropped block is named: {logged}"
     );
     remove_ledger_and_journal(&path);
@@ -2229,22 +2340,22 @@ fn c8_the_duplicate_is_named_beside_other_typed_input() {
          2024-01-01 open Assets:Bank USD\n",
     )
     .unwrap();
-    let (svc, logged) = capture_logs_at(tracing::Level::INFO, || {
-        let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let (service, logged) = capture_logs_at(tracing::Level::INFO, || {
+        let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
         assert_eq!(
-            svc.unsigned_operator_input_count(),
+            service.unsigned_operator_input_count(),
             1,
             "premise: Bank is typed input"
         );
-        svc.finalize_operator_input();
-        svc
+        service.finalize_operator_input();
+        service
     });
-    assert_eq!(svc.directive_count(), 2, "Cash once, and Bank");
-    let cash = svc
-        .all_directive_ids()
+    assert_eq!(service.directive_count(), 2, "Cash once, and Bank");
+    let cash = service
+        .all_directive_identifiers()
         .into_iter()
-        .find(|id| {
-            matches!(svc.get_directive(id), Some(Directive::Open(open)) if open.account == "Assets:Cash")
+        .find(|identifier| {
+            matches!(service.get_directive(identifier), Some(Directive::Open(open)) if open.account == "Assets:Cash")
         })
         .unwrap();
     assert!(

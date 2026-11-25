@@ -16,9 +16,9 @@ pub(super) struct AdoptionTally {
 }
 
 impl AdoptionTally {
-    pub(super) fn refuse(&mut self, content_id: String, reason: String) {
+    pub(super) fn refuse(&mut self, content_identifier: String, reason: String) {
         self.rejected += 1;
-        self.rejections.push((content_id, reason));
+        self.rejections.push((content_identifier, reason));
     }
 }
 
@@ -76,21 +76,21 @@ pub(super) fn hand_parented_last(directives: Vec<Directive>) -> Vec<Directive> {
     // when I2 resolves an elided posting — and L-129: Kahn's algorithm, ready
     // lines taken in file order, instead of a rescan of the group per line
     // (quadratic: 20,000 lines in a reversed chain took 58 s to boot).
-    let ids: Vec<String> = hand_parented
+    let identifiers: Vec<String> = hand_parented
         .iter()
-        .map(LedgerService::stored_content_id)
+        .map(LedgerService::stored_content_identifier)
         .collect();
     let mut position: HashMap<&str, usize> = HashMap::new();
-    for (index, id) in ids.iter().enumerate() {
-        position.entry(id.as_str()).or_insert(index);
+    for (index, identifier) in identifiers.iter().enumerate() {
+        position.entry(identifier.as_str()).or_insert(index);
     }
     let mut waiting_on = vec![0usize; hand_parented.len()];
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); hand_parented.len()];
     for (index, directive) in hand_parented.iter().enumerate() {
-        let Directive::Transaction(txn) = directive else {
+        let Directive::Transaction(transaction) = directive else {
             continue;
         };
-        let parents: HashSet<&str> = txn.parent_ids().into_iter().collect();
+        let parents: HashSet<&str> = transaction.parent_identifiers().into_iter().collect();
         for parent in parents {
             if let Some(&parent_index) = position.get(parent) {
                 if parent_index != index {
@@ -128,15 +128,15 @@ pub(super) fn hand_parented_last(directives: Vec<Directive>) -> Vec<Directive> {
 }
 
 /// The `openledger-parents` value a transaction stored under `content_id`
-/// names in `dag`: its admissible heads, at most [`MAX_PARENTS`], chosen by
+/// names in `dag`: its admissible heads, at most [`MAXIMUM_PARENTS`], chosen by
 /// [`select_parents`] (§3.3.1, L-40, T64, L-68).
 ///
 /// A free function over any DAG so the H-22 rebuild in
 /// `quarantine_out_of_dag` chooses parents by exactly the rule every stamping
 /// site uses, against the DAG it is rebuilding.
-pub(super) fn choose_parents_in(dag: &LedgerDag, content_id: &str) -> String {
+pub(super) fn choose_parents_in(dag: &LedgerDag, content_identifier: &str) -> String {
     let mut candidates: Vec<(&str, Option<&str>)> = dag
-        .heads_admissible_as_parents_of(content_id)
+        .heads_admissible_as_parents_of(content_identifier)
         .into_iter()
         .map(|head| (head, dag.get(head).and_then(directive_author)))
         .collect();
@@ -148,16 +148,16 @@ pub(super) fn choose_parents_in(dag: &LedgerDag, content_id: &str) -> String {
 /// One place, rather than the same ten-arm match written out at each site.
 pub(super) fn directive_metadata_mut(directive: &mut Directive) -> &mut Metadata {
     match directive {
-        Directive::Transaction(d) => &mut d.metadata,
-        Directive::Open(d) => &mut d.metadata,
-        Directive::Close(d) => &mut d.metadata,
-        Directive::Commodity(d) => &mut d.metadata,
-        Directive::Pad(d) => &mut d.metadata,
-        Directive::Balance(d) => &mut d.metadata,
-        Directive::Note(d) => &mut d.metadata,
-        Directive::Document(d) => &mut d.metadata,
-        Directive::Event(d) => &mut d.metadata,
-        Directive::Price(d) => &mut d.metadata,
+        Directive::Transaction(transaction) => &mut transaction.metadata,
+        Directive::Open(open) => &mut open.metadata,
+        Directive::Close(close) => &mut close.metadata,
+        Directive::Commodity(commodity) => &mut commodity.metadata,
+        Directive::Pad(pad) => &mut pad.metadata,
+        Directive::Balance(balance) => &mut balance.metadata,
+        Directive::Note(note) => &mut note.metadata,
+        Directive::Document(document) => &mut document.metadata,
+        Directive::Event(event) => &mut event.metadata,
+        Directive::Price(price) => &mut price.metadata,
     }
 }
 
@@ -238,7 +238,7 @@ impl LedgerService {
             Err(ServiceError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 warn!(
                     file = %self.file_path.display(),
-                    directives = self.dag.len(),
+                    directives = self.dag.length(),
                     "ledger file is MISSING on disk — removed or renamed while this node was \
                      running. Nothing to reconcile; the next commit is a full rewrite that \
                      recreates it from memory with every directive in it (H-15)"
@@ -367,7 +367,7 @@ impl LedgerService {
                 None => {
                     warn!(
                         file = %self.file_path.display(),
-                        errors = %errors.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; "),
+                        errors = %errors.iter().map(|error| error.to_string()).collect::<Vec<_>>().join("; "),
                         "ledger file does not parse; NOT reconciling and NOT persisting over it — \
                          repair the file (the in-memory ledger is unaffected)"
                     );
@@ -408,15 +408,19 @@ impl LedgerService {
         }
 
         // T85: every id this reconcile may adopt — a complete envelope's parent
-        // can come later in canonical order (see `reconcile_batch_ids`).
-        self.reconcile_batch_ids = file_directives.iter().map(compute_content_id).collect();
+        // can come later in canonical order (see `reconcile_batch_identifiers`).
+        self.reconcile_batch_identifiers = file_directives
+            .iter()
+            .map(compute_content_identifier)
+            .collect();
 
         // L-12: canonical order, like boot. Stable, so equal keys keep file order.
         let mut file_directives = file_directives;
-        file_directives.sort_by(|a, b| {
-            a.date()
-                .cmp(&b.date())
-                .then_with(|| a.type_priority().cmp(&b.type_priority()))
+        file_directives.sort_by(|first, second| {
+            first
+                .date()
+                .cmp(&second.date())
+                .then_with(|| first.type_priority().cmp(&second.type_priority()))
         });
         // T89 / L-108: and hand lines that spell their own parents after the
         // rest, as boot adopts them.
@@ -447,31 +451,38 @@ impl LedgerService {
         let mut tally = AdoptionTally::default();
 
         for directive in file_directives {
-            let content_id = compute_content_id(&directive);
+            let content_identifier = compute_content_identifier(&directive);
 
             // Check if already in DAG (G-Set dedup).
-            if self.dag.get(&content_id).is_some() {
+            if self.dag.get(&content_identifier).is_some() {
                 tally.duplicates += 1;
                 continue;
             }
 
             if !cycle_blocked.is_empty()
                 && matches!(directive, Directive::Transaction(_))
-                && cycle_blocked.contains(&content_id)
+                && cycle_blocked.contains(&content_identifier)
             {
                 tally.refuse(
-                    content_id.clone(),
+                    content_identifier.clone(),
                     "transaction sits on (or descends from) an openledger-parents cycle; \
                      quarantined, not adopted (M-38)"
                         .to_owned(),
                 );
-                self.quarantined.entry(content_id).or_insert(directive);
+                self.quarantined
+                    .entry(content_identifier)
+                    .or_insert(directive);
                 continue;
             }
 
-            self.adopt_file_directive(directive, content_id, &mut tally, AdoptionPath::Live);
+            self.adopt_file_directive(
+                directive,
+                content_identifier,
+                &mut tally,
+                AdoptionPath::Live,
+            );
         }
-        self.reconcile_batch_ids.clear();
+        self.reconcile_batch_identifiers.clear();
         // T85 / H-23: a parent the loop admitted on the strength of being in
         // this file can itself have been refused a moment later; what named
         // it is then a record no peer could adopt, and goes too.
@@ -499,13 +510,13 @@ impl LedgerService {
         let (preserved, dropped): (Vec<_>, Vec<_>) = tally
             .rejections
             .iter()
-            .partition(|(id, _)| self.quarantined.contains_key(id));
+            .partition(|(identifier, _)| self.quarantined.contains_key(identifier));
         if !dropped.is_empty() {
             warn!(
                 rejected = dropped.len(),
                 entries = %dropped
                     .iter()
-                    .map(|(id, reason)| format!("{id}: {reason}"))
+                    .map(|(identifier, reason)| format!("{identifier}: {reason}"))
                     .collect::<Vec<_>>()
                     .join(" | "),
                 file = %self.file_path.display(),
@@ -518,7 +529,7 @@ impl LedgerService {
                 quarantined = preserved.len(),
                 entries = %preserved
                     .iter()
-                    .map(|(id, reason)| format!("{id}: {reason}"))
+                    .map(|(identifier, reason)| format!("{identifier}: {reason}"))
                     .collect::<Vec<_>>()
                     .join(" | "),
                 file = %self.file_path.display(),
@@ -557,18 +568,18 @@ impl LedgerService {
     pub(super) fn adopt_file_directive(
         &mut self,
         mut directive: Directive,
-        content_id: String,
+        content_identifier: String,
         tally: &mut AdoptionTally,
         path: AdoptionPath,
     ) -> FileAdoption {
-        if let Err(reason) = self.check_file_directive(&mut directive, &content_id, path) {
-            tally.refuse(content_id, reason);
+        if let Err(reason) = self.check_file_directive(&mut directive, &content_identifier, path) {
+            tally.refuse(content_identifier, reason);
             return FileAdoption::Refused;
         }
-        let stamp = match self.stamp_file_directive(&mut directive, &content_id, path) {
+        let stamp = match self.stamp_file_directive(&mut directive, &content_identifier, path) {
             Ok(stamp) => stamp,
             Err(reason) => {
-                tally.refuse(content_id, reason);
+                tally.refuse(content_identifier, reason);
                 return FileAdoption::Refused;
             }
         };
@@ -584,7 +595,7 @@ impl LedgerService {
                 .contains_key(crate::access_record::ENTERED_BY)
         {
             tally.refuse(
-                content_id,
+                content_identifier,
                 "an entry typed into the ledger file may not carry `entered-by`: the node writes it for a person's write through the API, and on a typed line it would sign someone's name to an entry they did not make. Remove the line; the entry is then the operator's".to_owned(),
             );
             return FileAdoption::Refused;
@@ -605,15 +616,22 @@ impl LedgerService {
             // T90 / L-126: a limit every peer holds history to — boot holds the
             // record (and seeds the closure with it); so does the live path.
             if !stamp.needs_stamp {
-                self.hold_refused_file_entry(&content_id, &directive);
+                self.hold_refused_file_entry(&content_identifier, &directive);
             }
-            tally.refuse(content_id, error.to_string());
+            tally.refuse(content_identifier, error.to_string());
             return FileAdoption::Refused;
         }
-        if let Directive::Transaction(txn) = &directive {
-            self.adopt_file_transaction(txn, &directive, content_id, tally, path, stamp)
+        if let Directive::Transaction(transaction) = &directive {
+            self.adopt_file_transaction(
+                transaction,
+                &directive,
+                content_identifier,
+                tally,
+                path,
+                stamp,
+            )
         } else {
-            self.adopt_file_non_transaction(directive, content_id, tally, path, stamp)
+            self.adopt_file_non_transaction(directive, content_identifier, tally, path, stamp)
         }
     }
 
@@ -623,7 +641,7 @@ impl LedgerService {
     fn check_file_directive(
         &mut self,
         directive: &mut Directive,
-        content_id: &str,
+        content_identifier: &str,
         path: AdoptionPath,
     ) -> Result<(), String> {
         // H-04: never adopt a directive whose date the file grammar cannot
@@ -643,7 +661,7 @@ impl LedgerService {
         // serve, bricking the receiving peer's closed-set check.
         // L-26: control characters in body strings would be written
         // verbatim into every replica's file from here on.
-        // T41: and the same `MAX_PARENTS` fan-in cap the wire path applies.
+        // T41: and the same `MAXIMUM_PARENTS` fan-in cap the wire path applies.
         // The cap was wire-only, so a hand edit — or a pre-hardening file —
         // could carry an `openledger-parents` list of any length, which the
         // next persist would then serve to every peer, where it is refused.
@@ -660,7 +678,7 @@ impl LedgerService {
         //   local API paths and on `stage_remote_directive`, never here,
         //   and nothing else bounds body length: the parser caps charsets,
         //   not lengths.
-        // * **L-29** — parent txid FORM. `parent_txid_is_well_formed` had
+        // * **L-29** — parent txid FORM. `parent_transaction_identifier_is_well_formed` had
         //   exactly one production call site. Parents are envelope metadata
         //   and are stripped before hashing, so an uppercase-hex spelling
         //   of a real txid changes no content id, passes `validate_parent_
@@ -685,7 +703,7 @@ impl LedgerService {
             let stray = strip_stray_envelope_keys(directive);
             if !stray.is_empty() {
                 warn!(
-                    id = %content_id,
+                    id = %content_identifier,
                     keys = %stray.join(", "),
                     file = %self.file_path.display(),
                     "dropped openledger-* metadata keys that are not part of the envelope from a \
@@ -705,7 +723,7 @@ impl LedgerService {
         if let Err(error) =
             validate_parent_fan_in(directive).and_then(|()| validate_file_ingest_parity(directive))
         {
-            self.hold_refused_file_entry(content_id, directive);
+            self.hold_refused_file_entry(content_identifier, directive);
             return Err(error.to_string());
         }
 
@@ -723,7 +741,7 @@ impl LedgerService {
         // and the rule runs in `finalize_operator_input`.
         if needs_stamp && path == AdoptionPath::Live {
             if let Some(other) = directive_author(directive) {
-                if other != self.author_id {
+                if other != self.author_identifier {
                     return Err(Self::foreign_operator_input_reason(other));
                 }
             }
@@ -740,14 +758,14 @@ impl LedgerService {
         // a copy spelled with parents this node serves — the operator
         // restating the chain in place — is adopted under the same id.
         if !needs_stamp {
-            if let Directive::Transaction(txn) = &directive {
-                if let Some(parent) = txn
-                    .parent_ids()
+            if let Directive::Transaction(transaction) = &directive {
+                if let Some(parent) = transaction
+                    .parent_identifiers()
                     .into_iter()
                     .find(|parent| self.names_a_held_back_parent(parent))
                     .map(str::to_owned)
                 {
-                    self.hold_refused_file_entry(content_id, directive);
+                    self.hold_refused_file_entry(content_identifier, directive);
                     return Err(format!(
                         "descends from {parent}, a record no peer accepts (over a limit peers \
                              hold history to, or an amount past the cap); quarantined with it \
@@ -767,9 +785,9 @@ impl LedgerService {
         // again once it has. Checked before the stamp, so a refusal moves
         // nothing.
         if needs_stamp {
-            if let Directive::Transaction(txn) = &directive {
-                if let Some(parent) = txn
-                    .parent_ids()
+            if let Directive::Transaction(transaction) = &directive {
+                if let Some(parent) = transaction
+                    .parent_identifiers()
                     .into_iter()
                     .find(|parent| self.dag.get(parent).is_none())
                 {
@@ -796,7 +814,7 @@ impl LedgerService {
     fn stamp_file_directive(
         &mut self,
         directive: &mut Directive,
-        content_id: &str,
+        content_identifier: &str,
         path: AdoptionPath,
     ) -> Result<FileStamp, String> {
         // Adopt: stamp envelope metadata only if missing.
@@ -860,7 +878,7 @@ impl LedgerService {
             // allowlist when either refuses.
             match metadata
                 .get("openledger-lamport")
-                .and_then(|v| v.parse::<u64>().ok())
+                .and_then(|value| value.parse::<u64>().ok())
             {
                 Some(incoming_lamport) => {
                     let author = metadata.get(ENVELOPE_KEY_AUTHOR).map(String::as_str);
@@ -889,7 +907,10 @@ impl LedgerService {
             // at the first boot under the right `meshId` and key. Dropping it
             // (what a refused typed line otherwise gets) would lose the edit.
             Err(error @ ServiceError::SignatureVerdict { .. }) if needs_stamp => {
-                self.hold_operator_input_as_written(content_id.to_owned(), directive.clone());
+                self.hold_operator_input_as_written(
+                    content_identifier.to_owned(),
+                    directive.clone(),
+                );
                 return Err(format!("{error} — held in the file as written until then"));
             }
             Err(error @ ServiceError::LamportAdvance { .. })
@@ -913,7 +934,10 @@ impl LedgerService {
             // a fresh one when this node can.
             metadata.remove(ENVELOPE_KEY_SIGNATURE);
             if !metadata.contains_key("openledger-author") {
-                metadata.insert("openledger-author".to_owned(), self.author_id.clone());
+                metadata.insert(
+                    "openledger-author".to_owned(),
+                    self.author_identifier.clone(),
+                );
             }
             metadata.insert("openledger-lamport".to_owned(), next_lamport.to_string());
             // Format v2: a typed line keeps v1 identity whatever this node
@@ -937,16 +961,16 @@ impl LedgerService {
         // Provisionally against the file's content id; re-chosen (L-40) once
         // the id the DAG will store the entry under is known — see
         // `stamped_parents`. Both through `choose_parents`, so both are capped
-        // at `MAX_PARENTS` (T64 / H-16): this path signs what it adopts, and an
+        // at `MAXIMUM_PARENTS` (T64 / H-16): this path signs what it adopts, and an
         // over-cap parent list signed here is refused by every peer exactly as
         // an over-cap local append was.
         let mut stamped_parents = false;
-        if let Directive::Transaction(txn) = &mut *directive {
-            if !txn.metadata.contains_key("openledger-parents") {
+        if let Directive::Transaction(transaction) = &mut *directive {
+            if !transaction.metadata.contains_key("openledger-parents") {
                 stamped_parents = true;
-                txn.metadata.insert(
+                transaction.metadata.insert(
                     "openledger-parents".to_owned(),
-                    self.choose_committed_parents(content_id),
+                    self.choose_committed_parents(content_identifier),
                 );
             }
         }
@@ -962,41 +986,41 @@ impl LedgerService {
     /// resolved body hashes to (I1–I3, I9; L-11, M-20, T85, H-20).
     fn adopt_file_transaction(
         &mut self,
-        txn: &Transaction,
+        transaction: &Transaction,
         directive: &Directive,
-        content_id: String,
+        content_identifier: String,
         tally: &mut AdoptionTally,
         path: AdoptionPath,
         stamp: FileStamp,
     ) -> FileAdoption {
         // T98 / M-09, decision (54): the file is data, judged by the rule
         // every peer applies — a `close` never refuses it.
-        match validate_transaction_as_data(txn, &self.accounts) {
+        match validate_transaction_as_data(transaction, &self.accounts) {
             Ok(validated) => {
                 // Build the final transaction with the resolved postings.
-                let final_txn = Transaction {
+                let final_transaction = Transaction {
                     postings: validated.postings,
-                    ..txn.clone()
+                    ..transaction.clone()
                 };
-                let mut final_directive = Directive::Transaction(final_txn);
+                let mut final_directive = Directive::Transaction(final_transaction);
                 // L-11: sign over the id the DAG will actually store it
                 // under. That is NOT `content_id` when I2 resolved an
                 // elided posting — the resolved body hashes differently,
                 // and a signature over the pre-resolution id would fail
                 // on every peer.
-                let stored_id = compute_content_id(&final_directive);
+                let stored_identifier = compute_content_identifier(&final_directive);
                 // L-40: parents this node chose must not include a head
-                // that already names `stored_id` through a dangling
+                // that already names `stored_identifier` through a dangling
                 // `openledger-parents` — that is a cycle this node would
                 // build itself, refused below and, had it landed,
                 // quarantined with the operator's entry at next boot.
-                // Chosen against `stored_id`, not `content_id`: the DAG
+                // Chosen against `stored_identifier`, not `content_id`: the DAG
                 // keys (and a planted pointer targets) the resolved
                 // body. Identical to the provisional set on every
                 // honest ledger. Parents the FILE spelled are the
                 // operator's own and are left alone.
                 if stamp.stamped_parents {
-                    let parents = self.choose_committed_parents(&stored_id);
+                    let parents = self.choose_committed_parents(&stored_identifier);
                     directive_metadata_mut(&mut final_directive)
                         .insert("openledger-parents".to_owned(), parents);
                 }
@@ -1013,9 +1037,9 @@ impl LedgerService {
                 // file.
                 if let Err(error) = enforce_economic_bean_limit(&final_directive) {
                     if !stamp.needs_stamp {
-                        self.hold_refused_file_entry(&content_id, directive);
+                        self.hold_refused_file_entry(&content_identifier, directive);
                     }
-                    tally.refuse(content_id, error.to_string());
+                    tally.refuse(content_identifier, error.to_string());
                     return FileAdoption::Refused;
                 }
                 // T85 / M-56, H-23: a full envelope is history, and history
@@ -1028,12 +1052,12 @@ impl LedgerService {
                 // inserted it leniently with a dangling parent (0924 §5).
                 if !stamp.needs_stamp {
                     let missing_parent = match &final_directive {
-                        Directive::Transaction(txn) => txn
-                            .parent_ids()
+                        Directive::Transaction(transaction) => transaction
+                            .parent_identifiers()
                             .into_iter()
                             .find(|parent| {
                                 self.dag.get(parent).is_none()
-                                    && (!self.reconcile_batch_ids.contains(*parent)
+                                    && (!self.reconcile_batch_identifiers.contains(*parent)
                                         || self.quarantined.contains_key(*parent))
                             })
                             .map(str::to_owned),
@@ -1043,10 +1067,10 @@ impl LedgerService {
                         // T103 / L-141: counted, as boot counts it.
                         self.fold_held_own_lamport(&final_directive);
                         self.quarantined
-                            .entry(stored_id.clone())
+                            .entry(stored_identifier.clone())
                             .or_insert_with(|| final_directive.clone());
                         tally.refuse(
-                            content_id,
+                            content_identifier,
                             format!(
                                 "its parent {parent} is not served by this node, so no peer \
                                      lacking it could adopt it; held in the quarantine until a \
@@ -1062,21 +1086,21 @@ impl LedgerService {
                 // T80 / M-53: the same re-attribution boot applies.
                 if !stamp.needs_stamp {
                     if let Some(owned) =
-                        self.reattributed_placeholder_record(&stored_id, &final_directive)
+                        self.reattributed_placeholder_record(&stored_identifier, &final_directive)
                     {
                         final_directive = owned;
                     } else if let HistoryVerdict::Refused(reason) =
-                        self.verify_history_directive(&stored_id, &final_directive)
+                        self.verify_history_directive(&stored_identifier, &final_directive)
                     {
-                        tally.refuse(content_id, reason);
+                        tally.refuse(content_identifier, reason);
                         return FileAdoption::Refused;
                     }
                 }
-                self.sign_adopted_entry(&mut final_directive, &stored_id);
+                self.sign_adopted_entry(&mut final_directive, &stored_identifier);
                 self.insert_file_directive(
                     final_directive,
-                    stored_id,
-                    content_id,
+                    stored_identifier,
+                    content_identifier,
                     tally,
                     path,
                     stamp,
@@ -1088,9 +1112,9 @@ impl LedgerService {
                 // in the file; the live path holds it too, so the
                 // re-persist does not delete what a restart would keep.
                 if !stamp.needs_stamp {
-                    self.hold_refused_file_entry(&content_id, directive);
+                    self.hold_refused_file_entry(&content_identifier, directive);
                 }
-                tally.refuse(content_id, error.to_string());
+                tally.refuse(content_identifier, error.to_string());
                 FileAdoption::Refused
             }
         }
@@ -1100,7 +1124,7 @@ impl LedgerService {
     fn adopt_file_non_transaction(
         &mut self,
         mut directive: Directive,
-        content_id: String,
+        content_identifier: String,
         tally: &mut AdoptionTally,
         path: AdoptionPath,
         stamp: FileStamp,
@@ -1133,7 +1157,7 @@ impl LedgerService {
             if let Directive::Open(open) = &directive {
                 if self.accounts.is_open(&open.account) {
                     tally.refuse(
-                        content_id,
+                        content_identifier,
                         ServiceError::AccountAlreadyOpen {
                             account: open.account.clone(),
                         }
@@ -1150,7 +1174,7 @@ impl LedgerService {
         // peer's or this node's own record, history like any other.
         if stamp.needs_stamp && crate::access_record::is_access_record(&directive) {
             tally.refuse(
-                content_id,
+                content_identifier,
                 "an access record (event \"openledger-access\") is written only when an admin asks the node through its API, never typed into the ledger file: it would grant access no admin granted".to_owned(),
             );
             return FileAdoption::Refused;
@@ -1163,40 +1187,49 @@ impl LedgerService {
         if let Directive::Balance(balance) = &directive {
             if let Err(error) = validate_balance_as_data(balance, &self.accounts) {
                 if !stamp.needs_stamp {
-                    self.hold_refused_file_entry(&content_id, &directive);
+                    self.hold_refused_file_entry(&content_identifier, &directive);
                 }
-                tally.refuse(content_id, error.to_string());
+                tally.refuse(content_identifier, error.to_string());
                 return FileAdoption::Refused;
             }
         }
         // H-20, T80: see the transaction arm.
         if !stamp.needs_stamp {
-            if let Some(owned) = self.reattributed_placeholder_record(&content_id, &directive) {
+            if let Some(owned) =
+                self.reattributed_placeholder_record(&content_identifier, &directive)
+            {
                 directive = owned;
             } else if let HistoryVerdict::Refused(reason) =
-                self.verify_history_directive(&content_id, &directive)
+                self.verify_history_directive(&content_identifier, &directive)
             {
-                tally.refuse(content_id, reason);
+                tally.refuse(content_identifier, reason);
                 return FileAdoption::Refused;
             }
         }
         // L-11: a non-transaction body is stored exactly as parsed, so
         // its id is the file's own — under Format v2, over the stamped
         // envelope too (a v2 id covers the author and the marker).
-        let stored_id = compute_content_id(&directive);
-        self.sign_adopted_entry(&mut directive, &stored_id);
+        let stored_identifier = compute_content_identifier(&directive);
+        self.sign_adopted_entry(&mut directive, &stored_identifier);
         // Non-transaction directives: insert, then record any lifecycle
         // event under the content id the DAG assigned (M-09).
-        self.insert_file_directive(directive, stored_id, content_id, tally, path, stamp)
+        self.insert_file_directive(
+            directive,
+            stored_identifier,
+            content_identifier,
+            tally,
+            path,
+            stamp,
+        )
     }
 
-    /// Insert an adopted file directive under `stored_id` and account for it;
+    /// Insert an adopted file directive under `stored_identifier` and account for it;
     /// a DAG refusal is recorded under the file's `content_id`.
     fn insert_file_directive(
         &mut self,
         directive: Directive,
-        stored_id: String,
-        content_id: String,
+        stored_identifier: String,
+        content_identifier: String,
         tally: &mut AdoptionTally,
         path: AdoptionPath,
         stamp: FileStamp,
@@ -1220,31 +1253,32 @@ impl LedgerService {
                 // M-09: a lifecycle event is recorded under the id the DAG
                 // assigned (the non-transaction arm).
                 if !matches!(directive, Directive::Transaction(_)) {
-                    self.accounts.record_lifecycle(&directive, &stored_id);
+                    self.accounts
+                        .record_lifecycle(&directive, &stored_identifier);
                 }
                 self.read_model.index_directive(&directive);
                 // M-46: adopted FROM the file, so on disk
                 // already — not staged. Tracked apart from
-                // `pending_ids` so the L-13 floor never counts
+                // `pending_identifiers` so the L-13 floor never counts
                 // it as "never on disk"; its non-emptiness is
                 // what makes the next commit the rewrite that
                 // spells it canonically (see `prepare`).
-                self.adopted_from_file.insert(stored_id.clone());
+                self.adopted_from_file.insert(stored_identifier.clone());
                 // T90 / H-24: a copy of a closure member with
                 // parents this node serves; no longer held back —
                 // at boot once finalised (T99 / L-145).
                 if path == AdoptionPath::Live {
-                    self.refused_history_closure.remove(&stored_id);
+                    self.refused_history_closure.remove(&stored_identifier);
                 }
                 tally.new_directives += 1;
-                FileAdoption::Inserted(stored_id)
+                FileAdoption::Inserted(stored_identifier)
             }
             Ok(InsertResult::Duplicate { .. }) => {
                 tally.duplicates += 1;
                 FileAdoption::Duplicate
             }
             Err(error) => {
-                tally.refuse(content_id, error.to_string());
+                tally.refuse(content_identifier, error.to_string());
                 FileAdoption::Refused
             }
         }
@@ -1325,7 +1359,7 @@ impl LedgerService {
     ///   replicate and the operator is the only one who can fix it.
     /// * **No signer installed, or signing disabled.** The callback returns
     ///   `None` and adoption is byte-for-byte what it was.
-    pub(super) fn sign_adopted_entry(&self, directive: &mut Directive, content_id: &str) {
+    pub(super) fn sign_adopted_entry(&self, directive: &mut Directive, content_identifier: &str) {
         let Some(ref signer) = self.signer else {
             return;
         };
@@ -1337,7 +1371,7 @@ impl LedgerService {
             return;
         }
         match metadata.get(ENVELOPE_KEY_AUTHOR) {
-            Some(author) if author == &self.author_id => {}
+            Some(author) if author == &self.author_identifier => {}
             Some(other_author) => {
                 // Only reachable when the file itself named an author; the
                 // stamp above never overwrites one.
@@ -1382,9 +1416,9 @@ impl LedgerService {
                 // take, which `verify` does not currently surface; that is
                 // reported, not fixed.
                 warn!(
-                    content_id,
+                    content_id = content_identifier,
                     author = %other_author,
-                    this_node = %self.author_id,
+                    this_node = %self.author_identifier,
                     "adopted an unsigned ledger-file entry authored by another node; this node \
                      cannot sign for that author, so the entry will NOT replicate to peers with \
                      signing enabled — remove the openledger-author line to adopt it as our own"
@@ -1398,8 +1432,10 @@ impl LedgerService {
         }
 
         let (parents, lamport) = Self::envelope_parents_and_lamport(metadata);
-        if let Some(signature_hex) = signer(content_id, is_transaction, parents, lamport, format) {
-            metadata.insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hex);
+        if let Some(signature_hexadecimal) =
+            signer(content_identifier, is_transaction, parents, lamport, format)
+        {
+            metadata.insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hexadecimal);
         }
     }
 }

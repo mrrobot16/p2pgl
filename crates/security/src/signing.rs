@@ -1,7 +1,7 @@
 //! Transaction and directive signing (§3.8.1).
 //!
 //! Provides the `SignatureProvider` trait with two implementations:
-//! - `NoopSignatureProvider` — signing disabled (default).
+//! - `DisabledSignatureProvider` — signing disabled (default).
 //! - `PeerKeySignatureProvider` — Ed25519 signing using the node's key.
 
 // `Verifier` is deliberately not imported: verification goes through
@@ -20,11 +20,11 @@ use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 /// changed is which configured value the caller resolves it from (`p2p.meshId`
 /// when set, `p2p.swarmTopic` otherwise). A deployment that adopts no mesh id
 /// therefore keeps producing and accepting byte-identical signed messages.
-const SIG_PREFIX: &str = "openledger-sig-v3";
+const SIGNATURE_PREFIX: &str = "openledger-sig-v3";
 
 /// Fields covered by an `openledger-sig-v3` signature.
 ///
-/// `content_id` is the economic hash (I5). `parents` and `lamport` are
+/// `content_identifier` is the economic hash (I5). `parents` and `lamport` are
 /// envelope values excluded from that hash, so they must be in the signed
 /// message (H2). Use the canonical stored strings: sorted comma-joined
 /// parent hex (empty for genesis / non-transactions) and the decimal
@@ -32,7 +32,7 @@ const SIG_PREFIX: &str = "openledger-sig-v3";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignableMessage<'a> {
     /// Economic content id (64-char hex).
-    pub content_id: &'a str,
+    pub content_identifier: &'a str,
     /// Selects `txid` vs `directiveId` in the domain prefix.
     pub is_transaction: bool,
     /// Canonical `openledger-parents` value.
@@ -60,8 +60,8 @@ pub trait SignatureProvider: Send + Sync {
     fn verify(
         &self,
         message: &SignableMessage<'_>,
-        signature_hex: &str,
-        author_public_key_hex: &str,
+        signature_hexadecimal: &str,
+        author_public_key_hexadecimal: &str,
     ) -> Result<(), SignatureError>;
 
     /// Whether signing is enabled.
@@ -74,7 +74,7 @@ pub enum SignatureError {
     /// Signature is invalid.
     InvalidSignature(String),
     /// Could not decode hex.
-    HexDecodeError(String),
+    HexadecimalDecodeError(String),
     /// Invalid public key.
     InvalidPublicKey(String),
     /// Signing not enabled.
@@ -82,12 +82,18 @@ pub enum SignatureError {
 }
 
 impl std::fmt::Display for SignatureError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SignatureError::InvalidSignature(msg) => write!(f, "Invalid signature: {msg}"),
-            SignatureError::HexDecodeError(msg) => write!(f, "Hex decode error: {msg}"),
-            SignatureError::InvalidPublicKey(msg) => write!(f, "Invalid public key: {msg}"),
-            SignatureError::SigningDisabled => write!(f, "Signing is disabled"),
+            SignatureError::InvalidSignature(detail) => {
+                write!(formatter, "Invalid signature: {detail}")
+            }
+            SignatureError::HexadecimalDecodeError(detail) => {
+                write!(formatter, "Hex decode error: {detail}")
+            }
+            SignatureError::InvalidPublicKey(detail) => {
+                write!(formatter, "Invalid public key: {detail}")
+            }
+            SignatureError::SigningDisabled => write!(formatter, "Signing is disabled"),
         }
     }
 }
@@ -96,7 +102,7 @@ impl std::error::Error for SignatureError {}
 
 /// Build the domain-separated message for signing (§3.8.1).
 ///
-/// `mesh_id` is the node's mesh/ledger identity. It is bound into the signature
+/// `mesh_identifier` is the node's mesh/ledger identity. It is bound into the signature
 /// but not carried in the directive: a verifier reconstructs the message with
 /// its *own* mesh id, so a signature made for another mesh fails to verify (L2).
 /// Signing/verifying nodes on the same mesh share the value.
@@ -109,16 +115,16 @@ impl std::error::Error for SignatureError {}
 /// no mesh id can still verify the signatures it has already persisted.
 ///
 /// Format:
-/// `openledger-sig-v3|{txid|directiveId}|{content_id}|parents|{parents}|lamport|{lamport}|mesh|{mesh_id}`
-pub fn build_sign_message(message: &SignableMessage<'_>, mesh_id: &str) -> String {
+/// `openledger-sig-v3|{txid|directiveId}|{content_identifier}|parents|{parents}|lamport|{lamport}|mesh|{mesh_identifier}`
+pub fn build_sign_message(message: &SignableMessage<'_>, mesh_identifier: &str) -> String {
     let kind = if message.is_transaction {
         "txid"
     } else {
         "directiveId"
     };
     format!(
-        "{SIG_PREFIX}|{kind}|{content_id}|parents|{parents}|lamport|{lamport}|mesh|{mesh_id}",
-        content_id = message.content_id,
+        "{SIGNATURE_PREFIX}|{kind}|{content_identifier}|parents|{parents}|lamport|{lamport}|mesh|{mesh_identifier}",
+        content_identifier = message.content_identifier,
         parents = message.parents,
         lamport = message.lamport,
     )
@@ -138,31 +144,34 @@ pub fn build_sign_message(message: &SignableMessage<'_>, mesh_id: &str) -> Strin
 pub enum SignatureVersion {
     /// `openledger-sig-v3|…` — every record without the Format v2 marker.
     #[default]
-    V3,
-    /// `"openledger-sig-v4" ‖ LP(kind) ‖ LP(content_id) ‖ LP(parents) ‖
-    /// LP(lamport) ‖ LP(mesh_id)` — Format v2 records.
-    V4,
+    VersionThree,
+    /// `"openledger-sig-v4" ‖ LP(kind) ‖ LP(content_identifier) ‖ LP(parents) ‖
+    /// LP(lamport) ‖ LP(mesh_identifier)` — Format v2 records.
+    VersionFour,
 }
 
 /// Domain prefix of a v4 signed message.
-const SIG_PREFIX_V4: &[u8] = b"openledger-sig-v4";
+const SIGNATURE_PREFIX_VERSION_FOUR: &[u8] = b"openledger-sig-v4";
 
 /// The v4 signed message: the domain prefix, then each field as its 8-byte
 /// big-endian length followed by its bytes. No separator to inject, so no
 /// field can be moved across a boundary.
-pub fn build_sign_message_v4(message: &SignableMessage<'_>, mesh_id: &str) -> Vec<u8> {
+pub fn build_sign_message_version_four(
+    message: &SignableMessage<'_>,
+    mesh_identifier: &str,
+) -> Vec<u8> {
     let kind: &[u8] = if message.is_transaction {
         b"txid"
     } else {
         b"directiveId"
     };
-    let mut bytes = SIG_PREFIX_V4.to_vec();
+    let mut bytes = SIGNATURE_PREFIX_VERSION_FOUR.to_vec();
     for field in [
         kind,
-        message.content_id.as_bytes(),
+        message.content_identifier.as_bytes(),
         message.parents.as_bytes(),
         message.lamport.as_bytes(),
-        mesh_id.as_bytes(),
+        mesh_identifier.as_bytes(),
     ] {
         bytes.extend_from_slice(&(field.len() as u64).to_be_bytes());
         bytes.extend_from_slice(field);
@@ -174,20 +183,20 @@ pub fn build_sign_message_v4(message: &SignableMessage<'_>, mesh_id: &str) -> Ve
 pub fn sign_message_bytes(
     version: SignatureVersion,
     message: &SignableMessage<'_>,
-    mesh_id: &str,
+    mesh_identifier: &str,
 ) -> Vec<u8> {
     match version {
-        SignatureVersion::V3 => build_sign_message(message, mesh_id).into_bytes(),
-        SignatureVersion::V4 => build_sign_message_v4(message, mesh_id),
+        SignatureVersion::VersionThree => build_sign_message(message, mesh_identifier).into_bytes(),
+        SignatureVersion::VersionFour => build_sign_message_version_four(message, mesh_identifier),
     }
 }
 
-// ─── Noop provider ───────────────────────────────────────────────────────────
+// ─── Disabled provider ───────────────────────────────────────────────────────
 
 /// Signing disabled — the default (§3.8).
-pub struct NoopSignatureProvider;
+pub struct DisabledSignatureProvider;
 
-impl SignatureProvider for NoopSignatureProvider {
+impl SignatureProvider for DisabledSignatureProvider {
     fn sign(&self, _message: &SignableMessage<'_>) -> Option<String> {
         None // No signature when disabled.
     }
@@ -195,8 +204,8 @@ impl SignatureProvider for NoopSignatureProvider {
     fn verify(
         &self,
         _message: &SignableMessage<'_>,
-        _signature_hex: &str,
-        _author_public_key_hex: &str,
+        _signature_hexadecimal: &str,
+        _author_public_key_hexadecimal: &str,
     ) -> Result<(), SignatureError> {
         // When signing is disabled, unsigned entries are accepted (§3.8.1).
         Ok(())
@@ -214,7 +223,7 @@ pub struct PeerKeySignatureProvider {
     signing_key: SigningKey,
     /// Mesh/ledger identity bound into every signature (L2, L-23). Resolved by
     /// the caller — see [`build_sign_message`].
-    mesh_id: String,
+    mesh_identifier: String,
     /// The format [`SignatureProvider::sign`] signs in: the format of the
     /// records this node writes (Format v2). [`Self::sign_in`] names its own.
     version: SignatureVersion,
@@ -222,11 +231,11 @@ pub struct PeerKeySignatureProvider {
 
 impl PeerKeySignatureProvider {
     /// Create from an Ed25519 signing key and the node's resolved mesh id.
-    pub fn new(signing_key: SigningKey, mesh_id: String) -> Self {
+    pub fn new(signing_key: SigningKey, mesh_identifier: String) -> Self {
         PeerKeySignatureProvider {
             signing_key,
-            mesh_id,
-            version: SignatureVersion::V3,
+            mesh_identifier,
+            version: SignatureVersion::VersionThree,
         }
     }
 
@@ -239,33 +248,33 @@ impl PeerKeySignatureProvider {
 
     /// The hex signature over the `version` message.
     fn signature_in(&self, version: SignatureVersion, message: &SignableMessage<'_>) -> String {
-        let encoded = sign_message_bytes(version, message, &self.mesh_id);
+        let encoded = sign_message_bytes(version, message, &self.mesh_identifier);
         hex::encode(self.signing_key.sign(&encoded).to_bytes())
     }
 
     /// Create from raw secret key bytes (32 bytes) and the node's mesh id.
-    pub fn from_bytes(secret_key_bytes: &[u8; 32], mesh_id: String) -> Self {
+    pub fn from_bytes(secret_key_bytes: &[u8; 32], mesh_identifier: String) -> Self {
         let signing_key = SigningKey::from_bytes(secret_key_bytes);
         PeerKeySignatureProvider {
             signing_key,
-            mesh_id,
-            version: SignatureVersion::V3,
+            mesh_identifier,
+            version: SignatureVersion::VersionThree,
         }
     }
 
     /// Generate a new random key pair with an empty mesh id (for testing).
     pub fn generate() -> Self {
-        let mut rng = rand::thread_rng();
-        let signing_key = SigningKey::generate(&mut rng);
+        let mut random_generator = rand::thread_rng();
+        let signing_key = SigningKey::generate(&mut random_generator);
         PeerKeySignatureProvider {
             signing_key,
-            mesh_id: String::new(),
-            version: SignatureVersion::V3,
+            mesh_identifier: String::new(),
+            version: SignatureVersion::VersionThree,
         }
     }
 
     /// The public key (hex-encoded, for `openledger-author`).
-    pub fn public_key_hex(&self) -> String {
+    pub fn public_key_hexadecimal(&self) -> String {
         hex::encode(self.signing_key.verifying_key().as_bytes())
     }
 }
@@ -282,15 +291,15 @@ impl SignatureProvider for PeerKeySignatureProvider {
     fn verify(
         &self,
         message: &SignableMessage<'_>,
-        signature_hex: &str,
-        author_public_key_hex: &str,
+        signature_hexadecimal: &str,
+        author_public_key_hexadecimal: &str,
     ) -> Result<(), SignatureError> {
         verify_signature_in(
             self.version,
             message,
-            signature_hex,
-            author_public_key_hex,
-            &self.mesh_id,
+            signature_hexadecimal,
+            author_public_key_hexadecimal,
+            &self.mesh_identifier,
         )
     }
 
@@ -301,20 +310,20 @@ impl SignatureProvider for PeerKeySignatureProvider {
 
 /// Standalone verification function — usable without a provider instance.
 ///
-/// Envelope fields on `message` and `mesh_id` must match those used when
+/// Envelope fields on `message` and `mesh_identifier` must match those used when
 /// signing (§3.8.1 / L2).
 pub fn verify_signature(
     message: &SignableMessage<'_>,
-    signature_hex: &str,
-    author_public_key_hex: &str,
-    mesh_id: &str,
+    signature_hexadecimal: &str,
+    author_public_key_hexadecimal: &str,
+    mesh_identifier: &str,
 ) -> Result<(), SignatureError> {
     verify_signature_in(
-        SignatureVersion::V3,
+        SignatureVersion::VersionThree,
         message,
-        signature_hex,
-        author_public_key_hex,
-        mesh_id,
+        signature_hexadecimal,
+        author_public_key_hexadecimal,
+        mesh_identifier,
     )
 }
 
@@ -324,30 +333,30 @@ pub fn verify_signature(
 pub fn verify_signature_in(
     version: SignatureVersion,
     message: &SignableMessage<'_>,
-    signature_hex: &str,
-    author_public_key_hex: &str,
-    mesh_id: &str,
+    signature_hexadecimal: &str,
+    author_public_key_hexadecimal: &str,
+    mesh_identifier: &str,
 ) -> Result<(), SignatureError> {
     // Decode signature.
-    let sig_bytes = hex::decode(signature_hex)
-        .map_err(|e| SignatureError::HexDecodeError(format!("signature: {e}")))?;
+    let signature_bytes = hex::decode(signature_hexadecimal)
+        .map_err(|error| SignatureError::HexadecimalDecodeError(format!("signature: {error}")))?;
 
-    let signature = ed25519_dalek::Signature::from_slice(&sig_bytes)
-        .map_err(|e| SignatureError::InvalidSignature(e.to_string()))?;
+    let signature = ed25519_dalek::Signature::from_slice(&signature_bytes)
+        .map_err(|error| SignatureError::InvalidSignature(error.to_string()))?;
 
     // Decode public key. Iroh `EndpointId` Display is lowercase hex of these
     // same 32 bytes, so `openledger-author` verifies directly (C-3).
-    let pk_bytes = hex::decode(author_public_key_hex)
-        .map_err(|e| SignatureError::HexDecodeError(format!("public key: {e}")))?;
+    let public_key_bytes = hex::decode(author_public_key_hexadecimal)
+        .map_err(|error| SignatureError::HexadecimalDecodeError(format!("public key: {error}")))?;
 
-    let pk_array: [u8; 32] = pk_bytes
+    let public_key_array: [u8; 32] = public_key_bytes
         .try_into()
         .map_err(|_| SignatureError::InvalidPublicKey("Expected 32 bytes".to_owned()))?;
 
-    let verifying_key = VerifyingKey::from_bytes(&pk_array)
-        .map_err(|e| SignatureError::InvalidPublicKey(e.to_string()))?;
+    let verifying_key = VerifyingKey::from_bytes(&public_key_array)
+        .map_err(|error| SignatureError::InvalidPublicKey(error.to_string()))?;
 
-    let encoded = sign_message_bytes(version, message, mesh_id);
+    let encoded = sign_message_bytes(version, message, mesh_identifier);
     // `verify_strict`, not `verify` (L-07). The permissive check is the
     // cofactorless equation alone, which accepts a signature whose `R` — or
     // whose *author key* — is a small-order point, and such a pair verifies
@@ -359,7 +368,7 @@ pub fn verify_signature_in(
     // signature's `R` is not either.
     verifying_key
         .verify_strict(&encoded, &signature)
-        .map_err(|e| SignatureError::InvalidSignature(e.to_string()))
+        .map_err(|error| SignatureError::InvalidSignature(error.to_string()))
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -368,9 +377,12 @@ pub fn verify_signature_in(
 mod tests {
     use super::*;
 
-    fn sample_message<'a>(content_id: &'a str, is_transaction: bool) -> SignableMessage<'a> {
+    fn sample_message<'a>(
+        content_identifier: &'a str,
+        is_transaction: bool,
+    ) -> SignableMessage<'a> {
         SignableMessage {
-            content_id,
+            content_identifier,
             is_transaction,
             parents: "",
             lamport: "1",
@@ -378,15 +390,15 @@ mod tests {
     }
 
     #[test]
-    fn test_noop_provider_returns_none() {
-        let provider = NoopSignatureProvider;
+    fn test_disabled_provider_returns_none() {
+        let provider = DisabledSignatureProvider;
         assert!(!provider.is_enabled());
         assert!(provider.sign(&sample_message("abc", true)).is_none());
     }
 
     #[test]
-    fn test_noop_verify_always_ok() {
-        let provider = NoopSignatureProvider;
+    fn test_disabled_verify_always_accepts() {
+        let provider = DisabledSignatureProvider;
         let result = provider.verify(&sample_message("abc", true), "deadbeef", "pubkey");
         assert!(result.is_ok());
     }
@@ -401,28 +413,28 @@ mod tests {
 
         assert!(provider.is_enabled());
 
-        let sig = provider.sign(&message).unwrap();
+        let signature = provider.sign(&message).unwrap();
         assert_eq!(
-            sig.len(),
+            signature.len(),
             128,
             "Ed25519 signature should be 128 hex chars (64 bytes)"
         );
 
         // Verify with the provider's own public key.
-        let result = provider.verify(&message, &sig, &provider.public_key_hex());
+        let result = provider.verify(&message, &signature, &provider.public_key_hexadecimal());
         assert!(result.is_ok(), "Signature should verify: {result:?}");
     }
 
     #[test]
-    fn test_verify_wrong_content_id() {
+    fn test_verify_wrong_content_identifier() {
         let provider = PeerKeySignatureProvider::generate();
         let original = sample_message("original_content_id", true);
-        let sig = provider.sign(&original).unwrap();
+        let signature = provider.sign(&original).unwrap();
 
         let result = provider.verify(
             &sample_message("different_content_id", true),
-            &sig,
-            &provider.public_key_hex(),
+            &signature,
+            &provider.public_key_hexadecimal(),
         );
         assert!(
             matches!(result, Err(SignatureError::InvalidSignature(_))),
@@ -436,10 +448,10 @@ mod tests {
         let provider2 = PeerKeySignatureProvider::generate();
         let message = sample_message("test123", true);
 
-        let sig = provider1.sign(&message).unwrap();
+        let signature = provider1.sign(&message).unwrap();
 
         // Verify with a different key should fail.
-        let result = provider1.verify(&message, &sig, &provider2.public_key_hex());
+        let result = provider1.verify(&message, &signature, &provider2.public_key_hexadecimal());
         assert!(
             matches!(result, Err(SignatureError::InvalidSignature(_))),
             "Wrong key should fail"
@@ -447,14 +459,17 @@ mod tests {
     }
 
     #[test]
-    fn test_verify_bad_hex() {
+    fn test_verify_bad_hexadecimal() {
         let provider = PeerKeySignatureProvider::generate();
         let result = provider.verify(
             &sample_message("id", true),
             "not-hex!",
-            &provider.public_key_hex(),
+            &provider.public_key_hexadecimal(),
         );
-        assert!(matches!(result, Err(SignatureError::HexDecodeError(_))));
+        assert!(matches!(
+            result,
+            Err(SignatureError::HexadecimalDecodeError(_))
+        ));
     }
 
     #[test]
@@ -470,18 +485,18 @@ mod tests {
 
     #[test]
     fn test_build_sign_message_transaction() {
-        let msg = build_sign_message(&sample_message("abc123", true), "my-org/ledger");
+        let signed_text = build_sign_message(&sample_message("abc123", true), "my-org/ledger");
         assert_eq!(
-            msg,
+            signed_text,
             "openledger-sig-v3|txid|abc123|parents||lamport|1|mesh|my-org/ledger"
         );
     }
 
     #[test]
     fn test_build_sign_message_directive() {
-        let msg = build_sign_message(&sample_message("abc123", false), "my-org/ledger");
+        let signed_text = build_sign_message(&sample_message("abc123", false), "my-org/ledger");
         assert_eq!(
-            msg,
+            signed_text,
             "openledger-sig-v3|directiveId|abc123|parents||lamport|1|mesh|my-org/ledger"
         );
     }
@@ -491,35 +506,35 @@ mod tests {
         // L2 regression: a signature made for mesh A must not verify against mesh
         // B, blocking cross-mesh replay when the same key is allowlisted on both.
         let signing_key = SigningKey::from_bytes(&[7u8; 32]);
-        let pk_hex = hex::encode(signing_key.verifying_key().as_bytes());
+        let public_key_hexadecimal = hex::encode(signing_key.verifying_key().as_bytes());
         let provider_a = PeerKeySignatureProvider::new(signing_key, "mesh-A".to_owned());
         let message = sample_message("cross-mesh", true);
-        let sig = provider_a.sign(&message).unwrap();
+        let signature = provider_a.sign(&message).unwrap();
 
         // Same key, same message, different mesh → must fail.
         assert!(matches!(
-            verify_signature(&message, &sig, &pk_hex, "mesh-B"),
+            verify_signature(&message, &signature, &public_key_hexadecimal, "mesh-B"),
             Err(SignatureError::InvalidSignature(_))
         ));
         // Correct mesh still verifies.
-        assert!(verify_signature(&message, &sig, &pk_hex, "mesh-A").is_ok());
+        assert!(verify_signature(&message, &signature, &public_key_hexadecimal, "mesh-A").is_ok());
     }
 
     #[test]
     fn test_tampered_parents_fails_verification() {
         let provider = PeerKeySignatureProvider::generate();
         let original = SignableMessage {
-            content_id: "same-economic-id",
+            content_identifier: "same-economic-id",
             is_transaction: true,
             parents: "",
             lamport: "5",
         };
-        let sig = provider.sign(&original).unwrap();
+        let signature = provider.sign(&original).unwrap();
         let tampered = SignableMessage {
             parents: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             ..original
         };
-        let result = provider.verify(&tampered, &sig, &provider.public_key_hex());
+        let result = provider.verify(&tampered, &signature, &provider.public_key_hexadecimal());
         assert!(
             matches!(result, Err(SignatureError::InvalidSignature(_))),
             "rewritten parents must fail verification"
@@ -530,17 +545,17 @@ mod tests {
     fn test_tampered_lamport_fails_verification() {
         let provider = PeerKeySignatureProvider::generate();
         let original = SignableMessage {
-            content_id: "same-economic-id",
+            content_identifier: "same-economic-id",
             is_transaction: true,
             parents: "",
             lamport: "5",
         };
-        let sig = provider.sign(&original).unwrap();
+        let signature = provider.sign(&original).unwrap();
         let tampered = SignableMessage {
             lamport: "999",
             ..original
         };
-        let result = provider.verify(&tampered, &sig, &provider.public_key_hex());
+        let result = provider.verify(&tampered, &signature, &provider.public_key_hexadecimal());
         assert!(
             matches!(result, Err(SignatureError::InvalidSignature(_))),
             "rewritten lamport must fail verification"
@@ -551,7 +566,7 @@ mod tests {
 
     /// The Ed25519 identity point, compressed: y = 1, sign bit clear. Order 1,
     /// so it is small-order by definition.
-    fn identity_point_hex() -> String {
+    fn identity_point_hexadecimal() -> String {
         format!("01{}", "00".repeat(31))
     }
 
@@ -569,19 +584,19 @@ mod tests {
         //
         // `verify_strict` refuses small-order A and R, so the blob verifies
         // against nothing.
-        let identity = identity_point_hex();
+        let identity = identity_point_hexadecimal();
         let forged_signature = format!("{identity}{}", "00".repeat(32)); // R = I, s = 0
 
-        for content_id in ["anything-at-all", "a-completely-different-directive"] {
+        for content_identifier in ["anything-at-all", "a-completely-different-directive"] {
             let result = verify_signature(
-                &sample_message(content_id, true),
+                &sample_message(content_identifier, true),
                 &forged_signature,
                 &identity,
                 "mesh-A",
             );
             assert!(
                 matches!(result, Err(SignatureError::InvalidSignature(_))),
-                "small-order universal forgery must be refused for {content_id}: {result:?}"
+                "small-order universal forgery must be refused for {content_identifier}: {result:?}"
             );
         }
     }
@@ -591,22 +606,23 @@ mod tests {
         // The other half of L-07: strictness must not cost us any honest
         // signature. Round-trip a batch of freshly generated keys over both
         // domain kinds and a populated envelope.
-        for i in 0..32u8 {
+        for seed in 0..32u8 {
             let provider = PeerKeySignatureProvider::new(
-                SigningKey::from_bytes(&[i; 32]),
+                SigningKey::from_bytes(&[seed; 32]),
                 "mesh-round-trip".to_owned(),
             );
             for is_transaction in [true, false] {
                 let message = SignableMessage {
-                    content_id: "3f1c0a2b3f1c0a2b3f1c0a2b3f1c0a2b3f1c0a2b3f1c0a2b3f1c0a2b3f1c0a2b",
+                    content_identifier:
+                        "3f1c0a2b3f1c0a2b3f1c0a2b3f1c0a2b3f1c0a2b3f1c0a2b3f1c0a2b3f1c0a2b",
                     is_transaction,
                     parents: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     lamport: "12345",
                 };
-                let sig = provider.sign(&message).unwrap();
+                let signature = provider.sign(&message).unwrap();
                 assert!(
                     provider
-                        .verify(&message, &sig, &provider.public_key_hex())
+                        .verify(&message, &signature, &provider.public_key_hexadecimal())
                         .is_ok(),
                     "strict verification must accept an honestly produced signature"
                 );
@@ -615,34 +631,40 @@ mod tests {
     }
 
     #[test]
-    fn test_public_key_hex_format() {
+    fn test_public_key_hexadecimal_format() {
         let provider = PeerKeySignatureProvider::generate();
-        let pk = provider.public_key_hex();
-        assert_eq!(pk.len(), 64, "Public key should be 64 hex chars (32 bytes)");
-        assert!(pk.chars().all(|c| c.is_ascii_hexdigit()));
+        let public_key = provider.public_key_hexadecimal();
+        assert_eq!(
+            public_key.len(),
+            64,
+            "Public key should be 64 hex chars (32 bytes)"
+        );
+        assert!(public_key
+            .chars()
+            .all(|character| character.is_ascii_hexdigit()));
     }
 
     #[test]
     fn test_standalone_verify() {
         let provider = PeerKeySignatureProvider::generate();
         let message = sample_message("standalone_test", true);
-        let sig = provider.sign(&message).unwrap();
+        let signature = provider.sign(&message).unwrap();
 
-        let result = verify_signature(&message, &sig, &provider.public_key_hex(), "");
+        let result = verify_signature(&message, &signature, &provider.public_key_hexadecimal(), "");
         assert!(result.is_ok());
     }
 
     // ── CT-10: signing toggle (§3.8) ────────────────────────────────────
 
     #[test]
-    fn ct10_signing_toggle_does_not_change_txid() {
-        use ledger::hash::compute_content_id;
+    fn ct10_signing_toggle_does_not_change_the_transaction_identifier() {
+        use ledger::hash::compute_content_identifier;
         use ledger::model::*;
         use rust_decimal_macros::dec;
         use std::collections::BTreeMap;
 
         // Create a transaction with no envelope metadata.
-        let txn_unsigned = Transaction {
+        let transaction_unsigned = Transaction {
             date: chrono::NaiveDate::from_ymd_opt(2024, 1, 15).unwrap(),
             flag: Flag::Complete,
             payee: Some("Acme Corp".to_owned()),
@@ -673,40 +695,42 @@ mod tests {
             ],
             metadata: BTreeMap::new(),
         };
-        let txid_unsigned = compute_content_id(&Directive::Transaction(txn_unsigned.clone()));
+        let transaction_identifier_unsigned =
+            compute_content_identifier(&Directive::Transaction(transaction_unsigned.clone()));
 
         // Same transaction WITH envelope metadata (signing on). The v2 signed
         // message covers parents + lamport; those fields still must not enter
         // the economic hash (I5 / CT-10). Hash and signed message are different scopes.
         let provider = PeerKeySignatureProvider::generate();
         let signable = SignableMessage {
-            content_id: &txid_unsigned,
+            content_identifier: &transaction_identifier_unsigned,
             is_transaction: true,
             parents: "",
             lamport: "42",
         };
-        let sig = provider.sign(&signable).unwrap();
+        let signature = provider.sign(&signable).unwrap();
         let mut signed_metadata = BTreeMap::new();
         signed_metadata.insert("openledger-author".to_owned(), "test-peer".to_owned());
         signed_metadata.insert("openledger-lamport".to_owned(), "42".to_owned());
         signed_metadata.insert("openledger-parents".to_owned(), "".to_owned());
-        signed_metadata.insert("openledger-signature".to_owned(), sig.clone());
+        signed_metadata.insert("openledger-signature".to_owned(), signature.clone());
 
-        let txn_signed = Transaction {
+        let transaction_signed = Transaction {
             metadata: signed_metadata,
-            ..txn_unsigned.clone()
+            ..transaction_unsigned.clone()
         };
-        let txid_signed = compute_content_id(&Directive::Transaction(txn_signed));
+        let transaction_identifier_signed =
+            compute_content_identifier(&Directive::Transaction(transaction_signed));
 
         // KEY ASSERTION: txid must be identical whether signing is on or off.
         // This proves envelope keys never enter the economic hash (I5 / CT-10).
         assert_eq!(
-            txid_unsigned, txid_signed,
+            transaction_identifier_unsigned, transaction_identifier_signed,
             "Toggling signing must not change txid (envelope excluded from hash)"
         );
         assert!(
             provider
-                .verify(&signable, &sig, &provider.public_key_hex())
+                .verify(&signable, &signature, &provider.public_key_hexadecimal())
                 .is_ok(),
             "signature over envelope must still verify"
         );
@@ -716,9 +740,9 @@ mod tests {
     fn ct10_verify_accepts_valid_signature() {
         let provider = PeerKeySignatureProvider::generate();
         let message = sample_message("ct10_valid", true);
-        let sig = provider.sign(&message).unwrap();
+        let signature = provider.sign(&message).unwrap();
 
-        let result = provider.verify(&message, &sig, &provider.public_key_hex());
+        let result = provider.verify(&message, &signature, &provider.public_key_hexadecimal());
         assert!(result.is_ok(), "Valid signature must be accepted");
     }
 
@@ -726,24 +750,24 @@ mod tests {
     fn ct10_verify_rejects_forged_signature() {
         let provider = PeerKeySignatureProvider::generate();
         let message = sample_message("ct10_forged", true);
-        let sig = provider.sign(&message).unwrap();
+        let signature = provider.sign(&message).unwrap();
 
         // Forge by using a different key's public key.
         let attacker = PeerKeySignatureProvider::generate();
-        let result = provider.verify(&message, &sig, &attacker.public_key_hex());
+        let result = provider.verify(&message, &signature, &attacker.public_key_hexadecimal());
         assert!(result.is_err(), "Forged signature must be rejected");
     }
 
     #[test]
     fn test_directive_signature_does_not_verify_as_transaction() {
         let provider = PeerKeySignatureProvider::generate();
-        let content_id = "kind-mismatch";
-        let directive_message = sample_message(content_id, false);
-        let directive_sig = provider.sign(&directive_message).unwrap();
+        let content_identifier = "kind-mismatch";
+        let directive_message = sample_message(content_identifier, false);
+        let directive_signature = provider.sign(&directive_message).unwrap();
         let result = verify_signature(
-            &sample_message(content_id, true),
-            &directive_sig,
-            &provider.public_key_hex(),
+            &sample_message(content_identifier, true),
+            &directive_signature,
+            &provider.public_key_hexadecimal(),
             "",
         );
         assert!(
@@ -752,21 +776,21 @@ mod tests {
         );
         let result = verify_signature(
             &directive_message,
-            &directive_sig,
-            &provider.public_key_hex(),
+            &directive_signature,
+            &provider.public_key_hexadecimal(),
             "",
         );
         assert!(result.is_ok());
     }
 
     #[test]
-    fn ct10_noop_provider_leaves_txid_unaffected() {
-        let noop = NoopSignatureProvider;
-        assert!(!noop.is_enabled());
+    fn ct10_disabled_provider_leaves_the_transaction_identifier_unaffected() {
+        let provider = DisabledSignatureProvider;
+        assert!(!provider.is_enabled());
         assert_eq!(
-            noop.sign(&sample_message("any-id", true)),
+            provider.sign(&sample_message("any-id", true)),
             None,
-            "Noop should return None"
+            "Disabled provider should return None"
         );
     }
 
@@ -776,89 +800,111 @@ mod tests {
     /// pinned against bytes built by hand; a v4 signature verifies as v4 and
     /// never as v3, and a v3 one never as v4.
     #[test]
-    fn signature_v4_is_length_prefixed_and_not_v3() {
+    fn signature_version_four_is_length_prefixed_and_not_version_three() {
         let message = sample_message("abc123", true);
         let mut expected = b"openledger-sig-v4".to_vec();
         for field in [&b"txid"[..], b"abc123", b"", b"1", b"my-org/ledger"] {
             expected.extend_from_slice(&(field.len() as u64).to_be_bytes());
             expected.extend_from_slice(field);
         }
-        assert_eq!(build_sign_message_v4(&message, "my-org/ledger"), expected);
+        assert_eq!(
+            build_sign_message_version_four(&message, "my-org/ledger"),
+            expected
+        );
 
         let provider = PeerKeySignatureProvider::from_bytes(&[7; 32], "my-org/ledger".to_owned());
-        let key = provider.public_key_hex();
-        let v4 = provider
-            .sign_in(SignatureVersion::V4, &message)
+        let key = provider.public_key_hexadecimal();
+        let signature_version_four = provider
+            .sign_in(SignatureVersion::VersionFour, &message)
             .expect("enabled");
-        let v3 = provider
-            .sign_in(SignatureVersion::V3, &message)
+        let signature_version_three = provider
+            .sign_in(SignatureVersion::VersionThree, &message)
             .expect("enabled");
-        assert_ne!(v3, v4);
+        assert_ne!(signature_version_three, signature_version_four);
+        assert!(verify_signature_in(
+            SignatureVersion::VersionFour,
+            &message,
+            &signature_version_four,
+            &key,
+            "my-org/ledger"
+        )
+        .is_ok());
+        assert!(verify_signature_in(
+            SignatureVersion::VersionThree,
+            &message,
+            &signature_version_four,
+            &key,
+            "my-org/ledger"
+        )
+        .is_err());
+        assert!(verify_signature_in(
+            SignatureVersion::VersionFour,
+            &message,
+            &signature_version_three,
+            &key,
+            "my-org/ledger"
+        )
+        .is_err());
         assert!(
-            verify_signature_in(SignatureVersion::V4, &message, &v4, &key, "my-org/ledger").is_ok()
-        );
-        assert!(
-            verify_signature_in(SignatureVersion::V3, &message, &v4, &key, "my-org/ledger")
-                .is_err()
-        );
-        assert!(
-            verify_signature_in(SignatureVersion::V4, &message, &v3, &key, "my-org/ledger")
-                .is_err()
-        );
-        assert!(
-            verify_signature(&message, &v3, &key, "my-org/ledger").is_ok(),
+            verify_signature(&message, &signature_version_three, &key, "my-org/ledger").is_ok(),
             "v3 is unchanged"
         );
-        let defaulted = provider.with_version(SignatureVersion::V4);
-        assert_eq!(defaulted.sign(&message).as_deref(), Some(v4.as_str()));
+        let defaulted = provider.with_version(SignatureVersion::VersionFour);
+        assert_eq!(
+            defaulted.sign(&message).as_deref(),
+            Some(signature_version_four.as_str())
+        );
     }
 
     /// v4 is injective where v3 leans on character sets: moving a byte from one
     /// field into the next changes the v4 message — and the same move against
     /// v3's `|` separators is exactly what M-01's charset rules exist to stop.
     #[test]
-    fn signature_v4_is_injective_across_every_field_boundary() {
+    fn signature_version_four_is_injective_across_every_field_boundary() {
         let base = SignableMessage {
-            content_id: "ab",
+            content_identifier: "ab",
             is_transaction: true,
             parents: "cd",
             lamport: "12",
         };
         let moved = SignableMessage {
-            content_id: "a",
+            content_identifier: "a",
             is_transaction: true,
             parents: "bcd",
             lamport: "12",
         };
         assert_ne!(
-            build_sign_message_v4(&base, "m"),
-            build_sign_message_v4(&moved, "m")
+            build_sign_message_version_four(&base, "m"),
+            build_sign_message_version_four(&moved, "m")
         );
         let lamport_into_mesh = SignableMessage {
             lamport: "1",
             ..base
         };
         assert_ne!(
-            build_sign_message_v4(&base, "m"),
-            build_sign_message_v4(&lamport_into_mesh, "2m")
+            build_sign_message_version_four(&base, "m"),
+            build_sign_message_version_four(&lamport_into_mesh, "2m")
         );
         // v3 is NOT injective without the charset rules: two different field
         // splits produce one message (L-06) — M-01's constraints are all that
         // stands between this and a forged split. v4 tells them apart.
-        let a = SignableMessage {
+        let first_split = SignableMessage {
             parents: "x|lamport|1",
             lamport: "2",
             ..base
         };
-        let b = SignableMessage {
+        let second_split = SignableMessage {
             parents: "x",
             lamport: "1|lamport|2",
             ..base
         };
-        assert_eq!(build_sign_message(&a, "m"), build_sign_message(&b, "m"));
+        assert_eq!(
+            build_sign_message(&first_split, "m"),
+            build_sign_message(&second_split, "m")
+        );
         assert_ne!(
-            build_sign_message_v4(&a, "m"),
-            build_sign_message_v4(&b, "m")
+            build_sign_message_version_four(&first_split, "m"),
+            build_sign_message_version_four(&second_split, "m")
         );
     }
 }

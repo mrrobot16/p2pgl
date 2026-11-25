@@ -1,16 +1,16 @@
 //! §3.12 resource limits that the parser needs as well as the write paths
 //! (T75 / M-48, L-78).
 //!
-//! The older §3.12 caps — `MAX_POSTINGS_PER_TRANSACTION`,
-//! `MAX_TAGS_PER_TRANSACTION`, `MAX_LINKS_PER_TRANSACTION`,
-//! `MAX_METADATA_KEYS_PER_DIRECTIVE` — stay where they have always been, in
+//! The older §3.12 caps — `MAXIMUM_POSTINGS_PER_TRANSACTION`,
+//! `MAXIMUM_TAGS_PER_TRANSACTION`, `MAXIMUM_LINKS_PER_TRANSACTION`,
+//! `MAXIMUM_METADATA_KEYS_PER_DIRECTIVE` — stay where they have always been, in
 //! [`crate::service`], and are referenced from there by
 //! [`crate::parse::ParseLimits`]. The two below are new with T75 and live here
 //! so the parser can see them without the numbers moving into `service`;
 //! [`crate::service::enforce_resource_limits`] refers to the same constants,
 //! so the wire's parse-time refusal and the write paths' refusal are one rule.
 
-use crate::service::MAX_METADATA_KEYS_PER_DIRECTIVE;
+use crate::service::MAXIMUM_METADATA_KEYS_PER_DIRECTIVE;
 
 /// Maximum currencies in one `open` directive's constraint list (L-78).
 ///
@@ -25,12 +25,12 @@ use crate::service::MAX_METADATA_KEYS_PER_DIRECTIVE;
 /// currencies passed every check, staged, and stayed on every replica
 /// permanently at ~5.2 MB resident each — and, parsed, it peaked at 17× its
 /// body on the way in.
-pub const MAX_CURRENCIES_PER_OPEN: usize = 64;
+pub const MAXIMUM_CURRENCIES_PER_OPEN: usize = 64;
 
 /// Maximum posting-level metadata keys in one transaction, summed over all of
 /// its postings (T75 / M-48).
 ///
-/// `MAX_METADATA_KEYS_PER_DIRECTIVE` bounded the directive's own metadata map
+/// `MAXIMUM_METADATA_KEYS_PER_DIRECTIVE` bounded the directive's own metadata map
 /// and nothing bounded its postings' maps: a 1 MiB transaction carrying 74,896
 /// posting-level keys passed every §3.12 check — nothing counted them — after
 /// peaking at 10.2× its body in the parser. The cap is
@@ -42,10 +42,11 @@ pub const MAX_CURRENCIES_PER_OPEN: usize = 64;
 /// No honest writer this node ships produces posting metadata at all — the
 /// local API has no field for it — so the cap only ever meets hand-edited files
 /// (at reconcile) and peers.
-pub const MAX_POSTING_METADATA_KEYS_PER_TRANSACTION: usize = MAX_METADATA_KEYS_PER_DIRECTIVE;
+pub const MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION: usize =
+    MAXIMUM_METADATA_KEYS_PER_DIRECTIVE;
 
 /// The ceiling on currencies per `open` for HISTORY — what the wire, peer
-/// staging and boot admit — where [`MAX_CURRENCIES_PER_OPEN`] (64) binds only
+/// staging and boot admit — where [`MAXIMUM_CURRENCIES_PER_OPEN`] (64) binds only
 /// what this node authors (T81 / M-51, decision (6) of 2026-09-24).
 ///
 /// # Why two numbers
@@ -66,14 +67,14 @@ pub const MAX_POSTING_METADATA_KEYS_PER_TRANSACTION: usize = MAX_METADATA_KEYS_P
 /// `open`, 17× its body when parsed). 4,096 three-letter codes are ~16 KB of
 /// body, well inside every per-entry budget, so admitting them costs nothing
 /// the frame caps do not already bound.
-pub const MAX_CURRENCIES_PER_OPEN_LEGACY: usize = 4_096;
+pub const MAXIMUM_CURRENCIES_PER_OPEN_LEGACY: usize = 4_096;
 
 /// The ceiling on posting metadata keys per transaction for HISTORY, where
-/// [`MAX_POSTING_METADATA_KEYS_PER_TRANSACTION`] (100) binds only what this
+/// [`MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION`] (100) binds only what this
 /// node authors (T81 / M-51, decision (6)). Same argument as
-/// [`MAX_CURRENCIES_PER_OPEN_LEGACY`]: nothing counted posting metadata before
+/// [`MAXIMUM_CURRENCIES_PER_OPEN_LEGACY`]: nothing counted posting metadata before
 /// T75, so honest history can exceed 100, and the M-48 flood was 74,896 keys.
-pub const MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY: usize = 4_096;
+pub const MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY: usize = 4_096;
 
 /// The largest magnitude any summed amount may carry: `|amount| ≤ 10^21`, at
 /// any precision (T76, M-50; replaces H-17's 21-significant-digit cap).
@@ -120,4 +121,4 @@ pub const MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY: usize = 4_096;
 /// the M-50 fixture). At scale 8 and finer the bound is wider than any
 /// `Decimal` (`10^21 × 10^8 > 2^96`), so every amount with eight or more
 /// fractional digits is inside it.
-pub const MAX_AMOUNT_MAGNITUDE: u128 = 10u128.pow(21);
+pub const MAXIMUM_AMOUNT_MAGNITUDE: u128 = 10u128.pow(21);

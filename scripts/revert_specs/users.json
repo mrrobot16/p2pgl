@@ -64,8 +64,8 @@
   },
   "U-R5-no-caller-runs-as-operator": {
     "file": "crates/gl-node/src/access_control.rs",
-    "old": "    ctx.data_opt::<Caller>()\n",
-    "new": "    Some(ctx.data_opt::<Caller>().unwrap_or(Box::leak(Box::new(Caller::operator()))))\n",
+    "old": "    context.data_opt::<Caller>()\n",
+    "new": "    Some(context.data_opt::<Caller>().unwrap_or(Box::leak(Box::new(Caller::operator()))))\n",
     "runs": [
       [
         "-p",
@@ -114,7 +114,7 @@
         "gl-node",
         "--test",
         "shipped_binary",
-        "with_auth_off_a_loopback_node_still_serves_its_operator"
+        "with_authentication_off_a_loopback_node_still_serves_its_operator"
       ]
     ]
   },
@@ -174,7 +174,7 @@
   },
   "U-R11-fold-in-arrival-order": {
     "file": "crates/gl-node/src/access_list.rs",
-    "old": "        ordered.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));",
+    "old": "        ordered.sort_by(|first, second| (first.0, first.1).cmp(&(second.0, second.1)));",
     "new": "        let _ = &mut ordered;",
     "runs": [
       [
@@ -258,15 +258,15 @@
   },
   "U-R16-unparsable-admin-node-accepted": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "            self.admin_node_ids()?;",
-    "new": "            let _ = self.admin_node_ids();",
+    "old": "            self.admin_node_identifiers()?;",
+    "new": "            let _ = self.admin_node_identifiers();",
     "runs": [
       [
         "-p",
         "gl-node",
         "--bin",
         "gl-node",
-        "test_admin_nodes_are_endpoint_ids"
+        "test_admin_nodes_are_endpoint_identifiers"
       ]
     ]
   },
@@ -299,8 +299,8 @@
   },
   "U-R18-duplicate-reported-as-written": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "            InsertResult::Duplicate { content_id } => {\n                return Err(ServiceError::InvalidInput {\n                    message: format!(\"access record {content_id} already exists",
-    "new": "            InsertResult::Duplicate { content_id } => {\n                if true { return Ok(content_id); }\n                return Err(ServiceError::InvalidInput {\n                    message: format!(\"access record {content_id} already exists",
+    "old": "            InsertResult::Duplicate { content_identifier } => {\n                return Err(ServiceError::InvalidInput {\n                    message: format!(\"access record {content_identifier} already exists",
+    "new": "            InsertResult::Duplicate { content_identifier } => {\n                if true { return Ok(content_identifier); }\n                return Err(ServiceError::InvalidInput {\n                    message: format!(\"access record {content_identifier} already exists",
     "runs": [
       [
         "-p",
@@ -367,8 +367,8 @@
   },
   "U-R23-peoples-keys-without-signing": {
     "file": "crates/gl-node/src/auth.rs",
-    "old": "    (auth_enabled && config.signing.enabled)",
-    "new": "    (auth_enabled)",
+    "old": "    (authentication_enabled && configuration.signing.enabled)",
+    "new": "    (authentication_enabled)",
     "runs": [
       [
         "-p",
@@ -381,15 +381,15 @@
   },
   "U-R24-admin-nodes-without-signing": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "            if !self.signing.enabled {\n                return Err(ConfigError::Validation(\n                    \"auth.adminNodes needs signing.enabled",
-    "new": "            if false {\n                return Err(ConfigError::Validation(\n                    \"auth.adminNodes needs signing.enabled",
+    "old": "            if !self.signing.enabled {\n                return Err(ConfigurationError::Validation(\n                    \"auth.adminNodes needs signing.enabled",
+    "new": "            if false {\n                return Err(ConfigurationError::Validation(\n                    \"auth.adminNodes needs signing.enabled",
     "runs": [
       [
         "-p",
         "gl-node",
         "--bin",
         "gl-node",
-        "test_admin_nodes_are_endpoint_ids"
+        "test_admin_nodes_are_endpoint_identifiers"
       ]
     ]
   },
@@ -422,7 +422,7 @@
   },
   "U-R27-any-user-id": {
     "file": "crates/gl-node/src/access_list.rs",
-    "old": ".filter(|user| is_user_id(user))?",
+    "old": ".filter(|user| is_user_identifier(user))?",
     "new": ".filter(|_user| true)?",
     "runs": [
       [
@@ -436,7 +436,7 @@
   },
   "U-R28-any-granter": {
     "file": "crates/gl-node/src/access_list.rs",
-    "old": "    if by != \"operator\" && !is_user_id(by) {",
+    "old": "    if by != \"operator\" && !is_user_identifier(by) {",
     "new": "    if by.is_empty() {",
     "runs": [
       [
@@ -527,8 +527,8 @@
   },
   "U-R34-revoke-for-someone-not-listed": {
     "file": "crates/gl-node/src/graphql/access.rs",
-    "old": "            on_the_list(&user_id)?;\n            fields.insert(\"user\".to_owned(), user_id);\n            Ok(PlannedRecord {\n                action: \"revoke\",",
-    "new": "            fields.insert(\"user\".to_owned(), user_id);\n            Ok(PlannedRecord {\n                action: \"revoke\",",
+    "old": "            on_the_list(&user_identifier)?;\n            fields.insert(\"user\".to_owned(), user_identifier);\n            Ok(PlannedRecord {\n                action: \"revoke\",",
+    "new": "            fields.insert(\"user\".to_owned(), user_identifier);\n            Ok(PlannedRecord {\n                action: \"revoke\",",
     "runs": [
       [
         "-p",
@@ -555,7 +555,7 @@
   },
   "U-R36-writes-outside-admin-nodes": {
     "file": "crates/gl-node/src/graphql/access.rs",
-    "old": "        .is_some_and(|nodes| !nodes.contains(svc.author_id()))",
+    "old": "        .is_some_and(|nodes| !nodes.contains(service.author_identifier()))",
     "new": "        .is_some_and(|_| false)",
     "runs": [
       [
@@ -569,8 +569,8 @@
   },
   "U-R37-key-stored-not-hashed": {
     "file": "crates/gl-node/src/graphql/access.rs",
-    "old": "            fields.insert(\"key-sha256\".to_owned(), access_list::sha256_hex(&key));",
-    "new": "            fields.insert(\"key-sha256\".to_owned(), key.clone());",
+    "old": "                \"key-sha256\".to_owned(),\n                access_list::sha256_hexadecimal(&key),\n",
+    "new": "                \"key-sha256\".to_owned(),\n                key.clone(),\n",
     "runs": [
       [
         "-p",
@@ -590,8 +590,8 @@
   },
   "U-R38-granter-always-operator": {
     "file": "crates/gl-node/src/graphql/access.rs",
-    "old": "        Ok(CallerId::User(user_id)) => user_id.clone(),",
-    "new": "        Ok(CallerId::User(_)) => \"operator\".to_owned(),",
+    "old": "        Ok(CallerIdentifier::User(user_identifier)) => user_identifier.clone(),",
+    "new": "        Ok(CallerIdentifier::User(_)) => \"operator\".to_owned(),",
     "runs": [
       [
         "-p",
@@ -695,7 +695,7 @@
   },
   "U-R45-user-command-not-routed": {
     "file": "crates/gl-node/src/main.rs",
-    "old": "        Some(\"user\") => CliAction::User(args.collect()),\n",
+    "old": "        Some(\"user\") => CliAction::User(arguments.collect()),\n",
     "new": "",
     "runs": [
       [
@@ -709,8 +709,8 @@
   },
   "U-R46-access-list-with-auth-off": {
     "file": "crates/gl-node/src/auth.rs",
-    "old": "    (auth_enabled && config.signing.enabled)",
-    "new": "    (config.signing.enabled)",
+    "old": "    (authentication_enabled && configuration.signing.enabled)",
+    "new": "    (configuration.signing.enabled)",
     "runs": [
       [
         "-p",
@@ -724,7 +724,7 @@
         "gl-node",
         "--test",
         "shipped_binary",
-        "with_auth_off_a_loopback_node_still_serves_its_operator"
+        "with_authentication_off_a_loopback_node_still_serves_its_operator"
       ]
     ]
   },
@@ -800,8 +800,8 @@
   },
   "U-R52-invisible-characters-in-names": {
     "file": "crates/gl-node/src/access_list.rs",
-    "old": "            .any(|c| c.is_control() || is_invisible_format(c))",
-    "new": "            .any(|c| c.is_control() || (is_invisible_format(c) && false))",
+    "old": "            .any(|character| character.is_control() || is_invisible_format(character))",
+    "new": "            .any(|character| character.is_control() || (is_invisible_format(character) && false))",
     "runs": [
       [
         "-p",
@@ -814,8 +814,8 @@
   },
   "U-R53-operator-stamped-as-a-person": {
     "file": "crates/gl-node/src/graphql/mutation.rs",
-    "old": "        Ok(crate::access_control::CallerId::User(user_id)) => Some(user_id.clone()),\n        _ => None,",
-    "new": "        Ok(crate::access_control::CallerId::User(user_id)) => Some(user_id.clone()),\n        _ => Some(\"operator\".to_owned()),",
+    "old": "        Ok(crate::access_control::CallerIdentifier::User(user_identifier)) => {\n            Some(user_identifier.clone())\n        }\n        _ => None,",
+    "new": "        Ok(crate::access_control::CallerIdentifier::User(user_identifier)) => {\n            Some(user_identifier.clone())\n        }\n        _ => Some(\"operator\".to_owned()),",
     "runs": [
       [
         "-p",
@@ -849,7 +849,7 @@
         "-p",
         "ledger",
         "--lib",
-        "a_persons_write_carries_entered_by_in_its_id"
+        "a_persons_write_carries_entered_by_in_its_identifier"
       ],
       [
         "-p",
@@ -876,8 +876,8 @@
   },
   "U-R57-names-only-of-current-people": {
     "file": "crates/gl-node/src/graphql/types.rs",
-    "old": "        list.names.get(user_id).cloned()",
-    "new": "        list.users.get(user_id).map(|entry| entry.name.clone())",
+    "old": "        list.names.get(user_identifier).cloned()",
+    "new": "        list.users.get(user_identifier).map(|entry| entry.name.clone())",
     "runs": [
       [
         "-p",
@@ -897,7 +897,7 @@
         "-p",
         "ledger",
         "--lib",
-        "a_persons_write_carries_entered_by_in_its_id"
+        "a_persons_write_carries_entered_by_in_its_identifier"
       ]
     ]
   },
@@ -910,7 +910,7 @@
         "-p",
         "ledger",
         "--lib",
-        "a_persons_write_carries_entered_by_in_its_id"
+        "a_persons_write_carries_entered_by_in_its_identifier"
       ]
     ]
   },

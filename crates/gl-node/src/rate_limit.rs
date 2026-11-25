@@ -66,7 +66,7 @@ const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
 /// Hard ceiling on tracked buckets, so the table cannot be grown without bound
 /// by a flood of distinct keys. What happens to a new key once it is reached is
 /// the M-21 decision; see [`Buckets::overflow`].
-const MAX_BUCKETS: usize = 65_536;
+const MAXIMUM_BUCKETS: usize = 65_536;
 
 /// Most `X-Forwarded-For` entries examined per request, counted from the right
 /// (L-36).
@@ -78,9 +78,9 @@ const MAX_BUCKETS: usize = 65_536;
 /// parsed on every request, before the limiter has decided anything. Entries
 /// beyond this are never looked at; if none of the examined ones is usable the
 /// request keys on the proxy, the same fallback a missing header gets.
-const MAX_FORWARDED_ENTRIES: usize = 16;
+const MAXIMUM_FORWARDED_ENTRIES: usize = 16;
 
-/// Minimum gap between forced sweeps once the table sits at [`MAX_BUCKETS`]. At
+/// Minimum gap between forced sweeps once the table sits at [`MAXIMUM_BUCKETS`]. At
 /// the cap the size trigger is exhausted, and sweeping on every request would
 /// re-create exactly the per-request O(n) scan L-24 is about.
 const CAP_PRUNE_COOLDOWN: Duration = Duration::from_secs(1);
@@ -102,16 +102,16 @@ pub struct RateLimiter {
     /// Shared with [`Self::sibling`]s: it is a statement about the deployment,
     /// not about one table.
     untrusted_forwarder_warned: Arc<AtomicBool>,
-    /// Ceiling on tracked buckets: [`MAX_BUCKETS`], or less for a ledger's own
-    /// table on a node of several (003, [`Self::with_max_buckets`]).
-    max_buckets: usize,
+    /// Ceiling on tracked buckets: [`MAXIMUM_BUCKETS`], or less for a ledger's own
+    /// table on a node of several (003, [`Self::with_maximum_buckets`]).
+    maximum_buckets: usize,
 }
 
 /// A folder ledger's own GraphQL table holds at most this many clients (003):
 /// a node of 100 ledgers then holds at most 100 × 8,192 buckets however many
-/// addresses a flood uses, where 100 full tables of [`MAX_BUCKETS`] would be
+/// addresses a flood uses, where 100 full tables of [`MAXIMUM_BUCKETS`] would be
 /// about 500 MiB. Past it the M-21 shared overflow applies, as at the full cap.
-pub const LEDGER_MAX_BUCKETS: usize = 8_192;
+pub const LEDGER_MAXIMUM_BUCKETS: usize = 8_192;
 
 /// The bucket table plus the book-keeping that keeps sweeps amortized (L-24).
 #[derive(Debug)]
@@ -187,7 +187,7 @@ impl RateLimiter {
             window,
             trusted_proxies: Arc::new(HashSet::new()),
             untrusted_forwarder_warned: Arc::new(AtomicBool::new(false)),
-            max_buckets: MAX_BUCKETS,
+            maximum_buckets: MAXIMUM_BUCKETS,
         }
     }
 
@@ -199,15 +199,15 @@ impl RateLimiter {
     }
 
     /// This limiter, tracking at most `max_buckets` clients (003).
-    pub fn with_max_buckets(mut self, max_buckets: usize) -> Self {
-        self.max_buckets = max_buckets.min(MAX_BUCKETS);
+    pub fn with_maximum_buckets(mut self, maximum_buckets: usize) -> Self {
+        self.maximum_buckets = maximum_buckets.min(MAXIMUM_BUCKETS);
         self
     }
 
     /// The most clients this limiter tracks.
     #[cfg(test)]
-    pub(crate) fn max_buckets(&self) -> usize {
-        self.max_buckets
+    pub(crate) fn maximum_buckets(&self) -> usize {
+        self.maximum_buckets
     }
 
     /// The client a request comes from, as this limiter sees it: the peer, or
@@ -271,7 +271,7 @@ impl RateLimiter {
     /// trusted" boot line while every client behind the terminator shared one
     /// bucket, which is M-04 re-created by a type mismatch.
     ///
-    /// At most [`MAX_FORWARDED_ENTRIES`] entries are examined, from the right
+    /// At most [`MAXIMUM_FORWARDED_ENTRIES`] entries are examined, from the right
     /// (L-36).
     fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
         let peer = canonical_ip(peer);
@@ -289,7 +289,7 @@ impl RateLimiter {
             .rev()
             .filter_map(|value| value.to_str().ok())
             .flat_map(|value| value.rsplit(','))
-            .take(MAX_FORWARDED_ENTRIES)
+            .take(MAXIMUM_FORWARDED_ENTRIES)
             .filter_map(parse_forwarded_entry)
             .map(canonical_ip);
         for candidate in candidates {
@@ -369,11 +369,11 @@ impl RateLimiter {
         }
 
         // A key we have never seen costs a slot.
-        if buckets.windows.len() >= self.max_buckets {
+        if buckets.windows.len() >= self.maximum_buckets {
             if now.duration_since(buckets.last_prune) >= CAP_PRUNE_COOLDOWN {
                 self.prune(&mut buckets, now);
             }
-            if buckets.windows.len() >= self.max_buckets {
+            if buckets.windows.len() >= self.maximum_buckets {
                 // M-21: never admit free. Every untracked key shares one
                 // budget while the table is full; see `Buckets::overflow` for
                 // why this and not eviction or refusal.
@@ -399,7 +399,7 @@ impl RateLimiter {
     fn charge_overflow(&self, overflow: &mut Window, now: Instant) -> bool {
         if now.duration_since(overflow.started) >= self.window || overflow.count == 0 {
             warn!(
-                max_buckets = self.max_buckets,
+                max_buckets = self.maximum_buckets,
                 limit = self.limit,
                 "rate-limit table is full — every client not already tracked now shares one \
                  overflow budget of `limit` requests per window (M-21); a full table means \
@@ -443,8 +443,8 @@ impl RateLimiter {
 /// The size trigger doubles after each sweep (see [`Buckets::prune_at`]), so it
 /// cannot fire on consecutive requests; the time trigger bounds how long expired
 /// entries linger when the table never grows.
-fn should_prune(len: usize, prune_at: usize, since_last_prune: Duration) -> bool {
-    len >= prune_at || since_last_prune >= PRUNE_INTERVAL
+fn should_prune(length: usize, prune_at: usize, since_last_prune: Duration) -> bool {
+    length >= prune_at || since_last_prune >= PRUNE_INTERVAL
 }
 
 /// Collapse an address to its bucket key (M-04b).
@@ -597,7 +597,7 @@ mod tests {
     /// full tables under a flood of addresses.
     #[test]
     fn a_smaller_table_overflows_sooner() {
-        let limiter = RateLimiter::new(1, Duration::from_secs(60)).with_max_buckets(2);
+        let limiter = RateLimiter::new(1, Duration::from_secs(60)).with_maximum_buckets(2);
         let client = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
         assert!(
             limiter.allow(client(1)) && limiter.allow(client(2)),
@@ -614,11 +614,11 @@ mod tests {
     #[test]
     fn test_limits_are_per_ip() {
         let limiter = RateLimiter::new(1, Duration::from_secs(60));
-        let a = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
-        let b = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
-        assert!(limiter.allow(a));
-        assert!(!limiter.allow(a));
-        assert!(limiter.allow(b));
+        let first_address = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let second_address = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+        assert!(limiter.allow(first_address));
+        assert!(!limiter.allow(first_address));
+        assert!(limiter.allow(second_address));
     }
 
     // — M-04a: key derivation from X-Forwarded-For —
@@ -772,7 +772,7 @@ mod tests {
     // — M-04b: IPv6 /64 bucketing —
 
     #[test]
-    fn test_ipv6_addresses_in_one_slash64_share_a_bucket() {
+    fn test_version_six_addresses_in_one_slash64_share_a_bucket() {
         let limiter = RateLimiter::new(1, Duration::from_secs(60));
         let first = ip("2001:db8:1:2::1");
         let second = ip("2001:db8:1:2:ffff:ffff:ffff:ffff");
@@ -784,7 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ipv6_different_slash64_get_separate_buckets() {
+    fn test_version_six_different_slash64_get_separate_buckets() {
         let limiter = RateLimiter::new(1, Duration::from_secs(60));
         assert!(limiter.allow(ip("2001:db8:1:2::1")));
         assert!(limiter.allow(ip("2001:db8:1:3::1")));
@@ -800,7 +800,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ipv4_is_not_masked() {
+    fn test_version_four_is_not_masked() {
         let limiter = RateLimiter::new(1, Duration::from_secs(60));
         assert_eq!(bucket_key(ip("203.0.113.7")), ip("203.0.113.7"));
         assert!(limiter.allow(ip("203.0.113.7")));
@@ -811,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ipv4_mapped_ipv6_keys_as_the_ipv4_address() {
+    fn test_version_four_mapped_version_six_keys_as_the_version_four_address() {
         assert_eq!(bucket_key(ip("::ffff:203.0.113.7")), ip("203.0.113.7"));
         let limiter = RateLimiter::new(1, Duration::from_secs(60));
         assert!(limiter.allow(ip("::ffff:203.0.113.7")));
@@ -824,7 +824,7 @@ mod tests {
     // — M-30: a dual-stack socket reports an IPv4 proxy as v4-mapped v6 —
 
     #[test]
-    fn test_v4_mapped_peer_matches_a_v4_trusted_proxy() {
+    fn test_version_four_mapped_peer_matches_a_version_four_trusted_proxy() {
         // `bindAddress: "::"` + an IPv4 terminator: the peer arrives as
         // `::ffff:172.18.0.9` while the config says `172.18.0.9`. Before T55
         // the two never compared equal and the header was dropped silently.
@@ -845,7 +845,7 @@ mod tests {
     }
 
     #[test]
-    fn test_v4_mapped_trusted_entry_matches_a_v4_peer_and_chain() {
+    fn test_version_four_mapped_trusted_entry_matches_a_version_four_peer_and_chain() {
         // The reverse spelling, in the config and inside the chain.
         let limiter = RateLimiter::new(1, Duration::from_secs(60))
             .with_trusted_proxies(trusted(&["::ffff:10.0.0.1", "::ffff:10.0.0.2"]));
@@ -873,7 +873,7 @@ mod tests {
         // The real client sits one hop past the cap, behind a wall of junk: it
         // must not be reached — and the walk must not parse the whole header.
         let mut chain = vec!["203.0.113.7"];
-        chain.extend(std::iter::repeat_n("junk", MAX_FORWARDED_ENTRIES));
+        chain.extend(std::iter::repeat_n("junk", MAXIMUM_FORWARDED_ENTRIES));
         let header = chain.join(",");
         assert_eq!(
             limiter.client_ip(ip("10.0.0.1"), &forwarded(&[&header])),
@@ -883,7 +883,7 @@ mod tests {
 
         // Just inside the cap it is still found.
         let mut chain = vec!["203.0.113.7"];
-        chain.extend(std::iter::repeat_n("junk", MAX_FORWARDED_ENTRIES - 1));
+        chain.extend(std::iter::repeat_n("junk", MAXIMUM_FORWARDED_ENTRIES - 1));
         let header = chain.join(",");
         assert_eq!(
             limiter.client_ip(ip("10.0.0.1"), &forwarded(&[&header])),
@@ -971,24 +971,24 @@ mod tests {
         // L-24 / memory bound: a flood of distinct keys must neither grow the
         // table without limit nor (the original bug) scan it on every request.
         let limiter = RateLimiter::new(1, Duration::from_secs(60));
-        for index in 0..(MAX_BUCKETS as u32 + 4096) {
+        for index in 0..(MAXIMUM_BUCKETS as u32 + 4096) {
             limiter.allow(IpAddr::V4(Ipv4Addr::from(index)));
         }
         assert!(
-            limiter.bucket_count() <= MAX_BUCKETS,
+            limiter.bucket_count() <= MAXIMUM_BUCKETS,
             "tracked buckets ({}) exceeded the cap",
             limiter.bucket_count()
         );
     }
 
-    /// Fill the table to exactly [`MAX_BUCKETS`] live buckets, one request each
+    /// Fill the table to exactly [`MAXIMUM_BUCKETS`] live buckets, one request each
     /// — the M-21 attacker's once-per-window refresh.
     fn fill_to_cap(limiter: &RateLimiter) {
-        for index in 0..MAX_BUCKETS as u32 {
+        for index in 0..MAXIMUM_BUCKETS as u32 {
             // 10.0.0.0/8 and up: never collides with the probe keys below.
             assert!(limiter.allow(IpAddr::V4(Ipv4Addr::from(0x0A00_0000 + index))));
         }
-        assert_eq!(limiter.bucket_count(), MAX_BUCKETS);
+        assert_eq!(limiter.bucket_count(), MAXIMUM_BUCKETS);
     }
 
     #[test]
@@ -1008,7 +1008,7 @@ mod tests {
              not admitted untracked (M-21)"
         );
         assert!(
-            limiter.bucket_count() <= MAX_BUCKETS,
+            limiter.bucket_count() <= MAXIMUM_BUCKETS,
             "and the table must still not grow past the cap"
         );
     }
@@ -1040,7 +1040,7 @@ mod tests {
         assert!(limiter.allow(tracked));
         assert!(limiter.allow(tracked));
         assert!(!limiter.allow(tracked));
-        for index in 0..(MAX_BUCKETS as u32 + 1_000) {
+        for index in 0..(MAXIMUM_BUCKETS as u32 + 1_000) {
             limiter.allow(IpAddr::V4(Ipv4Addr::from(0x0A00_0000 + index)));
         }
         assert!(
@@ -1130,13 +1130,13 @@ mod tests {
             shared.clone(),
             crate::graphql::broadcast::TransactionBroadcast::new(),
             peer_registry.clone(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
         let application = crate::build_application(
             schema,
-            crate::auth::AuthState {
+            crate::auth::AuthenticationState {
                 enabled: false,
                 api_key: String::new(),
                 access: None,
@@ -1145,7 +1145,7 @@ mod tests {
                 ledger: shared,
                 peer_registry,
                 public_bind: false,
-                auth: crate::auth::AuthState {
+                authentication: crate::auth::AuthenticationState {
                     enabled: false,
                     api_key: String::new(),
                     access: None,

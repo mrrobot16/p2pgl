@@ -5,7 +5,7 @@ use super::*;
 /// Who delivered a remote directive, for the adoption ratchet (H-19).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteSource {
-    /// Any peer: the ratchet applies ([`MAX_LAMPORT_ADVANCE`]).
+    /// Any peer: the ratchet applies ([`MAXIMUM_LAMPORT_ADVANCE`]).
     Peer,
     /// The peer this node joins from (`p2p.joinFrom`). While the join window
     /// is open ([`LedgerService::open_join_trust`]) its directives are adopted
@@ -27,7 +27,7 @@ impl LedgerService {
     /// content rule still apply, so the trust is exactly the file copy's — the
     /// join peer's history, whatever its lamport gaps.
     pub fn open_join_trust(&mut self) -> bool {
-        let own = self.author_id.clone();
+        let own = self.author_identifier.clone();
         let holds_own = self.dag.directives().into_iter().any(|directive| {
             directive_author(directive).is_some_and(|author| is_own_author(author, &own))
         });
@@ -102,10 +102,10 @@ impl LedgerService {
         directive: Directive,
         source: RemoteSource,
     ) -> Result<Option<String>, ServiceError> {
-        let content_id = compute_content_id(&directive);
+        let content_identifier = compute_content_identifier(&directive);
 
         // G-Set dedup: if already present, no-op.
-        if self.dag.get(&content_id).is_some() {
+        if self.dag.get(&content_identifier).is_some() {
             return Ok(None);
         }
         // T85 / M-56, decision (18): a record naming a parent boot's closure
@@ -127,8 +127,8 @@ impl LedgerService {
         // staging it, so this only sees a parent that stays refused.
         if !self.refused_history_closure.is_empty() {
             let refused_parent = match &directive {
-                Directive::Transaction(txn) => txn
-                    .parent_ids()
+                Directive::Transaction(transaction) => transaction
+                    .parent_identifiers()
                     .into_iter()
                     .find(|parent| self.names_a_held_back_parent(parent))
                     .map(str::to_owned),
@@ -137,7 +137,7 @@ impl LedgerService {
             if let Some(parent) = refused_parent {
                 return Err(ServiceError::InvalidInput {
                     message: format!(
-                        "{content_id} names parent {parent}, which this node's ledger holds back \
+                        "{content_identifier} names parent {parent}, which this node's ledger holds back \
                          because it, or a record it descends from, breaks a content rule every \
                          peer applies to history (M-51, M-52, L-101); a copy naming parents \
                          every peer holds is adopted (M-56, H-24)"
@@ -188,11 +188,11 @@ impl LedgerService {
             // for the library callers that reach this `pub` entry point without
             // the wire path — the same reason `validate_body_names` exists.
             validate_parent_fan_in(&directive)?;
-            for parent_id in transaction.parent_ids() {
-                if !parent_txid_is_well_formed(parent_id) {
+            for parent_identifier in transaction.parent_identifiers() {
+                if !parent_transaction_identifier_is_well_formed(parent_identifier) {
                     return Err(ServiceError::InvalidInput {
                         message: format!(
-                            "openledger-parents entry must be a 64-character lowercase hex txid, got {parent_id}"
+                            "openledger-parents entry must be a 64-character lowercase hex txid, got {parent_identifier}"
                         ),
                     });
                 }
@@ -241,7 +241,7 @@ impl LedgerService {
         //   against the same number the other two applied to the value, which
         //   is how `CEILING - 1` was legal to stamp and to send yet refused
         //   here.
-        // * **The ratchet** refuses a `remote` more than `MAX_LAMPORT_ADVANCE`
+        // * **The ratchet** refuses a `remote` more than `MAXIMUM_LAMPORT_ADVANCE`
         //   above the local clock. Without it the rule is reachable in one
         //   step: a legal directive at `CEILING - 2` stopped authoring on every
         //   adopter. See `check_lamport_advance` for why it is relative to the
@@ -266,23 +266,23 @@ impl LedgerService {
 
         // Validate and insert based on directive type.
         let outcome = match &directive {
-            Directive::Transaction(txn) => {
+            Directive::Transaction(transaction) => {
                 // Validate I1, I2, I3, I9 against local account state, by the
                 // data rule (T98 / M-09, decision (54)): no `close` refuses a
                 // peer's transaction, so the admitted set does not depend on
                 // whether the `close` or the posting arrived first.
-                let validated = validate_transaction_as_data(txn, &self.accounts)?;
-                let final_txn = Transaction {
+                let validated = validate_transaction_as_data(transaction, &self.accounts)?;
+                let final_transaction = Transaction {
                     postings: validated.postings,
-                    ..txn.clone()
+                    ..transaction.clone()
                 };
-                let final_directive = Directive::Transaction(final_txn);
+                let final_directive = Directive::Transaction(final_transaction);
                 match self.dag.insert(final_directive.clone(), true)? {
-                    InsertResult::Inserted { content_id } => {
+                    InsertResult::Inserted { content_identifier } => {
                         self.read_model.index_directive(&final_directive);
                         // T44: staged in memory, durable on the caller's commit.
-                        self.pending_ids.push(content_id.clone());
-                        Some(content_id)
+                        self.pending_identifiers.push(content_identifier.clone());
+                        Some(content_identifier)
                     }
                     InsertResult::Duplicate { .. } => None,
                 }
@@ -295,11 +295,12 @@ impl LedgerService {
                 // and closes therefore resolve identically on every replica, so
                 // there is no error left to swallow with `let _ =`.
                 match self.dag.insert(directive.clone(), false)? {
-                    InsertResult::Inserted { content_id } => {
-                        self.accounts.record_lifecycle(&directive, &content_id);
+                    InsertResult::Inserted { content_identifier } => {
+                        self.accounts
+                            .record_lifecycle(&directive, &content_identifier);
                         self.read_model.index_directive(&directive);
-                        self.pending_ids.push(content_id.clone());
-                        Some(content_id)
+                        self.pending_identifiers.push(content_identifier.clone());
+                        Some(content_identifier)
                     }
                     InsertResult::Duplicate { .. } => None,
                 }
@@ -316,11 +317,12 @@ impl LedgerService {
                 // so the `close` is inert over any interval that holds a
                 // transaction and binds only this node's own API writes.
                 match self.dag.insert(directive.clone(), false)? {
-                    InsertResult::Inserted { content_id } => {
-                        self.accounts.record_lifecycle(&directive, &content_id);
+                    InsertResult::Inserted { content_identifier } => {
+                        self.accounts
+                            .record_lifecycle(&directive, &content_identifier);
                         self.read_model.index_directive(&directive);
-                        self.pending_ids.push(content_id.clone());
-                        Some(content_id)
+                        self.pending_identifiers.push(content_identifier.clone());
+                        Some(content_identifier)
                     }
                     InsertResult::Duplicate { .. } => None,
                 }
@@ -333,10 +335,10 @@ impl LedgerService {
                 // peer can no longer add them on accounts that never existed.
                 validate_balance_as_data(balance, &self.accounts)?;
                 match self.dag.insert(directive.clone(), false)? {
-                    InsertResult::Inserted { content_id } => {
+                    InsertResult::Inserted { content_identifier } => {
                         self.read_model.index_directive(&directive);
-                        self.pending_ids.push(content_id.clone());
-                        Some(content_id)
+                        self.pending_identifiers.push(content_identifier.clone());
+                        Some(content_identifier)
                     }
                     InsertResult::Duplicate { .. } => None,
                 }
@@ -344,10 +346,10 @@ impl LedgerService {
             _ => {
                 // All other directive types: insert directly.
                 match self.dag.insert(directive.clone(), false)? {
-                    InsertResult::Inserted { content_id } => {
+                    InsertResult::Inserted { content_identifier } => {
                         self.read_model.index_directive(&directive);
-                        self.pending_ids.push(content_id.clone());
-                        Some(content_id)
+                        self.pending_identifiers.push(content_identifier.clone());
+                        Some(content_identifier)
                     }
                     InsertResult::Duplicate { .. } => None,
                 }
@@ -386,23 +388,26 @@ impl LedgerService {
     /// `close_account_signing` so the first persist already includes the signature.
     pub fn stamp_signature(
         &mut self,
-        content_id: &str,
-        signature_hex: &str,
+        content_identifier: &str,
+        signature_hexadecimal: &str,
     ) -> Result<(), ServiceError> {
-        if let Some(directive) = self.dag.get_mut(content_id) {
+        if let Some(directive) = self.dag.get_mut(content_identifier) {
             let metadata = match directive {
-                Directive::Transaction(txn) => &mut txn.metadata,
-                Directive::Open(d) => &mut d.metadata,
-                Directive::Close(d) => &mut d.metadata,
-                Directive::Commodity(d) => &mut d.metadata,
-                Directive::Pad(d) => &mut d.metadata,
-                Directive::Balance(d) => &mut d.metadata,
-                Directive::Note(d) => &mut d.metadata,
-                Directive::Document(d) => &mut d.metadata,
-                Directive::Event(d) => &mut d.metadata,
-                Directive::Price(d) => &mut d.metadata,
+                Directive::Transaction(transaction) => &mut transaction.metadata,
+                Directive::Open(open) => &mut open.metadata,
+                Directive::Close(close) => &mut close.metadata,
+                Directive::Commodity(commodity) => &mut commodity.metadata,
+                Directive::Pad(pad) => &mut pad.metadata,
+                Directive::Balance(balance) => &mut balance.metadata,
+                Directive::Note(note) => &mut note.metadata,
+                Directive::Document(document) => &mut document.metadata,
+                Directive::Event(event) => &mut event.metadata,
+                Directive::Price(price) => &mut price.metadata,
             };
-            metadata.insert(ENVELOPE_KEY_SIGNATURE.to_owned(), signature_hex.to_owned());
+            metadata.insert(
+                ENVELOPE_KEY_SIGNATURE.to_owned(),
+                signature_hexadecimal.to_owned(),
+            );
             // T44: this edits a directive that may ALREADY be on disk, and an
             // append cannot express an edit — a journal record carrying the
             // same content id would be dropped by the G-Set on the way back in,

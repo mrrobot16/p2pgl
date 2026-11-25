@@ -135,7 +135,7 @@
         "xtask",
         "--bin",
         "xtask",
-        "a_spec_is_read_in_file_order"
+        "a_specification_is_read_in_file_order"
       ]
     ]
   },

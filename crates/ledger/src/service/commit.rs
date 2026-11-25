@@ -177,9 +177,10 @@ pub struct PendingCommit {
 }
 
 impl std::fmt::Debug for PendingCommit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never print the ledger contents.
-        f.debug_struct("PendingCommit")
+        formatter
+            .debug_struct("PendingCommit")
             .field("generation", &self.generation)
             .field("kind", &self.kind)
             .field("bytes_to_write", &self.bytes_to_write())
@@ -340,7 +341,7 @@ impl CommitReceipt {
 #[derive(Debug, Clone)]
 pub struct RecoveryReload {
     pub(super) file_path: PathBuf,
-    pub(super) author_id: String,
+    pub(super) author_identifier: String,
     /// The format the rebuilt service writes in, as the one it replaces.
     pub(super) emit_format: crate::hash::RecordFormat,
     pub(super) fingerprint: RecoveryFingerprint,
@@ -358,7 +359,7 @@ impl RecoveryReload {
     pub fn load(&self) -> Result<LedgerService, ServiceError> {
         LedgerService::boot_with(
             self.file_path.clone(),
-            self.author_id.clone(),
+            self.author_identifier.clone(),
             BootMode::Reload,
             self.emit_format,
         )
@@ -497,7 +498,7 @@ impl LedgerService {
     /// How many more bytes of journal record a commit may add before
     /// `prepare`'s cap projection refuses it (M-39, T69).
     ///
-    /// `MAX_LEDGER_FILE_BYTES − canonical − journal`, saturating at zero: the
+    /// `MAXIMUM_LEDGER_FILE_BYTES − canonical − journal`, saturating at zero: the
     /// exact left-hand side of the append arm's refusal, so a batch whose
     /// record is larger than this is **known** to fail its prepare. A caller
     /// that can estimate a batch before staging it (anti-entropy, which holds
@@ -520,7 +521,7 @@ impl LedgerService {
         if self.canonical_over_cap {
             return 0;
         }
-        MAX_LEDGER_FILE_BYTES
+        MAXIMUM_LEDGER_FILE_BYTES
             .saturating_sub(self.canonical_bytes)
             .saturating_sub(self.canonical_journal_bytes)
     }
@@ -545,7 +546,7 @@ impl LedgerService {
         if append == 0 || !rewrites {
             return append;
         }
-        MAX_LEDGER_FILE_BYTES.saturating_sub(self.compaction_text_len())
+        MAXIMUM_LEDGER_FILE_BYTES.saturating_sub(self.compaction_text_length())
     }
 
     /// The commit journal's path (`<ledger>.bean.journal`).
@@ -578,11 +579,11 @@ impl LedgerService {
     pub fn prepare_refusal_needs_no_reload(&self, error: &ServiceError) -> bool {
         matches!(error, ServiceError::ResourceLimitExceeded { .. })
             && self.canonical_over_cap
-            && self.pending_ids.is_empty()
+            && self.pending_identifiers.is_empty()
     }
 
     pub fn uncommitted_count(&self) -> usize {
-        self.pending_ids.len()
+        self.pending_identifiers.len()
     }
 
     /// Prepare the durable write for everything staged since the last commit.
@@ -598,7 +599,7 @@ impl LedgerService {
     /// An **append** — one framed journal record, `O(staged)` — unless one of
     /// these forces a **compaction**:
     ///
-    /// * the canonical file is below [`COMPACTION_MIN_CANONICAL_BYTES`], where
+    /// * the canonical file is below [`COMPACTION_MINIMUM_CANONICAL_BYTES`], where
     ///   the rewrite is cheaper than the sidecar it would avoid;
     /// * the journal would reach half the canonical file's size, the
     ///   ratio-triggered fold-back that keeps the amortised cost constant;
@@ -667,7 +668,7 @@ impl LedgerService {
         // erase an edit, but noticing early means the edit is adopted at the
         // next write instead of waiting for the next compaction.
         let file_changed = self.canonical_file_changed_on_disk();
-        // M-46: file-adopted ids are not in `pending_ids`, so they cannot
+        // M-46: file-adopted ids are not in `pending_identifiers`, so they cannot
         // reach disk through an append record — and an append could not
         // re-spell a raw line anyway. Every adoption path also arms
         // `force_compaction` or clears `canonical_is_current`; this term makes
@@ -678,14 +679,14 @@ impl LedgerService {
             || !self.canonical_is_current
             || !self.adopted_from_file.is_empty();
 
-        if self.pending_ids.is_empty() && !must_rewrite {
+        if self.pending_identifiers.is_empty() && !must_rewrite {
             return Ok(None);
         }
 
         // Only the ratio arm needs the staged bytes, and it is the only arm
         // that does not already know it is compacting — so a small ledger (the
         // pre-T44 shape) pays nothing at all for the journal machinery.
-        let mut compact = must_rewrite || self.canonical_bytes < COMPACTION_MIN_CANONICAL_BYTES;
+        let mut compact = must_rewrite || self.canonical_bytes < COMPACTION_MINIMUM_CANONICAL_BYTES;
         let mut record = String::new();
         if !compact {
             record = crate::journal::record_bytes(&self.pending_block());
@@ -727,12 +728,12 @@ impl LedgerService {
             // whose adopted envelopes pushed it over the cap reached
             // `persist_atomically`, which refused it as `InvalidData`.
             let length = text.len() as u64;
-            self.canonical_over_cap = length > MAX_LEDGER_FILE_BYTES;
+            self.canonical_over_cap = length > MAXIMUM_LEDGER_FILE_BYTES;
             if self.canonical_over_cap {
                 return Err(ServiceError::ResourceLimitExceeded {
                     message: format!(
                         "the canonical form of this ledger is {length} bytes, over the file cap \
-                         of {MAX_LEDGER_FILE_BYTES}: every write fails until the file is made \
+                         of {MAXIMUM_LEDGER_FILE_BYTES}: every write fails until the file is made \
                          smaller (L-64, L-80)"
                     ),
                 });
@@ -744,15 +745,15 @@ impl LedgerService {
             // file the cap bounds is not the one being written. The compacted
             // file is at most canonical + journal + this record (the journal's
             // record headers are counted, so the bound is conservative), and
-            // that is what must stay under `MAX_LEDGER_FILE_BYTES`.
+            // that is what must stay under `MAXIMUM_LEDGER_FILE_BYTES`.
             let projected = self
                 .canonical_bytes
                 .saturating_add(self.canonical_journal_bytes)
                 .saturating_add(record.len() as u64);
-            if projected > MAX_LEDGER_FILE_BYTES {
+            if projected > MAXIMUM_LEDGER_FILE_BYTES {
                 return Err(ServiceError::ResourceLimitExceeded {
                     message: format!(
-                        "ledger plus journal would reach {projected} bytes (max {MAX_LEDGER_FILE_BYTES})"
+                        "ledger plus journal would reach {projected} bytes (max {MAXIMUM_LEDGER_FILE_BYTES})"
                     ),
                 });
             }
@@ -842,9 +843,9 @@ impl LedgerService {
     /// are comments), then the quarantined text blocks as
     /// [`Self::compaction_text`] appends them. The sum is order-free, so the
     /// canonical sort and the clone of every directive are skipped.
-    /// `t78_compaction_text_len_is_the_length_of_compaction_text` pins it to
+    /// `t78_compaction_text_length_is_the_length_of_compaction_text` pins it to
     /// the real text.
-    pub(super) fn compaction_text_len(&self) -> u64 {
+    pub(super) fn compaction_text_length(&self) -> u64 {
         let mut total: u64 = self
             .leading_comments
             .iter()
@@ -904,7 +905,7 @@ impl LedgerService {
     pub(super) fn live_typed_quarantine(&self) -> impl Iterator<Item = &Directive> + '_ {
         self.quarantined_typed
             .iter()
-            .filter(|(content_id, _)| self.dag.get(content_id.as_str()).is_none())
+            .filter(|(content_identifier, _)| self.dag.get(content_identifier.as_str()).is_none())
             .map(|(_, directive)| directive)
     }
 
@@ -913,7 +914,7 @@ impl LedgerService {
     ///
     /// The single definition of "live", shared by the write path
     /// ([`Self::compaction_directives`]) and the two operator-facing views
-    /// ([`Self::quarantined_count`], [`Self::quarantined_ids`]), so the count an
+    /// ([`Self::quarantined_count`], [`Self::quarantined_identifiers`]), so the count an
     /// operator reads can never disagree with what the next rewrite does. That
     /// matters because a quarantined id can enter the DAG through a path that
     /// does no pruning — a peer serving the same economic body — and a count
@@ -922,8 +923,8 @@ impl LedgerService {
     pub(super) fn live_quarantine(&self) -> impl Iterator<Item = (&str, &Directive)> + '_ {
         self.quarantined
             .iter()
-            .filter(|(content_id, _)| self.dag.get(content_id.as_str()).is_none())
-            .map(|(content_id, directive)| (content_id.as_str(), directive))
+            .filter(|(content_identifier, _)| self.dag.get(content_identifier.as_str()).is_none())
+            .map(|(content_identifier, directive)| (content_identifier.as_str(), directive))
     }
 
     /// Free quarantined entries the DAG now holds (H-08).
@@ -946,7 +947,7 @@ impl LedgerService {
         }
         let dag = &self.dag;
         self.quarantined
-            .retain(|content_id, _| dag.get(content_id).is_none());
+            .retain(|content_identifier, _| dag.get(content_identifier).is_none());
     }
 
     /// How many records the file holds that the DAG deliberately does not
@@ -962,7 +963,7 @@ impl LedgerService {
     /// ([`Self::quarantined_text`]). `gl-node`'s startup banner reads this
     /// number, and a count that silently omitted half the held-back records
     /// would be the same false-assurance defect this series keeps finding.
-    /// [`Self::quarantined_ids`] can only name the first half — an unparsable
+    /// [`Self::quarantined_identifiers`] can only name the first half — an unparsable
     /// block has no content id, by definition — so the two can legitimately
     /// disagree in length; the per-block `warn!` boot emits carries the line
     /// numbers.
@@ -979,19 +980,21 @@ impl LedgerService {
     /// Content ids of the quarantined *directives*, in id order (H-08).
     ///
     /// Not the unparsable blocks — see [`Self::quarantined_count`].
-    pub fn quarantined_ids(&self) -> Vec<&str> {
-        self.live_quarantine().map(|(id, _)| id).collect()
+    pub fn quarantined_identifiers(&self) -> Vec<&str> {
+        self.live_quarantine()
+            .map(|(identifier, _)| identifier)
+            .collect()
     }
 
-    /// The first `limit` of [`Self::quarantined_ids`], in id order, and how
+    /// The first `limit` of [`Self::quarantined_identifiers`], in id order, and how
     /// many there are in all — one pass, no list longer than `limit` built
     /// (T88 / L-103: the GraphQL `verify` field, which returned every id).
-    pub fn quarantined_ids_capped(&self, limit: usize) -> (Vec<String>, usize) {
+    pub fn quarantined_identifiers_capped(&self, limit: usize) -> (Vec<String>, usize) {
         let mut listed = Vec::new();
         let mut total = 0usize;
-        for (id, _) in self.live_quarantine() {
+        for (identifier, _) in self.live_quarantine() {
             if listed.len() < limit {
-                listed.push(id.to_owned());
+                listed.push(identifier.to_owned());
             }
             total += 1;
         }
@@ -1011,9 +1014,9 @@ impl LedgerService {
     /// occupy in the canonical file once folded in.
     pub(super) fn pending_block(&self) -> String {
         let directives: Vec<Directive> = self
-            .pending_ids
+            .pending_identifiers
             .iter()
-            .filter_map(|id| self.dag.get(id).cloned())
+            .filter_map(|identifier| self.dag.get(identifier).cloned())
             .collect();
         full_file_serialize(&directives, &[])
     }
@@ -1067,7 +1070,7 @@ impl LedgerService {
         }
         self.release_commit_in_flight();
         self.force_compaction = false;
-        self.pending_ids.clear();
+        self.pending_identifiers.clear();
         self.canonical_journal_bytes = receipt.journal_bytes;
         if let Some(hash) = receipt.canonical_hash {
             // L-30: the file now says exactly this.
@@ -1186,7 +1189,7 @@ impl LedgerService {
             Err(ServiceError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 warn!(
                     file = %self.file_path.display(),
-                    directives = self.dag.len(),
+                    directives = self.dag.length(),
                     "ledger file is MISSING on disk — removed or renamed while this node was \
                      running. Nothing to adopt; the compaction that follows recreates it from \
                      memory with every directive in it (H-15)"

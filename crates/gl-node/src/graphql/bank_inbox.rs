@@ -10,10 +10,10 @@ use ledger::model::{Amount as LedgerAmount, Flag};
 use ledger::service::{PostingInput, TransactionInput};
 
 use super::plaid::{
-    client_user_id, failed, held_imports, import_link, ledger, refused, service, BankSyncNote,
-    HeldImport,
+    client_user_identifier, failed, held_imports, import_link, ledger, refused, service,
+    BankSynchronizeNote, HeldImport,
 };
-use super::scalars::{DateScalar, DecimalScalar, TransactionId};
+use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 use super::types::Amount;
 use super::SharedLedger;
 use crate::bank_inbox::{IgnoredTransaction, InboxTransaction};
@@ -43,7 +43,7 @@ pub struct BankFetch {
     /// What the accountant should look at: a booked transaction Plaid changed
     /// or removed since, one without a currency or amount, one this node could
     /// not read.
-    pub needs_review: Vec<BankSyncNote>,
+    pub needs_review: Vec<BankSynchronizeNote>,
     /// Why the fetch stopped before the end, when it stopped once a page was
     /// stored: what it did is kept, and the next fetch goes on from there.
     pub stopped_by: Option<String>,
@@ -53,11 +53,14 @@ pub struct BankFetch {
 #[derive(SimpleObject, Debug, Clone)]
 pub struct InboxEntry {
     /// Plaid's id for it; booking and ignoring take it.
-    pub transaction_id: String,
-    pub item_id: String,
+    #[graphql(name = "transactionId")]
+    pub transaction_identifier: String,
+    #[graphql(name = "itemId")]
+    pub item_identifier: String,
     pub institution_name: Option<String>,
     /// The bank account it is from: Plaid's id, its name and last digits.
-    pub account_id: String,
+    #[graphql(name = "accountId")]
+    pub account_identifier: String,
     pub account_name: Option<String>,
     pub account_mask: Option<String>,
     /// The ledger account the bank account is mapped to now: the side of the
@@ -86,21 +89,25 @@ pub struct BankInboxPage {
 }
 
 /// The most transactions one `bankInbox` returns.
-const MAX_PAGE: usize = 1000;
+const MAXIMUM_PAGE: usize = 1000;
 
 /// Note `transaction_id` for review, once, and log it.
-fn note(notes: &mut Vec<BankSyncNote>, item_id: &str, transaction_id: Option<&str>, reason: &str) {
-    let note = BankSyncNote {
-        transaction_id: transaction_id.map(str::to_owned),
+fn note(
+    notes: &mut Vec<BankSynchronizeNote>,
+    item_identifier: &str,
+    transaction_identifier: Option<&str>,
+    reason: &str,
+) {
+    let note = BankSynchronizeNote {
+        transaction_identifier: transaction_identifier.map(str::to_owned),
         reason: reason.to_owned(),
     };
-    if notes
-        .iter()
-        .any(|other| other.transaction_id == note.transaction_id && other.reason == note.reason)
-    {
+    if notes.iter().any(|other| {
+        other.transaction_identifier == note.transaction_identifier && other.reason == note.reason
+    }) {
         return;
     }
-    tracing::warn!(item_id = %item_id, transaction_id = note.transaction_id.as_deref().unwrap_or("-"), reason = %note.reason, "a bank transaction for review");
+    tracing::warn!(item_id = %item_identifier, transaction_id = note.transaction_identifier.as_deref().unwrap_or("-"), reason = %note.reason, "a bank transaction for review");
     notes.push(note);
 }
 
@@ -111,18 +118,18 @@ fn note(notes: &mut Vec<BankSyncNote>, item_id: &str, transaction_id: Option<&st
 /// stored only once the inbox holding it is on disk, so a fetch cut short
 /// goes on from there and fetches nothing twice.
 pub(super) async fn fetch_bank_transactions(
-    ctx: &Context<'_>,
-    item_id: String,
+    context: &Context<'_>,
+    item_identifier: String,
 ) -> Result<BankFetch> {
-    let plaid = service(ctx)?;
-    let ledger = ledger(ctx)?;
-    let Some(_syncing) = plaid.begin_sync(&item_id) else {
+    let plaid = service(context)?;
+    let ledger = ledger(context)?;
+    let Some(_syncing) = plaid.begin_synchronize(&item_identifier) else {
         return Err(refused(
             "SYNC_IN_PROGRESS",
-            format!("bank {item_id} is being fetched or synced already; try again once that ends"),
+            format!("bank {item_identifier} is being fetched or synced already; try again once that ends"),
         ));
     };
-    let mut session = plaid.begin_fetch(&item_id).await.map_err(failed)?;
+    let mut session = plaid.begin_fetch(&item_identifier).await.map_err(failed)?;
     // A mapped account's transactions from its `importFrom` on.
     let mapped: HashMap<String, chrono::NaiveDate> = session
         .connection
@@ -131,7 +138,7 @@ pub(super) async fn fetch_bank_transactions(
         .filter(|account| account.ledger_account.is_some())
         .map(|account| {
             (
-                account.account_id.clone(),
+                account.account_identifier.clone(),
                 account.import_from.unwrap_or(chrono::NaiveDate::MIN),
             )
         })
@@ -149,29 +156,36 @@ pub(super) async fn fetch_bank_transactions(
             }
             Err(error) => {
                 if let Some(code) = error.plaid_code() {
-                    plaid.note_health(&item_id, Some(code)).await;
+                    plaid.note_health(&item_identifier, Some(code)).await;
                 }
-                return stopped(fetch, &item_id, stored_a_page, failed(error));
+                return stopped(fetch, &item_identifier, stored_a_page, failed(error));
             }
         };
         fetch.skipped_pending += page.pending;
-        for (id, reason) in &page.unreadable {
-            note(&mut fetch.needs_review, &item_id, id.as_deref(), reason);
+        for (identifier, reason) in &page.unreadable {
+            note(
+                &mut fetch.needs_review,
+                &item_identifier,
+                identifier.as_deref(),
+                reason,
+            );
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let changed = {
             let mut open = match plaid.open_inbox().await {
                 Ok(open) => open,
-                Err(error) => return stopped(fetch, &item_id, stored_a_page, failed(error)),
+                Err(error) => {
+                    return stopped(fetch, &item_identifier, stored_a_page, failed(error))
+                }
             };
             let inbox = &mut open.inbox;
             let mut counts = fetch.clone();
             let booked_lately: std::collections::HashSet<String> = page
                 .added
                 .iter()
-                .map(|transaction| transaction.transaction_id.as_str())
+                .map(|transaction| transaction.transaction_identifier.as_str())
                 .chain(page.changed.iter().map(String::as_str))
-                .filter(|id| inbox.booked_lately(id))
+                .filter(|identifier| inbox.booked_lately(identifier))
                 .map(str::to_owned)
                 .collect();
             let written = inbox.update(|contents| {
@@ -183,8 +197,8 @@ pub(super) async fn fetch_bank_transactions(
                 counts.updated += updated;
                 counts.dropped += dropped;
                 for transaction in &page.added {
-                    let id = transaction.transaction_id.as_str();
-                    let Some(start) = mapped.get(&transaction.account_id) else {
+                    let identifier = transaction.transaction_identifier.as_str();
+                    let Some(start) = mapped.get(&transaction.account_identifier) else {
                         counts.skipped_unmapped += 1;
                         continue;
                     };
@@ -192,7 +206,7 @@ pub(super) async fn fetch_bank_transactions(
                         counts.skipped_before_start += 1;
                         continue;
                     }
-                    if let Some(entry) = held.get(&import_link(id)) {
+                    if let Some(entry) = held.get(&import_link(identifier)) {
                         counts.already_booked += 1;
                         // Sent again with another date or amount (a restart of
                         // Plaid's pages, or Plaid revising it): the books keep
@@ -204,26 +218,26 @@ pub(super) async fn fetch_bank_transactions(
                         {
                             note(
                                 &mut counts.needs_review,
-                                &item_id,
-                                Some(id),
+                                &item_identifier,
+                                Some(identifier),
                                 "changed at Plaid after it was booked (another date or amount)",
                             );
                         }
                         continue;
                     }
-                    if booked_lately.contains(id) {
+                    if booked_lately.contains(identifier) {
                         counts.already_booked += 1;
                         continue;
                     }
-                    if contents.holds(id) {
+                    if contents.holds(identifier) {
                         counts.already_in_inbox += 1;
                         continue;
                     }
                     let Some(currency) = &transaction.currency else {
                         note(
                             &mut counts.needs_review,
-                            &item_id,
-                            Some(id),
+                            &item_identifier,
+                            Some(identifier),
                             "no currency from Plaid: not fetched",
                         );
                         continue;
@@ -231,18 +245,18 @@ pub(super) async fn fetch_bank_transactions(
                     if transaction.amount.is_zero() {
                         note(
                             &mut counts.needs_review,
-                            &item_id,
-                            Some(id),
+                            &item_identifier,
+                            Some(identifier),
                             "a zero amount: nothing to book",
                         );
                         continue;
                     }
                     contents.waiting.insert(
-                        id.to_owned(),
+                        identifier.to_owned(),
                         InboxTransaction {
-                            transaction_id: id.to_owned(),
-                            item_id: item_id.clone(),
-                            account_id: transaction.account_id.clone(),
+                            transaction_identifier: identifier.to_owned(),
+                            item_identifier: item_identifier.clone(),
+                            account_identifier: transaction.account_identifier.clone(),
                             date: transaction.date,
                             amount: -transaction.amount,
                             currency: currency.clone(),
@@ -256,12 +270,14 @@ pub(super) async fn fetch_bank_transactions(
                 }
                 // Plaid's changes to what is booked are only reported (the
                 // books are never changed by the node).
-                for id in &page.changed {
-                    if held.contains_key(&import_link(id)) || booked_lately.contains(id) {
+                for identifier in &page.changed {
+                    if held.contains_key(&import_link(identifier))
+                        || booked_lately.contains(identifier)
+                    {
                         note(
                             &mut counts.needs_review,
-                            &item_id,
-                            Some(id),
+                            &item_identifier,
+                            Some(identifier),
                             "changed or removed at Plaid after it was booked",
                         );
                     }
@@ -272,19 +288,21 @@ pub(super) async fn fetch_bank_transactions(
         };
         match changed {
             Ok(counts) => fetch = counts,
-            Err(error) => return stopped(fetch, &item_id, stored_a_page, failed(error.into())),
+            Err(error) => {
+                return stopped(fetch, &item_identifier, stored_a_page, failed(error.into()))
+            }
         }
         match plaid.commit_page(&mut session, &page).await {
             Ok(true) => stored_a_page = true,
             Ok(false) => break,
-            Err(error) => return stopped(fetch, &item_id, stored_a_page, failed(error)),
+            Err(error) => return stopped(fetch, &item_identifier, stored_a_page, failed(error)),
         }
     }
     if finished {
-        plaid.note_health(&item_id, None).await;
+        plaid.note_health(&item_identifier, None).await;
     }
     tracing::info!(
-        item_id = %item_id,
+        item_id = %item_identifier,
         added = fetch.added,
         updated = fetch.updated,
         dropped = fetch.dropped,
@@ -301,11 +319,11 @@ pub(super) async fn fetch_bank_transactions(
 /// `stoppedBy`.
 fn stopped(
     mut fetch: BankFetch,
-    item_id: &str,
+    item_identifier: &str,
     stored_a_page: bool,
     error: async_graphql::Error,
 ) -> Result<BankFetch> {
-    tracing::warn!(item_id = %item_id, error = %error.message, "a bank fetch stopped; the pages stored are kept, the next fetch goes on from there");
+    tracing::warn!(item_id = %item_identifier, error = %error.message, "a bank fetch stopped; the pages stored are kept, the next fetch goes on from there");
     if !stored_a_page {
         return Err(error);
     }
@@ -314,14 +332,14 @@ fn stopped(
 }
 
 /// The transactions waiting in the inbox — of bank `item_id`, or of every
-/// bank — oldest first, `first` of them (at most [`MAX_PAGE`]) from `offset`.
+/// bank — oldest first, `first` of them (at most [`MAXIMUM_PAGE`]) from `offset`.
 pub(super) async fn bank_inbox(
-    ctx: &Context<'_>,
-    item_id: Option<String>,
+    context: &Context<'_>,
+    item_identifier: Option<String>,
     first: usize,
     offset: usize,
 ) -> Result<BankInboxPage> {
-    let plaid = service(ctx)?;
+    let plaid = service(context)?;
     let connections = plaid.connections().await.map_err(failed)?;
     let mut waiting: Vec<InboxTransaction> = {
         let open = plaid.open_inbox().await.map_err(failed)?;
@@ -330,36 +348,39 @@ pub(super) async fn bank_inbox(
             .waiting
             .values()
             .filter(|transaction| {
-                item_id
+                item_identifier
                     .as_ref()
-                    .is_none_or(|item| &transaction.item_id == item)
+                    .is_none_or(|item| &transaction.item_identifier == item)
             })
             .cloned()
             .collect()
     };
-    waiting.sort_by(|a, b| (a.date, &a.transaction_id).cmp(&(b.date, &b.transaction_id)));
+    waiting.sort_by(|first, second| {
+        (first.date, &first.transaction_identifier)
+            .cmp(&(second.date, &second.transaction_identifier))
+    });
     let total = waiting.len();
     let transactions = waiting
         .into_iter()
         .skip(offset)
-        .take(first.min(MAX_PAGE))
+        .take(first.min(MAXIMUM_PAGE))
         .map(|transaction| {
             let bank = connections
                 .iter()
-                .find(|connection| connection.item_id == transaction.item_id);
+                .find(|connection| connection.item_identifier == transaction.item_identifier);
             let account = bank.and_then(|bank| {
                 bank.accounts
                     .iter()
-                    .find(|account| account.account_id == transaction.account_id)
+                    .find(|account| account.account_identifier == transaction.account_identifier)
             });
             InboxEntry {
                 institution_name: bank.and_then(|bank| bank.institution_name.clone()),
                 account_name: account.map(|account| account.name.clone()),
                 account_mask: account.and_then(|account| account.mask.clone()),
                 ledger_account: account.and_then(|account| account.ledger_account.clone()),
-                transaction_id: transaction.transaction_id,
-                item_id: transaction.item_id,
-                account_id: transaction.account_id,
+                transaction_identifier: transaction.transaction_identifier,
+                item_identifier: transaction.item_identifier,
+                account_identifier: transaction.account_identifier,
                 date: DateScalar(transaction.date),
                 amount: Amount {
                     number: DecimalScalar(transaction.amount),
@@ -383,7 +404,8 @@ pub(super) async fn bank_inbox(
 /// leaves it out).
 #[derive(InputObject, Debug, Clone)]
 pub struct ClassifyInput {
-    pub transaction_id: String,
+    #[graphql(name = "transactionId")]
+    pub transaction_identifier: String,
     pub account: String,
     pub payee: Option<String>,
     pub narration: Option<String>,
@@ -392,7 +414,8 @@ pub struct ClassifyInput {
 /// One transaction to ignore, and why.
 #[derive(InputObject, Debug, Clone)]
 pub struct IgnoreInput {
-    pub transaction_id: String,
+    #[graphql(name = "transactionId")]
+    pub transaction_identifier: String,
     pub reason: Option<String>,
 }
 
@@ -401,10 +424,12 @@ pub struct IgnoreInput {
 /// the call are done or refused on their own.
 #[derive(SimpleObject, Debug, Clone)]
 pub struct BankBooking {
-    pub transaction_id: String,
+    #[graphql(name = "transactionId")]
+    pub transaction_identifier: String,
     pub ok: bool,
     /// The entry written, when booked.
-    pub txid: Option<TransactionId>,
+    #[graphql(name = "txid")]
+    pub entry_identifier: Option<TransactionIdentifier>,
     /// Why not: `NOT_IN_INBOX`, `ALREADY_BOOKED`, `BANK_TRANSACTION_IGNORED`,
     /// `ALREADY_IGNORED`, `ACCOUNT_NOT_MAPPED`, `INVALID_INPUT`, or the
     /// ledger's refusal of the entry (`ACCOUNT_NOT_OPEN`, …).
@@ -413,51 +438,51 @@ pub struct BankBooking {
 }
 
 /// The most transactions one call books or ignores.
-const MAX_BOOKINGS: usize = 200;
+const MAXIMUM_BOOKINGS: usize = 200;
 
 /// The longest reason an ignored transaction keeps.
-const MAX_REASON_CHARS: usize = 500;
+const MAXIMUM_REASON_CHARS: usize = 500;
 
 impl BankBooking {
-    fn done(transaction_id: &str, txid: Option<TransactionId>) -> Self {
+    fn done(transaction_identifier: &str, entry_identifier: Option<TransactionIdentifier>) -> Self {
         Self {
-            transaction_id: transaction_id.to_owned(),
+            transaction_identifier: transaction_identifier.to_owned(),
             ok: true,
-            txid,
+            entry_identifier,
             code: None,
             message: None,
         }
     }
 
-    fn refused(transaction_id: &str, code: &str, message: impl Into<String>) -> Self {
+    fn refused(transaction_identifier: &str, code: &str, message: impl Into<String>) -> Self {
         Self {
-            transaction_id: transaction_id.to_owned(),
+            transaction_identifier: transaction_identifier.to_owned(),
             ok: false,
-            txid: None,
+            entry_identifier: None,
             code: Some(code.to_owned()),
             message: Some(message.into()),
         }
     }
 
-    fn failed(transaction_id: &str, error: &async_graphql::Error) -> Self {
+    fn failed(transaction_identifier: &str, error: &async_graphql::Error) -> Self {
         let code = error
             .extensions
             .as_ref()
-            .and_then(|ext| ext.get("code"))
+            .and_then(|extension| extension.get("code"))
             .and_then(|code| match code {
                 async_graphql::Value::String(code) => Some(code.clone()),
                 _ => None,
             })
             .unwrap_or_else(|| "INTERNAL".to_owned());
-        Self::refused(transaction_id, &code, error.message.clone())
+        Self::refused(transaction_identifier, &code, error.message.clone())
     }
 }
 
 fn too_many(count: usize) -> Result<()> {
-    if count > MAX_BOOKINGS {
+    if count > MAXIMUM_BOOKINGS {
         return Err(refused(
             "INVALID_INPUT",
-            format!("at most {MAX_BOOKINGS} transactions a call; this one has {count}"),
+            format!("at most {MAXIMUM_BOOKINGS} transactions a call; this one has {count}"),
         ));
     }
     Ok(())
@@ -476,11 +501,11 @@ fn too_many(count: usize) -> Result<()> {
 /// the entry and drops the transaction instead of booking it again. The
 /// transactions booked are removed from the inbox in one write at the end.
 pub(super) async fn classify_bank_transactions(
-    ctx: &Context<'_>,
+    context: &Context<'_>,
     items: Vec<ClassifyInput>,
 ) -> Result<Vec<BankBooking>> {
-    let plaid = service(ctx)?;
-    let ledger = ledger(ctx)?;
+    let plaid = service(context)?;
+    let ledger = ledger(context)?;
     too_many(items.len())?;
     let mut open = plaid.open_inbox().await.map_err(failed)?;
     // The bank side is the account's mapping now, not when it was fetched.
@@ -491,10 +516,10 @@ pub(super) async fn classify_bank_transactions(
         .map_err(failed)?
         .into_iter()
         .flat_map(|connection| {
-            let item_id = connection.item_id;
+            let item_identifier = connection.item_identifier;
             connection.accounts.into_iter().filter_map(move |account| {
                 Some((
-                    (item_id.clone(), account.account_id),
+                    (item_identifier.clone(), account.account_identifier),
                     account.ledger_account?,
                 ))
             })
@@ -506,7 +531,7 @@ pub(super) async fn classify_bank_transactions(
     for item in items {
         bookings.push(
             classify_one(
-                ctx,
+                context,
                 ledger,
                 &mut open.inbox,
                 &mapping,
@@ -519,8 +544,8 @@ pub(super) async fn classify_bank_transactions(
     }
     if !leaving.is_empty() {
         if let Err(error) = open.inbox.update(|contents| {
-            for id in &leaving {
-                contents.waiting.remove(id);
+            for identifier in &leaving {
+                contents.waiting.remove(identifier);
             }
         }) {
             // Booked all the same; the next call finds them in the books and
@@ -539,7 +564,7 @@ pub(super) async fn classify_bank_transactions(
 }
 
 async fn classify_one(
-    ctx: &Context<'_>,
+    context: &Context<'_>,
     ledger: &SharedLedger,
     inbox: &mut crate::bank_inbox::BankInbox,
     mapping: &HashMap<(String, String), String>,
@@ -547,31 +572,31 @@ async fn classify_one(
     leaving: &mut Vec<String>,
     item: ClassifyInput,
 ) -> BankBooking {
-    let id = item.transaction_id.as_str();
-    let mut leave = |id: &str| {
-        if !leaving.iter().any(|left| left == id) {
-            leaving.push(id.to_owned());
+    let identifier = item.transaction_identifier.as_str();
+    let mut leave = |identifier: &str| {
+        if !leaving.iter().any(|left| left == identifier) {
+            leaving.push(identifier.to_owned());
         }
     };
     // Booked before this call read the books, or by it since.
-    let in_books = held.contains_key(&import_link(id)) || inbox.booked_lately(id);
-    let Some(waiting) = inbox.contents().waiting.get(id).cloned() else {
-        if inbox.contents().ignored.contains_key(id) {
+    let in_books = held.contains_key(&import_link(identifier)) || inbox.booked_lately(identifier);
+    let Some(waiting) = inbox.contents().waiting.get(identifier).cloned() else {
+        if inbox.contents().ignored.contains_key(identifier) {
             return BankBooking::refused(
-                id,
+                identifier,
                 "BANK_TRANSACTION_IGNORED",
                 "this transaction was ignored; it is not booked",
             );
         }
         if in_books {
             return BankBooking::refused(
-                id,
+                identifier,
                 "ALREADY_BOOKED",
                 "this transaction is booked already",
             );
         }
         return BankBooking::refused(
-            id,
+            identifier,
             "NOT_IN_INBOX",
             "no such transaction waits in the bank inbox",
         );
@@ -580,20 +605,26 @@ async fn classify_one(
         // The books hold it — some other way (`syncBank` before it was
         // fetched), or by a call cut short — so it leaves the inbox, and
         // nothing is written.
-        leave(id);
-        return BankBooking::refused(id, "ALREADY_BOOKED", "this transaction is booked already");
-    }
-    let Some(bank_account) = mapping.get(&(waiting.item_id.clone(), waiting.account_id.clone()))
-    else {
+        leave(identifier);
         return BankBooking::refused(
-            id,
+            identifier,
+            "ALREADY_BOOKED",
+            "this transaction is booked already",
+        );
+    }
+    let Some(bank_account) = mapping.get(&(
+        waiting.item_identifier.clone(),
+        waiting.account_identifier.clone(),
+    )) else {
+        return BankBooking::refused(
+            identifier,
             "ACCOUNT_NOT_MAPPED",
             "its bank account is not mapped to a ledger account now (mapBankAccount)",
         );
     };
     if item.account == *bank_account {
         return BankBooking::refused(
-            id,
+            identifier,
             "INVALID_INPUT",
             format!("{bank_account} is the bank's own account: book it to another"),
         );
@@ -609,7 +640,7 @@ async fn classify_one(
         payee: given(item.payee, waiting.payee),
         narration: given(item.narration, waiting.description),
         tags: Vec::new(),
-        links: vec![import_link(id)],
+        links: vec![import_link(identifier)],
         postings: vec![
             PostingInput {
                 account: bank_account.clone(),
@@ -628,25 +659,28 @@ async fn classify_one(
             },
         ],
     };
-    match super::mutation::append_transaction_input(ctx, ledger, entry).await {
+    match super::mutation::append_transaction_input(context, ledger, entry).await {
         Ok(appended) => {
-            inbox.note_booked(id);
-            leave(id);
+            inbox.note_booked(identifier);
+            leave(identifier);
             if appended.already_existed {
                 // The very same entry was in the books already: nothing new
                 // was written, and it is said so.
                 return BankBooking {
-                    txid: Some(appended.transaction.txid),
+                    entry_identifier: Some(appended.transaction.transaction_identifier),
                     ..BankBooking::refused(
-                        id,
+                        identifier,
                         "ALREADY_BOOKED",
                         "this very entry is in the books already",
                     )
                 };
             }
-            BankBooking::done(id, Some(appended.transaction.txid))
+            BankBooking::done(
+                identifier,
+                Some(appended.transaction.transaction_identifier),
+            )
         }
-        Err(error) => BankBooking::failed(id, &error),
+        Err(error) => BankBooking::failed(identifier, &error),
     }
 }
 
@@ -654,50 +688,50 @@ async fn classify_one(
 /// caller, the time and the reason, is never booked and never fetched again;
 /// nothing is written to the books. One write of the inbox for the call.
 pub(super) async fn ignore_bank_transactions(
-    ctx: &Context<'_>,
+    context: &Context<'_>,
     items: Vec<IgnoreInput>,
 ) -> Result<Vec<BankBooking>> {
-    let plaid = service(ctx)?;
+    let plaid = service(context)?;
     too_many(items.len())?;
-    let by = client_user_id(ctx);
+    let by = client_user_identifier(context);
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut open = plaid.open_inbox().await.map_err(failed)?;
     let outcome = open.inbox.update(|contents| {
         items
             .iter()
             .map(|item| {
-                let id = item.transaction_id.as_str();
+                let identifier = item.transaction_identifier.as_str();
                 let reason = item
                     .reason
                     .clone()
                     .filter(|reason| !reason.trim().is_empty());
                 if reason.as_ref().is_some_and(|reason| {
-                    reason.chars().count() > MAX_REASON_CHARS
+                    reason.chars().count() > MAXIMUM_REASON_CHARS
                         || reason.chars().any(char::is_control)
                 }) {
                     return BankBooking::refused(
-                        id,
+                        identifier,
                         "INVALID_INPUT",
                         format!(
-                            "a reason is at most {MAX_REASON_CHARS} characters, without control characters"
+                            "a reason is at most {MAXIMUM_REASON_CHARS} characters, without control characters"
                         ),
                     );
                 }
-                if let Some(waiting) = contents.waiting.remove(id) {
+                if let Some(waiting) = contents.waiting.remove(identifier) {
                     contents.ignored.insert(
-                        id.to_owned(),
+                        identifier.to_owned(),
                         IgnoredTransaction {
-                            item_id: waiting.item_id,
+                            item_identifier: waiting.item_identifier,
                             at: at.clone(),
                             by: by.clone(),
                             reason,
                         },
                     );
-                    BankBooking::done(id, None)
-                } else if contents.ignored.contains_key(id) {
-                    BankBooking::refused(id, "ALREADY_IGNORED", "this transaction was ignored already")
+                    BankBooking::done(identifier, None)
+                } else if contents.ignored.contains_key(identifier) {
+                    BankBooking::refused(identifier, "ALREADY_IGNORED", "this transaction was ignored already")
                 } else {
-                    BankBooking::refused(id, "NOT_IN_INBOX", "no such transaction waits in the bank inbox")
+                    BankBooking::refused(identifier, "NOT_IN_INBOX", "no such transaction waits in the bank inbox")
                 }
             })
             .collect::<Vec<_>>()
@@ -717,7 +751,7 @@ pub(super) async fn ignore_bank_transactions(
             let error = failed(error.into());
             Ok(items
                 .iter()
-                .map(|item| BankBooking::failed(&item.transaction_id, &error))
+                .map(|item| BankBooking::failed(&item.transaction_identifier, &error))
                 .collect())
         }
     }
@@ -729,11 +763,11 @@ mod tests {
 
     use crate::access_control::Role;
     use crate::graphql::plaid::tests::{code, mapped, operator, page, run, JOURNAL};
-    use crate::plaid::tests::{self as mock, ITEM_ID};
+    use crate::plaid::tests::{self as mock, ITEM_IDENTIFIER};
 
     fn fetch() -> String {
         format!(
-            r#"mutation {{ fetchBankTransactions(itemId: "{ITEM_ID}") {{ added updated dropped alreadyBooked alreadyInInbox skippedPending skippedUnmapped skippedBeforeStart needsReview {{ transactionId reason }} stoppedBy }} }}"#
+            r#"mutation {{ fetchBankTransactions(itemId: "{ITEM_IDENTIFIER}") {{ added updated dropped alreadyBooked alreadyInInbox skippedPending skippedUnmapped skippedBeforeStart needsReview {{ transactionId reason }} stoppedBy }} }}"#
         )
     }
 
@@ -766,12 +800,12 @@ mod tests {
     #[tokio::test]
     async fn a_fetch_fills_the_inbox_and_writes_nothing() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![
-                mock::sync_transaction("t1", "acc1", 12.34, "2026-11-01", false),
-                mock::sync_transaction("t2", "acc1", 3.0, "2026-11-02", true),
-                mock::sync_transaction("t3", "acc2", 50.0, "2026-11-02", false),
-                mock::sync_transaction("t4", "acc1", -200.0, "2026-11-03", false),
+                mock::synchronize_transaction("t1", "acc1", 12.34, "2026-11-01", false),
+                mock::synchronize_transaction("t2", "acc1", 3.0, "2026-11-02", true),
+                mock::synchronize_transaction("t3", "acc2", 50.0, "2026-11-02", false),
+                mock::synchronize_transaction("t4", "acc1", -200.0, "2026-11-03", false),
             ],
             vec![],
             vec![],
@@ -802,15 +836,15 @@ mod tests {
         let deposit = &inbox["data"]["bankInbox"]["transactions"][1];
         assert_eq!(deposit["amount"]["number"], "200.0");
 
-        let on_disk = crate::bank_inbox::BankInbox::open(fixture._dir.path()).unwrap();
+        let on_disk = crate::bank_inbox::BankInbox::open(fixture._directory.path()).unwrap();
         assert_eq!(on_disk.contents().waiting.len(), 2);
 
         // Plaid sends the same page again (a restart of its pages): nothing
         // is added twice.
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![
-                mock::sync_transaction("t1", "acc1", 12.34, "2026-11-01", false),
-                mock::sync_transaction("t4", "acc1", -200.0, "2026-11-03", false),
+                mock::synchronize_transaction("t1", "acc1", 12.34, "2026-11-01", false),
+                mock::synchronize_transaction("t4", "acc1", -200.0, "2026-11-03", false),
             ],
             vec![],
             vec![],
@@ -835,24 +869,24 @@ mod tests {
     #[tokio::test]
     async fn plaids_changes_reach_what_still_waits() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![
-                mock::sync_transaction("t1", "acc1", 12.34, "2026-11-01", false),
-                mock::sync_transaction("t2", "acc1", 5.0, "2026-11-02", false),
+                mock::synchronize_transaction("t1", "acc1", 12.34, "2026-11-01", false),
+                mock::synchronize_transaction("t2", "acc1", 5.0, "2026-11-02", false),
             ],
             vec![],
             vec![],
         ));
         operator(&fixture.schema, &fetch()).await;
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 12.34,
                 "2026-11-01",
                 false,
             )],
-            vec![mock::sync_transaction(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 15.0,
@@ -899,10 +933,10 @@ mod tests {
     /// Bug-catch: a sync that does not look at the inbox books a transaction
     /// the bookkeeper is about to book — two entries for one payment.
     #[tokio::test]
-    async fn sync_bank_leaves_the_inbox_alone() {
+    async fn synchronize_bank_leaves_the_inbox_alone() {
         let fixture = mapped(true).await;
         let t1 = || {
-            vec![mock::sync_transaction(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 12.34,
@@ -910,13 +944,14 @@ mod tests {
                 false,
             )]
         };
-        fixture.mock.sync_page(page(t1(), vec![], vec![]));
+        fixture.mock.synchronize_page(page(t1(), vec![], vec![]));
         operator(&fixture.schema, &fetch()).await;
-        fixture.mock.sync_page(page(t1(), vec![], vec![]));
+        fixture.mock.synchronize_page(page(t1(), vec![], vec![]));
 
-        let sync =
-            format!(r#"mutation {{ syncBank(itemId: "{ITEM_ID}") {{ imported inInbox }} }}"#);
-        let body = operator(&fixture.schema, &sync).await;
+        let synchronize = format!(
+            r#"mutation {{ syncBank(itemId: "{ITEM_IDENTIFIER}") {{ imported inInbox }} }}"#
+        );
+        let body = operator(&fixture.schema, &synchronize).await;
         assert!(body["errors"].is_null(), "{body}");
         assert_eq!(body["data"]["syncBank"]["imported"], 0, "{body}");
         assert_eq!(body["data"]["syncBank"]["inInbox"], 1);
@@ -933,20 +968,20 @@ mod tests {
     /// the change never comes again and the bookkeeper books what the bank
     /// has undone.
     #[tokio::test]
-    async fn sync_bank_takes_plaids_changes_to_what_waits() {
+    async fn synchronize_bank_takes_plaids_changes_to_what_waits() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![
-                mock::sync_transaction("t1", "acc1", 12.34, "2026-11-01", false),
-                mock::sync_transaction("t2", "acc1", 5.0, "2026-11-02", false),
+                mock::synchronize_transaction("t1", "acc1", 12.34, "2026-11-01", false),
+                mock::synchronize_transaction("t2", "acc1", 5.0, "2026-11-02", false),
             ],
             vec![],
             vec![],
         ));
         operator(&fixture.schema, &fetch()).await;
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![],
-            vec![mock::sync_transaction(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 15.0,
@@ -955,8 +990,9 @@ mod tests {
             )],
             vec!["t2"],
         ));
-        let sync = format!(r#"mutation {{ syncBank(itemId: "{ITEM_ID}") {{ imported }} }}"#);
-        let body = operator(&fixture.schema, &sync).await;
+        let synchronize =
+            format!(r#"mutation {{ syncBank(itemId: "{ITEM_IDENTIFIER}") {{ imported }} }}"#);
+        let body = operator(&fixture.schema, &synchronize).await;
         assert!(body["errors"].is_null(), "{body}");
         let inbox = run(&fixture.schema, Role::Write, INBOX).await;
         assert_eq!(inbox["data"]["bankInbox"]["total"], 1, "{inbox}");
@@ -965,10 +1001,10 @@ mod tests {
             "-15.0"
         );
 
-        let disconnect = format!(r#"mutation {{ disconnectBank(itemId: "{ITEM_ID}") }}"#);
+        let disconnect = format!(r#"mutation {{ disconnectBank(itemId: "{ITEM_IDENTIFIER}") }}"#);
         let body = operator(&fixture.schema, &disconnect).await;
         assert_eq!(body["data"]["disconnectBank"], true, "{body}");
-        let on_disk = crate::bank_inbox::BankInbox::open(fixture._dir.path()).unwrap();
+        let on_disk = crate::bank_inbox::BankInbox::open(fixture._directory.path()).unwrap();
         assert!(
             on_disk.contents().waiting.is_empty(),
             "the bank's waiting transactions are dropped"
@@ -985,8 +1021,8 @@ mod tests {
     #[tokio::test]
     async fn a_transaction_sent_again_is_taken_as_it_is_now() {
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t9",
                 "acc1",
                 7.0,
@@ -996,11 +1032,12 @@ mod tests {
             vec![],
             vec![],
         ));
-        let sync = format!(r#"mutation {{ syncBank(itemId: "{ITEM_ID}") {{ imported }} }}"#);
-        let body = operator(&fixture.schema, &sync).await;
+        let synchronize =
+            format!(r#"mutation {{ syncBank(itemId: "{ITEM_IDENTIFIER}") {{ imported }} }}"#);
+        let body = operator(&fixture.schema, &synchronize).await;
         assert_eq!(body["data"]["syncBank"]["imported"], 1, "{body}");
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 10.0,
@@ -1012,10 +1049,10 @@ mod tests {
         ));
         operator(&fixture.schema, &fetch()).await;
 
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![
-                mock::sync_transaction("t1", "acc1", 12.0, "2026-11-01", false),
-                mock::sync_transaction("t9", "acc1", 8.0, "2026-11-01", false),
+                mock::synchronize_transaction("t1", "acc1", 12.0, "2026-11-01", false),
+                mock::synchronize_transaction("t9", "acc1", 8.0, "2026-11-01", false),
             ],
             vec![],
             vec![],
@@ -1057,8 +1094,8 @@ mod tests {
     async fn a_page_is_not_passed_until_the_inbox_holds_it() {
         use std::os::unix::fs::PermissionsExt;
         let fixture = mapped(true).await;
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 12.34,
@@ -1070,7 +1107,7 @@ mod tests {
         ));
         operator(&fixture.schema, &fetch()).await;
         let mut next = page(
-            vec![mock::sync_transaction(
+            vec![mock::synchronize_transaction(
                 "t2",
                 "acc1",
                 5.0,
@@ -1081,16 +1118,16 @@ mod tests {
             vec![],
         );
         next["next_cursor"] = json!("c2");
-        fixture.mock.sync_page(next);
+        fixture.mock.synchronize_page(next);
 
-        let folder = fixture._dir.path();
+        let folder = fixture._directory.path();
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).unwrap();
         let body = operator(&fixture.schema, &fetch()).await;
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(code(&body), Some("BANK_INBOX"), "{body}");
 
         operator(&fixture.schema, &fetch()).await;
-        let bodies = fixture.mock.sync_bodies();
+        let bodies = fixture.mock.synchronize_bodies();
         assert_eq!(
             bodies[bodies.len() - 1]["cursor"],
             "c1",
@@ -1108,10 +1145,10 @@ mod tests {
         )
         .await;
         assert!(body["errors"].is_null(), "{body}");
-        fixture.mock.sync_page(page(
+        fixture.mock.synchronize_page(page(
             vec![
-                mock::sync_transaction("t1", "acc1", 12.34, "2026-11-01", false),
-                mock::sync_transaction("t4", "acc1", -200.0, "2026-11-03", false),
+                mock::synchronize_transaction("t1", "acc1", 12.34, "2026-11-01", false),
+                mock::synchronize_transaction("t4", "acc1", -200.0, "2026-11-03", false),
             ],
             vec![],
             vec![],
@@ -1136,12 +1173,12 @@ mod tests {
     const BOOKED: &str =
         "{ journal { flag payee narration links enteredBy postings { account amount { number currency } } } }";
 
-    fn booked(journal: &Value, transaction_id: &str) -> Vec<Value> {
+    fn booked(journal: &Value, transaction_identifier: &str) -> Vec<Value> {
         journal["data"]["journal"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|entry| entry["links"] == json!([format!("plaid-{transaction_id}")]))
+            .filter(|entry| entry["links"] == json!([format!("plaid-{transaction_identifier}")]))
             .cloned()
             .collect()
     }
@@ -1261,7 +1298,7 @@ mod tests {
             let body = operator(
                 schema,
                 &format!(
-                    r#"mutation {{ unmapBankAccount(itemId: "{ITEM_ID}", accountId: "acc1") {{ itemId }} }}"#
+                    r#"mutation {{ unmapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1") {{ itemId }} }}"#
                 ),
             )
             .await;
@@ -1269,7 +1306,7 @@ mod tests {
             let body = operator(
                 schema,
                 &format!(
-                    r#"mutation {{ mapBankAccount(itemId: "{ITEM_ID}", accountId: "acc1", ledgerAccount: "Assets:Bank:Checking", importFrom: "2026-01-01") {{ itemId }} }}"#
+                    r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1", ledgerAccount: "Assets:Bank:Checking", importFrom: "2026-01-01") {{ itemId }} }}"#
                 ),
             )
             .await;
@@ -1299,13 +1336,13 @@ mod tests {
         let line = |text: &str| logged.lines().any(|line| line.contains(text));
         assert!(
             line(&format!(
-                "bank account unmapped item_id={ITEM_ID} account_id=acc1"
+                "bank account unmapped item_id={ITEM_IDENTIFIER} account_id=acc1"
             )),
             "{logged}"
         );
         assert!(
             line(&format!(
-                "bank account mapped item_id={ITEM_ID} account_id=acc1 \
+                "bank account mapped item_id={ITEM_IDENTIFIER} account_id=acc1 \
                  ledger_account=Assets:Bank:Checking import_from=2026-01-01"
             )),
             "{logged}"
@@ -1343,7 +1380,7 @@ mod tests {
             "{body}"
         );
         assert!(booked(&operator(&fixture.schema, BOOKED).await, "t1").is_empty());
-        let on_disk = crate::bank_inbox::BankInbox::open(fixture._dir.path()).unwrap();
+        let on_disk = crate::bank_inbox::BankInbox::open(fixture._directory.path()).unwrap();
         let ignored = &on_disk.contents().ignored["t1"];
         assert_eq!(
             ignored.reason.as_deref(),
@@ -1351,8 +1388,8 @@ mod tests {
         );
         assert_eq!(ignored.by, "u_0123456789abcdef");
 
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 12.34,
@@ -1493,8 +1530,8 @@ mod tests {
         fixture
             .mock
             .delay("/transactions/sync", std::time::Duration::from_millis(500));
-        fixture.mock.sync_page(page(
-            vec![mock::sync_transaction(
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
                 "t1",
                 "acc1",
                 12.34,
@@ -1570,7 +1607,7 @@ mod tests {
         assert_eq!(results[2]["code"], "NOT_IN_INBOX");
 
         let unmap = format!(
-            r#"mutation {{ unmapBankAccount(itemId: "{ITEM_ID}", accountId: "acc1") {{ itemId }} }}"#
+            r#"mutation {{ unmapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1") {{ itemId }} }}"#
         );
         let body = operator(&fixture.schema, &unmap).await;
         assert!(body["errors"].is_null(), "{body}");

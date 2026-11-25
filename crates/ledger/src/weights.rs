@@ -5,7 +5,7 @@
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
-use crate::model::{Amount, CostSpec, Posting, PriceSpec};
+use crate::model::{Amount, CostSpecification, Posting, PriceSpecification};
 use crate::parse::is_valid_cost_or_price_number;
 
 /// A weight: an amount in a single currency that contributes to the I1 sum.
@@ -38,7 +38,7 @@ pub fn posting_weight(posting: &Posting) -> Result<Option<Weight>, WeightError> 
     check_cost_and_price_numbers(posting)?;
 
     let amount = match &posting.amount {
-        Some(a) => a,
+        Some(posting_amount) => posting_amount,
         None => return Ok(None), // elided — resolved separately
     };
 
@@ -61,7 +61,7 @@ pub fn posting_weight(posting: &Posting) -> Result<Option<Weight>, WeightError> 
 
 /// Reject the posting shapes the canonical serializer cannot distinguish (L-15).
 ///
-/// `compute_content_id` hashes the economic serialization, so the serializer has
+/// `compute_content_identifier` hashes the economic serialization, so the serializer has
 /// to be *injective over the shapes a directive can hold*: if two distinct
 /// `Posting` values render to the same bytes, the two directives containing them
 /// get one content id. In a G-Set DAG keyed by that id the second arrival is
@@ -77,7 +77,7 @@ pub fn posting_weight(posting: &Posting) -> Result<Option<Weight>, WeightError> 
 ///   output. The shape is economically meaningless anyway: a cost or price is a
 ///   conversion *rate* for a number that is not there, and I2's resolution fills
 ///   the amount in from the imbalance without consulting either.
-/// * **`CostSpec { amount: None, date: Some(..) }`** — `cost.date` is written
+/// * **`CostSpecification { amount: None, date: Some(..) }`** — `cost.date` is written
 ///   inside `if let Some(cost_amount)`, so an amount-less cost drops its date and
 ///   emits a bare `{}`. A lot date with no lot cost identifies nothing.
 ///
@@ -153,8 +153,8 @@ fn check_cost_and_price_numbers(posting: &Posting) -> Result<(), WeightError> {
     }
     if let Some(ref price) = posting.price {
         let (label, price_amount) = match price {
-            PriceSpec::Unit(amount) => ("unit price", amount),
-            PriceSpec::Total(amount) => ("total price", amount),
+            PriceSpecification::Unit(amount) => ("unit price", amount),
+            PriceSpecification::Total(amount) => ("total price", amount),
         };
         if !is_valid_cost_or_price_number(price_amount.number) {
             return Err(reject(label, price_amount));
@@ -167,7 +167,7 @@ fn check_cost_and_price_numbers(posting: &Posting) -> Result<(), WeightError> {
 ///
 /// Returns `Err(WeightError::AmountOverflow)` if the product exceeds `Decimal`'s
 /// range, so untrusted amounts cannot panic the arithmetic.
-fn cost_weight(amount: &Amount, cost: &CostSpec) -> Result<Weight, WeightError> {
+fn cost_weight(amount: &Amount, cost: &CostSpecification) -> Result<Weight, WeightError> {
     match &cost.amount {
         Some(cost_amount) => {
             let product = amount
@@ -200,9 +200,9 @@ fn cost_weight(amount: &Amount, cost: &CostSpec) -> Result<Weight, WeightError> 
 /// Returns `Err(WeightError::AmountOverflow)` if the unit-price product exceeds
 /// `Decimal`'s range. (The total-price arm only negates/abs-es, which cannot
 /// overflow a sign-magnitude `Decimal`.)
-fn price_weight(amount: &Amount, price: &PriceSpec) -> Result<Weight, WeightError> {
+fn price_weight(amount: &Amount, price: &PriceSpecification) -> Result<Weight, WeightError> {
     match price {
-        PriceSpec::Unit(price_amount) => {
+        PriceSpecification::Unit(price_amount) => {
             let product = amount
                 .number
                 .checked_mul(price_amount.number)
@@ -217,7 +217,7 @@ fn price_weight(amount: &Amount, price: &PriceSpec) -> Result<Weight, WeightErro
                 currency: price_amount.currency.clone(),
             })
         }
-        PriceSpec::Total(total_amount) => {
+        PriceSpecification::Total(total_amount) => {
             // Sign of total follows sign of the posting amount.
             let signed = if amount.number.is_sign_negative() {
                 -total_amount.number.abs()
@@ -365,16 +365,16 @@ pub enum WeightError {
 }
 
 impl std::fmt::Display for WeightError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WeightError::CostAndPriceOnSamePosting { account } => {
-                write!(f, "Posting on {account} has both cost and price")
+                write!(formatter, "Posting on {account} has both cost and price")
             }
             WeightError::ElisionInvalid { reason } => {
-                write!(f, "Cannot resolve elided posting: {reason}")
+                write!(formatter, "Cannot resolve elided posting: {reason}")
             }
             WeightError::AmountOverflow { detail } => {
-                write!(f, "Amount arithmetic overflow: {detail}")
+                write!(formatter, "Amount arithmetic overflow: {detail}")
             }
             WeightError::NonPositiveCostOrPrice {
                 account,
@@ -382,12 +382,12 @@ impl std::fmt::Display for WeightError {
                 amount,
                 currency,
             } => write!(
-                f,
+                formatter,
                 "Posting on {account} has a {label} of {amount} {currency}: \
                  cost and price numbers must be greater than zero"
             ),
             WeightError::IndistinguishablePostingShape { account, detail } => {
-                write!(f, "Posting on {account}: {detail}")
+                write!(formatter, "Posting on {account}: {detail}")
             }
         }
     }
@@ -442,7 +442,7 @@ mod tests {
                 number: dec!(10),
                 currency: "AAPL".to_owned(),
             }),
-            cost: Some(CostSpec {
+            cost: Some(CostSpecification {
                 amount: Some(Amount {
                     number: dec!(150),
                     currency: "USD".to_owned(),
@@ -466,7 +466,7 @@ mod tests {
                 currency: "EUR".to_owned(),
             }),
             cost: None,
-            price: Some(PriceSpec::Unit(Amount {
+            price: Some(PriceSpecification::Unit(Amount {
                 number: dec!(1.10),
                 currency: "USD".to_owned(),
             })),
@@ -486,7 +486,7 @@ mod tests {
                 currency: "EUR".to_owned(),
             }),
             cost: None,
-            price: Some(PriceSpec::Total(Amount {
+            price: Some(PriceSpecification::Total(Amount {
                 number: dec!(110),
                 currency: "USD".to_owned(),
             })),
@@ -506,7 +506,7 @@ mod tests {
                 currency: "EUR".to_owned(),
             }),
             cost: None,
-            price: Some(PriceSpec::Total(Amount {
+            price: Some(PriceSpecification::Total(Amount {
                 number: dec!(110),
                 currency: "USD".to_owned(),
             })),
@@ -524,21 +524,24 @@ mod tests {
                 number: dec!(10),
                 currency: "AAPL".to_owned(),
             }),
-            cost: Some(CostSpec {
+            cost: Some(CostSpecification {
                 amount: Some(Amount {
                     number: dec!(150),
                     currency: "USD".to_owned(),
                 }),
                 date: None,
             }),
-            price: Some(PriceSpec::Unit(Amount {
+            price: Some(PriceSpecification::Unit(Amount {
                 number: dec!(160),
                 currency: "USD".to_owned(),
             })),
             metadata: BTreeMap::new(),
         };
-        let err = posting_weight(&posting).unwrap_err();
-        assert!(matches!(err, WeightError::CostAndPriceOnSamePosting { .. }));
+        let error = posting_weight(&posting).unwrap_err();
+        assert!(matches!(
+            error,
+            WeightError::CostAndPriceOnSamePosting { .. }
+        ));
     }
 
     #[test]
@@ -602,8 +605,8 @@ mod tests {
             elided_posting("Equity:Opening"),
         ];
         let (sums, _) = sum_weights(&postings).unwrap();
-        let err = resolve_elided(&sums).unwrap_err();
-        assert!(matches!(err, WeightError::ElisionInvalid { .. }));
+        let error = resolve_elided(&sums).unwrap_err();
+        assert!(matches!(error, WeightError::ElisionInvalid { .. }));
     }
 
     // ── L-27: the fill must be a function of the transaction, not of iteration order ──
@@ -637,8 +640,8 @@ mod tests {
         ];
         let (sums, elided) = sum_weights(&postings).unwrap();
         assert_eq!(elided, 1);
-        let err = resolve_elided(&sums).unwrap_err();
-        match err {
+        let error = resolve_elided(&sums).unwrap_err();
+        match error {
             WeightError::ElisionInvalid { ref reason } => {
                 assert!(
                     reason.contains("EUR, USD") && reason.contains("ambiguous"),
@@ -654,9 +657,9 @@ mod tests {
         // Nothing but elided postings: there is not even a currency to name.
         let postings = vec![elided_posting("Equity:Opening")];
         let (sums, _) = sum_weights(&postings).unwrap();
-        let err = resolve_elided(&sums).unwrap_err();
+        let error = resolve_elided(&sums).unwrap_err();
         assert!(matches!(
-            err,
+            error,
             WeightError::ElisionInvalid { ref reason } if reason.contains("No currencies")
         ));
     }
@@ -713,8 +716,8 @@ mod tests {
             plain_posting("Assets:A", Decimal::MAX, "USD"),
             plain_posting("Assets:B", Decimal::MAX, "USD"),
         ];
-        let err = sum_weights(&postings).unwrap_err();
-        assert!(matches!(err, WeightError::AmountOverflow { .. }));
+        let error = sum_weights(&postings).unwrap_err();
+        assert!(matches!(error, WeightError::AmountOverflow { .. }));
     }
 
     #[test]
@@ -726,7 +729,7 @@ mod tests {
                 number: dec!(10),
                 currency: "AAPL".to_owned(),
             }),
-            cost: Some(CostSpec {
+            cost: Some(CostSpecification {
                 amount: Some(Amount {
                     number: Decimal::MAX,
                     currency: "USD".to_owned(),
@@ -736,8 +739,8 @@ mod tests {
             price: None,
             metadata: BTreeMap::new(),
         };
-        let err = posting_weight(&posting).unwrap_err();
-        assert!(matches!(err, WeightError::AmountOverflow { .. }));
+        let error = posting_weight(&posting).unwrap_err();
+        assert!(matches!(error, WeightError::AmountOverflow { .. }));
     }
 
     #[test]
@@ -750,14 +753,14 @@ mod tests {
                 currency: "EUR".to_owned(),
             }),
             cost: None,
-            price: Some(PriceSpec::Unit(Amount {
+            price: Some(PriceSpecification::Unit(Amount {
                 number: Decimal::MAX,
                 currency: "USD".to_owned(),
             })),
             metadata: BTreeMap::new(),
         };
-        let err = posting_weight(&posting).unwrap_err();
-        assert!(matches!(err, WeightError::AmountOverflow { .. }));
+        let error = posting_weight(&posting).unwrap_err();
+        assert!(matches!(error, WeightError::AmountOverflow { .. }));
     }
 
     // ── L-15: shapes the serializer cannot distinguish are refused ───────
@@ -767,7 +770,7 @@ mod tests {
         // The shape `serialize::tests::test_l15_elided_posting_swallows_its_
         // cost_and_price` shows collapsing into a bare account line.
         let mut with_cost = elided_posting("Equity:Opening");
-        with_cost.cost = Some(CostSpec {
+        with_cost.cost = Some(CostSpecification {
             amount: Some(Amount {
                 number: dec!(150),
                 currency: "USD".to_owned(),
@@ -775,19 +778,19 @@ mod tests {
             date: None,
         });
         let mut with_price = elided_posting("Equity:Opening");
-        with_price.price = Some(PriceSpec::Unit(Amount {
+        with_price.price = Some(PriceSpecification::Unit(Amount {
             number: dec!(1.10),
             currency: "USD".to_owned(),
         }));
 
         for posting in [with_cost, with_price] {
-            let err = posting_weight(&posting).unwrap_err();
+            let error = posting_weight(&posting).unwrap_err();
             assert!(
-                matches!(err, WeightError::IndistinguishablePostingShape { ref account, .. }
+                matches!(error, WeightError::IndistinguishablePostingShape { ref account, .. }
                     if account == "Equity:Opening"),
-                "got {err:?}"
+                "got {error:?}"
             );
-            assert!(err.to_string().contains("elided amount"), "{err}");
+            assert!(error.to_string().contains("elided amount"), "{error}");
         }
     }
 
@@ -796,16 +799,19 @@ mod tests {
         // `serialize::tests::test_l15_empty_cost_swallows_its_date` shows the
         // date being dropped from the emitted `{}`.
         let mut posting = posting_with_cost(dec!(1));
-        posting.cost = Some(CostSpec {
+        posting.cost = Some(CostSpecification {
             amount: None,
             date: Some(chrono::NaiveDate::from_ymd_opt(2020, 3, 4).unwrap()),
         });
-        let err = posting_weight(&posting).unwrap_err();
+        let error = posting_weight(&posting).unwrap_err();
         assert!(
-            matches!(err, WeightError::IndistinguishablePostingShape { .. }),
-            "got {err:?}"
+            matches!(error, WeightError::IndistinguishablePostingShape { .. }),
+            "got {error:?}"
         );
-        assert!(err.to_string().contains("must not carry a date"), "{err}");
+        assert!(
+            error.to_string().contains("must not carry a date"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -816,7 +822,7 @@ mod tests {
             .unwrap()
             .is_none());
         let mut empty_cost = posting_with_cost(dec!(1));
-        empty_cost.cost = Some(CostSpec {
+        empty_cost.cost = Some(CostSpecification {
             amount: None,
             date: None,
         });
@@ -835,7 +841,7 @@ mod tests {
                 number: dec!(10),
                 currency: "AAPL".to_owned(),
             }),
-            cost: Some(CostSpec {
+            cost: Some(CostSpecification {
                 amount: Some(Amount {
                     number,
                     currency: "USD".to_owned(),
@@ -847,7 +853,7 @@ mod tests {
         }
     }
 
-    fn posting_with_price(price: PriceSpec) -> Posting {
+    fn posting_with_price(price: PriceSpecification) -> Posting {
         Posting {
             account: "Assets:Foreign".to_owned(),
             amount: Some(Amount {
@@ -865,8 +871,8 @@ mod tests {
         // `10 AAPL {0 USD}` weighs 0 USD, so it balances against *nothing* —
         // and so would `10_000_000 AAPL {0 USD}`. The I1 check cannot see the
         // difference, and the read model reports the AAPL as real holdings.
-        let err = posting_weight(&posting_with_cost(dec!(0))).unwrap_err();
-        match err {
+        let error = posting_weight(&posting_with_cost(dec!(0))).unwrap_err();
+        match error {
             WeightError::NonPositiveCostOrPrice {
                 ref account,
                 label,
@@ -880,16 +886,16 @@ mod tests {
             }
             other => panic!("expected NonPositiveCostOrPrice, got {other:?}"),
         }
-        assert!(err.to_string().contains("must be greater than zero"));
+        assert!(error.to_string().contains("must be greater than zero"));
     }
 
     #[test]
     fn test_negative_cost_number_is_rejected() {
         // Distinct from `test_negative_cost_weight`, which sells stock with a
         // negative POSTING number at a positive rate — that stays legal.
-        let err = posting_weight(&posting_with_cost(dec!(-150))).unwrap_err();
+        let error = posting_weight(&posting_with_cost(dec!(-150))).unwrap_err();
         assert!(matches!(
-            err,
+            error,
             WeightError::NonPositiveCostOrPrice { label: "cost", .. }
         ));
     }
@@ -897,20 +903,20 @@ mod tests {
     #[test]
     fn test_zero_and_negative_prices_are_rejected() {
         for number in [dec!(0), dec!(-1.10)] {
-            let err = posting_weight(&posting_with_price(PriceSpec::Unit(Amount {
+            let error = posting_weight(&posting_with_price(PriceSpecification::Unit(Amount {
                 number,
                 currency: "USD".to_owned(),
             })))
             .unwrap_err();
             assert!(
                 matches!(
-                    err,
+                    error,
                     WeightError::NonPositiveCostOrPrice {
                         label: "unit price",
                         ..
                     }
                 ),
-                "got {err:?}"
+                "got {error:?}"
             );
         }
     }
@@ -921,13 +927,13 @@ mod tests {
         // re-signs from the posting, so `@@ -110 USD` and `@@ 110 USD` produce
         // the IDENTICAL weight — two transactions that balance the same, hash
         // differently, and read differently to a human.
-        let err = posting_weight(&posting_with_price(PriceSpec::Total(Amount {
+        let error = posting_weight(&posting_with_price(PriceSpecification::Total(Amount {
             number: dec!(-110),
             currency: "USD".to_owned(),
         })))
         .unwrap_err();
         assert!(matches!(
-            err,
+            error,
             WeightError::NonPositiveCostOrPrice {
                 label: "total price",
                 ..
@@ -971,7 +977,7 @@ mod tests {
             dec!(0.0000000010)
         );
         assert_eq!(
-            posting_weight(&posting_with_price(PriceSpec::Unit(Amount {
+            posting_weight(&posting_with_price(PriceSpecification::Unit(Amount {
                 number: dec!(1.10),
                 currency: "USD".to_owned(),
             })))
@@ -981,7 +987,7 @@ mod tests {
             dec!(110.00)
         );
         assert_eq!(
-            posting_weight(&posting_with_price(PriceSpec::Total(Amount {
+            posting_weight(&posting_with_price(PriceSpecification::Total(Amount {
                 number: dec!(110),
                 currency: "USD".to_owned(),
             })))
@@ -992,7 +998,7 @@ mod tests {
         );
 
         let mut empty_cost = posting_with_cost(dec!(1));
-        empty_cost.cost = Some(CostSpec {
+        empty_cost.cost = Some(CostSpecification {
             amount: None,
             date: None,
         });
@@ -1015,7 +1021,7 @@ mod tests {
                         number: units,
                         currency: "AAPL".to_owned(),
                     }),
-                    cost: Some(CostSpec {
+                    cost: Some(CostSpecification {
                         amount: Some(Amount {
                             number: dec!(0),
                             currency: "USD".to_owned(),
@@ -1043,7 +1049,7 @@ mod tests {
                 number: dec!(-10),
                 currency: "AAPL".to_owned(),
             }),
-            cost: Some(CostSpec {
+            cost: Some(CostSpecification {
                 amount: Some(Amount {
                     number: dec!(150),
                     currency: "USD".to_owned(),

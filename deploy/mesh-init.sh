@@ -142,7 +142,7 @@ if [[ "${1:-}" == "--ledger" ]]; then
   for node in 0 1 2; do
     # The settings go in through stdin to a file only the node's user reads.
     out=$(settings '{}' | on "$node" sh -c \
-      'f=$(mktemp) && cat > "$f" && gl-node ledger add "$1" --settings "$f"; s=$?; rm -f "$f"; exit $s' \
+      'settings_file=$(mktemp) && cat > "$settings_file" && gl-node ledger add "$1" --settings "$settings_file"; status=$?; rm -f "$settings_file"; exit $status' \
       sh "$name") || fail "node-$node did not add $name (its answer is above)"
     added+=("$node")
     id=$(printf '%s\n' "$out" | sed -n 's/^ *node id: *\([0-9a-f]\{64\}\)$/\1/p')

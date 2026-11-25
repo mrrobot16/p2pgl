@@ -32,7 +32,7 @@ use axum::response::{IntoResponse, Response};
 use tracing::{error, info, Instrument};
 
 use crate::config::{
-    is_valid_ledger_name, ledgers_in_conflict, LedgerConfig, DEFAULT_LEDGER, LEDGER_FILE,
+    is_valid_ledger_name, ledgers_in_conflict, LedgerConfiguration, DEFAULT_LEDGER, LEDGER_FILE,
 };
 use crate::ledger_runtime::{self, NodeSettings, RunningLedger};
 use crate::ledgers::{LedgerState, Ledgers, Taken};
@@ -41,11 +41,11 @@ use crate::request_log::{RequestNote, RootFields};
 
 /// The longest `ledger.json` `addLedger` writes: settings are a few hundred
 /// bytes; a long allowlist fits many times over.
-const MAX_SETTINGS_BYTES: usize = 64 * 1024;
+const MAXIMUM_SETTINGS_BYTES: usize = 64 * 1024;
 
 /// The node schema's complexity budget, and a change's cost within it: one
 /// change per request, so one request never adds a hundred ledgers.
-const NODE_MAX_COMPLEXITY: usize = 1000;
+const NODE_MAXIMUM_COMPLEXITY: usize = 1000;
 const CHANGE_COMPLEXITY: usize = 600;
 
 /// The node endpoint's schema.
@@ -55,9 +55,9 @@ pub(crate) type NodeSchema = Schema<NodeQuery, NodeMutation, EmptySubscription>;
 /// folders are.
 pub(crate) struct NodeAdmin {
     ledgers: Ledgers,
-    ledgers_dir: PathBuf,
+    ledgers_directory: PathBuf,
     node: NodeSettings,
-    max_ledgers: usize,
+    maximum_ledgers: usize,
     /// Held for each change, and by the node's shutdown: one at a time.
     busy: tokio::sync::Mutex<()>,
 }
@@ -78,31 +78,34 @@ pub(crate) fn refused(code: &'static str, message: impl Into<String>) -> Refusal
 
 impl Refusal {
     fn into_error(self) -> async_graphql::Error {
-        async_graphql::Error::new(self.message).extend_with(|_, ext| ext.set("code", self.code))
+        async_graphql::Error::new(self.message)
+            .extend_with(|_, extension| extension.set("code", self.code))
     }
 }
 
 /// One ledger, as the node endpoint shows it.
 #[derive(SimpleObject, Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LedgerInfo {
+#[graphql(name = "LedgerInfo")]
+pub(crate) struct LedgerInformation {
     pub name: String,
     pub served: bool,
     /// Why it is not served.
     pub reason: Option<String>,
     /// Its node id, for the other nodes' `p2p.bootstrapEndpointIds`; none
     /// when it neither signs nor replicates.
-    pub node_id: Option<String>,
+    #[graphql(name = "nodeId")]
+    pub node_identifier: Option<String>,
     /// The UDP port its P2P endpoint listens on, when fixed.
     pub listen_port: Option<u16>,
 }
 
-impl From<LedgerState> for LedgerInfo {
+impl From<LedgerState> for LedgerInformation {
     fn from(state: LedgerState) -> Self {
-        LedgerInfo {
+        LedgerInformation {
             name: state.name,
             served: state.reason.is_none(),
             reason: state.reason,
-            node_id: state.node_id,
+            node_identifier: state.node_identifier,
             listen_port: state.listen_port,
         }
     }
@@ -120,7 +123,7 @@ pub(crate) struct RemovedLedger {
 /// server's operator to accept (step 5).
 #[derive(SimpleObject, Debug, Clone)]
 pub(crate) struct JoinedLedger {
-    pub ledger: LedgerInfo,
+    pub ledger: LedgerInformation,
     pub reply: String,
     /// The node ids this server now trusts for the company: every server the
     /// invitation named, the inviter first. Each must accept the reply.
@@ -130,23 +133,24 @@ pub(crate) struct JoinedLedger {
 /// A reply accepted: the node now trusted, and where (step 5).
 #[derive(SimpleObject, Debug, Clone)]
 pub(crate) struct AcceptedLedger {
-    pub ledger: LedgerInfo,
-    pub node_id: String,
+    pub ledger: LedgerInformation,
+    #[graphql(name = "nodeId")]
+    pub node_identifier: String,
     pub address: String,
 }
 
 impl NodeAdmin {
     pub(crate) fn new(
         ledgers: Ledgers,
-        ledgers_dir: PathBuf,
+        ledgers_directory: PathBuf,
         node: NodeSettings,
-        max_ledgers: usize,
+        maximum_ledgers: usize,
     ) -> Self {
         NodeAdmin {
             ledgers,
-            ledgers_dir,
+            ledgers_directory,
             node,
-            max_ledgers,
+            maximum_ledgers,
             busy: tokio::sync::Mutex::new(()),
         }
     }
@@ -162,7 +166,7 @@ impl NodeAdmin {
     }
 
     fn folder(&self, name: &str) -> PathBuf {
-        self.ledgers_dir.join(name)
+        self.ledgers_directory.join(name)
     }
 
     /// `name` as a folder ledger's: a valid name, not the config file's.
@@ -186,14 +190,14 @@ impl NodeAdmin {
 
     /// The ledgers in conflict with `config` as `name`, beside every other
     /// ledger served — the rules boot applies (`ledgers_in_conflict`).
-    async fn conflict(&self, name: &str, config: &LedgerConfig) -> Option<String> {
-        let others = self.ledgers.served_configs(name).await;
-        let mut all: Vec<(&str, &LedgerConfig)> = others
+    async fn conflict(&self, name: &str, configuration: &LedgerConfiguration) -> Option<String> {
+        let others = self.ledgers.served_configurations(name).await;
+        let mut all: Vec<(&str, &LedgerConfiguration)> = others
             .iter()
-            .map(|(name, config)| (name.as_str(), config))
+            .map(|(name, configuration)| (name.as_str(), configuration))
             .collect();
-        all.push((name, config));
-        if let Some(reason) = ledgers_in_conflict(&all, self.max_ledgers)
+        all.push((name, configuration));
+        if let Some(reason) = ledgers_in_conflict(&all, self.maximum_ledgers)
             .into_iter()
             .find(|(refused, _)| refused == name)
             .map(|(_, reason)| reason)
@@ -204,13 +208,13 @@ impl NodeAdmin {
         // as it has its port (`taken_ports`): a ledger in the other one would
         // be accepted now and refused — the whole company not served — at the
         // next boot.
-        if config.plaid.enabled {
+        if configuration.plaid.enabled {
             let served: std::collections::HashSet<&str> =
                 others.iter().map(|(other, _)| other.as_str()).collect();
             for (other, environment) in self.plaid_environments_on_disk() {
                 if other != name
                     && !served.contains(other.as_str())
-                    && environment != config.plaid.environment
+                    && environment != configuration.plaid.environment
                 {
                     return Some(format!(
                         "ledger \"{other}\" (not served now) uses Plaid's {} environment; the node holds one Plaid secret, so its Plaid ledgers share one plaid.environment",
@@ -226,7 +230,7 @@ impl NodeAdmin {
     /// `ledger.json` turns Plaid on, served or not (a file that does not read
     /// is skipped: that ledger cannot start).
     fn plaid_environments_on_disk(&self) -> Vec<(String, crate::config::PlaidEnvironment)> {
-        let Ok(folders) = crate::config::ledger_folders(&self.ledgers_dir) else {
+        let Ok(folders) = crate::config::ledger_folders(&self.ledgers_directory) else {
             return Vec::new();
         };
         folders
@@ -236,11 +240,12 @@ impl NodeAdmin {
                 let value: serde_json::Value = serde_json::from_str(&text).ok()?;
                 let plaid = value.get("plaid")?;
                 if plaid.get("enabled")?.as_bool()? {
-                    let environment = match plaid.get("environment").and_then(|e| e.as_str()) {
-                        None | Some("sandbox") => crate::config::PlaidEnvironment::Sandbox,
-                        Some("production") => crate::config::PlaidEnvironment::Production,
-                        Some(_) => return None,
-                    };
+                    let environment =
+                        match plaid.get("environment").and_then(|value| value.as_str()) {
+                            None | Some("sandbox") => crate::config::PlaidEnvironment::Sandbox,
+                            Some("production") => crate::config::PlaidEnvironment::Production,
+                            Some(_) => return None,
+                        };
                     Some((name, environment))
                 } else {
                     None
@@ -258,12 +263,12 @@ impl NodeAdmin {
     pub(crate) async fn taken_ports(&self) -> std::collections::HashSet<u16> {
         let mut taken: std::collections::HashSet<u16> = self
             .ledgers
-            .served_configs("")
+            .served_configurations("")
             .await
             .iter()
-            .filter_map(|(_, config)| crate::ledgers::fixed_listen_port(config))
+            .filter_map(|(_, configuration)| crate::ledgers::fixed_listen_port(configuration))
             .collect();
-        if let Ok(folders) = crate::config::ledger_folders(&self.ledgers_dir) {
+        if let Ok(folders) = crate::config::ledger_folders(&self.ledgers_directory) {
             for path in folders.into_iter().filter_map(|(_, path)| path.ok()) {
                 let port = std::fs::read_to_string(path.join(LEDGER_FILE))
                     .ok()
@@ -285,7 +290,7 @@ impl NodeAdmin {
         name: &str,
         settings: Option<&str>,
         new_mesh: Option<&str>,
-    ) -> Result<LedgerInfo, Refusal> {
+    ) -> Result<LedgerInformation, Refusal> {
         self.add_joined(name, settings, new_mesh, None).await
     }
 
@@ -298,7 +303,7 @@ impl NodeAdmin {
         settings: Option<&str>,
         new_mesh: Option<&str>,
         join: Option<&MeshLine>,
-    ) -> Result<LedgerInfo, Refusal> {
+    ) -> Result<LedgerInformation, Refusal> {
         let _busy = self.busy.lock().await;
         Self::folder_name(name)?;
         let folder = self.folder(name);
@@ -331,19 +336,19 @@ impl NodeAdmin {
                 composed = match join {
                     Some(invitation) => mesh_invite::joined_settings(
                         invitation,
-                        free_port(range, &taken, udp_port_is_free)?,
+                        free_port(range, &taken, datagram_port_is_free)?,
                     ),
-                    None => new_mesh_settings(range, &taken, udp_port_is_free)?,
+                    None => new_mesh_settings(range, &taken, datagram_port_is_free)?,
                 };
                 Some(composed.as_str())
             }
             (settings, None, None) => settings,
         };
         let settings = settings.unwrap_or("{}\n");
-        if settings.len() > MAX_SETTINGS_BYTES {
+        if settings.len() > MAXIMUM_SETTINGS_BYTES {
             return Err(refused(
                 "INVALID_INPUT",
-                format!("the settings are longer than {MAX_SETTINGS_BYTES} bytes"),
+                format!("the settings are longer than {MAXIMUM_SETTINGS_BYTES} bytes"),
             ));
         }
         if !serde_json::from_str::<serde_json::Value>(settings).is_ok_and(|value| value.is_object())
@@ -356,12 +361,12 @@ impl NodeAdmin {
 
         // Written aside, under a name boot skips, and renamed into place.
         let staging = {
-            let (dir, name, settings) = (
-                self.ledgers_dir.clone(),
+            let (directory, name, settings) = (
+                self.ledgers_directory.clone(),
                 name.to_owned(),
                 settings.to_owned(),
             );
-            tokio::task::spawn_blocking(move || write_staging(&dir, &name, &settings))
+            tokio::task::spawn_blocking(move || write_staging(&directory, &name, &settings))
                 .await
                 .map_err(|error| refused("START_FAILED", error.to_string()))?
                 .map_err(|error| {
@@ -377,8 +382,8 @@ impl NodeAdmin {
             }
             reason
         };
-        let config = match LedgerConfig::load_folder(&staging) {
-            Ok(config) => config,
+        let configuration = match LedgerConfiguration::load_folder(&staging) {
+            Ok(configuration) => configuration,
             Err(error) => {
                 let message = error.to_string().replace(
                     &staging.display().to_string(),
@@ -387,13 +392,13 @@ impl NodeAdmin {
                 return Err(discard(refused("INVALID_INPUT", message)));
             }
         };
-        if let Some(reason) = self.conflict(name, &config).await {
+        if let Some(reason) = self.conflict(name, &configuration).await {
             return Err(discard(refused("LEDGER_CONFLICT", reason)));
         }
         // Its node key, made now so that a ledger that signs without
         // replicating has one too: a new ledger is a new identity.
-        if config.p2p.enabled || config.signing.enabled {
-            let key = Path::new(&config.p2p.secret_key_path);
+        if configuration.peer_to_peer.enabled || configuration.signing.enabled {
+            let key = Path::new(&configuration.peer_to_peer.secret_key_path);
             if let Err(error) = crate::p2p_service::load_or_create_secret_key(key) {
                 return Err(discard(refused(
                     "START_FAILED",
@@ -409,11 +414,11 @@ impl NodeAdmin {
         }
         info!(ledger = %name, folder = %folder.display(), "ledger added");
 
-        let config = match LedgerConfig::load_folder(&folder) {
-            Ok(config) => config,
+        let configuration = match LedgerConfiguration::load_folder(&folder) {
+            Ok(configuration) => configuration,
             Err(error) => return Err(self.set_aside_failed(name, error.to_string())),
         };
-        match ledger_runtime::start(name, &config, &self.node).await {
+        match ledger_runtime::start(name, &configuration, &self.node).await {
             Ok(running) => self.serve(name, running).await,
             Err(ledger_runtime::StartFailed) => Err(self.set_aside_failed(
                 name,
@@ -425,7 +430,7 @@ impl NodeAdmin {
     /// A ledger added that did not start: its folder moved aside, so the
     /// next boot does not try it again, and the refusal.
     fn set_aside_failed(&self, name: &str, reason: String) -> Refusal {
-        match move_aside(&self.ledgers_dir, name, "-failed") {
+        match move_aside(&self.ledgers_directory, name, "-failed") {
             Ok(moved) => refused(
                 "START_FAILED",
                 format!(
@@ -443,9 +448,13 @@ impl NodeAdmin {
     }
 
     /// Serve `running`, started as `name`, and say so.
-    async fn serve(&self, name: &str, running: RunningLedger) -> Result<LedgerInfo, Refusal> {
-        let node_id = running.node_id.clone();
-        let listen_port = crate::ledgers::fixed_listen_port(&running.config);
+    async fn serve(
+        &self,
+        name: &str,
+        running: RunningLedger,
+    ) -> Result<LedgerInformation, Refusal> {
+        let node_identifier = running.node_identifier.clone();
+        let listen_port = crate::ledgers::fixed_listen_port(&running.configuration);
         if let Err(running) = self
             .ledgers
             .insert_running(name, running, self.node.graphiql)
@@ -458,11 +467,11 @@ impl NodeAdmin {
             ));
         }
         info!(ledger = %name, "ledger served");
-        Ok(LedgerInfo {
+        Ok(LedgerInformation {
             name: name.to_owned(),
             served: true,
             reason: None,
-            node_id,
+            node_identifier,
             listen_port,
         })
     }
@@ -528,7 +537,7 @@ impl NodeAdmin {
                 moved_to: None,
             });
         }
-        match move_aside(&self.ledgers_dir, name, "") {
+        match move_aside(&self.ledgers_directory, name, "") {
             Ok(moved) => {
                 info!(ledger = %name, moved_to = %moved.display(), "ledger removed");
                 Ok(RemovedLedger {
@@ -553,13 +562,13 @@ impl NodeAdmin {
     /// Restart folder ledger `name` from its `ledger.json`. Settings that do
     /// not load, or conflict with another ledger, are refused before anything
     /// stops: the ledger keeps serving as it was.
-    pub(crate) async fn restart(&self, name: &str) -> Result<LedgerInfo, Refusal> {
+    pub(crate) async fn restart(&self, name: &str) -> Result<LedgerInformation, Refusal> {
         let _busy = self.busy.lock().await;
         self.restart_locked(name).await
     }
 
     /// [`Self::restart`] for a caller that holds `busy`.
-    async fn restart_locked(&self, name: &str) -> Result<LedgerInfo, Refusal> {
+    async fn restart_locked(&self, name: &str) -> Result<LedgerInformation, Refusal> {
         Self::folder_name(name)?;
         let folder = self.folder(name);
         if !folder.join(LEDGER_FILE).is_file() {
@@ -571,15 +580,15 @@ impl NodeAdmin {
                 ),
             ));
         }
-        let config = LedgerConfig::load_folder(&folder)
+        let configuration = LedgerConfiguration::load_folder(&folder)
             .map_err(|error| refused("INVALID_INPUT", error.to_string()))?;
-        if let Some(reason) = self.conflict(name, &config).await {
+        if let Some(reason) = self.conflict(name, &configuration).await {
             return Err(refused("LEDGER_CONFLICT", reason));
         }
         if let Some(Taken::Running(Some(running))) = self.ledgers.take(name).await {
             stop(name, *running).await;
         }
-        match ledger_runtime::start(name, &config, &self.node).await {
+        match ledger_runtime::start(name, &configuration, &self.node).await {
             Ok(running) => self.serve(name, running).await,
             Err(ledger_runtime::StartFailed) => {
                 let reason = "it could not start; the node's log says why".to_owned();
@@ -599,28 +608,30 @@ impl NodeAdmin {
     /// and listen on a fixed port.
     pub(crate) async fn invite(&self, name: &str, host: &str) -> Result<String, Refusal> {
         Self::folder_name(name)?;
-        let config = self
+        let configuration = self
             .ledgers
-            .served_configs("")
+            .served_configurations("")
             .await
             .into_iter()
             .find(|(served, _)| served == name)
-            .map(|(_, config)| config)
+            .map(|(_, configuration)| configuration)
             .ok_or_else(|| {
                 refused(
                     "NO_SUCH_LEDGER",
                     format!("this node serves no ledger named \"{name}\""),
                 )
             })?;
-        let node_id = self
+        let node_identifier = self
             .ledgers
             .states()
             .await
             .into_iter()
             .find(|state| state.name == name)
-            .and_then(|state| state.node_id);
-        let port = crate::ledgers::fixed_listen_port(&config);
-        let (Some(node_id), Some(port), true) = (node_id, port, config.signing.enabled) else {
+            .and_then(|state| state.node_identifier);
+        let port = crate::ledgers::fixed_listen_port(&configuration);
+        let (Some(node_identifier), Some(port), true) =
+            (node_identifier, port, configuration.signing.enabled)
+        else {
             return Err(refused(
                 "INVALID_INPUT",
                 format!(
@@ -628,37 +639,37 @@ impl NodeAdmin {
                 ),
             ));
         };
-        let peers = config
-            .p2p
-            .bootstrap_endpoint_ids
+        let peers = configuration
+            .peer_to_peer
+            .bootstrap_endpoint_identifiers
             .iter()
-            .filter(|peer| **peer != node_id)
+            .filter(|peer| **peer != node_identifier)
             .map(|peer| mesh_invite::MeshPeer {
-                node_id: peer.clone(),
-                addresses: config
-                    .p2p
+                node_identifier: peer.clone(),
+                addresses: configuration
+                    .peer_to_peer
                     .peer_addresses
                     .get(peer)
                     .cloned()
                     .unwrap_or_default(),
             })
             .collect();
-        let relay_url = (config.p2p.relay_mode == "custom")
-            .then(|| config.p2p.relay_url.clone())
+        let relay_url = (configuration.peer_to_peer.relay_mode == "custom")
+            .then(|| configuration.peer_to_peer.relay_url.clone())
             .flatten();
         let line = MeshLine {
-            swarm_topic: Some(config.p2p.swarm_topic.clone()),
+            swarm_topic: Some(configuration.peer_to_peer.swarm_topic.clone()),
             peers,
             relay_url,
-            admin_nodes: config.admin_nodes.clone(),
+            admin_nodes: configuration.admin_nodes.clone(),
             format: Some(mesh_invite::MeshFormat {
-                wire2: config.format.wire2,
-                idv2: config.format.idv2,
+                wire2: configuration.format.wire2,
+                idv2: configuration.format.idv2,
             }),
             ..MeshLine::reply(
                 name,
-                config.p2p.signature_domain(),
-                node_id,
+                configuration.peer_to_peer.signature_domain(),
+                node_identifier,
                 mesh_invite::address(host, port)?,
             )
         };
@@ -674,17 +685,13 @@ impl NodeAdmin {
         invitation: &str,
         host: &str,
         ports: &str,
-    ) -> Result<(LedgerInfo, String, Vec<String>), Refusal> {
+    ) -> Result<(LedgerInformation, String, Vec<String>), Refusal> {
         let invitation = mesh_invite::decode(INVITE_PREFIX, invitation)?;
         // The address is checked before anything is added.
         mesh_invite::address(host, 1)?;
-        if self
-            .ledgers
-            .states()
-            .await
-            .iter()
-            .any(|state| state.node_id.as_deref() == Some(invitation.node_id.as_str()))
-        {
+        if self.ledgers.states().await.iter().any(|state| {
+            state.node_identifier.as_deref() == Some(invitation.node_identifier.as_str())
+        }) {
             return Err(refused(
                 "INVALID_INPUT",
                 "this node wrote that invitation: give it to the server that is to join",
@@ -693,7 +700,9 @@ impl NodeAdmin {
         let joined = self
             .add_joined(&invitation.ledger, None, Some(ports), Some(&invitation))
             .await?;
-        let (Some(node_id), Some(port)) = (joined.node_id.clone(), joined.listen_port) else {
+        let (Some(node_identifier), Some(port)) =
+            (joined.node_identifier.clone(), joined.listen_port)
+        else {
             return Err(refused(
                 "START_FAILED",
                 format!(
@@ -706,15 +715,15 @@ impl NodeAdmin {
             REPLY_PREFIX,
             &MeshLine::reply(
                 &invitation.ledger,
-                &invitation.mesh_id,
-                node_id,
+                &invitation.mesh_identifier,
+                node_identifier,
                 mesh_invite::address(host, port)?,
             ),
         );
         let trusts = invitation
             .servers()
             .into_iter()
-            .map(|peer| peer.node_id)
+            .map(|peer| peer.node_identifier)
             .collect();
         Ok((joined, reply, trusts))
     }
@@ -726,7 +735,10 @@ impl NodeAdmin {
     /// restart refuses before it stops the company put the old file back: it
     /// serves on as it was. Also the node and address now trusted, for the
     /// operator to compare with the other side's.
-    pub(crate) async fn accept(&self, reply: &str) -> Result<(LedgerInfo, MeshLine), Refusal> {
+    pub(crate) async fn accept(
+        &self,
+        reply: &str,
+    ) -> Result<(LedgerInformation, MeshLine), Refusal> {
         let _busy = self.busy.lock().await;
         let reply = mesh_invite::decode(REPLY_PREFIX, reply)?;
         let name = reply.ledger.clone();
@@ -753,14 +765,14 @@ impl NodeAdmin {
             }
             Ok(_) => {}
         }
-        let (_handle, old) = crate::config::read_config_file(&file)
+        let (_handle, old) = crate::config::read_configuration_file(&file)
             .map_err(|error| refused("INVALID_INPUT", format!("{}: {error}", file.display())))?;
         if self
             .ledgers
             .states()
             .await
             .iter()
-            .any(|state| state.node_id.as_deref() == Some(reply.node_id.as_str()))
+            .any(|state| state.node_identifier.as_deref() == Some(reply.node_identifier.as_str()))
         {
             return Err(refused(
                 "INVALID_INPUT",
@@ -775,7 +787,7 @@ impl NodeAdmin {
             )
         })?;
         match self.restart_locked(&name).await {
-            Ok(info) => Ok((info, reply)),
+            Ok(information) => Ok((information, reply)),
             Err(refusal)
                 if refusal.code == "INVALID_INPUT" || refusal.code == "LEDGER_CONFLICT" =>
             {
@@ -855,24 +867,24 @@ impl PortRange {
 
 /// Whether nothing on this host holds UDP `port` (all addresses, IPv4): the
 /// one a new ledger's endpoint binds.
-fn udp_port_is_free(port: u16) -> bool {
+fn datagram_port_is_free(port: u16) -> bool {
     std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).is_ok()
 }
 
 /// A random (version 4) UUID, from the CSPRNG the node's keys come from.
-fn uuid_v4() -> String {
+fn uuid_version_four() -> String {
     let bytes = zeroize::Zeroizing::new(iroh::SecretKey::generate().to_bytes());
-    let mut b: [u8; 16] = bytes[..16].try_into().expect("16 bytes");
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let hex = hex::encode(b);
+    let mut uuid_bytes: [u8; 16] = bytes[..16].try_into().expect("16 bytes");
+    uuid_bytes[6] = (uuid_bytes[6] & 0x0f) | 0x40;
+    uuid_bytes[8] = (uuid_bytes[8] & 0x3f) | 0x80;
+    let hexadecimal = hex::encode(uuid_bytes);
     format!(
         "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
+        &hexadecimal[..8],
+        &hexadecimal[8..12],
+        &hexadecimal[12..16],
+        &hexadecimal[16..20],
+        &hexadecimal[20..]
     )
 }
 
@@ -911,8 +923,8 @@ pub(crate) fn new_mesh_settings(
         "signing": { "enabled": true },
         "p2p": {
             "enabled": true,
-            "meshId": uuid_v4(),
-            "swarmTopic": format!("openledger/{}", uuid_v4()),
+            "meshId": uuid_version_four(),
+            "swarmTopic": format!("openledger/{}", uuid_version_four()),
             "relayMode": "disabled",
             "listenPort": port,
             "bootstrapEndpointIds": [],
@@ -921,21 +933,24 @@ pub(crate) fn new_mesh_settings(
     Ok(serde_json::to_string_pretty(&settings).expect("JSON") + "\n")
 }
 
-/// Write `<ledgers_dir>/.adding-<name>-…/ledger.json` (folder 0700, file
+/// Write `<ledgers_directory>/.adding-<name>-…/ledger.json` (folder 0700, file
 /// 0600), synced, and return the folder.
-fn write_staging(ledgers_dir: &Path, name: &str, settings: &str) -> std::io::Result<PathBuf> {
+fn write_staging(ledgers_directory: &Path, name: &str, settings: &str) -> std::io::Result<PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    if !ledgers_dir.exists() {
+    if !ledgers_directory.exists() {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(ledgers_dir)?;
+            .create(ledgers_directory)?;
     }
-    let nanos = std::time::SystemTime::now()
+    let nanoseconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    let staging = ledgers_dir.join(format!(".adding-{name}-{}-{nanos}", std::process::id()));
+    let staging = ledgers_directory.join(format!(
+        ".adding-{name}-{}-{nanoseconds}",
+        std::process::id()
+    ));
     std::fs::DirBuilder::new().mode(0o700).create(&staging)?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -966,9 +981,9 @@ fn place(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Move ledger `name`'s folder to `<ledgers_dir>/.removed/<name>-<UTC
 /// time><tag>` (`-2`, `-3`… after it if that is taken) and return where.
-fn move_aside(ledgers_dir: &Path, name: &str, tag: &str) -> std::io::Result<PathBuf> {
+fn move_aside(ledgers_directory: &Path, name: &str, tag: &str) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
-    let removed = ledgers_dir.join(".removed");
+    let removed = ledgers_directory.join(".removed");
     if !removed.exists() {
         std::fs::DirBuilder::new().mode(0o700).create(&removed)?;
     }
@@ -980,14 +995,14 @@ fn move_aside(ledgers_dir: &Path, name: &str, tag: &str) -> std::io::Result<Path
         target = removed.join(format!("{base}-{next}"));
         next += 1;
     }
-    std::fs::rename(ledgers_dir.join(name), &target)?;
+    std::fs::rename(ledgers_directory.join(name), &target)?;
     std::fs::File::open(&removed)?.sync_all()?;
-    std::fs::File::open(ledgers_dir)?.sync_all()?;
+    std::fs::File::open(ledgers_directory)?.sync_all()?;
     Ok(target)
 }
 
-fn admin<'a>(ctx: &Context<'a>) -> &'a Arc<NodeAdmin> {
-    ctx.data_unchecked::<Arc<NodeAdmin>>()
+fn admin<'a>(context: &Context<'a>) -> &'a Arc<NodeAdmin> {
+    context.data_unchecked::<Arc<NodeAdmin>>()
 }
 
 pub(crate) struct NodeQuery;
@@ -995,13 +1010,13 @@ pub(crate) struct NodeQuery;
 #[Object]
 impl NodeQuery {
     /// Every ledger the node holds, by name: served, or refused and why.
-    async fn ledgers(&self, ctx: &Context<'_>) -> Vec<LedgerInfo> {
-        admin(ctx)
+    async fn ledgers(&self, context: &Context<'_>) -> Vec<LedgerInformation> {
+        admin(context)
             .ledgers
             .states()
             .await
             .into_iter()
-            .map(LedgerInfo::from)
+            .map(LedgerInformation::from)
             .collect()
     }
 }
@@ -1017,12 +1032,12 @@ impl NodeMutation {
     #[graphql(complexity = "CHANGE_COMPLEXITY")]
     async fn add_ledger(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         name: String,
         settings: Option<String>,
         new_mesh_ports: Option<String>,
-    ) -> async_graphql::Result<LedgerInfo> {
-        admin(ctx)
+    ) -> async_graphql::Result<LedgerInformation> {
+        admin(context)
             .add(&name, settings.as_deref(), new_mesh_ports.as_deref())
             .await
             .map_err(Refusal::into_error)
@@ -1032,20 +1047,26 @@ impl NodeMutation {
     #[graphql(complexity = "CHANGE_COMPLEXITY")]
     async fn remove_ledger(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         name: String,
     ) -> async_graphql::Result<RemovedLedger> {
-        admin(ctx).remove(&name).await.map_err(Refusal::into_error)
+        admin(context)
+            .remove(&name)
+            .await
+            .map_err(Refusal::into_error)
     }
 
     /// Stop ledger `name` and start it again from its `ledger.json`.
     #[graphql(complexity = "CHANGE_COMPLEXITY")]
     async fn restart_ledger(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         name: String,
-    ) -> async_graphql::Result<LedgerInfo> {
-        admin(ctx).restart(&name).await.map_err(Refusal::into_error)
+    ) -> async_graphql::Result<LedgerInformation> {
+        admin(context)
+            .restart(&name)
+            .await
+            .map_err(Refusal::into_error)
     }
 
     /// An invitation to company `name`'s mesh, for a second server: one line
@@ -1054,11 +1075,11 @@ impl NodeMutation {
     #[graphql(complexity = "CHANGE_COMPLEXITY")]
     async fn invite_ledger(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         name: String,
         address: String,
     ) -> async_graphql::Result<String> {
-        admin(ctx)
+        admin(context)
             .invite(&name, &address)
             .await
             .map_err(Refusal::into_error)
@@ -1071,12 +1092,12 @@ impl NodeMutation {
     #[graphql(complexity = "CHANGE_COMPLEXITY")]
     async fn join_ledger(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         invitation: String,
         address: String,
         new_mesh_ports: String,
     ) -> async_graphql::Result<JoinedLedger> {
-        admin(ctx)
+        admin(context)
             .join(&invitation, &address, &new_mesh_ports)
             .await
             .map(|(ledger, reply, trusts)| JoinedLedger {
@@ -1092,15 +1113,15 @@ impl NodeMutation {
     #[graphql(complexity = "CHANGE_COMPLEXITY")]
     async fn accept_ledger(
         &self,
-        ctx: &Context<'_>,
+        context: &Context<'_>,
         reply: String,
     ) -> async_graphql::Result<AcceptedLedger> {
-        admin(ctx)
+        admin(context)
             .accept(&reply)
             .await
             .map(|(ledger, reply)| AcceptedLedger {
                 ledger,
-                node_id: reply.node_id,
+                node_identifier: reply.node_identifier,
                 address: reply.address,
             })
             .map_err(Refusal::into_error)
@@ -1118,8 +1139,8 @@ pub(crate) fn node_schema_builder(
     introspection: bool,
 ) -> async_graphql::SchemaBuilder<NodeQuery, NodeMutation, EmptySubscription> {
     let builder = Schema::build(NodeQuery, NodeMutation, EmptySubscription)
-        .limit_depth(crate::graphql::GRAPHQL_MAX_DEPTH)
-        .limit_complexity(NODE_MAX_COMPLEXITY)
+        .limit_depth(crate::graphql::GRAPHQL_MAXIMUM_DEPTH)
+        .limit_complexity(NODE_MAXIMUM_COMPLEXITY)
         .extension(crate::request_log::LogFields);
     if introspection {
         builder
@@ -1185,8 +1206,8 @@ pub(crate) mod test_node {
     use tower_http::cors::CorsLayer;
 
     use super::{node_schema, NodeAdmin};
-    use crate::config::LedgerConfig;
-    use crate::ledger_runtime::{self, NodeIds, NodeSettings};
+    use crate::config::LedgerConfiguration;
+    use crate::ledger_runtime::{self, NodeIdentifiers, NodeSettings};
     use crate::ledgers::Ledgers;
     use crate::rate_limit::RateLimiter;
     use crate::request_guard::RequestGuardState;
@@ -1194,28 +1215,29 @@ pub(crate) mod test_node {
     pub(crate) const OPERATOR: &str = "operator-key-for-the-node-endpoint-tests-0123456789";
 
     pub(crate) struct Node {
-        pub dir: tempfile::TempDir,
-        pub app: Router,
+        pub directory: tempfile::TempDir,
+        pub application: Router,
         pub admin: Arc<NodeAdmin>,
         pub ledgers: Ledgers,
     }
 
     impl Node {
-        pub(crate) fn ledgers_dir(&self) -> std::path::PathBuf {
-            self.dir.path().join("ledgers")
+        pub(crate) fn ledgers_directory(&self) -> std::path::PathBuf {
+            self.directory.path().join("ledgers")
         }
     }
 
     /// The config file's ledger at `path`, as a node with only `ledgerPath`
     /// set has it.
-    fn ledger_at(path: &Path) -> LedgerConfig {
+    fn ledger_at(path: &Path) -> LedgerConfiguration {
         let file = tempfile::NamedTempFile::new().expect("config file");
         std::fs::write(file.path(), r#"{ "ledgerPath": "./data/ledger.bean" }"#).expect("write");
-        let mut config = crate::config::NodeConfig::load_from_path(&file.path().to_path_buf())
-            .expect("config")
-            .ledger_config();
-        config.ledger_path = path.to_string_lossy().into_owned();
-        config
+        let mut configuration =
+            crate::config::NodeConfiguration::load_from_path(&file.path().to_path_buf())
+                .expect("config")
+                .ledger_configuration();
+        configuration.ledger_path = path.to_string_lossy().into_owned();
+        configuration
     }
 
     /// A node serving its config file's ledger, with an empty `ledgersDir`
@@ -1225,24 +1247,24 @@ pub(crate) mod test_node {
     }
 
     /// [`node`], its ledgers started with `plaid` (007).
-    pub(crate) async fn node_with(plaid: Arc<crate::plaid::PlaidEnv>) -> Node {
+    pub(crate) async fn node_with(plaid: Arc<crate::plaid::PlaidNodeEnvironment>) -> Node {
         // Under the working directory, where a ledger's paths must resolve.
-        let dir = tempfile::Builder::new()
+        let directory = tempfile::Builder::new()
             .prefix(".test-ledgers-")
             .tempdir_in(".")
             .expect("temp dir");
         let settings = NodeSettings {
-            auth_enabled: true,
+            authentication_enabled: true,
             operator_key: OPERATOR.to_owned(),
             graphiql: false,
             public_bind: false,
-            node_ids: NodeIds::default(),
+            node_identifiers: NodeIdentifiers::default(),
             plaid,
         };
         let ledgers = Ledgers::new(true, OPERATOR.to_owned(), 64, RateLimiter::graphql());
         let default = ledger_runtime::start(
             "default",
-            &ledger_at(&dir.path().join("default.bean")),
+            &ledger_at(&directory.path().join("default.bean")),
             &settings,
         )
         .await
@@ -1253,11 +1275,11 @@ pub(crate) mod test_node {
             .is_ok());
         let admin = Arc::new(NodeAdmin::new(
             ledgers.clone(),
-            dir.path().join("ledgers"),
+            directory.path().join("ledgers"),
             settings,
-            crate::config::MAX_LEDGERS,
+            crate::config::MAXIMUM_LEDGERS,
         ));
-        let app = crate::build_application_with_limiter(
+        let application = crate::build_application_with_limiter(
             ledgers.clone(),
             RequestGuardState {
                 allowed_hosts: Arc::new(["127.0.0.1".to_owned()].into()),
@@ -1270,8 +1292,8 @@ pub(crate) mod test_node {
             Some(node_schema(Arc::clone(&admin), false)),
         );
         Node {
-            dir,
-            app,
+            directory,
+            application,
             admin,
             ledgers,
         }
@@ -1293,9 +1315,14 @@ mod tests {
     use std::sync::Arc;
 
     use super::test_node::{node, node_with, Node, OPERATOR};
-    use crate::config::{ledger_folders, LedgerConfig};
+    use crate::config::{ledger_folders, LedgerConfiguration};
 
-    async fn post(app: &Router, path: &str, key: Option<&str>, body: Value) -> (StatusCode, Value) {
+    async fn post(
+        application: &Router,
+        path: &str,
+        key: Option<&str>,
+        body: Value,
+    ) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method("POST")
             .uri(path)
@@ -1304,7 +1331,7 @@ mod tests {
         if let Some(key) = key {
             request = request.header("x-api-key", key);
         }
-        let response = app
+        let response = application
             .clone()
             .oneshot(request.body(Body::from(body.to_string())).expect("request"))
             .await
@@ -1323,9 +1350,9 @@ mod tests {
     }
 
     /// `query` on the node endpoint with the operator key.
-    async fn node_query(app: &Router, query: &str, variables: Value) -> Value {
+    async fn node_query(application: &Router, query: &str, variables: Value) -> Value {
         let (status, body) = post(
-            app,
+            application,
             "/node/graphql",
             Some(OPERATOR),
             json!({ "query": query, "variables": variables }),
@@ -1335,27 +1362,27 @@ mod tests {
         body
     }
 
-    async fn add(app: &Router, name: &str, settings: Option<&str>) -> Value {
+    async fn add(application: &Router, name: &str, settings: Option<&str>) -> Value {
         node_query(
-            app,
+            application,
             "mutation($name: String!, $settings: String) { addLedger(name: $name, settings: $settings) { name served reason nodeId } }",
             json!({ "name": name, "settings": settings }),
         )
         .await
     }
 
-    async fn remove(app: &Router, name: &str) -> Value {
+    async fn remove(application: &Router, name: &str) -> Value {
         node_query(
-            app,
+            application,
             "mutation($name: String!) { removeLedger(name: $name) { name movedTo } }",
             json!({ "name": name }),
         )
         .await
     }
 
-    async fn restart(app: &Router, name: &str) -> Value {
+    async fn restart(application: &Router, name: &str) -> Value {
         node_query(
-            app,
+            application,
             "mutation($name: String!) { restartLedger(name: $name) { name served reason nodeId } }",
             json!({ "name": name }),
         )
@@ -1366,9 +1393,9 @@ mod tests {
         body["errors"][0]["extensions"]["code"].as_str()
     }
 
-    async fn open_account(app: &Router, path: &str, account: &str) -> (StatusCode, Value) {
+    async fn open_account(application: &Router, path: &str, account: &str) -> (StatusCode, Value) {
         post(
-            app,
+            application,
             path,
             Some(OPERATOR),
             json!({ "query": format!(r#"mutation {{ openAccount(name: "{account}", date: "2026-01-01") }}"#) }),
@@ -1395,20 +1422,21 @@ mod tests {
     #[tokio::test]
     async fn an_added_ledger_is_served_at_once_and_kept_for_the_next_boot() {
         let node = node().await;
-        let added = add(&node.app, "acme", None).await;
+        let added = add(&node.application, "acme", None).await;
         assert_eq!(
             added["data"]["addLedger"],
             json!({ "name": "acme", "served": true, "reason": null, "nodeId": null }),
             "{added}"
         );
-        let (status, body) = open_account(&node.app, "/ledgers/acme/graphql", "Assets:Bank").await;
+        let (status, body) =
+            open_account(&node.application, "/ledgers/acme/graphql", "Assets:Bank").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body["errors"].is_null(), "{body}");
 
-        let folder = node.ledgers_dir().join("acme");
+        let folder = node.ledgers_directory().join("acme");
         assert_eq!(mode(&folder), 0o700);
         assert_eq!(mode(&folder.join("ledger.json")), 0o600);
-        let names: Vec<String> = std::fs::read_dir(node.ledgers_dir())
+        let names: Vec<String> = std::fs::read_dir(node.ledgers_directory())
             .expect("ledgersDir")
             .map(|entry| {
                 entry
@@ -1419,25 +1447,30 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["acme"], "nothing left under a temporary name");
-        let folders = ledger_folders(&node.ledgers_dir()).expect("folders");
+        let folders = ledger_folders(&node.ledgers_directory()).expect("folders");
         assert_eq!(folders.len(), 1);
-        assert!(LedgerConfig::load_folder(&folder).is_ok());
+        assert!(LedgerConfiguration::load_folder(&folder).is_ok());
 
         let signing = r#"{ "signing": { "enabled": true }, "p2p": { "meshId": "beta-books" } }"#;
-        let added = add(&node.app, "beta", Some(signing)).await;
+        let added = add(&node.application, "beta", Some(signing)).await;
         assert_eq!(added["data"]["addLedger"]["served"], true, "{added}");
-        let node_id = added["data"]["addLedger"]["nodeId"]
+        let node_identifier = added["data"]["addLedger"]["nodeId"]
             .as_str()
             .unwrap_or_else(|| panic!("a node id: {added}"))
             .to_owned();
-        assert!(node.ledgers_dir().join("beta/iroh.secret").is_file());
+        assert!(node.ledgers_directory().join("beta/iroh.secret").is_file());
 
-        let listed = node_query(&node.app, "{ ledgers { name served nodeId } }", json!({})).await;
+        let listed = node_query(
+            &node.application,
+            "{ ledgers { name served nodeId } }",
+            json!({}),
+        )
+        .await;
         assert_eq!(
             listed["data"]["ledgers"],
             json!([
                 { "name": "acme", "served": true, "nodeId": null },
-                { "name": "beta", "served": true, "nodeId": node_id },
+                { "name": "beta", "served": true, "nodeId": node_identifier },
                 { "name": "default", "served": true, "nodeId": null },
             ]),
             "{listed}"
@@ -1455,21 +1488,21 @@ mod tests {
     async fn a_ledger_with_connected_banks_is_not_removed() {
         use crate::secret_store::{Secret, SecretStore, StoreKey};
         let node = node().await;
-        let added = add(&node.app, "acme", None).await;
+        let added = add(&node.application, "acme", None).await;
         assert!(added["errors"].is_null(), "{added}");
-        let folder = node.ledgers_dir().join("acme");
+        let folder = node.ledgers_directory().join("acme");
         let key = StoreKey::generate();
         let mut store = SecretStore::open(&folder, "acme", &key).unwrap();
         store
             .put("plaid/items/item1/access_token", &Secret::new("access-x"))
             .unwrap();
 
-        let refused = remove(&node.app, "acme").await;
+        let refused = remove(&node.application, "acme").await;
         assert_eq!(code(&refused), Some("BANKS_CONNECTED"), "{refused}");
         assert!(folder.join("ledger.json").exists());
 
         store.remove("plaid/items/item1/access_token").unwrap();
-        let removed = remove(&node.app, "acme").await;
+        let removed = remove(&node.application, "acme").await;
         assert!(
             removed["data"]["removeLedger"]["movedTo"].is_string(),
             "{removed}"
@@ -1489,13 +1522,13 @@ mod tests {
             "/item/public_token/exchange",
             std::time::Duration::from_millis(300),
         );
-        let env = crate::plaid::PlaidEnv {
+        let environment = crate::plaid::PlaidNodeEnvironment {
             base_url: Some(mock.serve().await),
-            ..crate::plaid::tests::env()
+            ..crate::plaid::tests::environment()
         };
-        let node = node_with(Arc::new(env)).await;
+        let node = node_with(Arc::new(environment)).await;
         let added = add(
-            &node.app,
+            &node.application,
             "acme",
             Some(r#"{ "plaid": { "enabled": true } }"#),
         )
@@ -1522,16 +1555,16 @@ mod tests {
     async fn a_removal_waits_for_a_connect_and_reopens_on_refusal() {
         let (node, _mock, connecting) = node_connecting().await;
 
-        let refused = remove(&node.app, "acme").await;
+        let refused = remove(&node.application, "acme").await;
         assert_eq!(code(&refused), Some("BANKS_CONNECTED"), "{refused}");
         assert!(connecting.await.unwrap().is_ok());
         let plaid = node.ledgers.plaid_of("acme").await.expect("still served");
         assert!(!plaid.is_closed().await, "reopened after the refusal");
         assert!(plaid
-            .disconnect(crate::plaid::tests::ITEM_ID.to_owned())
+            .disconnect(crate::plaid::tests::ITEM_IDENTIFIER.to_owned())
             .await
             .unwrap());
-        let removed = remove(&node.app, "acme").await;
+        let removed = remove(&node.application, "acme").await;
         assert!(
             removed["data"]["removeLedger"]["movedTo"].is_string(),
             "{removed}"
@@ -1548,7 +1581,7 @@ mod tests {
     async fn a_restart_waits_for_a_connect_under_way() {
         let (node, _mock, connecting) = node_connecting().await;
 
-        let restarted = restart(&node.app, "acme").await;
+        let restarted = restart(&node.application, "acme").await;
         assert!(restarted["errors"].is_null(), "{restarted}");
         assert!(connecting.await.unwrap().is_ok());
         let plaid = node.ledgers.plaid_of("acme").await.expect("Plaid on");
@@ -1571,13 +1604,13 @@ mod tests {
         let mock = crate::plaid::tests::MockPlaid::default();
         let signer = crate::plaid_webhook::tests::Signer::new("k1");
         *mock.webhook_key.lock().unwrap() = Some(signer.jwk(None));
-        let env = crate::plaid::PlaidEnv {
+        let environment = crate::plaid::PlaidNodeEnvironment {
             base_url: Some(mock.serve().await),
-            ..crate::plaid::tests::env()
+            ..crate::plaid::tests::environment()
         };
-        let node = node_with(Arc::new(env)).await;
+        let node = node_with(Arc::new(environment)).await;
         let added = add(
-            &node.app,
+            &node.application,
             "acme",
             Some(r#"{ "plaid": { "enabled": true } }"#),
         )
@@ -1593,23 +1626,29 @@ mod tests {
                 request = request.header("plaid-verification", token);
             }
             let request = request.body(Body::from(body)).expect("request");
-            let app = node.app.clone();
-            async move { app.oneshot(request).await.expect("response").status() }
+            let application = node.application.clone();
+            async move {
+                application
+                    .oneshot(request)
+                    .await
+                    .expect("response")
+                    .status()
+            }
         };
         let plaid = node.ledgers.plaid_of("acme").await.expect("Plaid on");
         plaid
             .connect("public-sandbox-xyz".to_owned())
             .await
             .expect("connected");
-        let signed = |item_id: &str| {
+        let signed = |item_identifier: &str| {
             let body = format!(
-                r#"{{"webhook_type":"ITEM","webhook_code":"WEBHOOK_UPDATE_ACKNOWLEDGED","item_id":"{item_id}"}}"#
+                r#"{{"webhook_type":"ITEM","webhook_code":"WEBHOOK_UPDATE_ACKNOWLEDGED","item_id":"{item_identifier}"}}"#
             )
             .into_bytes();
             let token = signer.token(&body, chrono::Utc::now().timestamp());
             (body, token)
         };
-        let (body, token) = signed(crate::plaid::tests::ITEM_ID);
+        let (body, token) = signed(crate::plaid::tests::ITEM_IDENTIFIER);
 
         let path = "/ledgers/acme/plaid/webhook";
         // The first delivery is refused at once while the key is fetched in
@@ -1656,7 +1695,7 @@ mod tests {
                 "{other}"
             );
         }
-        let big = vec![b' '; crate::plaid_webhook::MAX_WEBHOOK_BYTES + 1];
+        let big = vec![b' '; crate::plaid_webhook::MAXIMUM_WEBHOOK_BYTES + 1];
         assert_eq!(
             send(path, None, big.clone()).await,
             StatusCode::PAYLOAD_TOO_LARGE
@@ -1678,13 +1717,13 @@ mod tests {
     /// the folders by name, refuses the production company whole.
     #[tokio::test]
     async fn plaid_ledgers_in_another_environment_are_refused() {
-        let node = node_with(Arc::new(crate::plaid::tests::env())).await;
+        let node = node_with(Arc::new(crate::plaid::tests::environment())).await;
         let plaid = |environment: &str| {
             format!(r#"{{ "plaid": {{ "enabled": true, "environment": "{environment}" }} }}"#)
         };
-        let added = add(&node.app, "alpha", Some(&plaid("sandbox"))).await;
+        let added = add(&node.application, "alpha", Some(&plaid("sandbox"))).await;
         assert!(added["errors"].is_null(), "{added}");
-        let refused = add(&node.app, "beta", Some(&plaid("production"))).await;
+        let refused = add(&node.application, "beta", Some(&plaid("production"))).await;
         assert_eq!(code(&refused), Some("LEDGER_CONFLICT"), "{refused}");
         assert!(
             refused
@@ -1693,7 +1732,7 @@ mod tests {
             "{refused}"
         );
         let unplaid = add(
-            &node.app,
+            &node.application,
             "beta",
             Some(r#"{ "plaid": { "enabled": false, "environment": "production" } }"#),
         )
@@ -1701,12 +1740,12 @@ mod tests {
         assert!(unplaid["errors"].is_null(), "{unplaid}");
 
         // Only a folder in sandbox, not served now.
-        let removed = remove(&node.app, "alpha").await;
+        let removed = remove(&node.application, "alpha").await;
         assert!(removed["errors"].is_null(), "{removed}");
-        let down = node.ledgers_dir().join("gamma");
+        let down = node.ledgers_directory().join("gamma");
         std::fs::create_dir_all(&down).unwrap();
         std::fs::write(down.join(super::LEDGER_FILE), plaid("sandbox")).unwrap();
-        let refused = add(&node.app, "delta", Some(&plaid("production"))).await;
+        let refused = add(&node.application, "delta", Some(&plaid("production"))).await;
         assert_eq!(code(&refused), Some("LEDGER_CONFLICT"), "{refused}");
         assert!(
             refused
@@ -1714,7 +1753,7 @@ mod tests {
                 .contains("ledger \\\"gamma\\\" (not served now)"),
             "{refused}"
         );
-        let same = add(&node.app, "delta", Some(&plaid("sandbox"))).await;
+        let same = add(&node.application, "delta", Some(&plaid("sandbox"))).await;
         assert!(same["errors"].is_null(), "{same}");
     }
 
@@ -1731,15 +1770,15 @@ mod tests {
     async fn a_removed_ledger_is_stopped_and_its_folder_moved_aside() {
         let node = node().await;
         let signing = r#"{ "signing": { "enabled": true }, "p2p": { "meshId": "acme-books" } }"#;
-        let added = add(&node.app, "acme", Some(signing)).await;
-        let node_id = added["data"]["addLedger"]["nodeId"].clone();
-        assert!(node_id.is_string(), "{added}");
+        let added = add(&node.application, "acme", Some(signing)).await;
+        let node_identifier = added["data"]["addLedger"]["nodeId"].clone();
+        assert!(node_identifier.is_string(), "{added}");
         for account in ["Assets:Bank", "Income:Sales"] {
-            let (_, body) = open_account(&node.app, "/ledgers/acme/graphql", account).await;
+            let (_, body) = open_account(&node.application, "/ledgers/acme/graphql", account).await;
             assert!(body["errors"].is_null(), "{body}");
         }
         let (_, body) = post(
-            &node.app,
+            &node.application,
             "/ledgers/acme/graphql",
             Some(OPERATOR),
             json!({ "query": r#"mutation { appendTransaction(input: { date: "2026-01-02", narration: "acme sale", postings: [
@@ -1749,7 +1788,7 @@ mod tests {
         .await;
         assert!(body["errors"].is_null(), "{body}");
 
-        let removed = remove(&node.app, "acme").await;
+        let removed = remove(&node.application, "acme").await;
         let moved = removed["data"]["removeLedger"]["movedTo"]
             .as_str()
             .unwrap_or_else(|| panic!("moved: {removed}"))
@@ -1757,13 +1796,13 @@ mod tests {
         let moved = Path::new(&moved);
         assert_eq!(
             moved.parent(),
-            Some(node.ledgers_dir().join(".removed").as_path())
+            Some(node.ledgers_directory().join(".removed").as_path())
         );
         assert!(moved
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("acme-20") && name.ends_with('Z')));
-        assert!(!node.ledgers_dir().join("acme").exists());
+        assert!(!node.ledgers_directory().join("acme").exists());
         let books = std::fs::read_to_string(moved.join("ledger.bean")).expect("the books moved");
         assert!(
             books.contains("acme sale"),
@@ -1775,27 +1814,31 @@ mod tests {
         );
         assert!(moved.join("ledger.json").is_file());
 
-        let (status, body) = open_account(&node.app, "/ledgers/acme/graphql", "Assets:Cash").await;
+        let (status, body) =
+            open_account(&node.application, "/ledgers/acme/graphql", "Assets:Cash").await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-        assert!(ledger_folders(&node.ledgers_dir())
+        assert!(ledger_folders(&node.ledgers_directory())
             .expect("folders")
             .is_empty());
 
-        let added = add(&node.app, "acme", None).await;
+        let added = add(&node.application, "acme", None).await;
         assert_eq!(added["data"]["addLedger"]["served"], true, "{added}");
-        let books = std::fs::read_to_string(node.ledgers_dir().join("acme/ledger.bean"))
+        let books = std::fs::read_to_string(node.ledgers_directory().join("acme/ledger.bean"))
             .unwrap_or_default();
         assert!(!books.contains("acme sale"), "a new ledger: {books}");
 
-        std::fs::rename(moved, node.ledgers_dir().join("acme-restored")).expect("moved back");
-        let restarted = restart(&node.app, "acme-restored").await;
+        std::fs::rename(moved, node.ledgers_directory().join("acme-restored")).expect("moved back");
+        let restarted = restart(&node.application, "acme-restored").await;
         assert_eq!(
             restarted["data"]["restartLedger"]["served"], true,
             "{restarted}"
         );
-        assert_eq!(restarted["data"]["restartLedger"]["nodeId"], node_id);
+        assert_eq!(
+            restarted["data"]["restartLedger"]["nodeId"],
+            node_identifier
+        );
         let (_, body) = post(
-            &node.app,
+            &node.application,
             "/ledgers/acme-restored/graphql",
             Some(OPERATOR),
             json!({ "query": "{ journal { narration } }" }),
@@ -1822,7 +1865,7 @@ mod tests {
         let node = node().await;
         let mesh = r#"{ "signing": { "enabled": true }, "p2p": { "meshId": "acme-books" } }"#;
         assert_eq!(
-            add(&node.app, "acme", Some(mesh)).await["data"]["addLedger"]["served"],
+            add(&node.application, "acme", Some(mesh)).await["data"]["addLedger"]["served"],
             true
         );
         for (name, settings, expected) in [
@@ -1842,18 +1885,18 @@ mod tests {
             ("acme", None, "LEDGER_EXISTS"),
             ("beta", Some(mesh), "LEDGER_CONFLICT"),
         ] {
-            let body = add(&node.app, name, settings).await;
+            let body = add(&node.application, name, settings).await;
             assert_eq!(code(&body), Some(expected), "{name} {settings:?}: {body}");
         }
         for (body, expected) in [
-            (remove(&node.app, "default").await, "INVALID_INPUT"),
-            (remove(&node.app, "beta").await, "NO_SUCH_LEDGER"),
-            (restart(&node.app, "beta").await, "NO_SUCH_LEDGER"),
-            (restart(&node.app, "default").await, "INVALID_INPUT"),
+            (remove(&node.application, "default").await, "INVALID_INPUT"),
+            (remove(&node.application, "beta").await, "NO_SUCH_LEDGER"),
+            (restart(&node.application, "beta").await, "NO_SUCH_LEDGER"),
+            (restart(&node.application, "default").await, "INVALID_INPUT"),
         ] {
             assert_eq!(code(&body), Some(expected), "{body}");
         }
-        let names: Vec<String> = std::fs::read_dir(node.ledgers_dir())
+        let names: Vec<String> = std::fs::read_dir(node.ledgers_directory())
             .expect("ledgersDir")
             .map(|entry| {
                 entry
@@ -1864,7 +1907,8 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["acme"]);
-        let (_, body) = open_account(&node.app, "/ledgers/acme/graphql", "Assets:Bank").await;
+        let (_, body) =
+            open_account(&node.application, "/ledgers/acme/graphql", "Assets:Bank").await;
         assert!(body["errors"].is_null(), "acme still served: {body}");
         node.admin.stop_all().await;
     }
@@ -1882,29 +1926,29 @@ mod tests {
         let settings = |mesh: &str| {
             format!(r#"{{ "signing": {{ "enabled": true }}, "p2p": {{ "meshId": "{mesh}" }} }}"#)
         };
-        let acme = add(&node.app, "acme", Some(&settings("acme-books"))).await;
-        let node_id = acme["data"]["addLedger"]["nodeId"].clone();
-        add(&node.app, "beta", Some(&settings("beta-books"))).await;
-        let file = node.ledgers_dir().join("acme/ledger.json");
-        let mesh_of = |configs: Vec<(String, LedgerConfig)>| {
-            configs
+        let acme = add(&node.application, "acme", Some(&settings("acme-books"))).await;
+        let node_identifier = acme["data"]["addLedger"]["nodeId"].clone();
+        add(&node.application, "beta", Some(&settings("beta-books"))).await;
+        let file = node.ledgers_directory().join("acme/ledger.json");
+        let mesh_of = |configurations: Vec<(String, LedgerConfiguration)>| {
+            configurations
                 .into_iter()
                 .find(|(name, _)| name == "acme")
-                .and_then(|(_, config)| config.p2p.mesh_id)
+                .and_then(|(_, configuration)| configuration.peer_to_peer.mesh_identifier)
         };
 
         std::fs::write(&file, settings("acme-books-2")).expect("edit");
-        let restarted = restart(&node.app, "acme").await;
+        let restarted = restart(&node.application, "acme").await;
         assert_eq!(
             restarted["data"]["restartLedger"]["served"], true,
             "{restarted}"
         );
         assert_eq!(
-            restarted["data"]["restartLedger"]["nodeId"], node_id,
+            restarted["data"]["restartLedger"]["nodeId"], node_identifier,
             "the same key"
         );
         assert_eq!(
-            mesh_of(node.ledgers.served_configs("").await).as_deref(),
+            mesh_of(node.ledgers.served_configurations("").await).as_deref(),
             Some("acme-books-2")
         );
 
@@ -1913,10 +1957,10 @@ mod tests {
             (settings("beta-books"), "LEDGER_CONFLICT"),
         ] {
             std::fs::write(&file, &edit).expect("edit");
-            let body = restart(&node.app, "acme").await;
+            let body = restart(&node.application, "acme").await;
             assert_eq!(code(&body), Some(expected), "{body}");
             let (_, body) = post(
-                &node.app,
+                &node.application,
                 "/ledgers/acme/graphql",
                 Some(OPERATOR),
                 json!({ "query": "{ verify { ok } }" }),
@@ -1924,34 +1968,35 @@ mod tests {
             .await;
             assert_eq!(body["data"]["verify"]["ok"], true, "acme serves on: {body}");
             assert_eq!(
-                mesh_of(node.ledgers.served_configs("").await).as_deref(),
+                mesh_of(node.ledgers.served_configurations("").await).as_deref(),
                 Some("acme-books-2")
             );
         }
 
         // Refused at boot, then fixed.
-        let gamma = node.ledgers_dir().join("gamma");
+        let gamma = node.ledgers_directory().join("gamma");
         std::fs::create_dir(&gamma).expect("folder");
         std::fs::write(gamma.join("ledger.json"), "{ not json").expect("write");
         node.ledgers
             .insert_failed("gamma", "its ledger.json does not parse".to_owned())
             .await;
         std::fs::write(gamma.join("ledger.json"), "{}").expect("fix");
-        let restarted = restart(&node.app, "gamma").await;
+        let restarted = restart(&node.application, "gamma").await;
         assert_eq!(
             restarted["data"]["restartLedger"]["served"], true,
             "{restarted}"
         );
         // Made by hand while the node ran.
-        let delta = node.ledgers_dir().join("delta");
+        let delta = node.ledgers_directory().join("delta");
         std::fs::create_dir(&delta).expect("folder");
         std::fs::write(delta.join("ledger.json"), "{}").expect("write");
-        let restarted = restart(&node.app, "delta").await;
+        let restarted = restart(&node.application, "delta").await;
         assert_eq!(
             restarted["data"]["restartLedger"]["served"], true,
             "{restarted}"
         );
-        let (_, body) = open_account(&node.app, "/ledgers/delta/graphql", "Assets:Bank").await;
+        let (_, body) =
+            open_account(&node.application, "/ledgers/delta/graphql", "Assets:Bank").await;
         assert!(body["errors"].is_null(), "{body}");
         node.admin.stop_all().await;
     }
@@ -1967,9 +2012,9 @@ mod tests {
         let node = node().await;
         // People need a ledger that signs (an access list).
         let signing = r#"{ "signing": { "enabled": true }, "p2p": { "meshId": "acme-books" } }"#;
-        add(&node.app, "acme", Some(signing)).await;
+        add(&node.application, "acme", Some(signing)).await;
         let (_, granted) = post(
-            &node.app,
+            &node.application,
             "/ledgers/acme/graphql",
             Some(OPERATOR),
             json!({ "query": r#"mutation { grantAccess(name: "Ana", role: ADMIN) { key } }"# }),
@@ -1981,10 +2026,10 @@ mod tests {
             .to_owned();
         let list = json!({ "query": "{ ledgers { name } }" });
         for key in [Some(person.as_str()), None, Some("not-a-key")] {
-            let (status, _) = post(&node.app, "/node/graphql", key, list.clone()).await;
+            let (status, _) = post(&node.application, "/node/graphql", key, list.clone()).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{key:?}");
         }
-        let (status, body) = post(&node.app, "/node/graphql", Some(OPERATOR), list).await;
+        let (status, body) = post(&node.application, "/node/graphql", Some(OPERATOR), list).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         node.admin.stop_all().await;
     }
@@ -2000,7 +2045,7 @@ mod tests {
         let ((status, body), logged) = crate::test_support::capture_logs(
             "info",
             post(
-                &node.app,
+                &node.application,
                 "/node/graphql",
                 Some(OPERATOR),
                 json!({ "query": "{ ledgers { name } }" }),
@@ -2030,7 +2075,7 @@ mod tests {
         let busy = node.admin.busy.lock().await;
         let cut_short = tokio::time::timeout(
             std::time::Duration::from_millis(200),
-            add(&node.app, "acme", None),
+            add(&node.application, "acme", None),
         )
         .await;
         assert!(cut_short.is_err(), "the add waits for the change before it");
@@ -2042,7 +2087,8 @@ mod tests {
         })
         .await
         .expect("acme is added though its caller left");
-        let (_, body) = open_account(&node.app, "/ledgers/acme/graphql", "Assets:Bank").await;
+        let (_, body) =
+            open_account(&node.application, "/ledgers/acme/graphql", "Assets:Bank").await;
         assert!(body["errors"].is_null(), "{body}");
         node.admin.stop_all().await;
     }
@@ -2091,18 +2137,18 @@ mod tests {
         assert_eq!(refused.code, "LEDGER_CONFLICT");
 
         // As a ledger folder's ledger.json, it loads.
-        let dir = tempfile::Builder::new()
+        let directory = tempfile::Builder::new()
             .prefix(".test-ledgers-")
             .tempdir_in(".")
             .expect("temp dir");
         std::fs::write(
-            dir.path().join("ledger.json"),
+            directory.path().join("ledger.json"),
             super::new_mesh_settings(range, &taken, busy).expect("a port"),
         )
         .expect("write");
-        let config = LedgerConfig::load_folder(dir.path()).expect("loads");
-        assert_eq!(config.p2p.relay_mode, "disabled");
-        assert_eq!(config.p2p.listen_port, 4435);
+        let configuration = LedgerConfiguration::load_folder(directory.path()).expect("loads");
+        assert_eq!(configuration.peer_to_peer.relay_mode, "disabled");
+        assert_eq!(configuration.peer_to_peer.listen_port, 4435);
         for bad in ["", "4433", "a-b", "4436-4433", "0-10", "4433-70000"] {
             assert!(super::PortRange::parse(bad).is_err(), "{bad:?}");
         }
@@ -2120,20 +2166,23 @@ mod tests {
         let held = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).expect("a port");
         let port = held.local_addr().expect("address").port();
         let both = node_query(
-            &node.app,
+            &node.application,
             "mutation($n: String!, $s: String, $m: String) { addLedger(name: $n, settings: $s, newMeshPorts: $m) { name } }",
             json!({ "n": "acme", "s": "{}", "m": "4433-4532" }),
         )
         .await;
         assert_eq!(code(&both), Some("INVALID_INPUT"), "{both}");
         let full = node_query(
-            &node.app,
+            &node.application,
             "mutation($n: String!, $m: String) { addLedger(name: $n, newMeshPorts: $m) { name } }",
             json!({ "n": "acme", "m": format!("{port}-{port}") }),
         )
         .await;
         assert_eq!(code(&full), Some("LEDGER_CONFLICT"), "{full}");
-        assert!(!node.ledgers_dir().join("acme").exists(), "nothing written");
+        assert!(
+            !node.ledgers_directory().join("acme").exists(),
+            "nothing written"
+        );
         drop(held);
         node.admin.stop_all().await;
     }
@@ -2151,18 +2200,22 @@ mod tests {
     async fn invitations_and_replies_the_node_refuses_change_nothing() {
         let node = node().await;
         let signing = r#"{ "signing": { "enabled": true }, "p2p": { "meshId": "acme-books" } }"#;
-        add(&node.app, "acme", Some(signing)).await;
+        add(&node.application, "acme", Some(signing)).await;
         let invite = |name: &str| {
             node_query(
-                &node.app,
+                &node.application,
                 "mutation($n: String!, $a: String!) { inviteLedger(name: $n, address: $a) }",
                 json!({ "n": name, "a": "ledger.example.com" }),
             )
         };
         assert_eq!(code(&invite("default").await), Some("INVALID_INPUT"));
         assert_eq!(code(&invite("nobody").await), Some("NO_SUCH_LEDGER"));
-        let no_p2p = invite("acme").await;
-        assert_eq!(code(&no_p2p), Some("INVALID_INPUT"), "{no_p2p}");
+        let no_peer_to_peer = invite("acme").await;
+        assert_eq!(
+            code(&no_peer_to_peer),
+            Some("INVALID_INPUT"),
+            "{no_peer_to_peer}"
+        );
 
         let a_line = super::mesh_invite::encode(
             super::INVITE_PREFIX,
@@ -2182,7 +2235,7 @@ mod tests {
         );
         let join = |line: &str| {
             node_query(
-                &node.app,
+                &node.application,
                 "mutation($l: String!) { joinLedger(invitation: $l, address: \"b.ledger.example\", newMeshPorts: \"4433-4532\") { reply } }",
                 json!({ "l": line }),
             )
@@ -2197,7 +2250,7 @@ mod tests {
             "acme is taken here"
         );
 
-        let file = node.ledgers_dir().join("acme/ledger.json");
+        let file = node.ledgers_directory().join("acme/ledger.json");
         let before = std::fs::read_to_string(&file).expect("acme's settings");
         let reply = |ledger: &str| {
             super::mesh_invite::encode(
@@ -2212,7 +2265,7 @@ mod tests {
         };
         let accept = |line: String| {
             node_query(
-                &node.app,
+                &node.application,
                 "mutation($r: String!) { acceptLedger(reply: $r) { nodeId } }",
                 json!({ "r": line }),
             )
@@ -2237,15 +2290,16 @@ mod tests {
     /// planted link overwrites whatever it points at with the node's rights.
     #[tokio::test]
     async fn accept_writes_through_no_link() {
-        let dir = tempfile::Builder::new()
+        let directory = tempfile::Builder::new()
             .prefix(".test-ledgers-")
             .tempdir_in(".")
             .expect("temp dir");
-        let victim = dir.path().join("victim");
+        let victim = directory.path().join("victim");
         std::fs::write(&victim, "not to be touched").expect("victim");
-        let file = dir.path().join("ledger.json");
+        let file = directory.path().join("ledger.json");
         std::fs::write(&file, "{}").expect("settings");
-        std::os::unix::fs::symlink(&victim, dir.path().join("ledger.json.writing")).expect("link");
+        std::os::unix::fs::symlink(&victim, directory.path().join("ledger.json.writing"))
+            .expect("link");
         super::write_settings(&file, "{ \"new\": true }\n").expect("written");
         assert_eq!(
             std::fs::read_to_string(&victim).expect("victim"),
@@ -2257,9 +2311,9 @@ mod tests {
         );
 
         let node = node().await;
-        let folder = node.ledgers_dir().join("linked");
+        let folder = node.ledgers_directory().join("linked");
         std::fs::create_dir_all(&folder).expect("folder");
-        let target = node.dir.path().join("linked-settings.json");
+        let target = node.directory.path().join("linked-settings.json");
         // P2P on but signing off: a restart would refuse it before starting.
         let settings = r#"{ "p2p": { "enabled": true, "meshId": "linked-books", "swarmTopic": "openledger/linked" } }"#;
         std::fs::write(&target, settings).expect("target");
@@ -2274,7 +2328,7 @@ mod tests {
             ),
         );
         let refused = node_query(
-            &node.app,
+            &node.application,
             "mutation($r: String!) { acceptLedger(reply: $r) { nodeId } }",
             json!({ "r": reply }),
         )
@@ -2302,9 +2356,9 @@ mod tests {
     async fn a_new_mesh_takes_no_port_a_ledger_that_is_down_has() {
         let node = node().await;
         let folder = |name: &str, settings: &str| {
-            let dir = node.ledgers_dir().join(name);
-            std::fs::create_dir_all(&dir).expect("folder");
-            std::fs::write(dir.join("ledger.json"), settings).expect("ledger.json");
+            let directory = node.ledgers_directory().join(name);
+            std::fs::create_dir_all(&directory).expect("folder");
+            std::fs::write(directory.join("ledger.json"), settings).expect("ledger.json");
         };
         folder(
             "copied",
@@ -2320,7 +2374,7 @@ mod tests {
             "every folder's port: {taken:?}"
         );
         let full = node_query(
-            &node.app,
+            &node.application,
             "mutation($n: String!, $m: String) { addLedger(name: $n, newMeshPorts: $m) { name } }",
             json!({ "n": "gamma", "m": "4500-4501" }),
         )
@@ -2339,11 +2393,11 @@ mod tests {
     #[tokio::test]
     async fn a_removal_waits_for_requests_in_flight_and_no_one_else() {
         let node = node().await;
-        add(&node.app, "acme", None).await;
+        add(&node.application, "acme", None).await;
         let in_flight = node.ledgers.slot_for_test("acme").await;
         let removing = {
-            let app = node.app.clone();
-            tokio::spawn(async move { remove(&app, "acme").await })
+            let application = node.application.clone();
+            tokio::spawn(async move { remove(&application, "acme").await })
         };
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(
@@ -2352,12 +2406,13 @@ mod tests {
         );
         let (_, body) = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            open_account(&node.app, "/graphql", "Assets:Bank"),
+            open_account(&node.application, "/graphql", "Assets:Bank"),
         )
         .await
         .expect("the others answer while it waits");
         assert!(body["errors"].is_null(), "the others answer: {body}");
-        let (status, _) = open_account(&node.app, "/ledgers/acme/graphql", "Assets:Bank").await;
+        let (status, _) =
+            open_account(&node.application, "/ledgers/acme/graphql", "Assets:Bank").await;
         assert_eq!(status, StatusCode::NOT_FOUND, "no new request reaches it");
         drop(in_flight);
         let removed = tokio::time::timeout(std::time::Duration::from_secs(10), removing)

@@ -40,18 +40,18 @@ use subtle::ConstantTimeEq;
 use tracing::{info, warn, Instrument};
 
 use crate::access_control::Caller;
-use crate::graphql::AppSchema;
+use crate::graphql::ApplicationSchema;
 use crate::plaid::{KeyLookup, PlaidService};
 
 /// A webhook body is a few hundred bytes; past this it is not Plaid's.
-pub(crate) const MAX_WEBHOOK_BYTES: usize = 64 * 1024;
+pub(crate) const MAXIMUM_WEBHOOK_BYTES: usize = 64 * 1024;
 
 /// The header Plaid's signed JWT arrives in.
 pub(crate) const VERIFICATION_HEADER: &str = "plaid-verification";
 
 /// How old a JWT may be (Plaid: five minutes), and how far ahead of this
 /// node's clock it may claim to be.
-const MAX_AGE_SECONDS: i64 = 5 * 60;
+const MAXIMUM_AGE_SECONDS: i64 = 5 * 60;
 
 /// Why a call was not taken for Plaid's. Answered as 401 with no detail; the
 /// detail is logged.
@@ -70,13 +70,16 @@ pub(crate) enum Unverified {
 
 #[derive(Deserialize)]
 struct Header {
-    alg: String,
-    kid: String,
+    #[serde(rename = "alg")]
+    algorithm: String,
+    #[serde(rename = "kid")]
+    key_identifier: String,
 }
 
 #[derive(Deserialize)]
 struct Claims {
-    iat: i64,
+    #[serde(rename = "iat")]
+    issued_at: i64,
     request_body_sha256: String,
 }
 
@@ -105,13 +108,13 @@ pub(crate) async fn verify(
         .map_err(|_| Unverified::Malformed("a header that does not read"))?;
     // ES256 only: never `none`, never a symmetric algorithm keyed by
     // something an attacker could know.
-    if parsed.alg != "ES256" {
-        return Err(Unverified::Algorithm(parsed.alg));
+    if parsed.algorithm != "ES256" {
+        return Err(Unverified::Algorithm(parsed.algorithm));
     }
-    let key = match plaid.verification_key(&parsed.kid, client) {
+    let key = match plaid.verification_key(&parsed.key_identifier, client) {
         KeyLookup::Found(key) => key,
         KeyLookup::Pending => return Err(Unverified::KeyPending),
-        KeyLookup::Refused => return Err(Unverified::Key(parsed.kid)),
+        KeyLookup::Refused => return Err(Unverified::Key(parsed.key_identifier)),
     };
     let signed = &token[..header.len() + 1 + claims.len()];
     ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, &key)
@@ -119,7 +122,7 @@ pub(crate) async fn verify(
         .map_err(|_| Unverified::Signature)?;
     let claims: Claims = serde_json::from_slice(&decode(claims)?)
         .map_err(|_| Unverified::Malformed("claims that do not read"))?;
-    if (now - claims.iat).abs() > MAX_AGE_SECONDS {
+    if (now - claims.issued_at).abs() > MAXIMUM_AGE_SECONDS {
         return Err(Unverified::Age);
     }
     let digest = hex::encode(Sha256::digest(body));
@@ -138,7 +141,8 @@ struct Webhook {
     webhook_type: String,
     webhook_code: String,
     #[serde(default)]
-    item_id: Option<String>,
+    #[serde(rename = "item_id")]
+    item_identifier: Option<String>,
     #[serde(default)]
     error: Option<WebhookError>,
 }
@@ -152,7 +156,7 @@ struct WebhookError {
 /// What a verified webhook asks of the node.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    Sync,
+    Synchronize,
     /// The login works again: a sync, and the consent notice cleared.
     Repaired,
     RefreshAccounts,
@@ -167,7 +171,7 @@ fn action(webhook: &Webhook) -> Action {
     match (webhook.webhook_type.as_str(), webhook.webhook_code.as_str()) {
         // Plaid sends its older update codes beside this one and asks a
         // `/transactions/sync` client to ignore them: each would be a second sync.
-        ("TRANSACTIONS", "SYNC_UPDATES_AVAILABLE") => Action::Sync,
+        ("TRANSACTIONS", "SYNC_UPDATES_AVAILABLE") => Action::Synchronize,
         ("ITEM", "LOGIN_REPAIRED") => Action::Repaired,
         ("ITEM", "NEW_ACCOUNTS_AVAILABLE") => Action::RefreshAccounts,
         ("ITEM", "ERROR") => Action::Note(
@@ -192,7 +196,7 @@ fn action(webhook: &Webhook) -> Action {
 /// answer Plaid, and do what it asks in the background.
 pub(crate) async fn handle(
     plaid: Arc<PlaidService>,
-    schema: AppSchema,
+    schema: ApplicationSchema,
     tasks: crate::ledger_runtime::Tasks,
     client: std::net::IpAddr,
     headers: &HeaderMap,
@@ -215,38 +219,40 @@ pub(crate) async fn handle(
         warn!("a verified Plaid webhook that does not read was refused");
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Some(item_id) = webhook.item_id.clone() else {
+    let Some(item_identifier) = webhook.item_identifier.clone() else {
         info!(webhook_type = %webhook.webhook_type, webhook_code = %webhook.webhook_code, "a Plaid webhook about no bank was refused");
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if !plaid.holds(&item_id).await {
-        info!(item_id = %item_id, "a Plaid webhook for a bank this ledger does not hold was refused");
+    if !plaid.holds(&item_identifier).await {
+        info!(item_id = %item_identifier, "a Plaid webhook for a bank this ledger does not hold was refused");
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let action = action(&webhook);
-    info!(item_id = %item_id, webhook_type = %webhook.webhook_type, webhook_code = %webhook.webhook_code, ?action, "a Plaid webhook");
+    info!(item_id = %item_identifier, webhook_type = %webhook.webhook_type, webhook_code = %webhook.webhook_code, ?action, "a Plaid webhook");
     // A repaired login clears the notice at once, whatever the sync queue
     // says: the clearing is not to be lost with a sync already queued.
     if action == Action::Repaired {
-        plaid.clear_notice(&item_id).await;
+        plaid.clear_notice(&item_identifier).await;
     }
     // One webhook sync of a bank queued at a time: one arriving while it is
     // queued or running marks it to go once more, so nothing Plaid has
     // since is left at Plaid.
     let queued = match action {
-        Action::Sync | Action::Repaired => match plaid.queue_webhook_sync(&item_id) {
-            Some(queued) => Some(queued),
-            None => {
-                info!(item_id = %item_id, "a webhook sync of this bank is queued already; it goes once more");
-                return StatusCode::OK.into_response();
+        Action::Synchronize | Action::Repaired => {
+            match plaid.queue_webhook_synchronize(&item_identifier) {
+                Some(queued) => Some(queued),
+                None => {
+                    info!(item_id = %item_identifier, "a webhook sync of this bank is queued already; it goes once more");
+                    return StatusCode::OK.into_response();
+                }
             }
-        },
+        }
         _ => None,
     };
     let work = async move {
         if let Some(mut queued) = queued {
             loop {
-                sync(&schema, &item_id, plaid.webhook_import()).await;
+                synchronize(&schema, &item_identifier, plaid.webhook_import()).await;
                 if !queued.go_again() {
                     break;
                 }
@@ -255,13 +261,13 @@ pub(crate) async fn handle(
         }
         match action {
             Action::RefreshAccounts => {
-                if let Err(error) = plaid.refresh_accounts(&item_id).await {
-                    warn!(item_id = %item_id, %error, "a webhook's accounts refresh failed");
+                if let Err(error) = plaid.refresh_accounts(&item_identifier).await {
+                    warn!(item_id = %item_identifier, %error, "a webhook's accounts refresh failed");
                 }
             }
-            Action::Note(code) => plaid.note_health(&item_id, Some(&code)).await,
-            Action::Notice(code) => plaid.note_notice(&item_id, &code).await,
-            Action::Sync | Action::Repaired | Action::Nothing => {}
+            Action::Note(code) => plaid.note_health(&item_identifier, Some(&code)).await,
+            Action::Notice(code) => plaid.note_notice(&item_identifier, &code).await,
+            Action::Synchronize | Action::Repaired | Action::Nothing => {}
         }
     };
     // One of the ledger's tasks: its stop ends it before the ledger is
@@ -271,7 +277,7 @@ pub(crate) async fn handle(
     StatusCode::OK.into_response()
 }
 
-const SYNC: &str = "mutation($item: String!) { syncBank(itemId: $item) { imported alreadyImported needsReview { transactionId } stoppedBy } }";
+const SYNCHRONIZE: &str = "mutation($item: String!) { syncBank(itemId: $item) { imported alreadyImported needsReview { transactionId } stoppedBy } }";
 
 const FETCH: &str = "mutation($item: String!) { fetchBankTransactions(itemId: $item) { added updated dropped needsReview { transactionId } stoppedBy } }";
 
@@ -280,15 +286,19 @@ const FETCH: &str = "mutation($item: String!) { fetchBankTransactions(itemId: $i
 /// (`fetchBankTransactions`, 008), or with `plaid.webhookImport: "entries"`
 /// straight into the books (`syncBank`). One already running is waited for:
 /// tried again up to three times, 30 seconds apart.
-async fn sync(schema: &AppSchema, item_id: &str, import: crate::config::WebhookImport) {
+async fn synchronize(
+    schema: &ApplicationSchema,
+    item_identifier: &str,
+    import: crate::config::WebhookImport,
+) {
     let query = match import {
         crate::config::WebhookImport::Inbox => FETCH,
-        crate::config::WebhookImport::Entries => SYNC,
+        crate::config::WebhookImport::Entries => SYNCHRONIZE,
     };
     for attempt in 0..4 {
         let request = async_graphql::Request::new(query)
             .variables(async_graphql::Variables::from_json(
-                serde_json::json!({ "item": item_id }),
+                serde_json::json!({ "item": item_identifier }),
             ))
             .data(crate::graphql::types::NamesSnapshot::default())
             .data(Caller::operator());
@@ -297,7 +307,7 @@ async fn sync(schema: &AppSchema, item_id: &str, import: crate::config::WebhookI
             error
                 .extensions
                 .as_ref()
-                .and_then(|ext| ext.get("code"))
+                .and_then(|extension| extension.get("code"))
                 .is_some_and(|code| *code == async_graphql::Value::from("SYNC_IN_PROGRESS"))
         });
         if busy && attempt < 3 {
@@ -305,9 +315,9 @@ async fn sync(schema: &AppSchema, item_id: &str, import: crate::config::WebhookI
             continue;
         }
         match response.errors.first() {
-            None => info!(item_id = %item_id, ?import, "a webhook's fetch ran"),
+            None => info!(item_id = %item_identifier, ?import, "a webhook's fetch ran"),
             Some(error) => {
-                warn!(item_id = %item_id, ?import, error = %error.message, "a webhook's fetch failed")
+                warn!(item_id = %item_identifier, ?import, error = %error.message, "a webhook's fetch failed")
             }
         }
         return;
@@ -326,20 +336,24 @@ pub(crate) mod tests {
     /// A key pair as Plaid would sign webhooks with, and its JWK.
     pub(crate) struct Signer {
         pair: EcdsaKeyPair,
-        pub kid: String,
+        pub key_identifier: String,
     }
 
     impl Signer {
-        pub(crate) fn new(kid: &str) -> Self {
-            let rng = ring::rand::SystemRandom::new();
+        pub(crate) fn new(key_identifier: &str) -> Self {
+            let random_generator = ring::rand::SystemRandom::new();
             let pkcs8 =
-                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-            let pair =
-                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random_generator)
                     .unwrap();
+            let pair = EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_FIXED_SIGNING,
+                pkcs8.as_ref(),
+                &random_generator,
+            )
+            .unwrap();
             Self {
                 pair,
-                kid: kid.to_owned(),
+                key_identifier: key_identifier.to_owned(),
             }
         }
 
@@ -348,32 +362,37 @@ pub(crate) mod tests {
             let point = self.pair.public_key().as_ref();
             let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
             json!({
-                "alg": "ES256", "crv": "P-256", "kid": self.kid, "kty": "EC", "use": "sig",
+                "alg": "ES256", "crv": "P-256", "kid": self.key_identifier, "kty": "EC", "use": "sig",
                 "x": b64(&point[1..33]), "y": b64(&point[33..65]),
                 "created_at": 1_700_000_000, "expired_at": expired_at,
             })
         }
 
-        /// A `Plaid-Verification` JWT for `body`, issued at `iat`, header `alg`.
-        pub(crate) fn token_with(&self, alg: &str, body: &[u8], iat: i64) -> String {
+        /// A `Plaid-Verification` JWT for `body`, issued at `issued_at`, header `alg`.
+        pub(crate) fn token_with(&self, algorithm: &str, body: &[u8], issued_at: i64) -> String {
             let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-            let header = b64(json!({ "alg": alg, "kid": self.kid, "typ": "JWT" })
-                .to_string()
-                .as_bytes());
+            let header = b64(
+                json!({ "alg": algorithm, "kid": self.key_identifier, "typ": "JWT" })
+                    .to_string()
+                    .as_bytes(),
+            );
             let claims = b64(json!({
-                "iat": iat,
+                "iat": issued_at,
                 "request_body_sha256": hex::encode(Sha256::digest(body)),
             })
             .to_string()
             .as_bytes());
             let signed = format!("{header}.{claims}");
-            let rng = ring::rand::SystemRandom::new();
-            let signature = self.pair.sign(&rng, signed.as_bytes()).unwrap();
+            let random_generator = ring::rand::SystemRandom::new();
+            let signature = self
+                .pair
+                .sign(&random_generator, signed.as_bytes())
+                .unwrap();
             format!("{signed}.{}", b64(signature.as_ref()))
         }
 
-        pub(crate) fn token(&self, body: &[u8], iat: i64) -> String {
-            self.token_with("ES256", body, iat)
+        pub(crate) fn token(&self, body: &[u8], issued_at: i64) -> String {
+            self.token_with("ES256", body, issued_at)
         }
     }
 
@@ -388,11 +407,11 @@ pub(crate) mod tests {
         signer: &Signer,
         expired_at: Option<i64>,
     ) -> (tempfile::TempDir, MockPlaid, Arc<PlaidService>) {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let mock = MockPlaid::default();
         *mock.webhook_key.lock().unwrap() = Some(signer.jwk(expired_at));
-        let plaid = mock::service(&mock, dir.path(), &mock::env()).await;
-        (dir, mock, plaid)
+        let plaid = mock::service(&mock, directory.path(), &mock::environment()).await;
+        (directory, mock, plaid)
     }
 
     /// `verify` once the background fetch of its key has ended: the first
@@ -429,7 +448,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_body_plaid_signed_is_verified() {
         let signer = Signer::new("k1");
-        let (_dir, mock, plaid) = plaid_with(&signer, None).await;
+        let (_directory, mock, plaid) = plaid_with(&signer, None).await;
         let token = signer.token(BODY, NOW - 10);
         assert_eq!(
             verify(&plaid, Some(&token), BODY, NOW, CLIENT).await,
@@ -461,7 +480,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn anything_but_plaids_signature_is_refused() {
         let signer = Signer::new("k1");
-        let (_dir, _mock, plaid) = plaid_with(&signer, None).await;
+        let (_directory, _mock, plaid) = plaid_with(&signer, None).await;
         verify_settled(&plaid, Some(&signer.token(BODY, NOW)), BODY, NOW, CLIENT)
             .await
             .unwrap();
@@ -471,9 +490,9 @@ pub(crate) mod tests {
         };
 
         assert_eq!(check(None, BODY).await, Err(Unverified::NoToken));
-        let none_alg = signer.token_with("none", BODY, NOW);
+        let none_algorithm = signer.token_with("none", BODY, NOW);
         assert!(matches!(
-            check(Some(none_alg), BODY).await,
+            check(Some(none_algorithm), BODY).await,
             Err(Unverified::Algorithm(_))
         ));
         let hs256 = signer.token_with("HS256", BODY, NOW);
@@ -488,9 +507,9 @@ pub(crate) mod tests {
         );
         let token = signer.token(BODY, NOW);
         assert_eq!(check(Some(token), b"{}").await, Err(Unverified::BodyHash));
-        let old = signer.token(BODY, NOW - MAX_AGE_SECONDS - 1);
+        let old = signer.token(BODY, NOW - MAXIMUM_AGE_SECONDS - 1);
         assert_eq!(check(Some(old), BODY).await, Err(Unverified::Age));
-        let ahead = signer.token(BODY, NOW + MAX_AGE_SECONDS + 1);
+        let ahead = signer.token(BODY, NOW + MAXIMUM_AGE_SECONDS + 1);
         assert_eq!(check(Some(ahead), BODY).await, Err(Unverified::Age));
         let unknown = Signer::new("k2").token(BODY, NOW);
         assert!(matches!(
@@ -504,10 +523,10 @@ pub(crate) mod tests {
 
         // A key Plaid sends for another id than the one asked for.
         let other = Signer::new("k9");
-        let (_dir, wrong, misled) = plaid_with(&other, None).await;
-        *wrong.webhook_key_any_id.lock().unwrap() = true;
+        let (_directory, wrong, misled) = plaid_with(&other, None).await;
+        *wrong.webhook_key_any_identifier.lock().unwrap() = true;
         let token = Signer {
-            kid: "k2".to_owned(),
+            key_identifier: "k2".to_owned(),
             ..other
         }
         .token(BODY, NOW);
@@ -517,7 +536,7 @@ pub(crate) mod tests {
         ));
 
         // A key Plaid has set to expire.
-        let (_dir, _mock, expiring) =
+        let (_directory, _mock, expiring) =
             plaid_with(&signer, Some(chrono::Utc::now().timestamp() + 3600)).await;
         let token = signer.token(BODY, NOW);
         assert!(matches!(
@@ -537,9 +556,9 @@ pub(crate) mod tests {
     /// for each IPv6 address lets one /64 do the same; no budget at all
     /// spends the company's Plaid rate limit.
     #[tokio::test]
-    async fn made_up_key_ids_cost_little() {
+    async fn made_up_key_identifiers_cost_little() {
         let signer = Signer::new("k1");
-        let (_dir, mock, plaid) = plaid_with(&signer, None).await;
+        let (_directory, mock, plaid) = plaid_with(&signer, None).await;
 
         let unknown = Signer::new("nope").token(BODY, NOW);
         for _ in 0..3 {
@@ -549,8 +568,8 @@ pub(crate) mod tests {
         }
         assert_eq!(key_fetches(&mock), 1, "refused once, then remembered");
 
-        for n in 0..15 {
-            let token = Signer::new(&format!("made-up-{n}")).token(BODY, NOW);
+        for attempt in 0..15 {
+            let token = Signer::new(&format!("made-up-{attempt}")).token(BODY, NOW);
             assert!(verify_settled(&plaid, Some(&token), BODY, NOW, CLIENT)
                 .await
                 .is_err());
@@ -566,9 +585,9 @@ pub(crate) mod tests {
 
         // Addresses of one IPv6 /64 are one client, as for the rate limit.
         let before = key_fetches(&mock);
-        for n in 0..15u16 {
-            let client = std::net::IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, n]);
-            let token = Signer::new(&format!("made-up-v6-{n}")).token(BODY, NOW);
+        for host in 0..15u16 {
+            let client = std::net::IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, host]);
+            let token = Signer::new(&format!("made-up-v6-{host}")).token(BODY, NOW);
             assert!(verify_settled(&plaid, Some(&token), BODY, NOW, client)
                 .await
                 .is_err());
@@ -576,10 +595,11 @@ pub(crate) mod tests {
         assert_eq!(key_fetches(&mock) - before, 10, "ten for the /64");
 
         // However many clients, sixty a minute in all.
-        for c in 0..6u8 {
-            let client = std::net::IpAddr::from([10, 0, 0, c]);
-            for n in 0..10 {
-                let token = Signer::new(&format!("made-up-{c}-{n}")).token(BODY, NOW);
+        for client_number in 0..6u8 {
+            let client = std::net::IpAddr::from([10, 0, 0, client_number]);
+            for attempt in 0..10 {
+                let token =
+                    Signer::new(&format!("made-up-{client_number}-{attempt}")).token(BODY, NOW);
                 assert!(verify_settled(&plaid, Some(&token), BODY, NOW, client)
                     .await
                     .is_err());
@@ -596,7 +616,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_passing_key_failure_is_not_remembered() {
         let signer = Signer::new("k1");
-        let (_dir, mock, plaid) = plaid_with(&signer, None).await;
+        let (_directory, mock, plaid) = plaid_with(&signer, None).await;
         mock.fail(
             "/webhook_verification_key/get",
             500,
@@ -627,16 +647,17 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_stale_key_is_asked_about_whatever_was_spent() {
         let signer = Signer::new("k1");
-        let (_dir, mock, plaid) = plaid_with(&signer, None).await;
+        let (_directory, mock, plaid) = plaid_with(&signer, None).await;
         let token = signer.token(BODY, NOW);
         verify_settled(&plaid, Some(&token), BODY, NOW, CLIENT)
             .await
             .unwrap();
         // Strangers spend all sixty of this minute.
-        for c in 0..6u8 {
-            let client = std::net::IpAddr::from([10, 0, 0, c]);
-            for n in 0..10 {
-                let made_up = Signer::new(&format!("made-up-{c}-{n}")).token(BODY, NOW);
+        for client_number in 0..6u8 {
+            let client = std::net::IpAddr::from([10, 0, 0, client_number]);
+            for attempt in 0..10 {
+                let made_up =
+                    Signer::new(&format!("made-up-{client_number}-{attempt}")).token(BODY, NOW);
                 let _ = verify_settled(&plaid, Some(&made_up), BODY, NOW, client).await;
             }
         }
@@ -692,10 +713,10 @@ pub(crate) mod tests {
         let signer = Signer::new("k1");
         let mock = MockPlaid::default();
         *mock.webhook_key.lock().unwrap() = Some(signer.jwk(None));
-        let env = mock::env();
+        let plaid_environment = mock::environment();
         let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let acme = mock::service(&mock, first.path(), &env).await;
-        let globex = mock::service(&mock, second.path(), &env).await;
+        let acme = mock::service(&mock, first.path(), &plaid_environment).await;
+        let globex = mock::service(&mock, second.path(), &plaid_environment).await;
         let token = signer.token(BODY, NOW);
         verify_settled(&acme, Some(&token), BODY, NOW, CLIENT)
             .await
@@ -707,8 +728,8 @@ pub(crate) mod tests {
         );
         assert_eq!(key_fetches(&mock), 1);
 
-        for n in 0..9 {
-            let made_up = Signer::new(&format!("made-up-{n}")).token(BODY, NOW);
+        for attempt in 0..9 {
+            let made_up = Signer::new(&format!("made-up-{attempt}")).token(BODY, NOW);
             let _ = verify_settled(&acme, Some(&made_up), BODY, NOW, CLIENT).await;
         }
         assert_eq!(key_fetches(&mock), 10);
@@ -725,8 +746,8 @@ pub(crate) mod tests {
         let live = mock::service_in(
             &mock,
             third.path(),
-            &env,
-            crate::config::PlaidConfig {
+            &plaid_environment,
+            crate::config::PlaidConfiguration {
                 environment: crate::config::PlaidEnvironment::Production,
                 ..mock::enabled()
             },
@@ -754,10 +775,10 @@ pub(crate) mod tests {
         let mock = MockPlaid::default();
         *mock.webhook_key.lock().unwrap() = Some(signer.jwk(None));
         mock.delay("/item/public_token/exchange", Duration::from_secs(3));
-        let env = mock::env();
+        let environment = mock::environment();
         let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let stopping = mock::service(&mock, first.path(), &env).await;
-        let other = mock::service(&mock, second.path(), &env).await;
+        let stopping = mock::service(&mock, first.path(), &environment).await;
+        let other = mock::service(&mock, second.path(), &environment).await;
 
         let connecting = {
             let stopping = Arc::clone(&stopping);
@@ -802,7 +823,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_stopped_ledger_fetches_no_key() {
         let signer = Signer::new("k1");
-        let (_dir, mock, plaid) = plaid_with(&signer, None).await;
+        let (_directory, mock, plaid) = plaid_with(&signer, None).await;
         plaid.close().await;
         let token = signer.token(BODY, NOW);
         assert_eq!(
@@ -833,7 +854,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_cached_key_is_asked_about_again() {
         let signer = Signer::new("k1");
-        let (_dir, mock, plaid) = plaid_with(&signer, None).await;
+        let (_directory, mock, plaid) = plaid_with(&signer, None).await;
         let token = signer.token(BODY, NOW);
         verify_settled(&plaid, Some(&token), BODY, NOW, CLIENT)
             .await
@@ -890,7 +911,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             of("TRANSACTIONS", "SYNC_UPDATES_AVAILABLE", None),
-            Action::Sync
+            Action::Synchronize
         );
         assert_eq!(of("ITEM", "LOGIN_REPAIRED", None), Action::Repaired);
         assert_eq!(of("TRANSACTIONS", "DEFAULT_UPDATE", None), Action::Nothing);

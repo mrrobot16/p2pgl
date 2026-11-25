@@ -61,12 +61,12 @@ pub enum ServiceError {
     /// mesh-wide and starts with that author — see the `Display` text.
     LamportCeiling { next: u64, author: Option<String> },
     /// T63 / H-12: the adoption ratchet. Adopting this directive would advance
-    /// this node's clock from `local` by more than [`MAX_LAMPORT_ADVANCE`] in
+    /// this node's clock from `local` by more than [`MAXIMUM_LAMPORT_ADVANCE`] in
     /// one step. State-dependent — it is judged against this node's clock, and
     /// becomes acceptable once the clock has caught up through the intervening
     /// history — so it is never a permanent verdict on the directive. It is,
     /// however, a pure function of `(remote, local)`: while the clock has not
-    /// moved past `remote − MAX_LAMPORT_ADVANCE` the verdict cannot change,
+    /// moved past `remote − MAXIMUM_LAMPORT_ADVANCE` the verdict cannot change,
     /// which is what lets the node skip re-fetching it (T72 / L-69). Whether
     /// the clock CAN get there is a property of the history, not of this
     /// node — see [`check_lamport_advance`] and [`BOOTSTRAP_JOIN_REMEDY`].
@@ -84,67 +84,67 @@ pub enum ServiceError {
 }
 
 impl std::fmt::Display for ServiceError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ServiceError::Parse(errors) => {
-                write!(f, "Parse errors: ")?;
-                for (i, e) in errors.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, "; ")?;
+                write!(formatter, "Parse errors: ")?;
+                for (index, error) in errors.iter().enumerate() {
+                    if index > 0 {
+                        write!(formatter, "; ")?;
                     }
-                    write!(f, "{e}")?;
+                    write!(formatter, "{error}")?;
                 }
                 Ok(())
             }
-            ServiceError::Validation(e) => write!(f, "Validation: {e}"),
-            ServiceError::Dag(e) => write!(f, "DAG: {e}"),
-            ServiceError::Io(e) => write!(f, "IO: {e}"),
+            ServiceError::Validation(error) => write!(formatter, "Validation: {error}"),
+            ServiceError::Dag(error) => write!(formatter, "DAG: {error}"),
+            ServiceError::Io(error) => write!(formatter, "IO: {error}"),
             ServiceError::AccountAlreadyOpen { account } => {
-                write!(f, "Account {account} is already open")
+                write!(formatter, "Account {account} is already open")
             }
             ServiceError::AccountHasLaterTransactions {
                 account,
                 latest_date,
             } => {
                 write!(
-                    f,
+                    formatter,
                     "Cannot close {account}: has transactions as late as {latest_date}"
                 )
             }
             ServiceError::AccountNotOpen { account } => {
-                write!(f, "Account {account} is not open")
+                write!(formatter, "Account {account} is not open")
             }
             ServiceError::ResourceLimitExceeded { message } => {
-                write!(f, "Resource limit exceeded: {message}")
+                write!(formatter, "Resource limit exceeded: {message}")
             }
             ServiceError::InvalidAccountName { account } => {
-                write!(f, "Invalid account name: {account}")
+                write!(formatter, "Invalid account name: {account}")
             }
             ServiceError::InvalidCurrency { currency } => {
-                write!(f, "Invalid currency: {currency}")
+                write!(formatter, "Invalid currency: {currency}")
             }
-            ServiceError::InvalidTag { tag } => write!(f, "Invalid tag: {tag}"),
-            ServiceError::InvalidLink { link } => write!(f, "Invalid link: {link}"),
-            ServiceError::InvalidInput { message } => write!(f, "{message}"),
+            ServiceError::InvalidTag { tag } => write!(formatter, "Invalid tag: {tag}"),
+            ServiceError::InvalidLink { link } => write!(formatter, "Invalid link: {link}"),
+            ServiceError::InvalidInput { message } => write!(formatter, "{message}"),
             ServiceError::DateOutOfRange { date } => {
                 write!(
-                    f,
+                    formatter,
                     "date '{date}' is outside the supported range 0001-01-01..9999-12-31"
                 )
             }
             ServiceError::BodyEnvelopeKey { key } => {
                 write!(
-                    f,
+                    formatter,
                     "metadata key '{key}' is not an envelope key permitted in this position"
                 )
             }
-            ServiceError::Journal { message } => write!(f, "{message}"),
+            ServiceError::Journal { message } => write!(formatter, "{message}"),
             ServiceError::CommitInFlight => {
-                write!(f, "a durable ledger commit is already in flight")
+                write!(formatter, "a durable ledger commit is already in flight")
             }
             ServiceError::LamportCeiling { next, author } => {
                 write!(
-                    f,
+                    formatter,
                     "openledger-lamport {next} is past the last legal value {} (ceiling \
                      {LAMPORT_CEILING}): a directive stamped there is refused by every \
                      peer, so this node will not author or adopt one. ",
@@ -152,13 +152,16 @@ impl std::fmt::Display for ServiceError {
                 )?;
                 match author {
                     Some(author) => write!(
-                        f,
+                        formatter,
                         "The clock was carried there by a directive from author {author}. "
                     )?,
-                    None => write!(f, "The author that carried the clock there is unknown. ")?,
+                    None => write!(
+                        formatter,
+                        "The author that carried the clock there is unknown. "
+                    )?,
                 }
                 write!(
-                    f,
+                    formatter,
                     "Remedy, mesh-wide: remove that author from the allowlist on every node, \
                      then stop every node and remove the directive(s) carrying that \
                      openledger-lamport from each node's .bean — removing it on one node \
@@ -168,7 +171,7 @@ impl std::fmt::Display for ServiceError {
                 )
             }
             ServiceError::SignatureVerdict { failed } => write!(
-                f,
+                formatter,
                 "refused: every signature this node checked failed ({failed} of them), so its \
                  signature domain (p2p.meshId, or p2p.swarmTopic when meshId is unset) or its \
                  node key differs from the one the history was signed under. A record written \
@@ -184,14 +187,14 @@ impl std::fmt::Display for ServiceError {
             } => {
                 let author = author.as_deref().unwrap_or("(unknown)");
                 write!(
-                    f,
+                    formatter,
                     "openledger-lamport {remote} from author {author} would advance this \
-                     node's clock from {local} by more than {MAX_LAMPORT_ADVANCE} in one step; \
+                     node's clock from {local} by more than {MAXIMUM_LAMPORT_ADVANCE} in one step; \
                      refused (H-12 adoption ratchet). Honest traffic advances clocks one step \
                      at a time, so this is either a peer jumping the mesh toward the Lamport \
                      ceiling or history this node has not caught up with yet. In the second \
                      case it is accepted once this node's clock has climbed to within \
-                     {MAX_LAMPORT_ADVANCE} of it through the intervening directives — which \
+                     {MAXIMUM_LAMPORT_ADVANCE} of it through the intervening directives — which \
                      never happens when the gap below it was made by a directive this node \
                      refuses, such as one from an author since removed from the allowlist. \
                      {BOOTSTRAP_JOIN_REMEDY}"
@@ -208,7 +211,7 @@ impl ServiceError {
     pub fn error_code(&self) -> &'static str {
         match self {
             ServiceError::Parse(_) => "PARSE_ERROR",
-            ServiceError::Validation(v) => v.error_code(),
+            ServiceError::Validation(validation) => validation.error_code(),
             ServiceError::Dag(DagError::CycleDetected { .. }) => "CYCLE_DETECTED",
             ServiceError::Dag(DagError::MissingParent { .. }) => "MISSING_PARENT",
             // L-14: the acyclicity check gave up on a crafted parent graph. It
@@ -237,26 +240,26 @@ impl ServiceError {
 }
 
 impl From<ValidationError> for ServiceError {
-    fn from(e: ValidationError) -> Self {
-        ServiceError::Validation(e)
+    fn from(error: ValidationError) -> Self {
+        ServiceError::Validation(error)
     }
 }
 
 impl From<DagError> for ServiceError {
-    fn from(e: DagError) -> Self {
-        ServiceError::Dag(e)
+    fn from(error: DagError) -> Self {
+        ServiceError::Dag(error)
     }
 }
 
 impl From<std::io::Error> for ServiceError {
-    fn from(e: std::io::Error) -> Self {
-        ServiceError::Io(e)
+    fn from(error: std::io::Error) -> Self {
+        ServiceError::Io(error)
     }
 }
 
 impl From<crate::journal::JournalError> for ServiceError {
-    fn from(e: crate::journal::JournalError) -> Self {
-        match e {
+    fn from(journal_error: crate::journal::JournalError) -> Self {
+        match journal_error {
             // An unreadable journal is an unreadable ledger: it is routed to the
             // same `Io` arm the `.bean` uses so the L-13 reload path and the
             // GraphQL error mapping (which redacts paths, L3) treat it alike.

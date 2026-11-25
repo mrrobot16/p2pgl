@@ -35,13 +35,13 @@ use crate::request_log::{RequestNote, RootFields};
 pub type SharedLedger = Arc<RwLock<LedgerService>>;
 
 /// The complete GraphQL schema type.
-pub type AppSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
+pub type ApplicationSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
 
 /// Maximum selection-set depth (M-7).
-pub const GRAPHQL_MAX_DEPTH: usize = 16;
+pub const GRAPHQL_MAXIMUM_DEPTH: usize = 16;
 
 /// Maximum query complexity (M-7).
-pub const GRAPHQL_MAX_COMPLEXITY: usize = 4096;
+pub const GRAPHQL_MAXIMUM_COMPLEXITY: usize = 4096;
 
 /// Complexity weight for fields that scan the whole ledger/DAG under a lock, or
 /// rewrite and fsync the whole ledger file (M-1). Every GraphQL field defaults
@@ -60,8 +60,8 @@ fn schema_builder(
     // 002-users-and-roles: every schema judges the caller's role before
     // anything runs (deny by default; `crate::access_control`).
     let mut builder = Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
-        .limit_depth(GRAPHQL_MAX_DEPTH)
-        .limit_complexity(GRAPHQL_MAX_COMPLEXITY)
+        .limit_depth(GRAPHQL_MAXIMUM_DEPTH)
+        .limit_complexity(GRAPHQL_MAXIMUM_COMPLEXITY)
         .extension(crate::access_control::AccessControl)
         // After AccessControl: it reads what a request runs before the role
         // is judged, so a refused request's line says what it asked (010).
@@ -84,7 +84,7 @@ pub fn build_schema_with_service(
     signer: std::sync::Arc<dyn security::signing::SignatureProvider>,
     enable_introspection: bool,
     gossip_sender: Option<GossipSender>,
-) -> AppSchema {
+) -> ApplicationSchema {
     build_schema_with_access(
         ledger,
         broadcast,
@@ -102,7 +102,7 @@ pub fn build_schema_with_service(
 /// Injects `SharedLedger`, `TransactionBroadcast`, `PeerRegistry`,
 /// `SignatureProvider` and the access list the admin API manages
 /// (`crate::graphql::access`) into the schema data so resolvers can access
-/// them via `ctx.data_unchecked::<T>()`. A node that does not sign has no
+/// them via `context.data_unchecked::<T>()`. A node that does not sign has no
 /// access list, and refuses the admin API.
 ///
 /// Introspection is enabled only when GraphiQL is on (loopback playground).
@@ -118,7 +118,7 @@ pub fn build_schema_with_access(
     gossip_sender: Option<GossipSender>,
     access: Option<crate::auth::AccessSource>,
     plaid: Option<std::sync::Arc<crate::plaid::PlaidService>>,
-) -> AppSchema {
+) -> ApplicationSchema {
     let mut builder = schema_builder(enable_introspection)
         .data(ledger)
         .data(broadcast)
@@ -140,7 +140,7 @@ pub fn build_schema_with_access(
 ///
 /// Queries and mutations that need the ledger will return INTERNAL errors.
 #[cfg(test)]
-pub fn build_schema() -> AppSchema {
+pub fn build_schema() -> ApplicationSchema {
     schema_builder(true).finish()
 }
 
@@ -156,7 +156,7 @@ pub(crate) trait ExecuteAsOperator {
 }
 
 #[cfg(test)]
-impl ExecuteAsOperator for AppSchema {
+impl ExecuteAsOperator for ApplicationSchema {
     async fn execute_as_operator(
         &self,
         request: impl Into<async_graphql::Request>,
@@ -179,7 +179,7 @@ impl ExecuteAsOperator for AppSchema {
 /// 009: the answer carries a [`RequestNote`]: who asked, the operation's
 /// name, what ran (010) and the count of errors, for its request line.
 pub async fn graphql_handler(
-    State(schema): State<AppSchema>,
+    State(schema): State<ApplicationSchema>,
     caller: Option<axum::Extension<crate::access_control::Caller>>,
     request: GraphQLRequest,
 ) -> axum::response::Response {
@@ -511,8 +511,8 @@ mod tests {
         // running thousands of full-ledger scans.
         let schema = build_schema();
         let mut query = String::from("{");
-        for i in 0..64 {
-            query.push_str(&format!(" a{i}: verify {{ ok }}"));
+        for index in 0..64 {
+            query.push_str(&format!(" a{index}: verify {{ ok }}"));
         }
         query.push('}');
         let result = schema.execute_as_operator(query).await;
@@ -524,7 +524,7 @@ mod tests {
             result
                 .errors
                 .iter()
-                .any(|e| e.message.to_lowercase().contains("complex")),
+                .any(|error| error.message.to_lowercase().contains("complex")),
             "expected a complexity error, got: {:?}",
             result.errors
         );
@@ -536,9 +536,9 @@ mod tests {
         // file, so alias batching must be budget-limited too.
         let schema = build_schema();
         let mut query = String::from("mutation {");
-        for i in 0..16 {
+        for index in 0..16 {
             query.push_str(&format!(
-                " a{i}: openAccount(name: \"Assets:X\", date: \"2024-01-01\")"
+                " a{index}: openAccount(name: \"Assets:X\", date: \"2024-01-01\")"
             ));
         }
         query.push('}');
@@ -547,7 +547,7 @@ mod tests {
             result
                 .errors
                 .iter()
-                .any(|e| e.message.to_lowercase().contains("complex")),
+                .any(|error| error.message.to_lowercase().contains("complex")),
             "16 aliased mutations should exceed the complexity budget, got: {:?}",
             result.errors
         );
@@ -559,9 +559,9 @@ mod tests {
         // aliasing it must be budget-limited like the other heavy resolvers.
         let schema = build_schema();
         let mut query = String::from("{");
-        for i in 0..16 {
+        for index in 0..16 {
             query.push_str(&format!(
-                " a{i}: account(name: \"Assets:X\", at: \"2024-01-01\") {{ account }}"
+                " a{index}: account(name: \"Assets:X\", at: \"2024-01-01\") {{ account }}"
             ));
         }
         query.push('}');
@@ -570,7 +570,7 @@ mod tests {
             result
                 .errors
                 .iter()
-                .any(|e| e.message.to_lowercase().contains("complex")),
+                .any(|error| error.message.to_lowercase().contains("complex")),
             "16 aliased account(at:) calls should exceed the complexity budget, got: {:?}",
             result.errors
         );
@@ -582,8 +582,10 @@ mod tests {
         // must not trip the budget.
         let schema = build_schema();
         let mut query = String::from("{");
-        for i in 0..16 {
-            query.push_str(&format!(" a{i}: account(name: \"Assets:X\") {{ account }}"));
+        for index in 0..16 {
+            query.push_str(&format!(
+                " a{index}: account(name: \"Assets:X\") {{ account }}"
+            ));
         }
         query.push('}');
         let result = schema.execute_as_operator(query).await;
@@ -591,7 +593,7 @@ mod tests {
             !result
                 .errors
                 .iter()
-                .any(|e| e.message.to_lowercase().contains("complex")),
+                .any(|error| error.message.to_lowercase().contains("complex")),
             "account lookups without `at` should stay under the budget: {:?}",
             result.errors
         );
@@ -721,8 +723,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_wired_schema_with_service() {
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, "").unwrap();
 
         let service = LedgerService::boot(&bean_path, "test-node".to_owned()).unwrap();
@@ -732,7 +734,7 @@ mod tests {
             ledger,
             broadcast,
             p2p::node::PeerRegistry::new(),
-            std::sync::Arc::new(security::signing::NoopSignatureProvider),
+            std::sync::Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
@@ -748,16 +750,16 @@ mod tests {
     }
 
     /// Boot a schema over a temp ledger holding exactly `bean` (M-08 tests).
-    fn schema_over_ledger(bean: &str) -> (tempfile::TempDir, AppSchema) {
-        let (dir, _ledger, schema) = schema_and_ledger_over(bean);
-        (dir, schema)
+    fn schema_over_ledger(bean: &str) -> (tempfile::TempDir, ApplicationSchema) {
+        let (directory, _ledger, schema) = schema_and_ledger_over(bean);
+        (directory, schema)
     }
 
     /// As [`schema_over_ledger`], but also hands back the `SharedLedger` so a
     /// test can drive the P2P receive path behind the schema's back (M-10).
-    fn schema_and_ledger_over(bean: &str) -> (tempfile::TempDir, SharedLedger, AppSchema) {
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+    fn schema_and_ledger_over(bean: &str) -> (tempfile::TempDir, SharedLedger, ApplicationSchema) {
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, bean).unwrap();
         let service = LedgerService::boot(&bean_path, "test-node".to_owned()).unwrap();
         let ledger: SharedLedger = Arc::new(RwLock::new(service));
@@ -765,11 +767,11 @@ mod tests {
             Arc::clone(&ledger),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            std::sync::Arc::new(security::signing::NoopSignatureProvider),
+            std::sync::Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
-        (dir, ledger, schema)
+        (directory, ledger, schema)
     }
 
     /// A ledger whose single `balance` directive claims `asserted` for
@@ -814,24 +816,25 @@ mod tests {
                openledger-parents: \"\"\n  \
                Assets:Cash                                      50000000000000000000000 USD\n  \
                Equity:Opening                                  -50000000000000000000000 USD\n";
-        let x = ledger::parse::parse_file_bounded(x_block, 0, ledger::parse::ParseLimits::IDENTIFY)
-            .expect("parses with the cap lifted")
-            .remove(0);
-        let x_id = ledger::hash::compute_content_id(&x);
+        let entry_x =
+            ledger::parse::parse_file_bounded(x_block, 0, ledger::parse::ParseLimits::IDENTIFY)
+                .expect("parses with the cap lifted")
+                .remove(0);
+        let x_identifier = ledger::hash::compute_content_identifier(&entry_x);
         let child_block = format!(
             "2024-01-16 * \"Child\"\n  \
                openledger-author: \"test\"\n  \
                openledger-lamport: \"2\"\n  \
-               openledger-parents: \"{x_id}\"\n  \
+               openledger-parents: \"{x_identifier}\"\n  \
                Assets:Cash                                      5.00 USD\n  \
                Equity:Opening                                  -5.00 USD\n"
         );
         let child = ledger::parse::parse_file(&child_block).unwrap().remove(0);
-        let child_id = ledger::hash::compute_content_id(&child);
+        let child_identifier = ledger::hash::compute_content_identifier(&child);
         let text = format!(
             "2024-01-01 open Assets:Cash USD\n\n2024-01-01 open Equity:Opening\n\n{x_block}\n{child_block}"
         );
-        let (_dir, schema) = schema_over_ledger(&text);
+        let (_directory, schema) = schema_over_ledger(&text);
         let result = schema
             .execute_as_operator("{ verify { quarantined unparsableBlocks } }")
             .await;
@@ -840,19 +843,19 @@ mod tests {
         assert_eq!(data["verify"]["unparsableBlocks"], 1);
         assert_eq!(
             data["verify"]["quarantined"],
-            serde_json::json!([child_id]),
+            serde_json::json!([child_identifier]),
             "the child of the refused record is quarantined and named"
         );
     }
 
     /// L-103 (T88, decision (30)): `verify` lists at most
-    /// `MAX_LISTED_QUARANTINED` quarantined ids, like `errors`, and
+    /// `MAXIMUM_LISTED_QUARANTINED` quarantined ids, like `errors`, and
     /// `quarantinedTotal` counts them all. 1,005 transactions naming a parent
     /// that exists nowhere are all held (H-23); the list stops at 1,000.
     ///
     /// Bug-catch: return every id again and the list is 1,005 long.
     #[tokio::test]
-    async fn l103_verify_lists_at_most_a_thousand_quarantined_ids_and_counts_them_all() {
+    async fn l103_verify_lists_at_most_a_thousand_quarantined_identifiers_and_counts_them_all() {
         let absent = "a".repeat(64);
         let mut text =
             "2024-01-01 open Assets:Cash USD\n\n2024-01-01 open Equity:Opening\n\n".to_owned();
@@ -867,7 +870,7 @@ mod tests {
                 index + 3
             ));
         }
-        let (_dir, schema) = schema_over_ledger(&text);
+        let (_directory, schema) = schema_over_ledger(&text);
         let result = schema
             .execute_as_operator("{ verify { quarantined quarantinedTotal } }")
             .await;
@@ -876,7 +879,7 @@ mod tests {
         assert_eq!(data["verify"]["quarantinedTotal"], 1_005);
         assert_eq!(
             data["verify"]["quarantined"].as_array().map(Vec::len),
-            Some(crate::graphql::query::MAX_LISTED_QUARANTINED)
+            Some(crate::graphql::query::MAXIMUM_LISTED_QUARANTINED)
         );
     }
 
@@ -887,7 +890,7 @@ mod tests {
         // over gossip — and used to be stored and never evaluated, so a false
         // claim read as verified. `verify` must now report it, with the figures
         // that expose the lie.
-        let (_dir, schema) = schema_over_ledger(&ledger_asserting("999.00"));
+        let (_directory, schema) = schema_over_ledger(&ledger_asserting("999.00"));
 
         let result = schema.execute_as_operator(VERIFY_QUERY).await;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -924,7 +927,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_verify_reports_passing_balance_assertion() {
-        let (_dir, schema) = schema_over_ledger(&ledger_asserting("1000.00"));
+        let (_directory, schema) = schema_over_ledger(&ledger_asserting("1000.00"));
 
         let result = schema.execute_as_operator(VERIFY_QUERY).await;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -942,7 +945,7 @@ mod tests {
     #[tokio::test]
     async fn test_verify_reports_no_assertions_for_a_ledger_without_any() {
         // An empty summary means "nothing claimed", not "nothing checked".
-        let (_dir, schema) = schema_over_ledger("2024-01-01 open Assets:Cash USD\n");
+        let (_directory, schema) = schema_over_ledger("2024-01-01 open Assets:Cash USD\n");
 
         let result = schema.execute_as_operator(VERIFY_QUERY).await;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -964,15 +967,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_introspection_disabled_when_graphiql_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, "").unwrap();
         let service = LedgerService::boot(&bean_path, "test-node".to_owned()).unwrap();
         let schema = build_schema_with_service(
             Arc::new(RwLock::new(service)),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            std::sync::Arc::new(security::signing::NoopSignatureProvider),
+            std::sync::Arc::new(security::signing::DisabledSignatureProvider),
             false,
             None,
         );
@@ -988,8 +991,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_append_transaction_rejects_invalid_flag() {
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, "").unwrap();
 
         let service = LedgerService::boot(&bean_path, "test-node".to_owned()).unwrap();
@@ -998,7 +1001,7 @@ mod tests {
             ledger,
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            std::sync::Arc::new(security::signing::NoopSignatureProvider),
+            std::sync::Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
@@ -1033,8 +1036,8 @@ mod tests {
         // digits. Persisting one such date would leave a `.bean` file that no
         // later boot can parse — one authorized mutation bricks the node. The
         // mutation must be refused and the file left untouched.
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, "").unwrap();
 
         let service = LedgerService::boot(&bean_path, "test-node".to_owned()).unwrap();
@@ -1042,7 +1045,7 @@ mod tests {
             Arc::new(RwLock::new(service)),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            std::sync::Arc::new(security::signing::NoopSignatureProvider),
+            std::sync::Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
@@ -1100,8 +1103,8 @@ mod tests {
     async fn test_open_account_accepts_last_supported_date() {
         // The other side of H-04: the last date the file grammar can round-trip
         // stays usable, and the file it writes re-boots cleanly.
-        let dir = tempfile::tempdir().unwrap();
-        let bean_path = dir.path().join("test.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, "").unwrap();
 
         let service = LedgerService::boot(&bean_path, "test-node".to_owned()).unwrap();
@@ -1109,7 +1112,7 @@ mod tests {
             Arc::new(RwLock::new(service)),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            std::sync::Arc::new(security::signing::NoopSignatureProvider),
+            std::sync::Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
@@ -1140,13 +1143,13 @@ mod tests {
     /// after the resolver ran, and the read caller's account is opened.
     #[tokio::test]
     async fn a_read_caller_reads_and_is_refused_every_mutation() {
-        use crate::access_control::{Caller, CallerId, Role};
-        let (_dir, ledger, schema) = schema_and_ledger_over(
+        use crate::access_control::{Caller, CallerIdentifier, Role};
+        let (_directory, ledger, schema) = schema_and_ledger_over(
             "2024-01-01 open Assets:Cash USD\n2024-01-01 open Income:Salary USD\n",
         );
         let as_role = |role: Role, query: &str| {
             async_graphql::Request::new(query).data(Caller {
-                who: CallerId::Operator,
+                who: CallerIdentifier::Operator,
                 role,
             })
         };
@@ -1177,7 +1180,7 @@ mod tests {
                 error
                     .extensions
                     .as_ref()
-                    .and_then(|e| e.get("code"))
+                    .and_then(|extensions| extensions.get("code"))
                     .map(ToString::to_string)
                     .as_deref(),
                 Some("\"FORBIDDEN\""),
@@ -1216,8 +1219,8 @@ mod tests {
     /// which hold no posting, are missing.
     #[tokio::test]
     async fn accounts_lists_every_opened_account_to_a_read_caller() {
-        use crate::access_control::{Caller, CallerId, Role};
-        let (_dir, _ledger, schema) = schema_and_ledger_over(
+        use crate::access_control::{Caller, CallerIdentifier, Role};
+        let (_directory, _ledger, schema) = schema_and_ledger_over(
             "2024-01-01 open Assets:Cash USD\n\
              2024-01-01 open Income:Salary\n\
              2024-01-01 open Expenses:Food USD\n\
@@ -1229,7 +1232,7 @@ mod tests {
             .execute(
                 async_graphql::Request::new("{ accounts { name openedOn closedOn currencies } }")
                     .data(Caller {
-                        who: CallerId::Operator,
+                        who: CallerIdentifier::Operator,
                         role: Role::Read,
                     }),
             )
@@ -1258,14 +1261,15 @@ mod tests {
     /// route without the middleware runs as admin.
     #[tokio::test]
     async fn a_request_without_a_caller_is_refused() {
-        let (_dir, _ledger, schema) = schema_and_ledger_over("2024-01-01 open Assets:Cash USD\n");
+        let (_directory, _ledger, schema) =
+            schema_and_ledger_over("2024-01-01 open Assets:Cash USD\n");
         let refused = schema.execute("{ verify { ok } }").await;
         let error = refused.errors.first().expect("refused");
         assert_eq!(
             error
                 .extensions
                 .as_ref()
-                .and_then(|e| e.get("code"))
+                .and_then(|extensions| extensions.get("code"))
                 .map(ToString::to_string)
                 .as_deref(),
             Some("\"FORBIDDEN\""),
@@ -1340,7 +1344,7 @@ mod tests {
         // first — a txid and no errors — leaving the caller unable to tell that
         // its entry had been collapsed into an earlier identical one. The
         // payload must now carry that verdict on both calls.
-        let (_dir, schema) = schema_over_ledger(RENT_ACCOUNTS);
+        let (_directory, schema) = schema_over_ledger(RENT_ACCOUNTS);
 
         let first = schema.execute_as_operator(RENT_MUTATION).await;
         assert!(first.errors.is_empty(), "errors: {:?}", first.errors);
@@ -1370,7 +1374,7 @@ mod tests {
         // under ITS OWN author/signature first. The victim's genuine append
         // then resolves as a duplicate and the mesh keeps crediting the
         // squatter — and the caller used to see nothing but success.
-        let (_dir, ledger, schema) = schema_and_ledger_over(RENT_ACCOUNTS);
+        let (_directory, ledger, schema) = schema_and_ledger_over(RENT_ACCOUNTS);
 
         // The squatter's copy arrives over the P2P receive path.
         ledger
@@ -1399,7 +1403,7 @@ mod tests {
         // The M-10 signal is additive: `alreadyExisted` joins the payload, and
         // every field clients already select off `appendTransaction` still
         // resolves in the same shape.
-        let (_dir, schema) = schema_over_ledger(RENT_ACCOUNTS);
+        let (_directory, schema) = schema_over_ledger(RENT_ACCOUNTS);
 
         let result = schema
             .execute_as_operator(
@@ -1428,13 +1432,13 @@ mod tests {
             )
             .await;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-        let txn = &result.data.into_json().unwrap()["appendTransaction"];
-        assert_eq!(txn["txid"].as_str().unwrap().len(), 64);
-        assert_eq!(txn["date"], "2024-02-01");
-        assert_eq!(txn["flag"], "*");
-        assert_eq!(txn["payee"], "Landlord");
-        assert_eq!(txn["author"], "test-node");
-        assert_eq!(txn["postings"].as_array().unwrap().len(), 2);
+        let transaction = &result.data.into_json().unwrap()["appendTransaction"];
+        assert_eq!(transaction["txid"].as_str().unwrap().len(), 64);
+        assert_eq!(transaction["date"], "2024-02-01");
+        assert_eq!(transaction["flag"], "*");
+        assert_eq!(transaction["payee"], "Landlord");
+        assert_eq!(transaction["author"], "test-node");
+        assert_eq!(transaction["postings"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]

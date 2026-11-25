@@ -3,9 +3,9 @@ use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
 
 /// Smallest year the ledger's `.bean` file grammar can express (H-04).
-const MIN_LEDGER_YEAR: i32 = 1;
+const MINIMUM_LEDGER_YEAR: i32 = 1;
 /// Largest year the ledger's `.bean` file grammar can express (H-04).
-const MAX_LEDGER_YEAR: i32 = 9999;
+const MAXIMUM_LEDGER_YEAR: i32 = 9999;
 
 /// ISO-8601 calendar date scalar (`YYYY-MM-DD`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -28,7 +28,7 @@ impl ScalarType for DateScalar {
             Value::String(date_string) => {
                 let date = NaiveDate::parse_from_str(date_string, "%Y-%m-%d")
                     .map_err(|_| InputValueError::custom("Invalid date, expected YYYY-MM-DD"))?;
-                if !(MIN_LEDGER_YEAR..=MAX_LEDGER_YEAR).contains(&date.year()) {
+                if !(MINIMUM_LEDGER_YEAR..=MAXIMUM_LEDGER_YEAR).contains(&date.year()) {
                     return Err(InputValueError::custom(
                         "date year must be between 0001 and 9999",
                     ));
@@ -54,7 +54,7 @@ impl ScalarType for DecimalScalar {
     ///
     /// (H-17, T76) Every `Decimal` a client sends is an amount the ledger
     /// would store and sum — a posting's units, cost or price — so the cap
-    /// (`|amount| ≤` [`ledger::limits::MAX_AMOUNT_MAGNITUDE`], `10^21`, at any
+    /// (`|amount| ≤` [`ledger::limits::MAXIMUM_AMOUNT_MAGNITUDE`], `10^21`, at any
     /// precision) applies here, at the API edge, through the same
     /// `check_amount_cap` `validate_transaction` and the `.bean` parser use.
     /// `validate_transaction` still re-checks it: this is the early, typed
@@ -89,19 +89,19 @@ impl ScalarType for DecimalScalar {
 
 /// Content-hash transaction identifier (64-character lowercase hex SHA-256).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TransactionId(pub String);
+pub struct TransactionIdentifier(pub String);
 
 #[Scalar(name = "TxId")]
-impl ScalarType for TransactionId {
+impl ScalarType for TransactionIdentifier {
     fn parse(value: Value) -> InputValueResult<Self> {
         match &value {
-            Value::String(hex_string) => {
-                if hex_string.len() == 64
-                    && hex_string
+            Value::String(hexadecimal_string) => {
+                if hexadecimal_string.len() == 64
+                    && hexadecimal_string
                         .chars()
                         .all(|character| character.is_ascii_hexdigit())
                 {
-                    Ok(TransactionId(hex_string.to_lowercase()))
+                    Ok(TransactionIdentifier(hexadecimal_string.to_lowercase()))
                 } else {
                     Err(InputValueError::custom(
                         "TxId must be a 64-character hex string (SHA-256)",
@@ -244,31 +244,31 @@ mod tests {
     }
 
     #[test]
-    fn test_transaction_id_valid() {
-        let hex = "dd4a9ec5ec298be6edaa02c4408c0b1cb1b25eb51426599b7eda600cfc5fa88f";
-        let result = TransactionId::parse(Value::String(hex.to_owned()));
+    fn test_transaction_identifier_valid() {
+        let hexadecimal = "dd4a9ec5ec298be6edaa02c4408c0b1cb1b25eb51426599b7eda600cfc5fa88f";
+        let result = TransactionIdentifier::parse(Value::String(hexadecimal.to_owned()));
         assert!(result.is_ok());
-        assert_eq!(result.unwrap().0, hex);
+        assert_eq!(result.unwrap().0, hexadecimal);
     }
 
     #[test]
-    fn test_transaction_id_rejects_short() {
-        let result = TransactionId::parse(Value::String("abcdef".to_owned()));
+    fn test_transaction_identifier_rejects_short() {
+        let result = TransactionIdentifier::parse(Value::String("abcdef".to_owned()));
         assert!(result.is_err());
     }
 
     #[test]
-    fn test_transaction_id_rejects_non_hex() {
-        let non_hex = "zz4a9ec5ec298be6edaa02c4408c0b1cb1b25eb51426599b7eda600cfc5fa88f";
-        let result = TransactionId::parse(Value::String(non_hex.to_owned()));
+    fn test_transaction_identifier_rejects_non_hexadecimal() {
+        let non_hexadecimal = "zz4a9ec5ec298be6edaa02c4408c0b1cb1b25eb51426599b7eda600cfc5fa88f";
+        let result = TransactionIdentifier::parse(Value::String(non_hexadecimal.to_owned()));
         assert!(result.is_err());
     }
 
     #[test]
-    fn test_transaction_id_normalizes_to_lowercase() {
-        let upper_hex = "DD4A9EC5EC298BE6EDAA02C4408C0B1CB1B25EB51426599B7EDA600CFC5FA88F";
-        let result = TransactionId::parse(Value::String(upper_hex.to_owned()));
+    fn test_transaction_identifier_normalizes_to_lowercase() {
+        let upper_hexadecimal = "DD4A9EC5EC298BE6EDAA02C4408C0B1CB1B25EB51426599B7EDA600CFC5FA88F";
+        let result = TransactionIdentifier::parse(Value::String(upper_hexadecimal.to_owned()));
         assert!(result.is_ok());
-        assert_eq!(result.unwrap().0, upper_hex.to_lowercase());
+        assert_eq!(result.unwrap().0, upper_hexadecimal.to_lowercase());
     }
 }

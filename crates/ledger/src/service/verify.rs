@@ -67,7 +67,7 @@ impl LedgerService {
                 unverified = self.unverified_history.len(),
                 verifier_installed = self.verifier.is_some(),
                 signer_installed = self.signer.is_some(),
-                author = %self.author_id,
+                author = %self.author_identifier,
                 file = %self.file_path.display(),
                 "ledger history is UNVERIFIED: these directives carry an envelope whose \
                  signature this node has no means to check (no verifier installed, or \
@@ -105,26 +105,26 @@ impl LedgerService {
     /// member here (the rebuild that quarantines the result rebases it).
     pub(super) fn unservable_history(&self, exempt: &HashSet<String>) -> BTreeMap<String, String> {
         let mut unservable: BTreeMap<String, String> = BTreeMap::new();
-        for content_id in self.dag.ids() {
-            if exempt.contains(content_id) {
+        for content_identifier in self.dag.identifiers() {
+            if exempt.contains(content_identifier) {
                 continue;
             }
             // R-15: a peer waits on the account of a `balance` whose account no
             // `open` by its date admits, so this node does not serve one either.
-            if let Some(Directive::Balance(balance)) = self.dag.get(content_id) {
+            if let Some(Directive::Balance(balance)) = self.dag.get(content_identifier) {
                 if let Err(error) = validate_balance_as_data(balance, &self.accounts) {
                     unservable.insert(
-                        content_id.to_owned(),
+                        content_identifier.to_owned(),
                         format!("a peer refuses it against the accounts this node serves: {error}"),
                     );
                 }
                 continue;
             }
-            let Some(Directive::Transaction(txn)) = self.dag.get(content_id) else {
+            let Some(Directive::Transaction(transaction)) = self.dag.get(content_identifier) else {
                 continue;
             };
-            if let Some(parent) = txn
-                .parent_ids()
+            if let Some(parent) = transaction
+                .parent_identifiers()
                 .into_iter()
                 .find(|parent| self.dag.get(parent).is_none())
             {
@@ -134,17 +134,17 @@ impl LedgerService {
                     "which exists nowhere on this node"
                 };
                 unservable.insert(
-                    content_id.to_owned(),
+                    content_identifier.to_owned(),
                     format!("its parent {parent} is not served, {whereabouts}"),
                 );
-            } else if let Err(error) = validate_transaction_as_data(txn, &self.accounts) {
+            } else if let Err(error) = validate_transaction_as_data(transaction, &self.accounts) {
                 unservable.insert(
-                    content_id.to_owned(),
+                    content_identifier.to_owned(),
                     format!("a peer refuses it against the accounts this node serves: {error}"),
                 );
-            } else if elided_posting_count(txn) > 0 {
+            } else if elided_posting_count(transaction) > 0 {
                 unservable.insert(
-                    content_id.to_owned(),
+                    content_identifier.to_owned(),
                     "a posting has no amount, and a peer takes a transaction only with every \
                      amount written (H-03) — write the amount back, which restores the \
                      record's id, or restore the record from a peer or a backup"
@@ -153,10 +153,10 @@ impl LedgerService {
             }
         }
         let mut frontier: Vec<String> = unservable.keys().cloned().collect();
-        while let Some(id) = frontier.pop() {
+        while let Some(identifier) = frontier.pop() {
             let children: Vec<String> = self
                 .dag
-                .children_of(&id)
+                .children_of(&identifier)
                 .map(<[String]>::to_vec)
                 .unwrap_or_default();
             for child in children {
@@ -175,14 +175,14 @@ impl LedgerService {
                         unservable.insert(
                             child.clone(),
                             format!(
-                                "its openledger-parents names {id}, which is not served (L-75)"
+                                "its openledger-parents names {identifier}, which is not served (L-75)"
                             ),
                         );
                         frontier.push(child);
                     }
                     continue;
                 }
-                unservable.insert(child.clone(), format!("it descends from {id}"));
+                unservable.insert(child.clone(), format!("it descends from {identifier}"));
                 frontier.push(child);
             }
         }
@@ -192,9 +192,9 @@ impl LedgerService {
     /// Whether `content_id` is pending operator input the file spelled with
     /// an `openledger-parents` line (M-47) — the input the rebuild refuses
     /// when a hand parent leaves the DAG.
-    pub(super) fn is_hand_parented_input(&self, content_id: &str) -> bool {
+    pub(super) fn is_hand_parented_input(&self, content_identifier: &str) -> bool {
         self.operator_input_as_written
-            .get(content_id)
+            .get(content_identifier)
             .is_some_and(|(_, written)| {
                 matches!(written, Directive::Transaction(_))
                     && written.metadata().contains_key(ENVELOPE_KEY_PARENTS)
@@ -221,7 +221,7 @@ impl LedgerService {
         // round. Each round that changes nothing ends it; one that holds
         // shrinks the DAG, so the bound is never reached.
         let mut quarantined = 0usize;
-        for _ in 0..=self.dag.len() {
+        for _ in 0..=self.dag.length() {
             match self.quarantine_unservable_round() {
                 Some(held) => quarantined += held,
                 None => break,
@@ -247,11 +247,12 @@ impl LedgerService {
         // what descends from it against that copy.
         let retyped: BTreeSet<String> = doomed
             .iter()
-            .filter(|id| self.typed_copies.contains_key(*id))
+            .filter(|identifier| self.typed_copies.contains_key(*identifier))
             .cloned()
             .collect();
         if !retyped.is_empty() {
-            self.unverified_history.retain(|id| !retyped.contains(id));
+            self.unverified_history
+                .retain(|identifier| !retyped.contains(identifier));
             self.rebuild_dag(&retyped, &replacements);
             let adopted = self.adopt_typed_copies_of_held_records(&retyped);
             return Some(retyped.len() - adopted);
@@ -260,21 +261,22 @@ impl LedgerService {
             self.rebuild_dag(&BTreeSet::new(), &replacements);
             return (!replacements.is_empty()).then_some(0);
         }
-        for content_id in &doomed {
-            let reason = &unservable[content_id];
+        for content_identifier in &doomed {
+            let reason = &unservable[content_identifier];
             warn!(
-                id = %content_id,
+                id = %content_identifier,
                 reason = %reason,
                 file = %self.file_path.display(),
                 "quarantining a ledger record no fresh replica could hold — kept in the file \
                  as loaded, kept out of the DAG and every balance, NOT served (H-23, H-08)"
             );
         }
-        let ids = doomed;
-        self.unverified_history.retain(|id| !ids.contains(id));
+        let identifiers = doomed;
+        self.unverified_history
+            .retain(|identifier| !identifiers.contains(identifier));
         warn!(
-            quarantined = ids.len(),
-            ids = %ids.iter().cloned().collect::<Vec<_>>().join(", "),
+            quarantined = identifiers.len(),
+            ids = %identifiers.iter().cloned().collect::<Vec<_>>().join(", "),
             file = %self.file_path.display(),
             "ledger records QUARANTINED because no peer could adopt them: a parent this node \
              does not serve, or a transaction or balance assertion the accounts it serves do \
@@ -290,8 +292,8 @@ impl LedgerService {
              after it, correct that open's date instead); then restart. Otherwise rebuild \
              this node by the bootstrap join (H-23)"
         );
-        let held = ids.len();
-        self.rebuild_dag(&ids, &replacements);
+        let held = identifiers.len();
+        self.rebuild_dag(&identifiers, &replacements);
         Some(held)
     }
 
@@ -303,7 +305,7 @@ impl LedgerService {
         {
             return 0;
         }
-        let ids = std::mem::take(&mut self.unverified_history);
+        let identifiers = std::mem::take(&mut self.unverified_history);
         let mut refused: BTreeMap<String, String> = BTreeMap::new();
         let mut remaining: BTreeSet<String> = BTreeSet::new();
         let mut verified = 0usize;
@@ -324,41 +326,43 @@ impl LedgerService {
             .map(String::as_str)
             .collect();
         let mut retyped: Vec<String> = Vec::new();
-        for content_id in ids {
-            if pending.contains(content_id.as_str()) {
-                retyped.push(content_id);
+        for content_identifier in identifiers {
+            if pending.contains(content_identifier.as_str()) {
+                retyped.push(content_identifier);
                 continue;
             }
-            let Some(directive) = self.dag.get(&content_id) else {
+            let Some(directive) = self.dag.get(&content_identifier) else {
                 continue;
             };
             // T80 / M-53: this node's own record from before T80, signed
             // under the placeholder author. The author only moves; the DAG's
             // structure (parents) and the id are untouched.
-            if let Some(owned) = self.reattributed_placeholder_record(&content_id, directive) {
-                if let Some(slot) = self.dag.get_mut(&content_id) {
+            if let Some(owned) =
+                self.reattributed_placeholder_record(&content_identifier, directive)
+            {
+                if let Some(slot) = self.dag.get_mut(&content_identifier) {
                     *slot = owned.clone();
                 }
                 reattributed.push(owned);
                 verified += 1;
                 continue;
             }
-            let Some(directive) = self.dag.get(&content_id) else {
+            let Some(directive) = self.dag.get(&content_identifier) else {
                 continue;
             };
-            match self.verify_history_directive(&content_id, directive) {
+            match self.verify_history_directive(&content_identifier, directive) {
                 // T92 / L-114: this node's own signature of a moment ago is not
                 // counted as verified history.
                 HistoryVerdict::Verified => {
-                    if !self.signed_by_finalize.remove(&content_id) {
+                    if !self.signed_by_finalize.remove(&content_identifier) {
                         verified += 1;
                     }
                 }
                 HistoryVerdict::Unverifiable => {
-                    remaining.insert(content_id);
+                    remaining.insert(content_identifier);
                 }
                 HistoryVerdict::Refused(reason) => {
-                    refused.insert(content_id, reason);
+                    refused.insert(content_identifier, reason);
                 }
             }
         }
@@ -380,7 +384,7 @@ impl LedgerService {
             self.force_compaction = true;
             info!(
                 reattributed = reattributed.len(),
-                author = %self.author_id,
+                author = %self.author_identifier,
                 file = %self.file_path.display(),
                 "records this node signed under the placeholder author before its author id \
                  was taken from its key now carry that id; their signatures verify under this \
@@ -412,13 +416,13 @@ impl LedgerService {
         let edited: BTreeSet<String> = refused
             .iter()
             .filter(|(_, reason)| reason.starts_with("signature does not verify"))
-            .map(|(id, _)| id.clone())
+            .map(|(identifier, _)| identifier.clone())
             .collect();
         let (held, replacements) = self.served_instead(refused.keys().cloned().collect(), false);
-        refused.retain(|content_id, _| held.contains(content_id));
-        for (content_id, reason) in &refused {
+        refused.retain(|content_identifier, _| held.contains(content_identifier));
+        for (content_identifier, reason) in &refused {
             warn!(
-                id = %content_id,
+                id = %content_identifier,
                 reason = %reason,
                 file = %self.file_path.display(),
                 "quarantining a ledger-file directive whose signature this node cannot \
@@ -430,13 +434,13 @@ impl LedgerService {
                  (H-20, H-08)"
             );
         }
-        let ids: BTreeSet<String> = refused.into_keys().collect();
+        let identifiers: BTreeSet<String> = refused.into_keys().collect();
         let any_edited = !edited.is_empty();
-        self.signature_quarantined_total += ids.len();
+        self.signature_quarantined_total += identifiers.len();
         self.signature_failed_total += edited.len();
-        self.rebuild_dag(&ids, &replacements);
+        self.rebuild_dag(&identifiers, &replacements);
         // T99 / L-143, decision (59): a line typed beside a record just held.
-        self.adopt_typed_copies_of_held_records(&ids);
+        self.adopt_typed_copies_of_held_records(&identifiers);
         // T89 / L-99, decision (32): while every signature checked so far has
         // failed, the failures say "wrong mesh id or key", not "edited
         // lamport lines", and releasing the clock past them would re-issue
@@ -455,7 +459,7 @@ impl LedgerService {
         // descends from it, and the operator input still pending is rebased
         // away from all of them.
         self.quarantine_unservable_history();
-        if ids.is_empty() {
+        if identifiers.is_empty() {
             return 0;
         }
         // T89 (0925 §5): the summary says what the refusals were. Records
@@ -470,13 +474,13 @@ impl LedgerService {
              correction is a new reversing entry, never an edit of a signed line (H-20)"
         };
         warn!(
-            quarantined = ids.len(),
+            quarantined = identifiers.len(),
             verified,
-            ids = %ids.iter().cloned().collect::<Vec<_>>().join(", "),
+            ids = %identifiers.iter().cloned().collect::<Vec<_>>().join(", "),
             file = %self.file_path.display(),
             "ledger directives QUARANTINED at signature verification: {summary}"
         );
-        ids.len()
+        identifiers.len()
     }
 
     /// How many directives the signature pass has quarantined in this
@@ -543,7 +547,7 @@ impl LedgerService {
             .filter_map(|directive| directive.lamport_clock())
             .max()
             .unwrap_or(0);
-        if top <= MAX_LAMPORT_ADVANCE {
+        if top <= MAXIMUM_LAMPORT_ADVANCE {
             return;
         }
         let Some((author, gap, top)) = gap_left_by_removing_an_author(
@@ -610,7 +614,7 @@ impl LedgerService {
         if edited.is_empty() {
             return;
         }
-        let own = self.author_id.clone();
+        let own = self.author_identifier.clone();
         let pending: HashSet<&str> = self
             .unsigned_operator_input
             .iter()
@@ -618,13 +622,13 @@ impl LedgerService {
             .collect();
         let remaining = self
             .dag
-            .ids()
-            .filter(|id| !pending.contains(id))
-            .filter_map(|id| self.dag.get(id).and_then(Directive::lamport_clock))
+            .identifiers()
+            .filter(|identifier| !pending.contains(identifier))
+            .filter_map(|identifier| self.dag.get(identifier).and_then(Directive::lamport_clock))
             .chain(
                 self.quarantined
                     .iter()
-                    .filter(|(id, _)| !edited.contains(*id))
+                    .filter(|(identifier, _)| !edited.contains(*identifier))
                     .filter(|(_, directive)| {
                         directive_author(directive)
                             .is_some_and(|author| is_own_author(author, own.as_str()))
@@ -641,7 +645,11 @@ impl LedgerService {
             .unwrap_or(0);
         let plausible_edited = edited
             .iter()
-            .filter_map(|id| self.quarantined.get(id).and_then(Directive::lamport_clock))
+            .filter_map(|identifier| {
+                self.quarantined
+                    .get(identifier)
+                    .and_then(Directive::lamport_clock)
+            })
             .filter(|lamport| *lamport < remaining.saturating_add(LAMPORT_GAP_WARN))
             .max()
             .unwrap_or(0);
@@ -681,10 +689,10 @@ impl LedgerService {
     /// node's (which the normal verdict then refuses).
     pub(super) fn reattributed_placeholder_record(
         &self,
-        content_id: &str,
+        content_identifier: &str,
         directive: &Directive,
     ) -> Option<Directive> {
-        if self.author_id == PLACEHOLDER_AUTHOR {
+        if self.author_identifier == PLACEHOLDER_AUTHOR {
             return None;
         }
         let metadata = directive.metadata();
@@ -706,16 +714,16 @@ impl LedgerService {
         let is_transaction = matches!(directive, Directive::Transaction(_));
         let verifies = if let Some(verifier) = &self.verifier {
             verifier(
-                content_id,
+                content_identifier,
                 is_transaction,
                 parents,
                 lamport,
-                &self.author_id,
+                &self.author_identifier,
                 signature,
                 format,
             )
         } else if let Some(signer) = &self.signer {
-            signer(content_id, is_transaction, parents, lamport, format).as_deref()
+            signer(content_identifier, is_transaction, parents, lamport, format).as_deref()
                 == Some(signature.as_str())
         } else {
             false
@@ -724,8 +732,10 @@ impl LedgerService {
             return None;
         }
         let mut owned = directive.clone();
-        directive_metadata_mut(&mut owned)
-            .insert(ENVELOPE_KEY_AUTHOR.to_owned(), self.author_id.clone());
+        directive_metadata_mut(&mut owned).insert(
+            ENVELOPE_KEY_AUTHOR.to_owned(),
+            self.author_identifier.clone(),
+        );
         Some(owned)
     }
 
@@ -735,7 +745,7 @@ impl LedgerService {
     /// the id its signature was made over.
     pub(super) fn verify_history_directive(
         &self,
-        content_id: &str,
+        content_identifier: &str,
         directive: &Directive,
     ) -> HistoryVerdict {
         let metadata = directive.metadata();
@@ -774,7 +784,7 @@ impl LedgerService {
                 None => missing(),
                 Some(signature)
                     if verifier(
-                        content_id,
+                        content_identifier,
                         is_transaction,
                         parents,
                         lamport,
@@ -788,14 +798,14 @@ impl LedgerService {
                 Some(_) => does_not_verify(),
             };
         }
-        if author != &self.author_id {
+        if author != &self.author_identifier {
             return HistoryVerdict::Unverifiable;
         }
         let Some(signer) = &self.signer else {
             return HistoryVerdict::Unverifiable;
         };
         match signer(
-            content_id,
+            content_identifier,
             is_transaction,
             parents,
             lamport,

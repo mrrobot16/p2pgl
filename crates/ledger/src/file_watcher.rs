@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 /// Configuration for the file watcher.
 #[derive(Debug, Clone)]
-pub struct FileWatcherConfig {
+pub struct FileWatcherConfiguration {
     /// Path to the `.bean` file.
     pub file_path: PathBuf,
     /// How often to poll for changes.
@@ -28,9 +28,9 @@ pub struct FileWatcherConfig {
     pub watch_enabled: bool,
 }
 
-impl Default for FileWatcherConfig {
+impl Default for FileWatcherConfiguration {
     fn default() -> Self {
-        FileWatcherConfig {
+        FileWatcherConfiguration {
             file_path: PathBuf::from("ledger.bean"),
             poll_interval: Duration::from_millis(1000),
             watch_enabled: false,
@@ -73,7 +73,7 @@ impl FileState {
     /// # The size cap (M-29)
     ///
     /// `stat` first, and **do not read** a file larger than
-    /// [`crate::service::MAX_LEDGER_FILE_BYTES`]. The old comment here claimed the read was
+    /// [`crate::service::MAXIMUM_LEDGER_FILE_BYTES`]. The old comment here claimed the read was
     /// bounded because "the ledger file is size-capped" — but the cap lives in
     /// `read_ledger_file`, which is a different function that this one does not
     /// call, and nothing stops a file on this path from being any size at all.
@@ -107,7 +107,7 @@ impl FileState {
             };
         };
         let modified = metadata.modified().ok();
-        if !metadata.is_file() || metadata.len() > crate::service::MAX_LEDGER_FILE_BYTES {
+        if !metadata.is_file() || metadata.len() > crate::service::MAXIMUM_LEDGER_FILE_BYTES {
             return FileState {
                 size: Some(metadata.len()),
                 modified,
@@ -126,7 +126,7 @@ impl FileState {
             crate::journal::read_to_end_capped(
                 &checked.file,
                 checked.metadata.len(),
-                crate::service::MAX_LEDGER_FILE_BYTES,
+                crate::service::MAXIMUM_LEDGER_FILE_BYTES,
             )
         });
         match read {
@@ -161,7 +161,7 @@ impl FileState {
     /// is treated as an external edit, which is the safe direction: the
     /// self-write check below it is an optimisation, and
     /// `reconcile_file_staged` re-checks with the service's own hash.
-    pub fn content_hash_hex(&self) -> Option<String> {
+    pub fn content_hash_hexadecimal(&self) -> Option<String> {
         self.content_hash
             .map(|digest| digest.iter().map(|byte| format!("{byte:02x}")).collect())
     }
@@ -245,7 +245,7 @@ pub const RACY_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
 /// node's own `persist_atomically`) even when every timestamp matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatKey {
-    len: u64,
+    length: u64,
     modified: Option<std::time::SystemTime>,
     /// `(ctime seconds, ctime nanoseconds, inode, device)`; `None` off Unix.
     unix: Option<(i64, i64, u64, u64)>,
@@ -267,7 +267,7 @@ impl StatKey {
         #[cfg(not(unix))]
         let unix = None;
         StatKey {
-            len: metadata.len(),
+            length: metadata.len(),
             modified: metadata.modified().ok(),
             unix,
         }
@@ -399,8 +399,8 @@ pub struct FileWatcherHandle {
 impl FileWatcherHandle {
     /// Create a new watcher handle and its cancellation channel.
     pub fn new() -> (Self, tokio::sync::watch::Receiver<bool>) {
-        let (tx, rx) = tokio::sync::watch::channel(false);
-        (FileWatcherHandle { cancel: tx }, rx)
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        (FileWatcherHandle { cancel: sender }, receiver)
     }
 
     /// Stop the watcher.
@@ -495,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn test_detect_change_mtime() {
+    fn test_detect_change_modified_time() {
         use std::time::{Duration, SystemTime};
         let t1 = SystemTime::now();
         let t2 = t1 + Duration::from_secs(1);
@@ -513,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn test_detect_change_same_size_and_mtime_but_different_content() {
+    fn test_detect_change_same_size_and_modified_time_but_different_content() {
         // L7 regression: an in-place edit that preserves both size and mtime
         // (same coarse tick) must still be detected via the content hash.
         use std::time::SystemTime;
@@ -569,18 +569,18 @@ mod tests {
     }
 
     #[test]
-    fn test_default_config() {
-        let config = FileWatcherConfig::default();
-        assert!(!config.watch_enabled);
-        assert_eq!(config.poll_interval, Duration::from_millis(1000));
+    fn test_default_configuration() {
+        let configuration = FileWatcherConfiguration::default();
+        assert!(!configuration.watch_enabled);
+        assert_eq!(configuration.poll_interval, Duration::from_millis(1000));
     }
 
     #[test]
     fn test_watcher_handle_cancel() {
-        let (handle, rx) = FileWatcherHandle::new();
-        assert!(!*rx.borrow());
+        let (handle, receiver) = FileWatcherHandle::new();
+        assert!(!*receiver.borrow());
         handle.stop();
-        assert!(rx.has_changed().unwrap());
+        assert!(receiver.has_changed().unwrap());
     }
 
     #[test]
@@ -610,14 +610,14 @@ mod tests {
                 .as_nanos()
         ));
         let file = std::fs::File::create(&path).unwrap();
-        file.set_len(crate::service::MAX_LEDGER_FILE_BYTES + 1)
+        file.set_len(crate::service::MAXIMUM_LEDGER_FILE_BYTES + 1)
             .unwrap();
         drop(file);
 
         let state = FileState::from_path(&path);
         assert_eq!(
             state.size,
-            Some(crate::service::MAX_LEDGER_FILE_BYTES + 1),
+            Some(crate::service::MAXIMUM_LEDGER_FILE_BYTES + 1),
             "the size still comes from the stat, so the change is still visible"
         );
         assert!(
@@ -626,7 +626,7 @@ mod tests {
         );
         assert!(state.modified.is_some());
         assert!(
-            state.content_hash_hex().is_none(),
+            state.content_hash_hexadecimal().is_none(),
             "and it can never be mistaken for the node's own write"
         );
 
@@ -647,7 +647,7 @@ mod tests {
     /// M-29: a normal file is read, and its hash is offered in the spelling the
     /// service records.
     #[test]
-    fn m29_content_hash_hex_is_lowercase_sha256_of_the_file() {
+    fn m29_content_hash_hexadecimal_is_lowercase_sha256_of_the_file() {
         let path = std::env::temp_dir().join(format!(
             "openledger-watcher-hash-{}.bean",
             std::time::SystemTime::now()
@@ -658,7 +658,7 @@ mod tests {
         std::fs::write(&path, "abc").unwrap();
         let state = FileState::from_path(&path);
         assert_eq!(
-            state.content_hash_hex().unwrap(),
+            state.content_hash_hexadecimal().unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         std::fs::remove_file(&path).ok();
@@ -740,7 +740,8 @@ mod tests {
     /// `from_path`-per-tick shape) and `reads()` is 2.
     #[test]
     fn m42_two_polls_of_an_unchanged_file_read_it_once() {
-        let (_dir, path) = poller_fixture("m42-unchanged.bean", "2024-01-01 open Assets:Cash\n");
+        let (_directory, path) =
+            poller_fixture("m42-unchanged.bean", "2024-01-01 open Assets:Cash\n");
         age(&path);
         let mut poller = FilePoller::new(&path);
         let first = poller.poll();
@@ -756,7 +757,7 @@ mod tests {
     /// A change the `stat` identity shows is read at the very next poll.
     #[test]
     fn m42_a_changed_file_is_read_at_the_next_poll() {
-        let (_dir, path) = poller_fixture("m42-changed.bean", "AAAA");
+        let (_directory, path) = poller_fixture("m42-changed.bean", "AAAA");
         age(&path);
         let mut poller = FilePoller::new(&path);
         let before = poller.poll();
@@ -774,8 +775,8 @@ mod tests {
     /// `Unchanged` (until the every-Nth backstop).
     #[cfg(unix)]
     #[test]
-    fn m42_a_same_size_rewrite_with_its_mtime_restored_is_seen_at_the_next_poll() {
-        let (_dir, path) = poller_fixture("m42-restored.bean", "AAAA");
+    fn m42_a_same_size_rewrite_with_its_modified_time_restored_is_seen_at_the_next_poll() {
+        let (_directory, path) = poller_fixture("m42-restored.bean", "AAAA");
         let old = age(&path);
         let mut poller = FilePoller::new(&path);
         let before = poller.poll();
@@ -808,16 +809,16 @@ mod tests {
     /// Bug-catch: drop the `due` arm and the rewrite is `Unchanged` forever.
     #[test]
     fn m42_a_rewrite_invisible_to_stat_is_caught_within_n_polls() {
-        const N: u32 = 4;
-        let (_dir, path) = poller_fixture("m42-invisible.bean", "AAAA");
+        const FULL_READ_EVERY: u32 = 4;
+        let (_directory, path) = poller_fixture("m42-invisible.bean", "AAAA");
         let key = StatKey::of(&std::fs::metadata(&path).unwrap());
         let later = std::time::SystemTime::now() + Duration::from_secs(3600);
-        let mut poller = FilePoller::with_full_read_every(&path, N);
+        let mut poller = FilePoller::with_full_read_every(&path, FULL_READ_EVERY);
         let before = poller.poll_with_key(key, later);
         assert_eq!(poller.reads(), 1);
 
         std::fs::write(&path, "BBBB").unwrap();
-        for poll in 1..N {
+        for poll in 1..FULL_READ_EVERY {
             let state = poller.poll_with_key(key, later);
             assert_eq!(
                 state.detect_change(&before),
@@ -835,7 +836,7 @@ mod tests {
     /// left to the backstop.
     #[test]
     fn m42_a_read_of_a_freshly_written_file_is_repeated() {
-        let (_dir, path) = poller_fixture("m42-racy.bean", "AAAA");
+        let (_directory, path) = poller_fixture("m42-racy.bean", "AAAA");
         let mut poller = FilePoller::new(&path);
         poller.poll();
         poller.poll();

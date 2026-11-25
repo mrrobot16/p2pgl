@@ -1,6 +1,6 @@
 use async_graphql::{ComplexObject, Context, SimpleObject};
 
-use super::scalars::{DateScalar, DecimalScalar, TransactionId};
+use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 
 /// A decimal amount with a currency (e.g., `1000.00 USD`).
 #[derive(SimpleObject, Debug, Clone)]
@@ -22,7 +22,8 @@ pub struct Posting {
 #[derive(SimpleObject, Debug, Clone)]
 #[graphql(complex)]
 pub struct Transaction {
-    pub txid: TransactionId,
+    #[graphql(name = "txid")]
+    pub transaction_identifier: TransactionIdentifier,
     pub date: DateScalar,
     /// `"*"` (complete) or `"!"` (incomplete).
     pub flag: String,
@@ -36,7 +37,7 @@ pub struct Transaction {
     /// Optional Ed25519 signature (hex), present when signing is enabled.
     pub signature: Option<String>,
     /// Parent `txid`s in the DAG. Empty for genesis transactions.
-    pub parents: Vec<TransactionId>,
+    pub parents: Vec<TransactionIdentifier>,
     /// The user id of the person who entered it through the API
     /// (`entered-by`, `docs/build-log/002-users-and-roles`). None: entered
     /// with a node's operator key, typed into the `.bean`, or written before
@@ -50,14 +51,14 @@ impl Transaction {
     /// knows it — their latest name, kept after their access is revoked. None
     /// when no one entered it, or the node keeps no access list or has not
     /// heard of them.
-    async fn entered_by_name(&self, ctx: &Context<'_>) -> Option<String> {
-        let user_id = self.entered_by.as_ref()?;
-        let source = ctx.data_opt::<crate::auth::AccessSource>()?;
-        let list = match ctx.data_opt::<NamesSnapshot>() {
+    async fn entered_by_name(&self, context: &Context<'_>) -> Option<String> {
+        let user_identifier = self.entered_by.as_ref()?;
+        let source = context.data_opt::<crate::auth::AccessSource>()?;
+        let list = match context.data_opt::<NamesSnapshot>() {
             Some(snapshot) => snapshot.0.get_or_init(|| source.current()).await.clone(),
             None => source.current().await,
         };
-        list.names.get(user_id).cloned()
+        list.names.get(user_identifier).cloned()
     }
 }
 
@@ -270,5 +271,6 @@ pub struct HealthStatus {
 /// exchange, not this one returning `[]`.
 #[derive(SimpleObject, Debug, Clone)]
 pub struct Peer {
-    pub id: String,
+    #[graphql(name = "id")]
+    pub identifier: String,
 }

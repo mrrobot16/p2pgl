@@ -16,8 +16,8 @@ use super::*;
 /// record is served.
 #[test]
 fn a_history_record_with_an_elided_posting_is_held_at_boot() {
-    let (svc, path) = setup_with_accounts();
-    drop(svc);
+    let (service, path) = setup_with_accounts();
+    drop(service);
     let elided = "2024-02-01 * \"Elided\"\n  \
                   openledger-author: \"peer-x\"\n  \
                   openledger-lamport: \"40\"\n  \
@@ -25,12 +25,12 @@ fn a_history_record_with_an_elided_posting_is_held_at_boot() {
                   openledger-signature: \"ab\"\n  \
                   Assets:Cash                                        7.00 USD\n  \
                   Equity:Opening\n";
-    let elided_id = compute_content_id(&parse_file(elided).unwrap()[0]);
+    let elided_identifier = compute_content_identifier(&parse_file(elided).unwrap()[0]);
     let child = format!(
         "2024-02-02 * \"Child of elided\"\n  \
          openledger-author: \"peer-x\"\n  \
          openledger-lamport: \"41\"\n  \
-         openledger-parents: \"{elided_id}\"\n  \
+         openledger-parents: \"{elided_identifier}\"\n  \
          openledger-signature: \"ab\"\n  \
          Assets:Cash                                        1.00 USD\n  \
          Equity:Opening                                    -1.00 USD\n"
@@ -39,20 +39,20 @@ fn a_history_record_with_an_elided_posting_is_held_at_boot() {
 
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()));
-    let mut svc = booted.unwrap();
+    let mut service = booted.unwrap();
     assert!(
-        transaction_named(&svc, "Elided").is_none()
-            && transaction_named(&svc, "Child of elided").is_none(),
+        transaction_named(&service, "Elided").is_none()
+            && transaction_named(&service, "Child of elided").is_none(),
         "no peer could hold either, so neither is served"
     );
-    let held = svc.quarantined_ids();
-    assert!(held.contains(&elided_id.as_str()), "{held:?}");
+    let held = service.quarantined_identifiers();
+    assert!(held.contains(&elided_identifier.as_str()), "{held:?}");
     assert_eq!(held.len(), 2, "the record and its child: {held:?}");
     assert!(
-        logged.contains("H-03") && logged.contains(&elided_id),
+        logged.contains("H-03") && logged.contains(&elided_identifier),
         "{logged}"
     );
-    svc.compact().unwrap();
+    service.compact().unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("Elided") && text.contains("Child of elided"));
     remove_ledger_and_journal(&path);
@@ -69,7 +69,7 @@ fn a_history_record_with_an_elided_posting_is_held_at_boot() {
 /// it) and the edited record is served under the old signature.
 #[test]
 fn h20_an_own_record_edited_by_hand_is_quarantined_with_the_reason_not_served() {
-    let (path, original_txid) = signed_node_written_file();
+    let (path, original_transaction_identifier) = signed_node_written_file();
     let content = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
@@ -78,48 +78,50 @@ fn h20_an_own_record_edited_by_hand_is_quarantined_with_the_reason_not_served() 
     .unwrap();
 
     // Boot as gl-node does: placeholder author first, then the identity.
-    let mut svc = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
+    let mut service = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
     assert_eq!(
-        svc.directive_count(),
+        service.directive_count(),
         4,
         "loaded on its form; verified once the node has the means"
     );
-    svc.set_author_id("test-peer".to_owned());
-    let (_, logged) = capture_warnings(|| svc.set_signer(marker_signer()));
+    service.set_author_identifier("test-peer".to_owned());
+    let (_, logged) = capture_warnings(|| service.set_signer(marker_signer()));
     assert!(
         logged.contains("signature does not verify — was this record edited? (H-20)"),
         "{logged}"
     );
 
     assert!(
-        transaction_named(&svc, "Modified Funding").is_none(),
+        transaction_named(&service, "Modified Funding").is_none(),
         "the edited record must not be served"
     );
     assert!(
-        svc.get_directive(&original_txid).is_none(),
+        service
+            .get_directive(&original_transaction_identifier)
+            .is_none(),
         "the original is not in this file (every peer keeps it)"
     );
-    assert_eq!(svc.directive_count(), 3);
-    assert_eq!(svc.quarantined_count(), 1);
-    let quarantined_id = svc.quarantined_ids()[0].to_owned();
+    assert_eq!(service.directive_count(), 3);
+    assert_eq!(service.quarantined_count(), 1);
+    let quarantined_identifier = service.quarantined_identifiers()[0].to_owned();
     assert_ne!(
-        quarantined_id, original_txid,
+        quarantined_identifier, original_transaction_identifier,
         "quarantined under its NEW id"
     );
     assert_eq!(
-        svc.read_model().transaction_count(),
+        service.read_model().transaction_count(),
         0,
         "out of the read model"
     );
-    assert!(cash_balance(&svc).is_empty(), "out of every balance");
+    assert!(cash_balance(&service).is_empty(), "out of every balance");
     assert!(
-        svc.accounts().is_open("Assets:Cash"),
+        service.accounts().is_open("Assets:Cash"),
         "the rest of the file still loads"
     );
-    assert_eq!(svc.verify_own_history(), 0, "idempotent");
+    assert_eq!(service.verify_own_history(), 0, "idempotent");
 
     // H-08: the compaction writes it back as loaded.
-    svc.compact().unwrap();
+    service.compact().unwrap();
     assert!(std::fs::read_to_string(&path)
         .unwrap()
         .contains("Modified Funding"));
@@ -127,7 +129,10 @@ fn h20_an_own_record_edited_by_hand_is_quarantined_with_the_reason_not_served() 
     // The reboot quarantines the same id, and reports nothing unverified.
     let mut rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     rebooted.set_signer(marker_signer());
-    assert_eq!(rebooted.quarantined_ids(), vec![quarantined_id.as_str()]);
+    assert_eq!(
+        rebooted.quarantined_identifiers(),
+        vec![quarantined_identifier.as_str()]
+    );
     assert_eq!(rebooted.directive_count(), 3);
     let (quarantined, logged) = capture_warnings(|| rebooted.verify_own_history());
     assert_eq!(quarantined, 0);
@@ -157,13 +162,13 @@ fn h20_a_foreign_record_with_a_bad_signature_is_quarantined_by_the_verifier() {
              \x20 openledger-signature: \"forged\"\n",
     )
     .unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    assert_eq!(svc.directive_count(), 2);
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    assert_eq!(service.directive_count(), 2);
 
     // A signer cannot judge another author's signature.
-    svc.set_signer(marker_signer());
-    assert_eq!(svc.directive_count(), 2);
-    let (quarantined, logged) = capture_warnings(|| svc.verify_own_history());
+    service.set_signer(marker_signer());
+    assert_eq!(service.directive_count(), 2);
+    let (quarantined, logged) = capture_warnings(|| service.verify_own_history());
     assert_eq!(quarantined, 0);
     assert!(logged.contains("UNVERIFIED"), "{logged}");
 
@@ -171,7 +176,7 @@ fn h20_a_foreign_record_with_a_bad_signature_is_quarantined_by_the_verifier() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorder = std::sync::Arc::clone(&seen);
     let verifier: DirectiveVerifier = std::sync::Arc::new(
-        move |_content_id: &str,
+        move |_content_identifier: &str,
               _is_transaction: bool,
               _parents: &str,
               _lamport: &str,
@@ -185,26 +190,26 @@ fn h20_a_foreign_record_with_a_bad_signature_is_quarantined_by_the_verifier() {
             author == "peer-remote" && signature == "good"
         },
     );
-    let (_, logged) = capture_warnings(|| svc.set_verifier(verifier));
+    let (_, logged) = capture_warnings(|| service.set_verifier(verifier));
     assert!(logged.contains("signature does not verify"), "{logged}");
     assert_eq!(
         seen.lock().unwrap().len(),
         2,
         "both foreign records were checked"
     );
-    assert_eq!(svc.directive_count(), 1);
-    assert_eq!(svc.quarantined_count(), 1);
-    assert!(svc.accounts().is_open("Assets:Cash"));
+    assert_eq!(service.directive_count(), 1);
+    assert_eq!(service.quarantined_count(), 1);
+    assert!(service.accounts().is_open("Assets:Cash"));
     assert!(
-        !svc.accounts().is_open("Equity:Opening"),
+        !service.accounts().is_open("Equity:Opening"),
         "the account state is rebuilt without the quarantined open"
     );
-    let (quarantined, logged) = capture_warnings(|| svc.verify_own_history());
+    let (quarantined, logged) = capture_warnings(|| service.verify_own_history());
     assert_eq!(quarantined, 0);
     assert!(!logged.contains("UNVERIFIED"), "{logged}");
 
     // H-08.
-    svc.compact().unwrap();
+    service.compact().unwrap();
     assert!(std::fs::read_to_string(&path).unwrap().contains("forged"));
     remove_ledger_and_journal(&path);
 }
@@ -221,13 +226,13 @@ fn h20_without_a_verifier_nothing_is_quarantined_and_the_history_is_reported_unv
         content.replace("\"Funding\"", "\"Modified Funding\""),
     )
     .unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    let (quarantined, logged) = capture_warnings(|| svc.verify_own_history());
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let (quarantined, logged) = capture_warnings(|| service.verify_own_history());
     assert_eq!(quarantined, 0);
-    assert_eq!(svc.directive_count(), 4);
-    assert_eq!(svc.quarantined_count(), 0);
+    assert_eq!(service.directive_count(), 4);
+    assert_eq!(service.quarantined_count(), 0);
     assert!(
-        transaction_named(&svc, "Modified Funding").is_some(),
+        transaction_named(&service, "Modified Funding").is_some(),
         "served as loaded: the residual without a key"
     );
     assert!(logged.contains("UNVERIFIED"), "{logged}");
@@ -248,15 +253,15 @@ fn h20_an_l13_reload_re_verifies_the_history_with_the_carried_signer() {
         content.replace("\"Funding\"", "\"Modified Funding\""),
     )
     .unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.set_signer(marker_signer());
-    assert_eq!(svc.quarantined_count(), 1);
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service.set_signer(marker_signer());
+    assert_eq!(service.quarantined_count(), 1);
 
-    let (_, logged) = capture_warnings(|| svc.recover_failed_commit());
+    let (_, logged) = capture_warnings(|| service.recover_failed_commit());
     assert!(logged.contains("L-13 reload installed"), "{logged}");
-    assert_eq!(svc.quarantined_count(), 1);
-    assert_eq!(svc.directive_count(), 3);
-    assert!(transaction_named(&svc, "Modified Funding").is_none());
+    assert_eq!(service.quarantined_count(), 1);
+    assert_eq!(service.directive_count(), 3);
+    assert!(transaction_named(&service, "Modified Funding").is_none());
     remove_ledger_and_journal(&path);
 }
 
@@ -264,7 +269,7 @@ fn h20_an_l13_reload_re_verifies_the_history_with_the_carried_signer() {
 /// check — a bad signature is refused, the node's own is adopted.
 #[test]
 fn h20_the_live_reconcile_refuses_a_full_envelope_whose_signature_does_not_verify() {
-    let (mut svc, path) = setup_with_signed_accounts();
+    let (mut service, path) = setup_with_signed_accounts();
     let body = "\n2024-01-25 * \"Hand\" \"pasted\"\n\
              \x20 openledger-author: \"test-peer\"\n\
              \x20 openledger-lamport: \"7\"\n\
@@ -273,19 +278,19 @@ fn h20_the_live_reconcile_refuses_a_full_envelope_whose_signature_does_not_verif
              \x20 Assets:Cash                                        10.00 USD\n\
              \x20 Equity:Opening                                    -10.00 USD\n";
     append_to_file(&path, &body.replace("SIGNATURE", "forged"));
-    let (result, logged) = capture_warnings(|| svc.reconcile_file().unwrap());
+    let (result, logged) = capture_warnings(|| service.reconcile_file().unwrap());
     assert_eq!(result.rejected, 1);
     assert_eq!(result.new_directives, 0);
     assert!(logged.contains("signature does not verify"), "{logged}");
-    assert!(transaction_named(&svc, "pasted").is_none());
+    assert!(transaction_named(&service, "pasted").is_none());
 
     // The same body under the signature this node would have made.
     let mut expected = parse_file(body.trim_start()).unwrap().remove(0);
     directive_metadata_mut(&mut expected).remove(ENVELOPE_KEY_SIGNATURE);
     let signature = marker_signature(&expected);
     append_to_file(&path, &body.replace("SIGNATURE", &signature));
-    assert_eq!(svc.reconcile_file().unwrap().new_directives, 1);
-    assert!(transaction_named(&svc, "pasted").is_some());
+    assert_eq!(service.reconcile_file().unwrap().new_directives, 1);
+    assert!(transaction_named(&service, "pasted").is_some());
     remove_ledger_and_journal(&path);
 }
 
@@ -302,7 +307,7 @@ fn h20_the_live_reconcile_refuses_a_full_envelope_whose_signature_does_not_verif
 #[test]
 fn l45_a_split_transaction_block_is_quarantined_whole_not_loaded_truncated() {
     for (mode, victim) in [("dedent2", "Equity:Opening"), ("dedent1", "Assets:Cash")] {
-        let (path, txid) = signed_node_written_file();
+        let (path, transaction_identifier) = signed_node_written_file();
         edit_block_lines(&path, "Funding", |line| {
             if line.trim_start().starts_with(victim) {
                 line.trim_start().to_owned()
@@ -312,27 +317,30 @@ fn l45_a_split_transaction_block_is_quarantined_whole_not_loaded_truncated() {
         });
         let (booted, logged) =
             capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()));
-        let mut svc = booted.unwrap();
+        let mut service = booted.unwrap();
         assert!(
-            transaction_named(&svc, "Funding").is_none(),
+            transaction_named(&service, "Funding").is_none(),
             "{mode}: the head fragment must not be loaded"
         );
-        assert!(svc.get_directive(&txid).is_none(), "{mode}");
+        assert!(
+            service.get_directive(&transaction_identifier).is_none(),
+            "{mode}"
+        );
         assert_eq!(
-            svc.directive_count(),
+            service.directive_count(),
             3,
             "{mode}: the three opens still load"
         );
         assert_eq!(
-            svc.unparsable_block_count(),
+            service.unparsable_block_count(),
             1,
             "{mode}: head and tail are ONE held block"
         );
-        assert_eq!(svc.quarantined_count(), 1, "{mode}");
+        assert_eq!(service.quarantined_count(), 1, "{mode}");
         assert!(
-            cash_balance(&svc).is_empty(),
+            cash_balance(&service).is_empty(),
             "{mode}: no half of the transaction reaches a balance: {:?}",
-            cash_balance(&svc)
+            cash_balance(&service)
         );
         assert!(
             logged.contains("held whole rather than loaded truncated"),
@@ -341,7 +349,7 @@ fn l45_a_split_transaction_block_is_quarantined_whole_not_loaded_truncated() {
         assert!(!logged.contains("nothing is lost"), "{mode}: {logged}");
 
         // H-08: written back byte-for-byte; the reboot is a fixed point.
-        svc.compact().unwrap();
+        service.compact().unwrap();
         let on_disk = std::fs::read_to_string(&path).unwrap();
         assert!(
             on_disk.lines().any(|line| line.starts_with(victim)),
@@ -372,21 +380,21 @@ fn l45_a_split_transaction_block_is_quarantined_whole_not_loaded_truncated() {
     std::fs::write(&path, split).unwrap();
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()));
-    let svc = booted.unwrap();
-    assert!(transaction_named(&svc, "Funding").is_none());
-    assert_eq!(svc.directive_count(), 3);
+    let service = booted.unwrap();
+    assert!(transaction_named(&service, "Funding").is_none());
+    assert_eq!(service.directive_count(), 3);
     assert_eq!(
-        svc.quarantined_ids().len(),
+        service.quarantined_identifiers().len(),
         1,
         "the one-posting head is a directive that fails I1, quarantined by id"
     );
     assert_eq!(
-        svc.unparsable_block_count(),
+        service.unparsable_block_count(),
         1,
         "the orphaned posting line is raw text"
     );
     assert!(logged.contains("does not balance"), "{logged}");
-    assert!(cash_balance(&svc).is_empty());
+    assert!(cash_balance(&service).is_empty());
     remove_ledger_and_journal(&path);
 }
 
@@ -403,9 +411,9 @@ fn l45_a_split_transaction_block_is_quarantined_whole_not_loaded_truncated() {
 /// and "stale" is served under a fresh lamport.
 #[test]
 fn m47_a_half_envelope_is_operator_input_on_both_file_paths_stamped_and_signed() {
-    let check_own = |svc: &LedgerService, narration: &str| {
+    let check_own = |service: &LedgerService, narration: &str| {
         let directive =
-            transaction_named(svc, narration).unwrap_or_else(|| panic!("{narration}: adopted"));
+            transaction_named(service, narration).unwrap_or_else(|| panic!("{narration}: adopted"));
         let metadata = directive.metadata();
         assert_eq!(
             metadata.get(ENVELOPE_KEY_AUTHOR),
@@ -430,30 +438,30 @@ fn m47_a_half_envelope_is_operator_input_on_both_file_paths_stamped_and_signed()
     append_to_file(&path, AUTHOR_ONLY_HAND_EDIT);
     append_to_file(&path, LAMPORT_ONLY_HAND_EDIT);
     append_to_file(&path, FOREIGN_AUTHOR_ONLY_HAND_EDIT);
-    let mut svc = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
+    let mut service = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
     assert_eq!(
-        svc.unsigned_operator_input_count(),
+        service.unsigned_operator_input_count(),
         3,
         "M-47: a half envelope is operator input, not history"
     );
-    svc.set_author_id("test-peer".to_owned());
-    svc.set_signer(marker_signer());
-    let (finalized, logged) = capture_warnings(|| svc.finalize_operator_input());
+    service.set_author_identifier("test-peer".to_owned());
+    service.set_signer(marker_signer());
+    let (finalized, logged) = capture_warnings(|| service.finalize_operator_input());
     assert_eq!(finalized, 2);
     assert!(logged.contains("cannot sign for that author"), "{logged}");
     assert!(logged.contains("(M-54)"), "{logged}");
-    check_own(&svc, "author only");
-    check_own(&svc, "lamport only");
+    check_own(&service, "author only");
+    check_own(&service, "lamport only");
     assert!(
-        transaction_named(&svc, "foreign author only").is_none(),
+        transaction_named(&service, "foreign author only").is_none(),
         "M-54: a foreign author on operator input is never served"
     );
-    let held = svc
+    let held = service
         .quarantined
         .values()
         .find(|directive| {
-            matches!(directive, Directive::Transaction(txn)
-                    if txn.narration.as_deref() == Some("foreign author only"))
+            matches!(directive, Directive::Transaction(transaction)
+                    if transaction.narration.as_deref() == Some("foreign author only"))
         })
         .expect("quarantined");
     assert_eq!(
@@ -465,7 +473,8 @@ fn m47_a_half_envelope_is_operator_input_on_both_file_paths_stamped_and_signed()
         "held as the file spelled it, never half-stamped"
     );
     assert_lamport_pairs_unique(
-        &svc.dag()
+        &service
+            .dag()
             .directives()
             .into_iter()
             .filter_map(|directive| {
@@ -477,7 +486,7 @@ fn m47_a_half_envelope_is_operator_input_on_both_file_paths_stamped_and_signed()
             .collect::<Vec<_>>(),
         "after finalize",
     );
-    svc.compact().unwrap();
+    service.compact().unwrap();
     let mut rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     rebooted.set_signer(marker_signer());
     assert_eq!(
@@ -495,12 +504,12 @@ fn m47_a_half_envelope_is_operator_input_on_both_file_paths_stamped_and_signed()
     check_own(&rebooted, "lamport only");
 
     // Live path.
-    let (mut svc, path2) = setup_with_signed_accounts();
+    let (mut service, path2) = setup_with_signed_accounts();
     append_to_file(&path2, AUTHOR_ONLY_HAND_EDIT);
     append_to_file(&path2, LAMPORT_ONLY_HAND_EDIT);
-    assert_eq!(svc.reconcile_file().unwrap().new_directives, 2);
-    check_own(&svc, "author only");
-    check_own(&svc, "lamport only");
+    assert_eq!(service.reconcile_file().unwrap().new_directives, 2);
+    check_own(&service, "author only");
+    check_own(&service, "lamport only");
 
     remove_ledger_and_journal(&path);
     remove_ledger_and_journal(&path2);
@@ -527,10 +536,10 @@ fn l75_a_hand_spelled_parent_that_exists_nowhere_is_refused_on_both_file_paths()
     append_to_file(&path, &dangling);
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()));
-    let svc = booted.unwrap();
-    assert!(transaction_named(&svc, "dangling parent").is_none());
-    assert_eq!(svc.quarantined_count(), 1);
-    assert_eq!(svc.unsigned_operator_input_count(), 0);
+    let service = booted.unwrap();
+    assert!(transaction_named(&service, "dangling parent").is_none());
+    assert_eq!(service.quarantined_count(), 1);
+    assert_eq!(service.unsigned_operator_input_count(), 0);
     assert!(
         logged.contains("(L-75)") && logged.contains(&nowhere),
         "the refusal names the parent: {logged}"
@@ -538,24 +547,24 @@ fn l75_a_hand_spelled_parent_that_exists_nowhere_is_refused_on_both_file_paths()
     remove_ledger_and_journal(&path);
 
     // Live: refused; then the same body naming a real parent is adopted.
-    let (mut svc, path) = setup_with_signed_accounts();
-    let real = svc
+    let (mut service, path) = setup_with_signed_accounts();
+    let real = service
         .append_transaction_signing(balanced_input(), marker_sign(true))
         .unwrap()
-        .txid;
+        .transaction_identifier;
     append_to_file(&path, &dangling);
-    let (result, logged) = capture_warnings(|| svc.reconcile_file().unwrap());
+    let (result, logged) = capture_warnings(|| service.reconcile_file().unwrap());
     assert_eq!(result.rejected, 1);
     assert_eq!(result.new_directives, 0);
     assert!(logged.contains("(L-75)"), "{logged}");
-    assert!(transaction_named(&svc, "dangling parent").is_none());
+    assert!(transaction_named(&service, "dangling parent").is_none());
 
     let resolving = dangling
         .replace(&nowhere, &real)
         .replace("dangling parent", "resolving parent");
     append_to_file(&path, &resolving);
-    assert_eq!(svc.reconcile_file().unwrap().new_directives, 1);
-    let adopted = transaction_named(&svc, "resolving parent").unwrap();
+    assert_eq!(service.reconcile_file().unwrap().new_directives, 1);
+    let adopted = transaction_named(&service, "resolving parent").unwrap();
     assert_eq!(
         adopted.metadata().get(ENVELOPE_KEY_PARENTS),
         Some(&real),
@@ -574,23 +583,23 @@ fn l75_a_hand_spelled_parent_that_exists_nowhere_is_refused_on_both_file_paths()
 /// empty, `unsigned_operator_input_count` 1).
 #[test]
 fn l76_the_boot_cycle_quarantine_keeps_the_signed_spelling_over_a_raw_copy() {
-    let (mut svc, path) = setup_with_signed_accounts();
-    let t1 = svc
+    let (mut service, path) = setup_with_signed_accounts();
+    let t1 = service
         .append_transaction_signing(
             narrated_input(make_date(2024, 1, 15), "T1"),
             marker_sign(true),
         )
         .unwrap()
-        .txid;
-    let t2 = svc
+        .transaction_identifier;
+    let t2 = service
         .append_transaction_signing(
             narrated_input(make_date(2024, 1, 16), "T2"),
             marker_sign(true),
         )
         .unwrap()
-        .txid;
-    svc.compact().unwrap();
-    drop(svc);
+        .transaction_identifier;
+    service.compact().unwrap();
+    drop(service);
 
     // T1 → T2 → T1: a cycle, no content id changes. Plus a raw copy of T2.
     edit_block_lines(&path, "\"T1\"", |line| {
@@ -607,17 +616,17 @@ fn l76_the_boot_cycle_quarantine_keeps_the_signed_spelling_over_a_raw_copy() {
     expected.sort_unstable();
     let (booted, _) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()));
-    let mut svc = booted.unwrap();
-    assert_eq!(svc.quarantined_ids(), expected);
+    let mut service = booted.unwrap();
+    assert_eq!(service.quarantined_identifiers(), expected);
     assert!(
-        svc.quarantined[&t2]
+        service.quarantined[&t2]
             .metadata()
             .contains_key(ENVELOPE_KEY_SIGNATURE),
         "L-76: the enveloped spelling is the one held"
     );
-    assert_eq!(svc.unsigned_operator_input_count(), 0);
-    svc.set_signer(marker_signer());
-    svc.compact().unwrap();
+    assert_eq!(service.unsigned_operator_input_count(), 0);
+    service.set_signer(marker_signer());
+    service.compact().unwrap();
 
     let on_disk = std::fs::read_to_string(&path).unwrap();
     let t2_blocks: Vec<&str> = on_disk
@@ -633,7 +642,11 @@ fn l76_the_boot_cycle_quarantine_keeps_the_signed_spelling_over_a_raw_copy() {
     let (rebooted, _) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()));
     let rebooted = rebooted.unwrap();
-    assert_eq!(rebooted.quarantined_ids(), expected, "a fixed point");
+    assert_eq!(
+        rebooted.quarantined_identifiers(),
+        expected,
+        "a fixed point"
+    );
     assert!(
         transaction_named(&rebooted, "T2").is_none(),
         "not re-authored"
@@ -652,13 +665,14 @@ fn l76_the_boot_cycle_quarantine_keeps_the_signed_spelling_over_a_raw_copy() {
 fn l74_finalize_re_indexes_the_read_model_so_journal_and_transaction_agree() {
     let (path, _) = signed_node_written_file();
     append_to_file(&path, OFFLINE_HAND_EDIT);
-    let mut svc = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
-    svc.set_author_id("test-peer".to_owned());
-    svc.set_signer(marker_signer());
-    let id = svc.unsigned_operator_input[0].clone();
+    let mut service = LedgerService::boot(path.clone(), "local".to_owned()).unwrap();
+    service.set_author_identifier("test-peer".to_owned());
+    service.set_signer(marker_signer());
+    let identifier = service.unsigned_operator_input[0].clone();
     assert_eq!(
-        svc.read_model()
-            .transaction(&id)
+        service
+            .read_model()
+            .transaction(&identifier)
             .unwrap()
             .transaction
             .metadata
@@ -666,26 +680,31 @@ fn l74_finalize_re_indexes_the_read_model_so_journal_and_transaction_agree() {
         Some(&"local".to_owned()),
         "boot's clone carries the placeholder"
     );
-    svc.finalize_operator_input();
-    let dag_copy = svc.get_directive(&id).unwrap().metadata().clone();
+    service.finalize_operator_input();
+    let dag_copy = service
+        .get_directive(&identifier)
+        .unwrap()
+        .metadata()
+        .clone();
     assert_eq!(
         dag_copy.get(ENVELOPE_KEY_AUTHOR),
         Some(&"test-peer".to_owned())
     );
     assert!(dag_copy.contains_key(ENVELOPE_KEY_SIGNATURE));
-    let journal_copy = svc
+    let journal_copy = service
         .read_model()
         .journal(None, None, None, usize::MAX, 0)
         .into_iter()
-        .find(|indexed| indexed.txid == id)
+        .find(|indexed| indexed.transaction_identifier == identifier)
         .expect("listed")
         .transaction
         .metadata
         .clone();
     assert_eq!(journal_copy, dag_copy, "L-74");
     assert_eq!(
-        svc.read_model()
-            .transaction(&id)
+        service
+            .read_model()
+            .transaction(&identifier)
             .unwrap()
             .transaction
             .metadata,
@@ -711,17 +730,20 @@ fn l77_a_hand_open_of_an_already_open_account_is_refused_on_both_file_paths() {
 
     let (path, _) = signed_node_written_file();
     append_to_file(&path, REOPEN);
-    let (mut svc, logged) = capture_warnings(|| {
-        let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-        svc.set_signer(marker_signer());
-        svc.finalize_operator_input();
-        svc
+    let (mut service, logged) = capture_warnings(|| {
+        let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+        service.set_signer(marker_signer());
+        service.finalize_operator_input();
+        service
     });
-    assert_eq!(svc.quarantined_count(), 1);
-    assert_eq!(svc.unsigned_operator_input_count(), 0);
+    assert_eq!(service.quarantined_count(), 1);
+    assert_eq!(service.unsigned_operator_input_count(), 0);
     assert!(logged.contains("already open"), "{logged}");
-    assert_eq!(svc.accounts().currencies("Assets:Cash"), Some(usd.clone()));
-    let api = svc
+    assert_eq!(
+        service.accounts().currencies("Assets:Cash"),
+        Some(usd.clone())
+    );
+    let api = service
         .open_account(
             "Assets:Cash".to_owned(),
             make_date(2024, 1, 1),
@@ -738,13 +760,16 @@ fn l77_a_hand_open_of_an_already_open_account_is_refused_on_both_file_paths() {
     );
     remove_ledger_and_journal(&path);
 
-    let (mut svc, path) = setup_with_signed_accounts();
+    let (mut service, path) = setup_with_signed_accounts();
     append_to_file(&path, REOPEN);
-    let (result, logged) = capture_warnings(|| svc.reconcile_file().unwrap());
+    let (result, logged) = capture_warnings(|| service.reconcile_file().unwrap());
     assert_eq!(result.rejected, 1);
     assert_eq!(result.new_directives, 0);
     assert!(logged.contains("already open"), "{logged}");
-    assert_eq!(svc.accounts().currencies("Assets:Cash"), Some(usd.clone()));
+    assert_eq!(
+        service.accounts().currencies("Assets:Cash"),
+        Some(usd.clone())
+    );
     remove_ledger_and_journal(&path);
 }
 
@@ -761,17 +786,20 @@ fn l77_a_hand_open_of_an_already_open_account_is_refused_on_both_file_paths() {
 /// the `close` is held at the first boot.
 #[test]
 fn l153_a_hand_close_is_served_at_the_first_boot() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let mut input = balanced_input();
     input.date = make_date(2024, 3, 15);
-    let posting = svc.append_transaction(input).unwrap().txid;
-    svc.compact().unwrap();
-    drop(svc);
+    let posting = service
+        .append_transaction(input)
+        .unwrap()
+        .transaction_identifier;
+    service.compact().unwrap();
+    drop(service);
     append_to_file(
         &path,
         "\n2024-02-01 close Assets:Cash\n\n2024-03-01 open Assets:Cash USD\n",
     );
-    let close = LedgerService::content_id(&Directive::Close(Close {
+    let close = LedgerService::content_identifier(&Directive::Close(Close {
         date: make_date(2024, 2, 1),
         account: "Assets:Cash".to_owned(),
         metadata: Metadata::new(),
@@ -781,12 +809,16 @@ fn l153_a_hand_close_is_served_at_the_first_boot() {
     assert!(first.contains_directive(&close), "the hand close is served");
     assert!(first.contains_directive(&posting));
     assert_eq!(first.quarantined_count(), 0);
-    let ids = first.all_directive_ids();
+    let identifiers = first.all_directive_identifiers();
     first.compact().unwrap();
     drop(first);
     let mut second = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     second.finalize_operator_input();
-    assert_eq!(second.all_directive_ids(), ids, "a fixed point");
+    assert_eq!(
+        second.all_directive_identifiers(),
+        identifiers,
+        "a fixed point"
+    );
     assert_eq!(second.quarantined_count(), 0);
     remove_ledger_and_journal(&path);
 }
@@ -802,12 +834,12 @@ fn l153_a_hand_close_is_served_at_the_first_boot() {
 /// fold again and the hand transaction after the `close` is refused.
 #[test]
 fn t98_a_hand_transaction_after_a_hand_close_is_data_at_boot_and_live() {
-    let (mut svc, path) = setup_with_accounts();
+    let (mut service, path) = setup_with_accounts();
     let mut input = balanced_input();
     input.date = make_date(2024, 3, 15);
-    svc.append_transaction(input).unwrap();
-    svc.compact().unwrap();
-    drop(svc);
+    service.append_transaction(input).unwrap();
+    service.compact().unwrap();
+    drop(service);
     let dangling = "f".repeat(64);
     append_to_file(
         &path,
@@ -821,16 +853,16 @@ fn t98_a_hand_transaction_after_a_hand_close_is_data_at_boot_and_live() {
                  Assets:Cash  2 USD\n  Equity:Opening  -2 USD\n"
         ),
     );
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.finalize_operator_input();
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service.finalize_operator_input();
     assert_eq!(
-        svc.quarantined_count(),
+        service.quarantined_count(),
         1,
         "premise: the rule held a record"
     );
-    let typed = svc.dag().directives().into_iter().any(|directive| {
-        matches!(directive, Directive::Transaction(txn)
-                if txn.narration.as_deref() == Some("typed after the close"))
+    let typed = service.dag().directives().into_iter().any(|directive| {
+        matches!(directive, Directive::Transaction(transaction)
+                if transaction.narration.as_deref() == Some("typed after the close"))
     });
     assert!(typed, "the hand transaction after the hand close is served");
 
@@ -841,11 +873,11 @@ fn t98_a_hand_transaction_after_a_hand_close_is_data_at_boot_and_live() {
     );
     // `rejected` re-counts the quarantined record, as every reconcile
     // counts a boot-held one (T90); the typed line is the new directive.
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.new_directives, 1, "{result:?}");
-    let live = svc.dag().directives().into_iter().any(|directive| {
-        matches!(directive, Directive::Transaction(txn)
-                if txn.narration.as_deref() == Some("typed live"))
+    let live = service.dag().directives().into_iter().any(|directive| {
+        matches!(directive, Directive::Transaction(transaction)
+                if transaction.narration.as_deref() == Some("typed live"))
     });
     assert!(
         live,
@@ -874,14 +906,18 @@ fn r15_a_balance_with_no_open_is_held_in_the_file_and_a_typed_one_is_refused() {
          openledger-lamport: \"3\"\n",
     )
     .unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     assert_eq!(
-        svc.directive_count(),
+        service.directive_count(),
         2,
         "the open and its own assertion are served"
     );
-    assert_eq!(svc.quarantined_count(), 1, "the ghost assertion is held");
-    svc.compact().unwrap();
+    assert_eq!(
+        service.quarantined_count(),
+        1,
+        "the ghost assertion is held"
+    );
+    service.compact().unwrap();
     assert!(
         std::fs::read_to_string(&path)
             .unwrap()
@@ -890,13 +926,13 @@ fn r15_a_balance_with_no_open_is_held_in_the_file_and_a_typed_one_is_refused() {
     );
 
     append_to_file(&path, "\n2024-01-03 balance Assets:Nowhere 0 USD\n");
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.new_directives, 0, "{result:?}");
     assert_eq!(
         result.rejected, 2,
         "the typed assertion, and the held one judged again: {result:?}"
     );
-    assert_eq!(svc.directive_count(), 2);
+    assert_eq!(service.directive_count(), 2);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("Assets:Ghost"), "the held history line stays");
     assert!(
@@ -923,18 +959,22 @@ fn r15_a_pasted_full_envelope_balance_with_no_open_is_held_live() {
          openledger-lamport: \"1\"\n",
     )
     .unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    assert_eq!(svc.directive_count(), 1);
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    assert_eq!(service.directive_count(), 1);
 
     append_to_file(
         &path,
         "\n2024-01-02 balance Assets:Ghost 0 USD\n  openledger-author: \"peer-remote\"\n  \
          openledger-lamport: \"2\"\n",
     );
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.new_directives, 0, "{result:?}");
     assert_eq!(result.rejected, 1, "{result:?}");
-    assert_eq!(svc.quarantined_count(), 1, "held, as boot would hold it");
+    assert_eq!(
+        service.quarantined_count(),
+        1,
+        "held, as boot would hold it"
+    );
     assert!(
         std::fs::read_to_string(&path)
             .unwrap()

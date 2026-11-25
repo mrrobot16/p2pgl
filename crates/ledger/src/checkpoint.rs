@@ -215,8 +215,8 @@ where
     // up front for the sweep to answer them all in one go.
     let assertions: Vec<&Balance> = directives
         .into_iter()
-        .filter_map(|d| match d {
-            Directive::Balance(b) => Some(b),
+        .filter_map(|directive| match directive {
+            Directive::Balance(balance) => Some(balance),
             _ => None,
         })
         .collect();
@@ -249,40 +249,40 @@ pub fn generate_all_pads(directives: &[Directive], read_model: &ReadModel) -> Ve
     let mut pads_by_account: BTreeMap<String, Vec<&Pad>> = BTreeMap::new();
     let mut balances_by_account: BTreeMap<String, Vec<&Balance>> = BTreeMap::new();
 
-    for d in directives {
-        match d {
-            Directive::Pad(p) => {
+    for directive in directives {
+        match directive {
+            Directive::Pad(pad) => {
                 pads_by_account
-                    .entry(p.account.clone())
+                    .entry(pad.account.clone())
                     .or_default()
-                    .push(p);
+                    .push(pad);
             }
-            Directive::Balance(b) => {
+            Directive::Balance(balance) => {
                 balances_by_account
-                    .entry(b.account.clone())
+                    .entry(balance.account.clone())
                     .or_default()
-                    .push(b);
+                    .push(balance);
             }
             _ => {}
         }
     }
 
-    let mut pad_txns = Vec::new();
+    let mut pad_transactions = Vec::new();
 
     for (account, pads) in &pads_by_account {
         if let Some(balances) = balances_by_account.get(account) {
             for pad in pads {
                 // Find the first balance after this pad.
-                if let Some(balance) = balances.iter().find(|b| b.date >= pad.date) {
-                    if let Some(txn) = generate_pad_transaction(pad, balance, read_model) {
-                        pad_txns.push(txn);
+                if let Some(balance) = balances.iter().find(|balance| balance.date >= pad.date) {
+                    if let Some(transaction) = generate_pad_transaction(pad, balance, read_model) {
+                        pad_transactions.push(transaction);
                     }
                 }
             }
         }
     }
 
-    pad_txns
+    pad_transactions
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -293,11 +293,11 @@ mod tests {
     use crate::read_model::ReadModel;
     use rust_decimal_macros::dec;
 
-    fn make_date(y: i32, m: u32, d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    fn make_date(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
 
-    fn make_txn(
+    fn make_transaction(
         date: NaiveDate,
         narration: &str,
         postings: Vec<(&str, Decimal, &str)>,
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn test_balance_assertion_pass() {
-        let directives = vec![make_txn(
+        let directives = vec![make_transaction(
             make_date(2024, 1, 15),
             "Deposit",
             vec![
@@ -358,7 +358,7 @@ mod tests {
 
     #[test]
     fn test_balance_assertion_fail() {
-        let directives = vec![make_txn(
+        let directives = vec![make_transaction(
             make_date(2024, 1, 15),
             "Deposit",
             vec![
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn test_pad_generation_delta_positive() {
-        let directives = vec![make_txn(
+        let directives = vec![make_transaction(
             make_date(2024, 1, 15),
             "Initial",
             vec![
@@ -432,20 +432,26 @@ mod tests {
             metadata: BTreeMap::new(),
         };
 
-        let txn = generate_pad_transaction(&pad, &balance, &model);
-        assert!(txn.is_some());
-        let txn = txn.unwrap();
+        let transaction = generate_pad_transaction(&pad, &balance, &model);
+        assert!(transaction.is_some());
+        let transaction = transaction.unwrap();
 
-        assert_eq!(txn.narration, Some("Pad Assets:Cash".to_owned()));
-        assert_eq!(txn.postings.len(), 2);
+        assert_eq!(transaction.narration, Some("Pad Assets:Cash".to_owned()));
+        assert_eq!(transaction.postings.len(), 2);
         // delta = 1000 - 800 = 200
-        assert_eq!(txn.postings[0].amount.as_ref().unwrap().number, dec!(200));
-        assert_eq!(txn.postings[1].amount.as_ref().unwrap().number, dec!(-200));
+        assert_eq!(
+            transaction.postings[0].amount.as_ref().unwrap().number,
+            dec!(200)
+        );
+        assert_eq!(
+            transaction.postings[1].amount.as_ref().unwrap().number,
+            dec!(-200)
+        );
     }
 
     #[test]
     fn test_pad_generation_delta_negative() {
-        let directives = vec![make_txn(
+        let directives = vec![make_transaction(
             make_date(2024, 1, 15),
             "Overfunded",
             vec![
@@ -471,18 +477,24 @@ mod tests {
             metadata: BTreeMap::new(),
         };
 
-        let txn = generate_pad_transaction(&pad, &balance, &model);
-        assert!(txn.is_some());
-        let txn = txn.unwrap();
+        let transaction = generate_pad_transaction(&pad, &balance, &model);
+        assert!(transaction.is_some());
+        let transaction = transaction.unwrap();
 
         // delta = 1000 - 1500 = -500
-        assert_eq!(txn.postings[0].amount.as_ref().unwrap().number, dec!(-500));
-        assert_eq!(txn.postings[1].amount.as_ref().unwrap().number, dec!(500));
+        assert_eq!(
+            transaction.postings[0].amount.as_ref().unwrap().number,
+            dec!(-500)
+        );
+        assert_eq!(
+            transaction.postings[1].amount.as_ref().unwrap().number,
+            dec!(500)
+        );
     }
 
     #[test]
     fn test_pad_generation_no_delta() {
-        let directives = vec![make_txn(
+        let directives = vec![make_transaction(
             make_date(2024, 1, 15),
             "Exact",
             vec![
@@ -508,8 +520,8 @@ mod tests {
             metadata: BTreeMap::new(),
         };
 
-        let txn = generate_pad_transaction(&pad, &balance, &model);
-        assert!(txn.is_none(), "No pad needed when delta = 0");
+        let transaction = generate_pad_transaction(&pad, &balance, &model);
+        assert!(transaction.is_none(), "No pad needed when delta = 0");
     }
 
     #[test]
@@ -518,7 +530,7 @@ mod tests {
         // read model saturates and the asserted amount is caller-supplied — so
         // the subtraction must be checked. An overflowing delta means an absurd
         // assertion: synthesize nothing rather than panic.
-        let directives = vec![make_txn(
+        let directives = vec![make_transaction(
             make_date(2024, 1, 15),
             "Saturated",
             vec![
@@ -568,7 +580,7 @@ mod tests {
     #[test]
     fn test_evaluate_all_assertions() {
         let directives = vec![
-            make_txn(
+            make_transaction(
                 make_date(2024, 1, 15),
                 "Deposit",
                 vec![
@@ -608,7 +620,7 @@ mod tests {
     #[test]
     fn test_generate_all_pads() {
         let directives = vec![
-            make_txn(
+            make_transaction(
                 make_date(2024, 1, 15),
                 "Deposit",
                 vec![
@@ -690,7 +702,7 @@ mod tests {
         }
     }
 
-    /// The M-23 load shape: `txns` transactions and `assertions` `balance`
+    /// The M-23 load shape: `transactions` transactions and `assertions` `balance`
     /// directives over the same dates and accounts.
     ///
     /// The two counts are independent on purpose. A `balance` directive is the
@@ -699,33 +711,33 @@ mod tests {
     /// account exist, and even now any number may sit on an opened account —
     /// so the assertion count is attacker-supplied, and it used to *multiply*
     /// the cost of a whole-ledger rebuild.
-    fn assertion_load(txns: usize, assertions: usize) -> Vec<Directive> {
+    fn assertion_load(transactions: usize, assertions: usize) -> Vec<Directive> {
         let base = make_date(2024, 1, 1);
-        let account = |i: usize| format!("Assets:A{:04}", i % LOAD_ACCOUNTS);
-        let mut directives = Vec::with_capacity(txns + assertions);
+        let account = |index: usize| format!("Assets:A{:04}", index % LOAD_ACCOUNTS);
+        let mut directives = Vec::with_capacity(transactions + assertions);
 
-        for i in 0..txns {
+        for index in 0..transactions {
             directives.push(Directive::Transaction(Transaction {
-                date: base + chrono::Duration::days(i as i64 % LOAD_SPREAD),
+                date: base + chrono::Duration::days(index as i64 % LOAD_SPREAD),
                 flag: Flag::Complete,
                 payee: None,
                 // Distinct, so no two transactions share a content id and the
                 // read model indexes all of them.
-                narration: Some(format!("load {i}")),
+                narration: Some(format!("load {index}")),
                 tags: vec![],
                 links: vec![],
                 postings: vec![
-                    posting(&account(i), dec!(1), "USD"),
+                    posting(&account(index), dec!(1), "USD"),
                     posting("Equity:Opening", dec!(-1), "USD"),
                 ],
                 metadata: BTreeMap::new(),
             }));
         }
 
-        for i in 0..assertions {
+        for index in 0..assertions {
             directives.push(Directive::Balance(Balance {
-                date: base + chrono::Duration::days(i as i64 % LOAD_SPREAD),
-                account: account(i),
+                date: base + chrono::Duration::days(index as i64 % LOAD_SPREAD),
+                account: account(index),
                 amount: Amount {
                     number: dec!(0),
                     currency: "USD".to_owned(),
@@ -775,19 +787,19 @@ mod tests {
     /// in `gl-node`, which pins the weight to this cost model.
     #[test]
     fn test_assertion_pass_walks_the_ledger_once_regardless_of_assertion_count() {
-        const TXNS: usize = 2000;
-        const POSTINGS_PER_TXN: usize = 2;
+        const TRANSACTIONS: usize = 2000;
+        const POSTINGS_PER_TRANSACTION: usize = 2;
 
         // Every count at or above the date spread reaches the ledger's last
         // date, so all three sweep the same cut and must cost the same.
         let mut counts = Vec::new();
         for assertions in [LOAD_SPREAD as usize, 4096, 40_960] {
-            let directives = assertion_load(TXNS, assertions);
+            let directives = assertion_load(TRANSACTIONS, assertions);
             let model = ReadModel::build(&directives);
             let queries: Vec<(&str, NaiveDate)> = directives
                 .iter()
-                .filter_map(|d| match d {
-                    Directive::Balance(b) => Some((b.account.as_str(), b.date)),
+                .filter_map(|directive| match directive {
+                    Directive::Balance(balance) => Some((balance.account.as_str(), balance.date)),
                     _ => None,
                 })
                 .collect();
@@ -797,7 +809,7 @@ mod tests {
 
         assert_eq!(
             counts,
-            vec![TXNS * POSTINGS_PER_TXN; 3],
+            vec![TRANSACTIONS * POSTINGS_PER_TRANSACTION; 3],
             "the assertion count is multiplying the ledger walk again (M-23)"
         );
     }
@@ -879,8 +891,8 @@ mod tests {
         let batched = evaluate_all_assertions(&directives, &model);
         let one_by_one: Vec<AssertionResult> = directives
             .iter()
-            .filter_map(|d| match d {
-                Directive::Balance(b) => Some(evaluate_balance_assertion(b, &model)),
+            .filter_map(|directive| match directive {
+                Directive::Balance(balance) => Some(evaluate_balance_assertion(balance, &model)),
                 _ => None,
             })
             .collect();
@@ -894,7 +906,7 @@ mod tests {
         // shared regression.
         let actual: Vec<(&str, Decimal, bool)> = batched
             .iter()
-            .map(|r| (r.account.as_str(), r.actual, r.ok))
+            .map(|result| (result.account.as_str(), result.actual, result.ok))
             .collect();
         assert_eq!(
             actual,
@@ -959,14 +971,17 @@ mod tests {
         let batched = evaluate_all_assertions(&assertions, &model);
         let one_by_one: Vec<AssertionResult> = assertions
             .iter()
-            .filter_map(|d| match d {
-                Directive::Balance(b) => Some(evaluate_balance_assertion(b, &model)),
+            .filter_map(|directive| match directive {
+                Directive::Balance(balance) => Some(evaluate_balance_assertion(balance, &model)),
                 _ => None,
             })
             .collect();
 
         assert_eq!(batched, one_by_one);
-        assert!(batched.iter().all(|r| r.ok), "results: {batched:?}");
+        assert!(
+            batched.iter().all(|result| result.ok),
+            "results: {batched:?}"
+        );
     }
 
     fn balance_at(date: NaiveDate, account: &str, number: Decimal, currency: &str) -> Directive {

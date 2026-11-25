@@ -34,8 +34,8 @@
   },
   "R15-R3-unopened-balance-served": {
     "file": "crates/ledger/src/service/verify.rs",
-    "old": "            if let Some(Directive::Balance(balance)) = self.dag.get(content_id) {",
-    "new": "            if let (true, Some(Directive::Balance(balance))) = (false, self.dag.get(content_id)) {",
+    "old": "            if let Some(Directive::Balance(balance)) = self.dag.get(content_identifier) {",
+    "new": "            if let (true, Some(Directive::Balance(balance))) = (false, self.dag.get(content_identifier)) {",
     "runs": [
       [
         "-p",
@@ -100,8 +100,8 @@
   },
   "D6-R1-four-times-the-live-hints": {
     "file": "crates/p2p/src/orphan_buffer.rs",
-    "old": "        if self.hint_order.len() > 2 * (MAX_PARENT_HINT_IDS / 2) {",
-    "new": "        if self.hint_order.len() > 2 * MAX_PARENT_HINT_IDS {",
+    "old": "        if self.hint_order.len() > 2 * (MAXIMUM_PARENT_HINT_IDENTIFIERS / 2) {",
+    "new": "        if self.hint_order.len() > 2 * MAXIMUM_PARENT_HINT_IDENTIFIERS {",
     "runs": [
       [
         "-p",
@@ -113,8 +113,8 @@
   },
   "R15-R5-live-reconcile-deletes-the-envelope": {
     "file": "crates/ledger/src/service/reconcile.rs",
-    "old": "                if !stamp.needs_stamp {\n                    self.hold_refused_file_entry(&content_id, &directive);\n                }",
-    "new": "                if false {\n                    self.hold_refused_file_entry(&content_id, &directive);\n                }",
+    "old": "                if !stamp.needs_stamp {\n                    self.hold_refused_file_entry(&content_identifier, &directive);\n                }",
+    "new": "                if false {\n                    self.hold_refused_file_entry(&content_identifier, &directive);\n                }",
     "runs": [
       [
         "-p",

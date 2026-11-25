@@ -107,7 +107,7 @@
 use ledger::model::{Close, Directive, Event, Metadata, Open, Posting, Transaction};
 use ledger::service::{
     LedgerService, PendingCommit, RecoveryReload, ServiceError, TransactionInput, ENVELOPE_KEYS,
-    MAX_ECONOMIC_BEAN_LENGTH, MAX_LEDGER_FILE_BYTES,
+    MAXIMUM_ECONOMIC_BEAN_LENGTH, MAXIMUM_LEDGER_FILE_BYTES,
 };
 use p2p::anti_entropy::RecordEstimate;
 use security::signing::{SignableMessage, SignatureProvider};
@@ -512,13 +512,13 @@ pub(crate) enum LocalWrite<'a> {
 /// cap projection, so [`refuse_if_local_write_cannot_fit`] answers without
 /// building anything (T77).
 ///
-/// A local directive's economic form is capped at `MAX_ECONOMIC_BEAN_LENGTH`
+/// A local directive's economic form is capped at `MAXIMUM_ECONOMIC_BEAN_LENGTH`
 /// before it is staged (L-02), and its envelope adds an author, a lamport, at
-/// most `MAX_PARENTS` 64-hex parents and one signature — under 20 KiB — plus
+/// most `MAXIMUM_PARENTS` 64-hex parents and one signature — under 20 KiB — plus
 /// a record header of under 100 bytes; twice the economic cap is past all of
 /// it. Every write on a ledger not within 2 MiB of the cap pays two field
 /// reads for this check.
-const LOCAL_WRITE_FAST_PATH_HEADROOM: u64 = 2 * MAX_ECONOMIC_BEAN_LENGTH as u64;
+const LOCAL_WRITE_FAST_PATH_HEADROOM: u64 = 2 * MAXIMUM_ECONOMIC_BEAN_LENGTH as u64;
 
 /// Refuse a local write whose journal record cannot fit under the size cap,
 /// BEFORE it is staged (T77 / L-71).
@@ -544,7 +544,7 @@ const LOCAL_WRITE_FAST_PATH_HEADROOM: u64 = 2 * MAX_ECONOMIC_BEAN_LENGTH as u64;
 /// access record (an `event`, its own fields beside it) — with the envelope the
 /// stamp would give it: this node's author, the next lamport, for a
 /// transaction EVERY head it may name as a parent (a superset of the at most
-/// `MAX_PARENTS` the stamp picks, so never shorter), and the signature the
+/// `MAXIMUM_PARENTS` the stamp picks, so never shorter), and the signature the
 /// installed provider produces. Its exact share of a journal record
 /// ([`RecordEstimate`]) against [`LedgerService::append_headroom`] then
 /// decides. The refusal changes nothing — no clock movement, no stage, no
@@ -576,7 +576,7 @@ pub(crate) fn refuse_if_local_write_cannot_fit(
     if headroom == 0 {
         return Err(ServiceError::ResourceLimitExceeded {
             message: format!(
-                "the ledger is at its size cap (max {MAX_LEDGER_FILE_BYTES}); refused before \
+                "the ledger is at its size cap (max {MAXIMUM_LEDGER_FILE_BYTES}); refused before \
                  staging, nothing changed. Archive or split the ledger to make room"
             ),
         });
@@ -598,7 +598,7 @@ pub(crate) fn refuse_if_local_write_cannot_fit(
     Err(ServiceError::ResourceLimitExceeded {
         message: format!(
             "this write's journal record ({record} bytes) does not fit in the {headroom} bytes \
-             left under the ledger size cap (max {MAX_LEDGER_FILE_BYTES}); refused before \
+             left under the ledger size cap (max {MAXIMUM_LEDGER_FILE_BYTES}); refused before \
              staging, nothing changed. Archive or split the ledger to make room"
         ),
     })
@@ -617,7 +617,10 @@ fn local_write_record_bytes(
     };
     let lamport = service.lamport_clock().saturating_add(1).to_string();
     let mut envelope = Metadata::new();
-    envelope.insert(author_key.to_owned(), service.author_id().to_owned());
+    envelope.insert(
+        author_key.to_owned(),
+        service.author_identifier().to_owned(),
+    );
     envelope.insert(lamport_key.to_owned(), lamport.clone());
     // Step 4: a person's write carries `entered-by` in its body — in the id
     // and in the record — so it rides with the envelope into the metadata.
@@ -711,7 +714,7 @@ fn local_write_record_bytes(
             _ => return None,
         }
     }
-    let content_id = LedgerService::content_id(&directive);
+    let content_id = LedgerService::content_identifier(&directive);
     if service.contains_directive(&content_id) {
         return None;
     }
@@ -727,7 +730,7 @@ fn local_write_record_bytes(
     };
     if let Some(signature) = signer.and_then(|provider| {
         provider.sign(&SignableMessage {
-            content_id: &content_id,
+            content_identifier: &content_id,
             is_transaction,
             parents: &parents,
             lamport: &lamport,
@@ -749,7 +752,7 @@ fn local_write_record_bytes(
     )
 }
 
-/// A ledger within a chosen number of bytes of `MAX_LEDGER_FILE_BYTES`, in
+/// A ledger within a chosen number of bytes of `MAXIMUM_LEDGER_FILE_BYTES`, in
 /// the append-arm state a running node is in (M-39 test fixture).
 #[cfg(test)]
 pub(crate) mod near_cap {
@@ -757,13 +760,13 @@ pub(crate) mod near_cap {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use ledger::service::{LedgerService, MAX_LEDGER_FILE_BYTES};
+    use ledger::service::{LedgerService, MAXIMUM_LEDGER_FILE_BYTES};
     use tokio::sync::RwLock;
 
     use crate::graphql::SharedLedger;
 
     /// Boot a ledger whose canonical `.bean` is exactly
-    /// `MAX_LEDGER_FILE_BYTES − headroom` bytes, compacted once so the next
+    /// `MAXIMUM_LEDGER_FILE_BYTES − headroom` bytes, compacted once so the next
     /// write takes the append arm, and return it with its
     /// `append_headroom() == headroom`.
     ///
@@ -786,20 +789,20 @@ pub(crate) mod near_cap {
         format: ledger::hash::RecordFormat,
     ) -> SharedLedger {
         const LINE: usize = 1 << 20;
-        let target = usize::try_from(MAX_LEDGER_FILE_BYTES - headroom).unwrap();
+        let target = usize::try_from(MAXIMUM_LEDGER_FILE_BYTES - headroom).unwrap();
         let mut text = String::with_capacity(target);
         let mut remaining = target;
         while remaining > 0 {
             // Every line is "; " + filler + "\n", so at least 3 bytes.
-            let len = if remaining == LINE || remaining >= LINE + 3 {
+            let length = if remaining == LINE || remaining >= LINE + 3 {
                 LINE
             } else {
                 remaining
             };
             text.push_str("; ");
-            text.extend(std::iter::repeat_n('x', len - 3));
+            text.extend(std::iter::repeat_n('x', length - 3));
             text.push('\n');
-            remaining -= len;
+            remaining -= length;
         }
         std::fs::write(path, &text).unwrap();
         drop(text);
@@ -821,7 +824,7 @@ pub(crate) mod near_cap {
         tokio::sync::oneshot::Sender<()>,
         tokio::task::JoinHandle<(Duration, usize)>,
     ) {
-        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let (stop_sender, mut stop_receiver) = tokio::sync::oneshot::channel::<()>();
         let ledger = Arc::clone(ledger);
         let probe = tokio::spawn(async move {
             let mut worst = Duration::ZERO;
@@ -832,13 +835,13 @@ pub(crate) mod near_cap {
                 worst = worst.max(started.elapsed());
                 samples += 1;
                 tokio::select! {
-                    _ = &mut stop_rx => break,
+                    _ = &mut stop_receiver => break,
                     () = tokio::time::sleep(Duration::from_millis(2)) => {}
                 }
             }
             (worst, samples)
         });
-        (stop_tx, probe)
+        (stop_sender, probe)
     }
 }
 
@@ -920,8 +923,8 @@ mod tests {
     /// be able to park a thread while the runtime keeps polling.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn h11_a_write_cancelled_mid_commit_does_not_wedge_the_next_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("h11-cancel.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("h11-cancel.bean");
         let (ledger, commits) = stalled_ledger(&path, Duration::from_millis(600));
 
         // 150 ms is comfortably past the point where the commit has entered
@@ -982,15 +985,15 @@ mod tests {
     /// actually holds.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn h11_a_408_request_timeout_does_not_wedge_later_mutations() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("h11-408.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("h11-408.bean");
         let (ledger, commits) = stalled_ledger(&path, Duration::from_millis(600));
 
         let schema = build_schema_with_service(
             Arc::clone(&ledger),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
@@ -1043,8 +1046,8 @@ mod tests {
     ///    memory and on disk.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn l43_a_failed_commit_rebuilds_off_the_lock_and_no_writer_interleaves() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("l43-recovery.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("l43-recovery.bean");
         let fail_next_commit = Arc::new(AtomicBool::new(false));
         let armed = Arc::clone(&fail_next_commit);
         let ledger = ledger_with_commit_observer(&path, move |_kind, _bytes| {
@@ -1055,8 +1058,8 @@ mod tests {
 
         open_account(&ledger, "Assets:Durable", 1).await.unwrap();
 
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (entered_sender, entered_receiver) = tokio::sync::oneshot::channel::<()>();
+        let (release_sender, release_receiver) = std::sync::mpsc::channel::<()>();
         fail_next_commit.store(true, Ordering::SeqCst);
         let failing = tokio::spawn({
             let ledger = Arc::clone(&ledger);
@@ -1077,15 +1080,15 @@ mod tests {
                         .unwrap();
                 drop(service);
                 commit_pending_with_reload(&ledger, pending, permit, move |reload| {
-                    entered_tx.send(()).unwrap();
-                    release_rx.recv().unwrap();
+                    entered_sender.send(()).unwrap();
+                    release_receiver.recv().unwrap();
                     reload.load()
                 })
                 .await
             }
         });
 
-        tokio::time::timeout(Duration::from_secs(30), entered_rx)
+        tokio::time::timeout(Duration::from_secs(30), entered_receiver)
             .await
             .expect("the failed commit must reach its rebuild")
             .unwrap();
@@ -1119,7 +1122,7 @@ mod tests {
         );
 
         // ── 3. Release: memory == disk, and nothing was lost ───────────────
-        release_tx.send(()).unwrap();
+        release_sender.send(()).unwrap();
         let failed = failing.await.unwrap();
         assert!(failed.is_err(), "a failed commit must never be acked");
         second
@@ -1129,11 +1132,14 @@ mod tests {
 
         let memory = ledger.read().await;
         let disk = LedgerService::boot(&path, "l43-check".to_owned()).unwrap();
-        let mut memory_ids = memory.dag().content_ids();
-        let mut disk_ids = disk.dag().content_ids();
-        memory_ids.sort_unstable();
-        disk_ids.sort_unstable();
-        assert_eq!(memory_ids, disk_ids, "L-13: memory must equal disk");
+        let mut memory_identifiers = memory.dag().content_identifiers();
+        let mut disk_identifiers = disk.dag().content_identifiers();
+        memory_identifiers.sort_unstable();
+        disk_identifiers.sort_unstable();
+        assert_eq!(
+            memory_identifiers, disk_identifiers,
+            "L-13: memory must equal disk"
+        );
         assert!(memory.accounts().is_open("Assets:Durable"));
         assert!(memory.accounts().is_open("Assets:Second"));
         assert!(
@@ -1161,8 +1167,8 @@ mod tests {
     /// stderr are expected output, not a failure.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn h11_a_panic_in_the_commit_window_does_not_leave_the_flag_set() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("h11-panic.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("h11-panic.bean");
         let commits = Arc::new(AtomicUsize::new(0));
         let panic_in_commit = Arc::new(AtomicBool::new(false));
         let counter = Arc::clone(&commits);
@@ -1241,8 +1247,8 @@ mod tests {
     /// reload runs: the staged open is rolled out of memory.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn m37a_a_prepare_refused_by_an_unparsable_file_does_not_reload() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("m37a.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("m37a.bean");
         let ledger = ledger_with_commit_observer(&path, |_kind, _bytes| {});
         open_account(&ledger, "Assets:Durable", 1).await.unwrap();
 
@@ -1290,8 +1296,8 @@ mod tests {
     /// memory with every directive in it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn h15_a_removed_bean_is_recreated_by_the_watcher_shaped_reconcile() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("h15.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("h15.bean");
         let ledger = ledger_with_commit_observer(&path, |_kind, _bytes| {});
         open_account(&ledger, "Assets:One", 1).await.unwrap();
         open_account(&ledger, "Assets:Two", 2).await.unwrap();
@@ -1335,12 +1341,12 @@ mod tests {
     /// fail for the whole rebuild.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn m39_a_prepare_refused_at_the_cap_rebuilds_off_the_lock() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("m39-prepare.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("m39-prepare.bean");
         let ledger = near_cap::near_cap_ledger(&path, 64);
 
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (entered_sender, entered_receiver) = tokio::sync::oneshot::channel::<()>();
+        let (release_sender, release_receiver) = std::sync::mpsc::channel::<()>();
         let failing = tokio::spawn({
             let ledger = Arc::clone(&ledger);
             async move {
@@ -1360,8 +1366,8 @@ mod tests {
                     false,
                     permit,
                     move |reload| {
-                        entered_tx.send(()).unwrap();
-                        release_rx.recv().unwrap();
+                        entered_sender.send(()).unwrap();
+                        release_receiver.recv().unwrap();
                         reload.load()
                     },
                 )
@@ -1370,7 +1376,7 @@ mod tests {
             }
         });
 
-        tokio::time::timeout(Duration::from_secs(120), entered_rx)
+        tokio::time::timeout(Duration::from_secs(120), entered_receiver)
             .await
             .expect("the refused prepare must reach its rebuild")
             .unwrap();
@@ -1398,7 +1404,7 @@ mod tests {
         );
 
         // ── 3. Release: refused, rolled back, and the node still compacts ──
-        release_tx.send(()).unwrap();
+        release_sender.send(()).unwrap();
         assert_eq!(
             failing.await.unwrap(),
             Some("RESOURCE_LIMIT_EXCEEDED"),
@@ -1438,14 +1444,14 @@ mod tests {
     /// worst wait is the whole reload.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn m39_a_mutation_refused_at_the_cap_does_not_hold_the_lock_across_its_reload() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("m39-mutation.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("m39-mutation.bean");
         let ledger = near_cap::near_cap_ledger(&path, 64);
         let schema = build_schema_with_service(
             Arc::clone(&ledger),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
@@ -1468,7 +1474,7 @@ mod tests {
                 error
                     .extensions
                     .as_ref()
-                    .and_then(|ext| ext.get("code"))
+                    .and_then(|extension| extension.get("code"))
                     .map(|code| code.to_string())
             })
             .collect();
@@ -1499,16 +1505,16 @@ mod tests {
         chrono::NaiveDate::from_ymd_opt(2024, 1, day).unwrap()
     }
 
-    /// `appendTransaction` of a 5 USD lunch with a `narration_len`-byte
+    /// `appendTransaction` of a 5 USD lunch with a `narration_length`-byte
     /// narration, dated January `day`.
-    fn lunch_mutation(narration_len: usize, day: u32) -> String {
+    fn lunch_mutation(narration_length: usize, day: u32) -> String {
         format!(
             r#"mutation {{ appendTransaction(input: {{ date: "2024-01-{day:02}" flag: "*"
                 narration: "{}" postings: [
                     {{ account: "Assets:Cash", amount: {{ number: "-5", currency: "USD" }} }},
                     {{ account: "Expenses:Food", amount: {{ number: "5", currency: "USD" }} }}
                 ] }}) {{ txid alreadyExisted }} }}"#,
-            "n".repeat(narration_len)
+            "n".repeat(narration_length)
         )
     }
 
@@ -1520,7 +1526,7 @@ mod tests {
                 error
                     .extensions
                     .as_ref()
-                    .and_then(|ext| ext.get("code"))
+                    .and_then(|extension| extension.get("code"))
                     .map(|code| code.to_string())
             })
             .collect()
@@ -1552,11 +1558,11 @@ mod tests {
     #[tokio::test]
     async fn l80_writes_on_an_over_cap_canonical_ledger_are_refused_before_staging() {
         let (guard, raw, _filtered) = crate::anti_entropy_alpn::tests::capture_logs();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("l80.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("l80.bean");
         let line = format!(";{}\n", "x".repeat((1 << 20) - 2));
         let content = line.repeat(63) + &format!(";{}\n", "x".repeat((1 << 20) - 64));
-        assert!(content.len() as u64 <= ledger::service::MAX_LEDGER_FILE_BYTES);
+        assert!(content.len() as u64 <= ledger::service::MAXIMUM_LEDGER_FILE_BYTES);
         std::fs::write(&path, content).unwrap();
         let service = LedgerService::boot(&path, "l80".to_owned()).unwrap();
         assert_eq!(service.append_headroom(), 0, "premise: over the cap");
@@ -1565,7 +1571,7 @@ mod tests {
             Arc::clone(&ledger),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
@@ -1608,9 +1614,9 @@ mod tests {
     #[tokio::test]
     async fn m58_after_the_refused_startup_compaction_writes_are_still_refused_before_staging() {
         let (guard, raw, _filtered) = crate::anti_entropy_alpn::tests::capture_logs();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("m58.bean");
-        let cap = ledger::service::MAX_LEDGER_FILE_BYTES as usize;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("m58.bean");
+        let cap = ledger::service::MAXIMUM_LEDGER_FILE_BYTES as usize;
         let line = format!("; {}\n", "x".repeat((1 << 20) - 3));
         let hand = "2024-01-02 open Assets:HandA USD\n\n2024-01-02 open Assets:HandB USD\n\n\
                     2024-01-02 open Assets:HandC USD\n";
@@ -1635,7 +1641,7 @@ mod tests {
             Arc::clone(&ledger),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
@@ -1698,8 +1704,8 @@ mod tests {
     #[tokio::test]
     async fn l71_refused_writes_at_the_cap_reload_nothing_and_never_hold_the_permit() {
         let (guard, raw, _filtered) = crate::anti_entropy_alpn::tests::capture_logs();
-        let dir = tempfile::tempdir().unwrap();
-        let ledger = near_cap::near_cap_ledger(&dir.path().join("l71.bean"), 1200);
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = near_cap::near_cap_ledger(&directory.path().join("l71.bean"), 1200);
         {
             let mut service = ledger.write().await;
             service
@@ -1714,7 +1720,7 @@ mod tests {
             Arc::clone(&ledger),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
@@ -1796,27 +1802,27 @@ mod tests {
     /// without `entered-by`) and the estimate falls short of the staged record.
     #[test]
     fn l71_the_pre_stage_estimate_is_the_staged_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("estimate.bean");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("estimate.bean");
         std::fs::write(&path, "").unwrap();
         let mut service = LedgerService::boot(&path, "a".repeat(64)).unwrap();
         let signer =
             security::signing::PeerKeySignatureProvider::from_bytes(&[7u8; 32], "mesh".to_owned());
         let sign = |is_transaction: bool| {
             let signer = &signer;
-            move |id: &str, parents: &str, lamport: &str| {
+            move |identifier: &str, parents: &str, lamport: &str| {
                 signer.sign(&SignableMessage {
-                    content_id: id,
+                    content_identifier: identifier,
                     is_transaction,
                     parents,
                     lamport,
                 })
             }
         };
-        let record_of = |service: &LedgerService, id: &str| {
+        let record_of = |service: &LedgerService, identifier: &str| {
             RecordEstimate::new()
                 .with(RecordEstimate::directive_bytes(
-                    service.get_directive(id).unwrap(),
+                    service.get_directive(identifier).unwrap(),
                 ))
                 .record_bytes()
         };
@@ -1842,19 +1848,19 @@ mod tests {
             Some(&signer),
         )
         .expect("predictable");
-        let id = service
+        let identifier = service
             .append_transaction_staged_by(input, person, sign(true))
             .unwrap()
-            .txid;
+            .transaction_identifier;
         assert!(
             service
-                .get_directive(&id)
+                .get_directive(&identifier)
                 .unwrap()
                 .metadata()
                 .contains_key("openledger-signature"),
             "the fixture signs"
         );
-        assert_eq!(predicted, record_of(&service, &id), "transaction");
+        assert_eq!(predicted, record_of(&service, &identifier), "transaction");
         service.persist_or_reload().unwrap();
 
         // Review I-1: the operator's entry has the bare body's id; a person's
@@ -1869,11 +1875,15 @@ mod tests {
             Some(&signer),
         )
         .expect("a new record, not the operator's");
-        let id = service
+        let identifier = service
             .append_transaction_staged_by(input.clone(), person, sign(true))
             .unwrap()
-            .txid;
-        assert_eq!(predicted, record_of(&service, &id), "beside the operator's");
+            .transaction_identifier;
+        assert_eq!(
+            predicted,
+            record_of(&service, &identifier),
+            "beside the operator's"
+        );
         assert_eq!(
             local_write_record_bytes(
                 &service,
@@ -1898,7 +1908,7 @@ mod tests {
             Some(&signer),
         )
         .expect("predictable");
-        let id = service
+        let identifier = service
             .open_account_staged_by(
                 "Assets:Bank".into(),
                 day(4),
@@ -1907,7 +1917,7 @@ mod tests {
                 sign(false),
             )
             .unwrap();
-        assert_eq!(predicted, record_of(&service, &id), "open");
+        assert_eq!(predicted, record_of(&service, &identifier), "open");
         service.persist_or_reload().unwrap();
 
         let predicted = local_write_record_bytes(
@@ -1920,13 +1930,13 @@ mod tests {
             Some(&signer),
         )
         .expect("predictable");
-        let id = service
+        let identifier = service
             .close_account_staged("Assets:Bank".into(), day(5), sign(false))
             .unwrap();
-        assert_eq!(predicted, record_of(&service, &id), "close");
+        assert_eq!(predicted, record_of(&service, &identifier), "close");
     }
 
-    fn lunch_input(narration_len: usize, on: u32) -> ledger::service::TransactionInput {
+    fn lunch_input(narration_length: usize, on: u32) -> ledger::service::TransactionInput {
         use ledger::model::{Amount, Flag};
         use ledger::service::PostingInput;
         let posting = |account: &str, number: i64| PostingInput {
@@ -1942,7 +1952,7 @@ mod tests {
             date: day(on),
             flag: Flag::Complete,
             payee: None,
-            narration: Some("n".repeat(narration_len)),
+            narration: Some("n".repeat(narration_length)),
             tags: Vec::new(),
             links: Vec::new(),
             postings: vec![posting("Assets:Cash", -5), posting("Expenses:Food", 5)],
@@ -1953,8 +1963,8 @@ mod tests {
     /// and compacted — A4's fixture for a canonical form near the cap.
     fn m74_base(path: &std::path::Path, total: usize) -> LedgerService {
         let line = format!("; {}\n", "x".repeat((1 << 20) - 3));
-        let last_len = total - line.len() * 63;
-        let last = format!("; {}\n", "x".repeat(last_len - 3));
+        let last_length = total - line.len() * 63;
+        let last = format!("; {}\n", "x".repeat(last_length - 3));
         std::fs::write(path, format!("{}{last}", line.repeat(63))).unwrap();
         let mut service = LedgerService::boot(path, "m74".to_owned()).unwrap();
         service.finalize_operator_input();
@@ -1969,8 +1979,8 @@ mod tests {
 
     /// `n` hand-typed transactions, as an operator appends them under a
     /// running node.
-    fn m74_hand_lines(n: usize) -> String {
-        (0..n)
+    fn m74_hand_lines(count: usize) -> String {
+        (0..count)
             .map(|index| {
                 format!(
                     "\n2024-01-26 * \"Hand\" \"typed while running {index:02}\"\n  \
@@ -1997,10 +2007,10 @@ mod tests {
     #[tokio::test]
     async fn m74_a_rewrite_over_the_cap_refuses_every_mutation_before_staging() {
         let (guard, raw, _filtered) = crate::anti_entropy_alpn::tests::capture_logs();
-        let dir = tempfile::tempdir().unwrap();
-        let cap = ledger::service::MAX_LEDGER_FILE_BYTES as usize;
+        let directory = tempfile::tempdir().unwrap();
+        let cap = ledger::service::MAXIMUM_LEDGER_FILE_BYTES as usize;
         let hand = 40;
-        let calibration = dir.path().join("calibration.bean");
+        let calibration = directory.path().join("calibration.bean");
         let base = cap - 60_000;
         let canonical = {
             let mut svc = m74_base(&calibration, base);
@@ -2012,7 +2022,7 @@ mod tests {
             svc.reconcile_file().unwrap();
             svc.canonical_bytes() as usize
         };
-        let path = dir.path().join("m74.bean");
+        let path = directory.path().join("m74.bean");
         let service = m74_base(&path, base + (cap - 60 - canonical));
         let ledger: SharedLedger = Arc::new(tokio::sync::RwLock::new(service));
         {
@@ -2030,14 +2040,14 @@ mod tests {
             Arc::clone(&ledger),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
-            Arc::new(security::signing::NoopSignatureProvider),
+            Arc::new(security::signing::DisabledSignatureProvider),
             true,
             None,
         );
         let cash = |svc: &LedgerService| {
             svc.read_model()
                 .account_balance("Assets:Cash", None)
-                .and_then(|entry| entry.balances.get("USD").map(|d| d.to_string()))
+                .and_then(|entry| entry.balances.get("USD").map(|balance| balance.to_string()))
         };
         let mut outcomes = Vec::new();
         for attempt in 0..4u32 {

@@ -1,0 +1,5 @@
+# 012 (full-word names): no name in this code is a single letter. Generic type
+# parameters (`T`) and lifetimes (`'a`) are not counted by the lint; nothing
+# else is allowed, so clippy's default exceptions (i, j, x, y, z, w, n) are
+# cleared too.
+allowed-idents-below-min-chars = []

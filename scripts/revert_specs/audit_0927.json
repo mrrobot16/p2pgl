@@ -1,8 +1,8 @@
 {
   "T98-R1-wire-authoring-fold": {
     "file": "crates/ledger/src/service/remote.rs",
-    "old": "let validated = validate_transaction_as_data(txn, &self.accounts)?;",
-    "new": "let validated = validate_transaction(txn, &self.accounts)?;",
+    "old": "let validated = validate_transaction_as_data(transaction, &self.accounts)?;",
+    "new": "let validated = validate_transaction(transaction, &self.accounts)?;",
     "runs": [
       [
         "-p",
@@ -21,8 +21,8 @@
   },
   "T98-R5-no-inert-close": {
     "file": "crates/ledger/src/service/access.rs",
-    "old": "validate_transaction_as_author(txn, &self.accounts, &|account, interval| {\n            self.read_model.holds_posting_in(account, interval)\n        })",
-    "new": "validate_transaction_as_author(txn, &self.accounts, &|_account, _interval| false)",
+    "old": "validate_transaction_as_author(transaction, &self.accounts, &|account, interval| {\n            self.read_model.holds_posting_in(account, interval)\n        })",
+    "new": "validate_transaction_as_author(transaction, &self.accounts, &|_account, _interval| false)",
     "runs": [
       [
         "-p",
@@ -47,8 +47,8 @@
   },
   "T98-R7-file-authoring-fold": {
     "file": "crates/ledger/src/service/reconcile.rs",
-    "old": "match validate_transaction_as_data(txn, &self.accounts) {",
-    "new": "match validate_transaction(txn, &self.accounts) {",
+    "old": "match validate_transaction_as_data(transaction, &self.accounts) {",
+    "new": "match validate_transaction(transaction, &self.accounts) {",
     "runs": [
       [
         "-p",
@@ -60,8 +60,8 @@
   },
   "T98-R8-rebase-authoring-fold": {
     "file": "crates/ledger/src/service/quarantine.rs",
-    "old": "if let Err(error) = validate_transaction_as_data(txn, accounts) {",
-    "new": "if let Err(error) = validate_transaction(txn, accounts) {",
+    "old": "if let Err(error) = validate_transaction_as_data(transaction, accounts) {",
+    "new": "if let Err(error) = validate_transaction(transaction, accounts) {",
     "runs": [
       [
         "-p",
@@ -75,13 +75,13 @@
     "edits": [
       {
         "file": "crates/ledger/src/service/verify.rs",
-        "old": "} else if let Err(error) = validate_transaction_as_data(txn, &self.accounts) {",
-        "new": "} else if let Err(error) = validate_transaction(txn, &self.accounts) {"
+        "old": "} else if let Err(error) = validate_transaction_as_data(transaction, &self.accounts) {",
+        "new": "} else if let Err(error) = validate_transaction(transaction, &self.accounts) {"
       },
       {
         "file": "crates/ledger/src/service/quarantine.rs",
-        "old": "                        if validate_transaction_as_data(txn, &self.accounts).is_err()\n                            || elided_posting_count(txn) > 0",
-        "new": "                        if validate_transaction(txn, &self.accounts).is_err()\n                            || elided_posting_count(txn) > 0"
+        "old": "                        if validate_transaction_as_data(transaction, &self.accounts).is_err()\n                            || elided_posting_count(transaction) > 0",
+        "new": "                        if validate_transaction(transaction, &self.accounts).is_err()\n                            || elided_posting_count(transaction) > 0"
       }
     ],
     "runs": [
@@ -174,8 +174,8 @@
   },
   "T99-R8-typed-spelling-not-kept": {
     "file": "crates/ledger/src/service/boot.rs",
-    "old": "                self.quarantined_typed.insert(file_id, written);",
-    "new": "                Self::quarantine_keeping_envelope(&mut self.quarantined, file_id, written);",
+    "old": "                self.quarantined_typed.insert(file_identifier, written);",
+    "new": "                Self::quarantine_keeping_envelope(&mut self.quarantined, file_identifier, written);",
     "runs": [
       [
         "-p",
@@ -194,8 +194,8 @@
   },
   "T100-R1-no-length-check-in-compaction": {
     "file": "crates/ledger/src/service/commit.rs",
-    "old": "            self.canonical_over_cap = length > MAX_LEDGER_FILE_BYTES;\n            if self.canonical_over_cap {",
-    "new": "            self.canonical_over_cap = length > MAX_LEDGER_FILE_BYTES;\n            if false && self.canonical_over_cap {",
+    "old": "            self.canonical_over_cap = length > MAXIMUM_LEDGER_FILE_BYTES;\n            if self.canonical_over_cap {",
+    "new": "            self.canonical_over_cap = length > MAXIMUM_LEDGER_FILE_BYTES;\n            if false && self.canonical_over_cap {",
     "runs": [
       [
         "-p",
@@ -222,8 +222,8 @@
   },
   "T100-R4-no-rollback": {
     "file": "crates/ledger/src/service/recovery.rs",
-    "old": "    pub(super) fn discard_staged_writes(&mut self) {\n        if !self.pending_ids.is_empty() {",
-    "new": "    pub(super) fn discard_staged_writes(&mut self) {\n        if false && !self.pending_ids.is_empty() {",
+    "old": "    pub(super) fn discard_staged_writes(&mut self) {\n        if !self.pending_identifiers.is_empty() {",
+    "new": "    pub(super) fn discard_staged_writes(&mut self) {\n        if false && !self.pending_identifiers.is_empty() {",
     "runs": [
       [
         "-p",
@@ -242,7 +242,7 @@
   },
   "T100-R5-staged-writes-served": {
     "file": "crates/ledger/src/service/access.rs",
-    "old": "let mut withheld: HashSet<String> = self.pending_ids.iter().cloned().collect();",
+    "old": "let mut withheld: HashSet<String> = self.pending_identifiers.iter().cloned().collect();",
     "new": "let mut withheld: HashSet<String> = HashSet::new();",
     "runs": [
       [
@@ -350,8 +350,8 @@
   },
   "T102-R1-one-copy-per-id": {
     "file": "crates/p2p/src/orphan_buffer.rs",
-    "old": "        if self.entries.contains_key(&key)\n            || self.copies.get(&id).is_some_and(|peers| {",
-    "new": "        if self.entries.contains_key(&key)\n            || self.copies.get(&id).is_some_and(|peers| !peers.is_empty()) || self.copies.get(&id).is_some_and(|peers| {",
+    "old": "        if self.entries.contains_key(&key)\n            || self.copies.get(&identifier).is_some_and(|peers| {",
+    "new": "        if self.entries.contains_key(&key)\n            || self.copies.get(&identifier).is_some_and(|peers| !peers.is_empty()) || self.copies.get(&identifier).is_some_and(|peers| {",
     "runs": [
       [
         "-p",
@@ -370,8 +370,8 @@
   },
   "T102-R2-want-ordered-by-any-copy": {
     "file": "crates/p2p/src/orphan_buffer.rs",
-    "old": "        if let Some(entry) = self.entries.get(&(id.to_owned(), Some(peer.to_owned()))) {\n            return entry.missing_parents.clone();\n        }",
-    "new": "        let _ = peer;\n        if let Some(entry) = self.copies.get(id).and_then(|peers| peers.iter().find_map(|p| self.entries.get(&(id.to_owned(), p.clone())))) {\n            return entry.missing_parents.clone();\n        }",
+    "old": "        if let Some(entry) = self\n            .entries\n            .get(&(identifier.to_owned(), Some(peer.to_owned())))\n        {\n            return entry.missing_parents.clone();\n        }",
+    "new": "        let _ = peer;\n        if let Some(entry) = self.copies.get(identifier).and_then(|peers| peers.iter().find_map(|p| self.entries.get(&(identifier.to_owned(), p.clone())))) {\n            return entry.missing_parents.clone();\n        }",
     "runs": [
       [
         "-p",
@@ -398,7 +398,7 @@
   },
   "T102-R6-stale-copies-kept": {
     "file": "crates/p2p/src/orphan_buffer.rs",
-    "old": "        for peer in self.copies.get(parent_id).cloned().unwrap_or_default() {\n            self.remove(&(parent_id.to_owned(), peer));\n        }",
+    "old": "        for peer in self\n            .copies\n            .get(parent_identifier)\n            .cloned()\n            .unwrap_or_default()\n        {\n            self.remove(&(parent_identifier.to_owned(), peer));\n        }",
     "new": "",
     "runs": [
       [

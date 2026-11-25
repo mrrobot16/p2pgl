@@ -12,9 +12,9 @@ impl SubscriptionRoot {
     /// Notified whenever a transaction is appended to the ledger.
     ///
     /// Publishes for local writes, remote gossip inserts, and adopted file-watcher entries.
-    async fn transaction_appended(&self, ctx: &Context<'_>) -> impl Stream<Item = Transaction> {
-        let broadcast = ctx.data_unchecked::<TransactionBroadcast>();
-        let rx = broadcast.subscribe();
-        BroadcastStream::new(rx).filter_map(|result| result.ok())
+    async fn transaction_appended(&self, context: &Context<'_>) -> impl Stream<Item = Transaction> {
+        let broadcast = context.data_unchecked::<TransactionBroadcast>();
+        let receiver = broadcast.subscribe();
+        BroadcastStream::new(receiver).filter_map(|result| result.ok())
     }
 }

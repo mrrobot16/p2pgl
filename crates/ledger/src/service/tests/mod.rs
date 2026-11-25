@@ -84,9 +84,9 @@ fn capture_logs_at<T>(level: tracing::Level, body: impl FnOnce() -> T) -> (T, St
     struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
 
     impl std::io::Write for SharedBuffer {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buffer);
+            Ok(buffer.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
@@ -113,27 +113,30 @@ fn capture_logs_at<T>(level: tracing::Level, body: impl FnOnce() -> T) -> (T, St
 
 fn boot_empty() -> (LedgerService, PathBuf) {
     let path = test_file_path();
-    let svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    (svc, path)
+    let service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    (service, path)
 }
 
 fn setup_with_accounts() -> (LedgerService, PathBuf) {
-    let (mut svc, path) = boot_empty();
-    svc.open_account(
-        "Assets:Cash".to_owned(),
-        make_date(2024, 1, 1),
-        vec!["USD".to_owned()],
-    )
-    .unwrap();
-    svc.open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
+    let (mut service, path) = boot_empty();
+    service
+        .open_account(
+            "Assets:Cash".to_owned(),
+            make_date(2024, 1, 1),
+            vec!["USD".to_owned()],
+        )
         .unwrap();
-    svc.open_account(
-        "Expenses:Food".to_owned(),
-        make_date(2024, 1, 1),
-        vec!["USD".to_owned()],
-    )
-    .unwrap();
-    (svc, path)
+    service
+        .open_account("Equity:Opening".to_owned(), make_date(2024, 1, 1), vec![])
+        .unwrap();
+    service
+        .open_account(
+            "Expenses:Food".to_owned(),
+            make_date(2024, 1, 1),
+            vec!["USD".to_owned()],
+        )
+        .unwrap();
+    (service, path)
 }
 
 fn balanced_input() -> TransactionInput {
@@ -174,9 +177,9 @@ fn balanced_input() -> TransactionInput {
 /// earlier so boot's canonical sort puts it first, whose
 /// `openledger-parents` names the first `n` links in that chain.
 ///
-/// `n` is a parameter because T41 put a `MAX_PARENTS` cap on the file path:
+/// `n` is a parameter because T41 put a `MAXIMUM_PARENTS` cap on the file path:
 /// `Some(count)` is the original L-14 decoy, now over the cap and skipped at
-/// boot, while `Some(MAX_PARENTS)` is the worst decoy that is still legal
+/// boot, while `Some(MAXIMUM_PARENTS)` is the worst decoy that is still legal
 /// and therefore the one the cost bound has to hold for.
 ///
 /// The decoy is what defeats the M-6 fast path: it makes every chain link's
@@ -235,8 +238,8 @@ fn chain_file(count: usize, decoy_parents: Option<usize>) -> String {
 
     // Ids first: the body does not depend on the parents, so the whole
     // chain's ids are known before a single parent pointer is written.
-    let ids: Vec<String> = (0..count)
-        .map(|index| compute_content_id(&Directive::Transaction(link(index, ""))))
+    let identifiers: Vec<String> = (0..count)
+        .map(|index| compute_content_identifier(&Directive::Transaction(link(index, ""))))
         .collect();
 
     // T84 / H-23: the two accounts the links post to are opened, as on any
@@ -248,7 +251,7 @@ fn chain_file(count: usize, decoy_parents: Option<usize>) -> String {
     ];
     if let Some(parent_count) = decoy_parents {
         // The decoy, dated earliest so it is inserted first.
-        let named = &ids[..parent_count.min(ids.len())];
+        let named = &identifiers[..parent_count.min(identifiers.len())];
         let mut decoy = link(usize::MAX - 2, &named.join(","));
         decoy.date = make_date(2024, 1, 1);
         decoy.narration = Some("decoy".to_owned());
@@ -261,7 +264,7 @@ fn chain_file(count: usize, decoy_parents: Option<usize>) -> String {
         let parents = if index == 0 {
             String::new()
         } else {
-            ids[index - 1].clone()
+            identifiers[index - 1].clone()
         };
         directives.push(Directive::Transaction(link(index, &parents)));
     }
@@ -275,9 +278,9 @@ fn time_boot(content: &str) -> (std::time::Duration, usize) {
     let path = test_file_path();
     std::fs::write(&path, content).unwrap();
     let started = std::time::Instant::now();
-    let svc = LedgerService::boot(path.clone(), "peer-1".to_owned()).unwrap();
+    let service = LedgerService::boot(path.clone(), "peer-1".to_owned()).unwrap();
     let elapsed = started.elapsed();
-    let count = svc.directive_count();
+    let count = service.directive_count();
     std::fs::remove_file(path).ok();
     (elapsed, count)
 }
@@ -351,13 +354,13 @@ fn file_with_parent_fan_in(parent_count: usize) -> String {
 /// `p2p::union_merge::tests::test_reconcile_signs_hand_edits_so_peers_accept_them`.
 fn marker_signer() -> crate::service::DirectiveSigner {
     std::sync::Arc::new(
-        |content_id: &str,
+        |content_identifier: &str,
          is_transaction: bool,
          parents: &str,
          lamport: &str,
          _format: crate::hash::RecordFormat| {
             Some(format!(
-                "sig({content_id}|{is_transaction}|{parents}|{lamport})"
+                "sig({content_identifier}|{is_transaction}|{parents}|{lamport})"
             ))
         },
     )
@@ -372,7 +375,7 @@ fn marker_signature(directive: &Directive) -> String {
     let (parents, lamport) = LedgerService::envelope_parents_and_lamport(metadata);
     format!(
         "sig({}|{}|{parents}|{lamport})",
-        compute_content_id(directive),
+        compute_content_identifier(directive),
         matches!(directive, Directive::Transaction(_))
     )
 }
@@ -387,9 +390,9 @@ fn marker_signed(mut directive: Directive) -> Directive {
 /// The marker signer as the per-call closure the `*_signing` mutation
 /// methods take.
 fn marker_sign(is_transaction: bool) -> impl Fn(&str, &str, &str) -> Option<String> {
-    move |content_id: &str, parents: &str, lamport: &str| {
+    move |content_identifier: &str, parents: &str, lamport: &str| {
         Some(format!(
-            "sig({content_id}|{is_transaction}|{parents}|{lamport})"
+            "sig({content_identifier}|{is_transaction}|{parents}|{lamport})"
         ))
     }
 }
@@ -398,22 +401,23 @@ fn marker_sign(is_transaction: bool) -> impl Fn(&str, &str, &str) -> Option<Stri
 /// installed and every `open` signed, so a reboot that installs the same
 /// signer verifies the file instead of quarantining it (H-20).
 fn setup_with_signed_accounts() -> (LedgerService, PathBuf) {
-    let (mut svc, path) = boot_empty();
-    svc.set_signer(marker_signer());
+    let (mut service, path) = boot_empty();
+    service.set_signer(marker_signer());
     for (account, currencies) in [
         ("Assets:Cash", vec!["USD".to_owned()]),
         ("Equity:Opening", Vec::new()),
         ("Expenses:Food", vec!["USD".to_owned()]),
     ] {
-        svc.open_account_signing(
-            account.to_owned(),
-            make_date(2024, 1, 1),
-            currencies,
-            marker_sign(false),
-        )
-        .unwrap();
+        service
+            .open_account_signing(
+                account.to_owned(),
+                make_date(2024, 1, 1),
+                currencies,
+                marker_sign(false),
+            )
+            .unwrap();
     }
-    (svc, path)
+    (service, path)
 }
 
 fn append_to_file(path: &Path, text: &str) {
@@ -436,7 +440,10 @@ fn long_account(root: &str, bytes: usize) -> String {
 ///
 /// With a zero rate the transaction balances for *any* number of AAPL —
 /// which is the whole finding.
-fn zero_rate_input(cost: Option<CostSpec>, price: Option<PriceSpec>) -> TransactionInput {
+fn zero_rate_input(
+    cost: Option<CostSpecification>,
+    price: Option<PriceSpecification>,
+) -> TransactionInput {
     TransactionInput {
         date: make_date(2024, 1, 15),
         flag: Flag::Complete,
@@ -475,10 +482,12 @@ const UNICODE_ACCOUNT_LEDGER: &str =
 
 /// Open the two extra unconstrained accounts the multi-currency elision
 /// cases post to.
-fn open_multi_currency_accounts(svc: &mut LedgerService) {
-    svc.open_account("Assets:Foreign".to_owned(), make_date(2024, 1, 1), vec![])
+fn open_multi_currency_accounts(service: &mut LedgerService) {
+    service
+        .open_account("Assets:Foreign".to_owned(), make_date(2024, 1, 1), vec![])
         .unwrap();
-    svc.open_account("Income:Salary".to_owned(), make_date(2024, 1, 1), vec![])
+    service
+        .open_account("Income:Salary".to_owned(), make_date(2024, 1, 1), vec![])
         .unwrap();
 }
 
@@ -551,13 +560,13 @@ fn history_file_at(lamport: u64) -> String {
 fn boot_with_history_at(lamport: u64, author: &str) -> (LedgerService, PathBuf) {
     let path = test_file_path();
     std::fs::write(&path, history_file_at(lamport)).unwrap();
-    let svc = LedgerService::boot(path.clone(), author.to_owned()).unwrap();
+    let service = LedgerService::boot(path.clone(), author.to_owned()).unwrap();
     assert_eq!(
-        svc.lamport_clock(),
+        service.lamport_clock(),
         lamport + 1,
         "boot resumes above history"
     );
-    (svc, path)
+    (service, path)
 }
 
 /// Within one ratchet step of the ceiling: close enough that the tests
@@ -596,21 +605,22 @@ fn flood_transaction(author: &str, index: usize, parents: &str) -> Directive {
     })
 }
 
-/// Stage the H-16 flood: `MAX_PARENTS` parentless transactions from
-/// `peer-a` and one from `peer-b`, so the head set is `MAX_PARENTS + 1` —
+/// Stage the H-16 flood: `MAXIMUM_PARENTS` parentless transactions from
+/// `peer-a` and one from `peer-b`, so the head set is `MAXIMUM_PARENTS + 1` —
 /// the audit's 257.
-fn stage_parentless_flood(svc: &mut LedgerService) -> Vec<Directive> {
+fn stage_parentless_flood(service: &mut LedgerService) -> Vec<Directive> {
     let mut flood = Vec::new();
-    for index in 0..MAX_PARENTS {
+    for index in 0..MAXIMUM_PARENTS {
         flood.push(flood_transaction("peer-a", index, ""));
     }
     flood.push(flood_transaction("peer-b", 0, ""));
     for directive in &flood {
-        svc.stage_remote_directive(directive.clone())
+        service
+            .stage_remote_directive(directive.clone())
             .unwrap()
             .expect("inserted");
     }
-    assert_eq!(svc.head_count(), MAX_PARENTS + 1);
+    assert_eq!(service.head_count(), MAXIMUM_PARENTS + 1);
     flood
 }
 
@@ -696,13 +706,16 @@ fn recording_signer() -> (
     let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let for_signer = std::sync::Arc::clone(&log);
     let signer: crate::service::DirectiveSigner = std::sync::Arc::new(
-        move |content_id: &str,
+        move |content_identifier: &str,
               _is_transaction: bool,
               _parents: &str,
               _lamport: &str,
               _format: crate::hash::RecordFormat| {
-            for_signer.lock().unwrap().push(content_id.to_owned());
-            Some(format!("sig({content_id})"))
+            for_signer
+                .lock()
+                .unwrap()
+                .push(content_identifier.to_owned());
+            Some(format!("sig({content_identifier})"))
         },
     );
     (signer, log)
@@ -716,22 +729,22 @@ fn recording_signer() -> (
 /// `sign_adopted_entry` would still leave this node having signed — and
 /// therefore vouched for — an entry every peer refuses.
 fn assert_refused_before_signing(
-    svc: &LedgerService,
+    service: &LedgerService,
     signed: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     narration: &str,
 ) {
     assert!(
-        !svc.dag().directives().iter().any(|directive| matches!(
+        !service.dag().directives().iter().any(|directive| matches!(
             directive,
-            Directive::Transaction(txn) if txn.narration.as_deref() == Some(narration)
+            Directive::Transaction(transaction) if transaction.narration.as_deref() == Some(narration)
         )),
         "{narration} must not reach the DAG"
     );
-    let signed_ids = signed.lock().unwrap().clone();
+    let signed_identifiers = signed.lock().unwrap().clone();
     assert!(
-        signed_ids.is_empty(),
+        signed_identifiers.is_empty(),
         "{narration}: the guard must refuse BEFORE sign_adopted_entry — nothing may \
-             have been signed, got: {signed_ids:?}"
+             have been signed, got: {signed_identifiers:?}"
     );
 }
 
@@ -755,7 +768,10 @@ fn open_directive(account: &str, currencies: &[&str]) -> Directive {
     Directive::Open(Open {
         date: make_date(2024, 1, 1),
         account: account.to_owned(),
-        currencies: currencies.iter().map(|c| (*c).to_owned()).collect(),
+        currencies: currencies
+            .iter()
+            .map(|currency| (*currency).to_owned())
+            .collect(),
         metadata,
     })
 }
@@ -834,7 +850,7 @@ fn transactions_on_disk(path: &Path) -> Vec<Transaction> {
 ///   of `DESCENDANTS` transactions hangs off `seed`, so the downward
 ///   frontier is deep.
 /// * `exhaust`'s ancestry is a chain of `ANCESTORS` transactions, each
-///   padding its parents to exactly `MAX_PARENTS` with distinct ids that
+///   padding its parents to exactly `MAXIMUM_PARENTS` with distinct ids that
 ///   resolve to nothing, so the upward frontier is wide without needing one
 ///   transaction per visit.
 ///
@@ -886,41 +902,41 @@ fn cycle_check_exhaustion_file() -> (String, String) {
     }
     // Parents are outside the content hash, so an id is a function of the
     // narration alone — no chaining needed to compute one.
-    let id_of = |narration: &str| compute_content_id(&body(narration, ""));
+    let identifier_of = |narration: &str| compute_content_identifier(&body(narration, ""));
 
     let mut fake = 0u64;
     let mut padding = |real: Option<&str>| {
         let mut parents: Vec<String> = real.map(str::to_owned).into_iter().collect();
-        while parents.len() < MAX_PARENTS {
+        while parents.len() < MAXIMUM_PARENTS {
             fake += 1;
             parents.push(format!("{fake:064x}"));
         }
         parents.join(",")
     };
 
-    let exhaust_id = id_of("exhaust");
+    let exhaust_identifier = identifier_of("exhaust");
     let mut directives = vec![
         open_directive("Assets:Cash", &["USD"]),
         open_directive("Equity:Opening", &[]),
         // The seed: already inserted, and naming `exhaust` as a parent, so
         // `exhaust`'s insert has somewhere to search downward from.
-        body("seed", &exhaust_id),
+        body("seed", &exhaust_identifier),
     ];
     // Deep downward frontier.
-    let mut previous = id_of("seed");
+    let mut previous = identifier_of("seed");
     for index in 0..DESCENDANTS {
         let narration = format!("below {index}");
         directives.push(body(&narration, &previous));
-        previous = id_of(&narration);
+        previous = identifier_of(&narration);
     }
-    // Wide upward frontier: each link adds `MAX_PARENTS` fresh ids to the
+    // Wide upward frontier: each link adds `MAXIMUM_PARENTS` fresh ids to the
     // search, only one of which is real.
     let mut above: Option<String> = None;
     for index in 0..ANCESTORS {
         let narration = format!("above {index}");
         let parents = padding(above.as_deref());
         directives.push(body(&narration, &parents));
-        above = Some(id_of(&narration));
+        above = Some(identifier_of(&narration));
     }
     // The victim, inserted last so both frontiers are already built.
     let parents = padding(above.as_deref());
@@ -928,7 +944,7 @@ fn cycle_check_exhaustion_file() -> (String, String) {
 
     // Written in this exact order: boot's canonical sort is stable and every
     // transaction here shares a date, so file order is insertion order.
-    (file_text_in_given_order(&directives), exhaust_id)
+    (file_text_in_given_order(&directives), exhaust_identifier)
 }
 
 fn filler_envelope(lamport: u64) -> Metadata {
@@ -939,7 +955,7 @@ fn filler_envelope(lamport: u64) -> Metadata {
 }
 
 /// Canonical text for a ledger comfortably past
-/// [`COMPACTION_MIN_CANONICAL_BYTES`], so commits take the append path.
+/// [`COMPACTION_MINIMUM_CANONICAL_BYTES`], so commits take the append path.
 ///
 /// Built through `full_file_serialize` rather than as hand-written text, so
 /// the fixture is canonical by construction and a serializer change cannot
@@ -1006,18 +1022,18 @@ fn boot_large_ledger_signed() -> (LedgerService, PathBuf) {
 fn boot_large_ledger_from(content: String) -> (LedgerService, PathBuf) {
     let path = test_file_path();
     std::fs::write(&path, content).unwrap();
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
     // Boot reads a file it did not write, so the first commit is always a
     // full rewrite (see `canonical_is_current`). Take it here, exactly as a
     // running node's first write would.
-    svc.compact().unwrap();
+    service.compact().unwrap();
     assert!(
-        svc.canonical_bytes() > COMPACTION_MIN_CANONICAL_BYTES,
+        service.canonical_bytes() > COMPACTION_MINIMUM_CANONICAL_BYTES,
         "the fixture must be past the threshold, got {} bytes",
-        svc.canonical_bytes()
+        service.canonical_bytes()
     );
-    assert_eq!(svc.journal_bytes(), 0, "a compaction leaves no journal");
-    (svc, path)
+    assert_eq!(service.journal_bytes(), 0, "a compaction leaves no journal");
+    (service, path)
 }
 
 fn remove_ledger_and_journal(path: &Path) {
@@ -1025,15 +1041,16 @@ fn remove_ledger_and_journal(path: &Path) {
     std::fs::remove_file(path).ok();
 }
 
-fn stage_filler_opens(svc: &mut LedgerService, range: std::ops::Range<usize>) {
+fn stage_filler_opens(service: &mut LedgerService, range: std::ops::Range<usize>) {
     for index in range {
-        svc.stage_remote_directive(Directive::Open(Open {
-            date: make_date(2024, 3, 1),
-            account: format!("Assets:Batch{index:06}"),
-            currencies: vec!["USD".to_owned()],
-            metadata: remote_envelope(1_000 + index as u64),
-        }))
-        .unwrap();
+        service
+            .stage_remote_directive(Directive::Open(Open {
+                date: make_date(2024, 3, 1),
+                account: format!("Assets:Batch{index:06}"),
+                currencies: vec!["USD".to_owned()],
+                metadata: remote_envelope(1_000 + index as u64),
+            }))
+            .unwrap();
     }
 }
 
@@ -1043,17 +1060,17 @@ const HAND_EDITED_SECOND_TRANSACTION: &str = "\n2024-01-16 * \"Shop\" \"Tea\"\n 
          Expenses:Food                                        3.25 USD\n  \
          Assets:Cash                                         -3.25 USD\n";
 
-/// A hand-edited transaction whose `openledger-parents` names `victim_id`,
+/// A hand-edited transaction whose `openledger-parents` names `victim_identifier`,
 /// which does not exist yet. Well-formed in every respect boot and
 /// reconcile check (T47's cycle pre-scan finds no cycle — the id it names
 /// is not in the file — and T51's parity checks see a well-formed
 /// lowercase txid), so it loads, and it is a head: nothing points at it.
-fn planted_dangling_parent(victim_id: &str) -> String {
+fn planted_dangling_parent(victim_identifier: &str) -> String {
     format!(
         "\n2024-01-10 * \"Mallory\" \"Planted\"\n  \
              openledger-author: \"mallory\"\n  \
              openledger-lamport: \"5\"\n  \
-             openledger-parents: \"{victim_id}\"\n  \
+             openledger-parents: \"{victim_identifier}\"\n  \
              Assets:Cash                                          1.00 USD\n  \
              Equity:Opening                                      -1.00 USD\n"
     )
@@ -1061,11 +1078,14 @@ fn planted_dangling_parent(victim_id: &str) -> String {
 
 /// The id the victim's next append will get. Content ids hash the economic
 /// body only, so anyone who can guess the body can compute it offline.
-fn predicted_txid(input: TransactionInput) -> String {
+fn predicted_transaction_identifier(input: TransactionInput) -> String {
     let (mut probe, probe_path) = setup_with_accounts();
-    let txid = probe.append_transaction(input).unwrap().txid;
+    let transaction_identifier = probe
+        .append_transaction(input)
+        .unwrap()
+        .transaction_identifier;
     remove_ledger_and_journal(&probe_path);
-    txid
+    transaction_identifier
 }
 
 /// `balanced_input` with its own date and narration, so several distinct
@@ -1078,12 +1098,15 @@ fn narrated_input(date: NaiveDate, narration: &str) -> TransactionInput {
     }
 }
 
-fn transaction_named<'a>(svc: &'a LedgerService, narration: &str) -> Option<&'a Directive> {
-    svc.dag()
+fn transaction_named<'a>(service: &'a LedgerService, narration: &str) -> Option<&'a Directive> {
+    service
+        .dag()
         .directives()
         .into_iter()
         .find(|directive| match directive {
-            Directive::Transaction(txn) => txn.narration.as_deref() == Some(narration),
+            Directive::Transaction(transaction) => {
+                transaction.narration.as_deref() == Some(narration)
+            }
             _ => false,
         })
 }
@@ -1262,14 +1285,14 @@ fn large_ledger_with_two_hand_lines() -> String {
 /// ("Funding"), written by a marker-signing node and compacted. Returns
 /// the path and the transaction's id.
 fn signed_node_written_file() -> (PathBuf, String) {
-    let (mut svc, path) = setup_with_signed_accounts();
-    let txid = svc
+    let (mut service, path) = setup_with_signed_accounts();
+    let transaction_identifier = service
         .append_transaction_signing(balanced_input(), marker_sign(true))
         .unwrap()
-        .txid;
-    svc.compact().unwrap();
-    drop(svc);
-    (path, txid)
+        .transaction_identifier;
+    service.compact().unwrap();
+    drop(service);
+    (path, transaction_identifier)
 }
 
 /// Rewrite every line of the block containing `marker` through `edit`.
@@ -1305,8 +1328,9 @@ fn raw_copy_of_block(path: &Path, marker: &str) -> String {
         .join("\n")
 }
 
-fn cash_balance(svc: &LedgerService) -> crate::read_model::CurrencyBalances {
-    svc.read_model()
+fn cash_balance(service: &LedgerService) -> crate::read_model::CurrencyBalances {
+    service
+        .read_model()
         .account_balance("Assets:Cash", None)
         .map(|entry| entry.balances)
         .unwrap_or_default()
@@ -1330,23 +1354,23 @@ const FOREIGN_AUTHOR_ONLY_HAND_EDIT: &str = "\n2024-01-23 * \"Hand\" \"foreign a
 /// A node-written file with two signed transactions, "T1" then "T2"
 /// (T2 names T1), written by a marker-signing node and compacted.
 fn two_signed_transactions_file() -> (PathBuf, String, String) {
-    let (mut svc, path) = setup_with_signed_accounts();
-    let first = svc
+    let (mut service, path) = setup_with_signed_accounts();
+    let first = service
         .append_transaction_signing(
             narrated_input(make_date(2024, 1, 15), "T1"),
             marker_sign(true),
         )
         .unwrap()
-        .txid;
-    let second = svc
+        .transaction_identifier;
+    let second = service
         .append_transaction_signing(
             narrated_input(make_date(2024, 1, 16), "T2"),
             marker_sign(true),
         )
         .unwrap()
-        .txid;
-    svc.compact().unwrap();
-    drop(svc);
+        .transaction_identifier;
+    service.compact().unwrap();
+    drop(service);
     (path, first, second)
 }
 
@@ -1365,17 +1389,22 @@ fn h22_hand_line(narration: &str, parents: Option<&str>) -> String {
 
 /// The content id "T2" is stored under once its narration is edited to
 /// "T2 edited" — the id the H-20 pass quarantines.
-fn edited_t2_id(path: &Path) -> String {
+fn edited_t2_identifier(path: &Path) -> String {
     let probe = LedgerService::boot(path.to_path_buf(), "test-peer".to_owned()).unwrap();
-    let id = compute_content_id(transaction_named(&probe, "T2 edited").expect("loaded"));
+    let identifier =
+        compute_content_identifier(transaction_named(&probe, "T2 edited").expect("loaded"));
     drop(probe);
-    id
+    identifier
 }
 
-fn parents_of_named(svc: &LedgerService, narration: &str) -> Vec<String> {
-    let directive = transaction_named(svc, narration).expect(narration);
+fn parents_of_named(service: &LedgerService, narration: &str) -> Vec<String> {
+    let directive = transaction_named(service, narration).expect(narration);
     match directive {
-        Directive::Transaction(txn) => txn.parent_ids().into_iter().map(str::to_owned).collect(),
+        Directive::Transaction(transaction) => transaction
+            .parent_identifiers()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         _ => unreachable!(),
     }
 }
@@ -1385,7 +1414,7 @@ fn parents_of_named(svc: &LedgerService, narration: &str) -> Vec<String> {
 /// `test-peer` — the author id IS the key, as `verify_signature` has it.
 fn marker_verifier() -> DirectiveVerifier {
     std::sync::Arc::new(
-        |content_id: &str,
+        |content_identifier: &str,
          is_transaction: bool,
          parents: &str,
          lamport: &str,
@@ -1393,7 +1422,8 @@ fn marker_verifier() -> DirectiveVerifier {
          signature: &str,
          _format: crate::hash::RecordFormat| {
             author == "test-peer"
-                && signature == format!("sig({content_id}|{is_transaction}|{parents}|{lamport})")
+                && signature
+                    == format!("sig({content_identifier}|{is_transaction}|{parents}|{lamport})")
         },
     )
 }
@@ -1403,24 +1433,26 @@ fn marker_verifier() -> DirectiveVerifier {
 /// record carries `openledger-author: "local"` over the key's signature.
 fn pre_t80_placeholder_signed_file() -> PathBuf {
     let path = test_file_path();
-    let mut svc = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
-    svc.set_signer(marker_signer());
+    let mut service = LedgerService::boot(path.clone(), PLACEHOLDER_AUTHOR.to_owned()).unwrap();
+    service.set_signer(marker_signer());
     for (account, currencies) in [
         ("Assets:Cash", vec!["USD".to_owned()]),
         ("Equity:Opening", Vec::new()),
     ] {
-        svc.open_account_signing(
-            account.to_owned(),
-            make_date(2024, 1, 1),
-            currencies,
-            marker_sign(false),
-        )
-        .unwrap();
+        service
+            .open_account_signing(
+                account.to_owned(),
+                make_date(2024, 1, 1),
+                currencies,
+                marker_sign(false),
+            )
+            .unwrap();
     }
-    svc.append_transaction_signing(balanced_input(), marker_sign(true))
+    service
+        .append_transaction_signing(balanced_input(), marker_sign(true))
         .unwrap();
-    svc.compact().unwrap();
-    drop(svc);
+    service.compact().unwrap();
+    drop(service);
     let written = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         written.matches("openledger-author: \"local\"").count(),
@@ -1477,14 +1509,14 @@ fn edited_own_records_beside_verifying_foreign_ones() -> (PathBuf, DirectiveVeri
     .replace("\"own two\"", "\"own two (edited)\"");
     std::fs::write(&path, text).unwrap();
     let any_author: DirectiveVerifier = std::sync::Arc::new(
-        |content_id: &str,
+        |content_identifier: &str,
          is_transaction: bool,
          parents: &str,
          lamport: &str,
          _: &str,
          signature: &str,
          _format: crate::hash::RecordFormat| {
-            signature == format!("sig({content_id}|{is_transaction}|{parents}|{lamport})")
+            signature == format!("sig({content_identifier}|{is_transaction}|{parents}|{lamport})")
         },
     );
     (path, any_author)
@@ -1533,7 +1565,7 @@ fn t85_flood_open() -> Directive {
     marker_signed(Directive::Open(Open {
         date: make_date(2024, 1, 2),
         account: "Assets:Flood".to_owned(),
-        currencies: (0..=crate::limits::MAX_CURRENCIES_PER_OPEN_LEGACY)
+        currencies: (0..=crate::limits::MAXIMUM_CURRENCIES_PER_OPEN_LEGACY)
             .map(|index| format!("C{index:04}"))
             .collect(),
         metadata: BTreeMap::from([
@@ -1545,10 +1577,10 @@ fn t85_flood_open() -> Directive {
 
 /// gl-node's order over `path`: boot, signer, finalise.
 fn t85_boot(path: &Path) -> LedgerService {
-    let mut svc = LedgerService::boot(path.to_path_buf(), "test-peer".to_owned()).unwrap();
-    svc.set_signer(marker_signer());
-    svc.finalize_operator_input();
-    svc
+    let mut service = LedgerService::boot(path.to_path_buf(), "test-peer".to_owned()).unwrap();
+    service.set_signer(marker_signer());
+    service.finalize_operator_input();
+    service
 }
 
 /// A ledger whose file is just under the cap and whose canonical form is
@@ -1557,7 +1589,7 @@ fn t85_boot(path: &Path) -> LedgerService {
 fn over_cap_canonical_ledger(path: &Path) {
     let line = format!(";{}\n", "x".repeat((1 << 20) - 2));
     let content = line.repeat(64 - 1) + &format!(";{}\n", "x".repeat((1 << 20) - 64));
-    assert!(content.len() as u64 <= MAX_LEDGER_FILE_BYTES);
+    assert!(content.len() as u64 <= MAXIMUM_LEDGER_FILE_BYTES);
     std::fs::write(path, content).unwrap();
 }
 
@@ -1574,9 +1606,9 @@ fn over_cap_by_hand_lines_ledger(path: &Path) {
     let used = line.len() * 63 + hand.len() + 2;
     let last = format!(
         "; {}\n",
-        "x".repeat(MAX_LEDGER_FILE_BYTES as usize - used - 3 - 60)
+        "x".repeat(MAXIMUM_LEDGER_FILE_BYTES as usize - used - 3 - 60)
     );
     let content = format!("{}{last}\n{hand}", line.repeat(63));
-    assert!(content.len() as u64 <= MAX_LEDGER_FILE_BYTES);
+    assert!(content.len() as u64 <= MAXIMUM_LEDGER_FILE_BYTES);
     std::fs::write(path, content).unwrap();
 }

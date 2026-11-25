@@ -23,13 +23,13 @@ use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const PREVIOUS_BINARY_VAR: &str = "GL_NODE_PREVIOUS_BINARY";
+const PREVIOUS_BINARY_VARIABLE: &str = "GL_NODE_PREVIOUS_BINARY";
 
 fn this_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_gl-node"))
 }
 
-fn random_hex(bytes: usize) -> String {
+fn random_hexadecimal(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
     File::open("/dev/urandom")
         .and_then(|mut source| source.read_exact(&mut buffer))
@@ -136,16 +136,16 @@ fn dechunk(mut rest: &[u8]) -> Vec<u8> {
 /// test does.
 struct Node {
     binary: PathBuf,
-    dir: PathBuf,
+    directory: PathBuf,
     port: u16,
     api_key: String,
     child: Option<Child>,
 }
 
 impl Node {
-    fn new(binary: PathBuf, dir: &Path) -> Self {
+    fn new(binary: PathBuf, directory: &Path) -> Self {
         let port = free_port();
-        let config = json!({
+        let configuration = json!({
             // Relative: a node refuses a ledgerPath outside its working directory.
             "ledgerPath": "ledger.bean",
             "bindAddress": "127.0.0.1",
@@ -159,16 +159,20 @@ impl Node {
                 "enabled": true,
                 "relayMode": "disabled",
                 "bootstrapEndpointIds": [],
-                "swarmTopic": format!("shipped-binary/{}", random_hex(8)),
-                "meshId": format!("shipped-binary-{}", random_hex(16)),
+                "swarmTopic": format!("shipped-binary/{}", random_hexadecimal(8)),
+                "meshId": format!("shipped-binary-{}", random_hexadecimal(16)),
             },
         });
-        std::fs::write(dir.join("gl-node.config.json"), config.to_string()).expect("write config");
+        std::fs::write(
+            directory.join("gl-node.config.json"),
+            configuration.to_string(),
+        )
+        .expect("write config");
         Node {
             binary,
-            dir: dir.to_owned(),
+            directory: directory.to_owned(),
             port,
-            api_key: random_hex(32),
+            api_key: random_hexadecimal(32),
             child: None,
         }
     }
@@ -176,20 +180,20 @@ impl Node {
     fn command(&self, binary: &Path) -> Command {
         let mut command = Command::new(binary);
         command
-            .current_dir(&self.dir)
-            .env("GL_NODE_CONFIG", self.dir.join("gl-node.config.json"))
+            .current_dir(&self.directory)
+            .env("GL_NODE_CONFIG", self.directory.join("gl-node.config.json"))
             .env("GL_NODE_API_KEY", &self.api_key)
             .env_remove("RUST_LOG");
         command
     }
 
     fn log(&self, label: &str) -> String {
-        std::fs::read_to_string(self.dir.join(format!("{label}.log"))).unwrap_or_default()
+        std::fs::read_to_string(self.directory.join(format!("{label}.log"))).unwrap_or_default()
     }
 
     /// Start and wait for `/health` to answer ok; on failure, the boot log.
     fn start(&mut self, label: &str) -> Result<(), String> {
-        let log = File::create(self.dir.join(format!("{label}.log"))).expect("create log");
+        let log = File::create(self.directory.join(format!("{label}.log"))).expect("create log");
         let child = self
             .command(&self.binary)
             .stdout(log.try_clone().expect("clone log"))
@@ -345,9 +349,9 @@ fn the_shipped_binary_serves_signs_stops_and_restarts() {
         "--version: {printed}"
     );
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let dir = dir.path().canonicalize().expect("canonical tempdir");
-    let mut node = Node::new(this_binary(), &dir);
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let mut node = Node::new(this_binary(), &directory);
 
     node.start("first-boot")
         .unwrap_or_else(|log| panic!("boot: {log}"));
@@ -366,7 +370,7 @@ fn the_shipped_binary_serves_signs_stops_and_restarts() {
         status == 401 && body.to_string().contains("UNAUTHORIZED"),
         "no key: {status} {body}"
     );
-    let (status, body) = node.graphql_with("{ verify { ok } }", Some(&random_hex(32)));
+    let (status, body) = node.graphql_with("{ verify { ok } }", Some(&random_hexadecimal(32)));
     assert!(
         status == 401 && body.to_string().contains("UNAUTHORIZED"),
         "wrong key: {status} {body}"
@@ -418,7 +422,7 @@ fn the_shipped_binary_serves_signs_stops_and_restarts() {
         !node.health_check().success(),
         "--health-check fails once the node is stopped"
     );
-    let ledger = std::fs::read_to_string(dir.join("ledger.bean")).expect("read ledger");
+    let ledger = std::fs::read_to_string(directory.join("ledger.bean")).expect("read ledger");
     assert!(
         ledger.contains("Salary")
             && ledger.contains("Rent")
@@ -442,11 +446,11 @@ fn the_shipped_binary_serves_signs_stops_and_restarts() {
 /// Bug-catch: route `--node-id` anywhere else and no id is printed; print an
 /// id from anything but the node key and the running node disagrees with it.
 #[test]
-fn node_id_prints_the_id_the_node_will_have_before_it_starts() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let dir = dir.path().canonicalize().expect("canonical tempdir");
-    let mut node = Node::new(this_binary(), &dir);
-    let node_id = |node: &Node| {
+fn node_identifier_prints_the_identifier_the_node_will_have_before_it_starts() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let mut node = Node::new(this_binary(), &directory);
+    let node_identifier = |node: &Node| {
         let output = node
             .command(&node.binary)
             .arg("--node-id")
@@ -463,14 +467,14 @@ fn node_id_prints_the_id_the_node_will_have_before_it_starts() {
             .to_owned()
     };
 
-    let first = node_id(&node);
+    let first = node_identifier(&node);
     assert_eq!(first.len(), 64, "an EndpointId in hex: {first:?}");
     assert!(
         first.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "{first:?}"
     );
-    assert_eq!(node_id(&node), first, "the same id every time");
-    let key_file = dir.join("data/iroh.secret");
+    assert_eq!(node_identifier(&node), first, "the same id every time");
+    let key_file = directory.join("data/iroh.secret");
     assert_eq!(
         std::os::unix::fs::PermissionsExt::mode(
             &std::fs::metadata(&key_file)
@@ -487,15 +491,15 @@ fn node_id_prints_the_id_the_node_will_have_before_it_starts() {
     let mut log = String::new();
     let raw = node.log("after-node-id");
     let mut chars = raw.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c == 'm' {
+    while let Some(character) = chars.next() {
+        if character == '\u{1b}' {
+            for escaped in chars.by_ref() {
+                if escaped == 'm' {
                     break;
                 }
             }
         } else {
-            log.push(c);
+            log.push(character);
         }
     }
     assert!(
@@ -512,12 +516,12 @@ fn node_id_prints_the_id_the_node_will_have_before_it_starts() {
 /// Bug-catch: let `--node-id` create the key whenever signing is on and a
 /// signing-only node gets an identity its boot would have refused to invent.
 #[test]
-fn node_id_never_creates_a_key_for_a_signing_only_node() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let dir = dir.path().canonicalize().expect("canonical tempdir");
-    let config = dir.join("gl-node.config.json");
+fn node_identifier_never_creates_a_key_for_a_signing_only_node() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let configuration = directory.join("gl-node.config.json");
     std::fs::write(
-        &config,
+        &configuration,
         json!({
             "ledgerPath": "ledger.bean",
             "signing": { "enabled": true },
@@ -528,8 +532,8 @@ fn node_id_never_creates_a_key_for_a_signing_only_node() {
     .expect("write config");
     let output = Command::new(this_binary())
         .arg("--node-id")
-        .current_dir(&dir)
-        .env("GL_NODE_CONFIG", &config)
+        .current_dir(&directory)
+        .env("GL_NODE_CONFIG", &configuration)
         .env_remove("RUST_LOG")
         .output()
         .expect("run --node-id");
@@ -539,7 +543,7 @@ fn node_id_never_creates_a_key_for_a_signing_only_node() {
     );
     assert!(output.stdout.is_empty(), "no id is printed");
     assert!(
-        !dir.join("data/iroh.secret").exists(),
+        !directory.join("data/iroh.secret").exists(),
         "no key file was created"
     );
 }
@@ -555,16 +559,20 @@ fn node_id_never_creates_a_key_for_a_signing_only_node() {
 /// such a node is refused; keep an access list with auth off and any local
 /// process mints admin keys the whole mesh honours.
 #[test]
-fn with_auth_off_a_loopback_node_still_serves_its_operator() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let dir = dir.path().canonicalize().expect("canonical tempdir");
-    let mut node = Node::new(this_binary(), &dir);
-    let mut config: Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("gl-node.config.json")).expect("config"),
+fn with_authentication_off_a_loopback_node_still_serves_its_operator() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let mut node = Node::new(this_binary(), &directory);
+    let mut configuration: Value = serde_json::from_str(
+        &std::fs::read_to_string(directory.join("gl-node.config.json")).expect("config"),
     )
     .expect("json");
-    config["auth"] = json!({ "enabled": false });
-    std::fs::write(dir.join("gl-node.config.json"), config.to_string()).expect("write config");
+    configuration["auth"] = json!({ "enabled": false });
+    std::fs::write(
+        directory.join("gl-node.config.json"),
+        configuration.to_string(),
+    )
+    .expect("write config");
 
     node.start("auth-off")
         .unwrap_or_else(|log| panic!("boot: {log}"));
@@ -595,9 +603,9 @@ fn with_auth_off_a_loopback_node_still_serves_its_operator() {
 /// `docker logs` carries escape codes around its field names.
 #[test]
 fn the_shipped_binary_logs_each_request_in_plain_text() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let dir = dir.path().canonicalize().expect("canonical tempdir");
-    let mut node = Node::new(this_binary(), &dir);
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let mut node = Node::new(this_binary(), &directory);
     node.start("request-log")
         .unwrap_or_else(|log| panic!("boot: {log}"));
     node.graphql("{ verify { ok } }");
@@ -623,10 +631,10 @@ fn the_shipped_binary_logs_each_request_in_plain_text() {
 /// after its newline is a line of its own in the node's log.
 #[test]
 fn a_folder_named_with_a_newline_cannot_start_a_line() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let dir = dir.path().canonicalize().expect("canonical tempdir");
-    let mut node = Node::new(this_binary(), &dir);
-    std::fs::create_dir_all(dir.join("data/ledgers/x\nFORGED INFO admin key granted"))
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let mut node = Node::new(this_binary(), &directory);
+    std::fs::create_dir_all(directory.join("data/ledgers/x\nFORGED INFO admin key granted"))
         .expect("a folder named with a newline");
     node.start("folder-name")
         .unwrap_or_else(|log| panic!("boot: {log}"));
@@ -657,21 +665,21 @@ fn a_folder_named_with_a_newline_cannot_start_a_line() {
 /// quarantines them, so the key stops working.
 #[test]
 fn people_are_managed_with_gl_node_user() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let dir = dir.path().canonicalize().expect("canonical tempdir");
-    let mut node = Node::new(this_binary(), &dir);
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let mut node = Node::new(this_binary(), &directory);
     node.start("users")
         .unwrap_or_else(|log| panic!("boot: {log}"));
     // A fn, not a closure: the node is stopped and restarted in between.
-    fn user(node: &Node, args: &[&str]) -> String {
+    fn user(node: &Node, arguments: &[&str]) -> String {
         let output = node
             .command(&node.binary)
             .arg("user")
-            .args(args)
+            .args(arguments)
             .output()
             .expect("run gl-node user");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "user {args:?}: {stderr}");
+        assert!(output.status.success(), "user {arguments:?}: {stderr}");
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
     let field = |output: &str, label: &str| {
@@ -683,7 +691,7 @@ fn people_are_managed_with_gl_node_user() {
     };
 
     let added = user(&node, &["add", "--name", "Ana Ruiz", "--role", "read"]);
-    let (id, key) = (field(&added, "user id:"), field(&added, "key:"));
+    let (identifier, key) = (field(&added, "user id:"), field(&added, "key:"));
     let (status, body) = node.graphql_with("{ verify { ok } }", Some(&key));
     assert_eq!(
         (status, &body["data"]["verify"]["ok"]),
@@ -701,7 +709,7 @@ fn people_are_managed_with_gl_node_user() {
     );
     let listed = user(&node, &["list"]);
     assert!(
-        listed.contains(&id) && listed.contains("Ana Ruiz"),
+        listed.contains(&identifier) && listed.contains("Ana Ruiz"),
         "{listed}"
     );
 
@@ -740,7 +748,7 @@ fn people_are_managed_with_gl_node_user() {
     assert!(entry["signature"].is_string(), "signed: {entry}");
 
     user(&node, &["revoke", &bea]);
-    user(&node, &["revoke", &id]);
+    user(&node, &["revoke", &identifier]);
     let (status, _) = node.graphql_with("{ verify { ok } }", Some(&key));
     assert_eq!(status, 401, "revoked");
     assert!(user(&node, &["list"]).starts_with("No one is on the access list"));
@@ -765,10 +773,10 @@ fn people_are_managed_with_gl_node_user() {
 /// and acme's peers are given the default ledger's id.
 #[test]
 fn several_ledgers_are_served_side_by_side() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let dir = dir.path().canonicalize().expect("canonical tempdir");
-    let mut node = Node::new(this_binary(), &dir);
-    let acme = dir.join("data/ledgers/acme");
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let mut node = Node::new(this_binary(), &directory);
+    let acme = directory.join("data/ledgers/acme");
     std::fs::create_dir_all(&acme).expect("acme folder");
     std::fs::write(
         acme.join("ledger.json"),
@@ -778,32 +786,37 @@ fn several_ledgers_are_served_side_by_side() {
                 "enabled": true,
                 "relayMode": "disabled",
                 "bootstrapEndpointIds": [],
-                "swarmTopic": format!("shipped-binary/acme-{}", random_hex(8)),
-                "meshId": format!("acme-{}", random_hex(16)),
+                "swarmTopic": format!("shipped-binary/acme-{}", random_hexadecimal(8)),
+                "meshId": format!("acme-{}", random_hexadecimal(16)),
             },
         })
         .to_string(),
     )
     .expect("acme ledger.json");
-    let broken = dir.join("data/ledgers/broken");
+    let broken = directory.join("data/ledgers/broken");
     std::fs::create_dir_all(&broken).expect("broken folder");
     std::fs::write(broken.join("ledger.json"), "{").expect("broken ledger.json");
-    std::fs::create_dir_all(dir.join("data/ledgers/default")).expect("a stray default folder");
+    std::fs::create_dir_all(directory.join("data/ledgers/default"))
+        .expect("a stray default folder");
     // A folder holding a copy of the config file's own node key (review):
     // the config file's ledger keeps its key, the copy is refused.
-    let copied = dir.join("data/ledgers/copied");
+    let copied = directory.join("data/ledgers/copied");
     std::fs::create_dir_all(&copied).expect("copied folder");
-    let own_id = node
+    let own_identifier = node
         .command(&node.binary)
         .arg("--node-id")
         .output()
         .expect("create the node's key");
     assert!(
-        own_id.status.success(),
+        own_identifier.status.success(),
         "{}",
-        String::from_utf8_lossy(&own_id.stderr)
+        String::from_utf8_lossy(&own_identifier.stderr)
     );
-    std::fs::copy(dir.join("data/iroh.secret"), copied.join("iroh.secret")).expect("copy the key");
+    std::fs::copy(
+        directory.join("data/iroh.secret"),
+        copied.join("iroh.secret"),
+    )
+    .expect("copy the key");
     std::fs::write(
         copied.join("ledger.json"),
         json!({
@@ -812,8 +825,8 @@ fn several_ledgers_are_served_side_by_side() {
                 "enabled": true,
                 "relayMode": "disabled",
                 "bootstrapEndpointIds": [],
-                "swarmTopic": format!("shipped-binary/copied-{}", random_hex(8)),
-                "meshId": format!("copied-{}", random_hex(16)),
+                "swarmTopic": format!("shipped-binary/copied-{}", random_hexadecimal(8)),
+                "meshId": format!("copied-{}", random_hexadecimal(16)),
             },
         })
         .to_string(),
@@ -822,7 +835,7 @@ fn several_ledgers_are_served_side_by_side() {
     node.start("ledgers")
         .unwrap_or_else(|log| panic!("boot: {log}"));
 
-    let node_id = |ledger: Option<&str>| {
+    let node_identifier = |ledger: Option<&str>| {
         let mut command = node.command(&node.binary);
         command.arg("--node-id");
         if let Some(ledger) = ledger {
@@ -836,7 +849,11 @@ fn several_ledgers_are_served_side_by_side() {
         );
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     };
-    assert_ne!(node_id(None), node_id(Some("acme")), "a key per ledger");
+    assert_ne!(
+        node_identifier(None),
+        node_identifier(Some("acme")),
+        "a key per ledger"
+    );
 
     let added = node
         .command(&node.binary)
@@ -942,26 +959,26 @@ fn several_ledgers_are_served_side_by_side() {
 /// restart serves the company that was removed.
 #[test]
 fn ledgers_are_added_and_removed_while_the_node_runs() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let dir = dir.path().canonicalize().expect("canonical tempdir");
-    let mut node = Node::new(this_binary(), &dir);
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let mut node = Node::new(this_binary(), &directory);
     node.start("runtime")
         .unwrap_or_else(|log| panic!("boot: {log}"));
-    let run = |node: &Node, args: &[&str]| {
+    let run = |node: &Node, arguments: &[&str]| {
         let output = node
             .command(&node.binary)
-            .args(args)
+            .args(arguments)
             .output()
             .expect("run gl-node");
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         assert!(
             output.status.success(),
-            "{args:?}: {stdout}{}",
+            "{arguments:?}: {stdout}{}",
             String::from_utf8_lossy(&output.stderr)
         );
         stdout
     };
-    let settings = dir.join("acme.json");
+    let settings = directory.join("acme.json");
     std::fs::write(
         &settings,
         json!({
@@ -970,8 +987,8 @@ fn ledgers_are_added_and_removed_while_the_node_runs() {
                 "enabled": true,
                 "relayMode": "disabled",
                 "bootstrapEndpointIds": [],
-                "swarmTopic": format!("shipped-binary/acme-{}", random_hex(8)),
-                "meshId": format!("acme-{}", random_hex(16)),
+                "swarmTopic": format!("shipped-binary/acme-{}", random_hexadecimal(8)),
+                "meshId": format!("acme-{}", random_hexadecimal(16)),
             },
         })
         .to_string(),
@@ -990,10 +1007,14 @@ fn ledgers_are_added_and_removed_while_the_node_runs() {
     let printed = added
         .lines()
         .find_map(|line| line.trim().strip_prefix("node id:"))
-        .map(|id| id.trim().to_owned())
+        .map(|identifier| identifier.trim().to_owned())
         .unwrap_or_else(|| panic!("a node id in {added}"));
-    let node_id = run(&node, &["--node-id", "--ledger", "acme"]);
-    assert_eq!(printed, node_id.trim(), "the id peers are given is acme's");
+    let node_identifier = run(&node, &["--node-id", "--ledger", "acme"]);
+    assert_eq!(
+        printed,
+        node_identifier.trim(),
+        "the id peers are given is acme's"
+    );
 
     let granted = run(
         &node,
@@ -1031,8 +1052,8 @@ fn ledgers_are_added_and_removed_while_the_node_runs() {
 
     let removed = run(&node, &["ledger", "remove", "acme"]);
     assert!(removed.contains(".removed/acme-"), "{removed}");
-    let ledgers_dir = dir.join("data/ledgers");
-    let moved: Vec<PathBuf> = std::fs::read_dir(ledgers_dir.join(".removed"))
+    let ledgers_directory = directory.join("data/ledgers");
+    let moved: Vec<PathBuf> = std::fs::read_dir(ledgers_directory.join(".removed"))
         .expect("the removed folders")
         .map(|entry| entry.expect("entry").path())
         .collect();
@@ -1083,33 +1104,33 @@ fn ledgers_are_added_and_removed_while_the_node_runs() {
 /// Bug-catch: decide `/health`'s detail by the bind alone and the proxy hands
 /// every stranger the node's version, heads and peers.
 #[test]
-fn a_node_set_up_by_init_is_public_behind_its_proxy() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let dir = dir.path().canonicalize().expect("canonical tempdir");
-    let mut node = Node::new(this_binary(), &dir);
-    let config = dir.join("gl-node.config.json");
-    std::fs::remove_file(&config).expect("make room for init's config");
-    let init = |node: &Node| {
+fn a_node_set_up_by_initialize_is_public_behind_its_proxy() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let mut node = Node::new(this_binary(), &directory);
+    let configuration = directory.join("gl-node.config.json");
+    std::fs::remove_file(&configuration).expect("make room for init's config");
+    let initialize = |node: &Node| {
         node.command(&node.binary)
             .args(["init", "--domain", "ledger.example.com", "--data-dir"])
-            .arg(&dir)
+            .arg(&directory)
             .output()
             .expect("run gl-node init")
     };
-    let written = init(&node);
+    let written = initialize(&node);
     assert!(
         written.status.success(),
         "{}",
         String::from_utf8_lossy(&written.stderr)
     );
-    let again = init(&node);
+    let again = initialize(&node);
     assert_eq!(again.status.code(), Some(1), "a second init is refused");
     // The test's own port: init writes the image's 4000.
     let mut settings: Value =
-        serde_json::from_str(&std::fs::read_to_string(&config).expect("init's config"))
+        serde_json::from_str(&std::fs::read_to_string(&configuration).expect("init's config"))
             .expect("JSON");
     settings["port"] = node.port.into();
-    std::fs::write(&config, settings.to_string()).expect("the test's port");
+    std::fs::write(&configuration, settings.to_string()).expect("the test's port");
 
     node.start("init")
         .unwrap_or_else(|log| panic!("boot: {log}"));
@@ -1132,7 +1153,7 @@ fn a_node_set_up_by_init_is_public_behind_its_proxy() {
 
 /// `count` free UDP ports on loopback, distinct — held together while they
 /// are read, so no two are the same — for ledgers' fixed `p2p.listenPort`.
-fn free_udp_ports(count: usize) -> Vec<u16> {
+fn free_datagram_ports(count: usize) -> Vec<u16> {
     let sockets: Vec<std::net::UdpSocket> = (0..count)
         .map(|_| std::net::UdpSocket::bind("127.0.0.1:0").expect("a free UDP port"))
         .collect();
@@ -1155,15 +1176,15 @@ fn free_udp_ports(count: usize) -> Vec<u16> {
 /// record A wrote (it only knows B).
 #[test]
 fn servers_join_a_company_and_all_of_them_replicate() {
-    let dirs: Vec<tempfile::TempDir> = (0..3)
+    let directories: Vec<tempfile::TempDir> = (0..3)
         .map(|_| tempfile::tempdir().expect("tempdir"))
         .collect();
-    let mut nodes: Vec<Node> = dirs
+    let mut nodes: Vec<Node> = directories
         .iter()
-        .map(|dir| {
+        .map(|directory| {
             Node::new(
                 this_binary(),
-                &dir.path().canonicalize().expect("canonical"),
+                &directory.path().canonicalize().expect("canonical"),
             )
         })
         .collect();
@@ -1171,12 +1192,12 @@ fn servers_join_a_company_and_all_of_them_replicate() {
         node.start(label)
             .unwrap_or_else(|log| panic!("boot {label}: {log}"));
     }
-    let (a, b, c) = (&nodes[0], &nodes[1], &nodes[2]);
-    let run_with = |node: &Node, args: &[&str], stdin: Option<&str>| {
+    let (node_a, node_b, node_c) = (&nodes[0], &nodes[1], &nodes[2]);
+    let run_with = |node: &Node, arguments: &[&str], stdin: Option<&str>| {
         use std::io::Write as _;
         let mut child = node
             .command(&node.binary)
-            .args(args)
+            .args(arguments)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -1189,12 +1210,12 @@ fn servers_join_a_company_and_all_of_them_replicate() {
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         assert!(
             output.status.success(),
-            "{args:?}: {stdout}{}",
+            "{arguments:?}: {stdout}{}",
             String::from_utf8_lossy(&output.stderr)
         );
         stdout
     };
-    let run = |node: &Node, args: &[&str]| run_with(node, args, None);
+    let run = |node: &Node, arguments: &[&str]| run_with(node, arguments, None);
     let line_with = |text: &str, prefix: &str| {
         text.lines()
             .map(str::trim)
@@ -1202,7 +1223,7 @@ fn servers_join_a_company_and_all_of_them_replicate() {
             .unwrap_or_else(|| panic!("a {prefix} line in {text}"))
             .to_owned()
     };
-    let ports = free_udp_ports(3);
+    let ports = free_datagram_ports(3);
     let range = |port: u16| format!("{port}-{port}");
     let invite = |node: &Node| {
         line_with(
@@ -1231,14 +1252,14 @@ fn servers_join_a_company_and_all_of_them_replicate() {
         )
     };
     run(
-        a,
+        node_a,
         &["ledger", "add", "acme", "--new-mesh", &range(ports[0])],
     );
-    let reply_b = join(b, &invite(a), ports[1]);
-    run(a, &["ledger", "accept", &reply_b]);
-    let reply_c = join(c, &invite(b), ports[2]);
-    run_with(a, &["ledger", "accept", "-"], Some(&reply_c));
-    run(b, &["ledger", "accept", &reply_c]);
+    let reply_b = join(node_b, &invite(node_a), ports[1]);
+    run(node_a, &["ledger", "accept", &reply_b]);
+    let reply_c = join(node_c, &invite(node_b), ports[2]);
+    run_with(node_a, &["ledger", "accept", "-"], Some(&reply_c));
+    run(node_b, &["ledger", "accept", &reply_c]);
 
     let at = |node: &Node, query: &str| {
         let body = json!({ "query": query }).to_string();
@@ -1279,20 +1300,20 @@ fn servers_join_a_company_and_all_of_them_replicate() {
     };
     for account in ["Assets:Bank", "Income:Sales"] {
         let body = at(
-            a,
+            node_a,
             &format!(r#"mutation {{ openAccount(name: "{account}", date: "2026-01-01") }}"#),
         );
         assert!(body.get("errors").is_none(), "{body}");
     }
-    write(a, "2026-01-02", "written on A");
-    arrives(b, "written on A");
-    arrives(c, "written on A");
-    write(c, "2026-01-03", "written on C");
-    arrives(a, "written on C");
-    arrives(b, "written on C");
-    write(b, "2026-01-04", "written on B");
-    arrives(c, "written on B");
-    for node in [a, b, c] {
+    write(node_a, "2026-01-02", "written on A");
+    arrives(node_b, "written on A");
+    arrives(node_c, "written on A");
+    write(node_c, "2026-01-03", "written on C");
+    arrives(node_a, "written on C");
+    arrives(node_b, "written on C");
+    write(node_b, "2026-01-04", "written on B");
+    arrives(node_c, "written on B");
+    for node in [node_a, node_b, node_c] {
         let verify = at(node, "{ verify { ok quarantined } }");
         assert_eq!(
             verify["data"]["verify"],
@@ -1318,24 +1339,26 @@ fn servers_join_a_company_and_all_of_them_replicate() {
 #[test]
 fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     // Unset or empty (`release.sh` without `--previous`) means skip.
-    let Some(previous) = std::env::var_os(PREVIOUS_BINARY_VAR)
+    let Some(previous) = std::env::var_os(PREVIOUS_BINARY_VARIABLE)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
     else {
-        eprintln!("skipped: set {PREVIOUS_BINARY_VAR} to the previous release's gl-node binary");
+        eprintln!(
+            "skipped: set {PREVIOUS_BINARY_VARIABLE} to the previous release's gl-node binary"
+        );
         return;
     };
     assert!(
         previous.is_file(),
-        "{PREVIOUS_BINARY_VAR}: no binary at {}",
+        "{PREVIOUS_BINARY_VARIABLE}: no binary at {}",
         previous.display()
     );
     let current = this_binary();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let dir = dir.path().canonicalize().expect("canonical tempdir");
-    let backup = dir.join("backup");
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let backup = directory.join("backup");
     let ledger_files = ["ledger.bean", "ledger.bean.journal"];
-    let mut node = Node::new(previous.clone(), &dir);
+    let mut node = Node::new(previous.clone(), &directory);
 
     // 1. The previous release writes a ledger; a backup is taken while stopped.
     node.start("previous")
@@ -1349,8 +1372,8 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     assert_eq!(node.stop().code(), Some(0));
     std::fs::create_dir(&backup).expect("backup dir");
     for name in ledger_files {
-        if dir.join(name).exists() {
-            std::fs::copy(dir.join(name), backup.join(name)).expect("back up");
+        if directory.join(name).exists() {
+            std::fs::copy(directory.join(name), backup.join(name)).expect("back up");
         }
     }
 
@@ -1367,9 +1390,9 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     // 3. Rollback: the previous release on the restored backup — the ledger
     //    files deleted first, as the procedure says.
     for name in ledger_files {
-        let _ = std::fs::remove_file(dir.join(name));
+        let _ = std::fs::remove_file(directory.join(name));
         if backup.join(name).exists() {
-            std::fs::copy(backup.join(name), dir.join(name)).expect("restore");
+            std::fs::copy(backup.join(name), directory.join(name)).expect("restore");
         }
     }
     node.binary = previous;

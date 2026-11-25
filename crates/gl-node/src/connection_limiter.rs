@@ -47,11 +47,11 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 #[derive(Clone, Copy, Debug)]
 pub struct AntiEntropyLimits {
     /// Max concurrent inbound anti-entropy connections across all peers.
-    pub max_total_connections: usize,
+    pub maximum_total_connections: usize,
     /// Max concurrent inbound anti-entropy connections from one peer.
-    pub max_connections_per_peer: usize,
+    pub maximum_connections_per_peer: usize,
     /// Max messages handled on one connection before it is closed (T24).
-    pub max_requests_per_connection: usize,
+    pub maximum_requests_per_connection: usize,
     /// Max inbound frame-body bytes in flight across all connections (L-39).
     ///
     /// The count caps above bound CONNECTIONS; this bounds what they hold.
@@ -106,18 +106,18 @@ pub struct AntiEntropyLimits {
     /// ceiling with one-byte values) — `decode_memory` pins 224 MiB; size a host
     /// against that figure per frame in flight. Outbound (`Want`ed) frames are bounded by the
     /// same 16 MiB per exchange and by the node's own loops. Before T77 the
-    /// staged directives were bounded per frame only by `MAX_SUPPLY_ENTRIES` ×
+    /// staged directives were bounded per frame only by `MAXIMUM_SUPPLY_ENTRIES` ×
     /// the §3.12 caps, so the ceiling under the 256 MiB default was ≈ 3.5 GiB
     /// (~14×) of densest in-cap frames from one allowlisted peer. The budget
     /// is still a ceiling on what is charged, not an exact resident figure;
     /// size a host against the decode multiple, not the nominal figure.
-    pub max_frame_bytes_in_flight: usize,
+    pub maximum_frame_bytes_in_flight: usize,
     /// Max inbound frame-body bytes in flight from ONE peer (L-39).
     ///
     /// Two maximum-size frames. Without it a single peer could take the whole
     /// global budget and starve every other peer's frames — the per-peer
     /// connection cap's reasoning, applied to bytes.
-    pub max_frame_bytes_in_flight_per_peer: usize,
+    pub maximum_frame_bytes_in_flight_per_peer: usize,
     /// NEW connections one peer may open back to back before the accept rate
     /// applies (M-40): the capacity of its accept token bucket.
     ///
@@ -130,7 +130,7 @@ pub struct AntiEntropyLimits {
     /// Sized against the honest pattern, which is small because outbound
     /// connections are POOLED (T42, `peer_connections.rs`): one connection per
     /// peer carries every anti-entropy tick and all of the up-to-16
-    /// (`MAX_CONCURRENT_FETCHES`) gossip fetches as bi-streams, concurrent
+    /// (`MAXIMUM_CONCURRENT_FETCHES`) gossip fetches as bi-streams, concurrent
     /// callers share one in-flight dial, and a peer redials only when the pooled
     /// connection is gone — the server's idle close (`io`, 30 s), its session
     /// deadline (300 s), a failed operation, or a restart. The worst honest
@@ -164,27 +164,27 @@ pub struct AntiEntropyLimits {
     /// next free slot (see the loop), so a set of stalled peers can delay an
     /// honest one by at most one exchange's session deadline, never starve it.
     /// Values below 1 are treated as 1.
-    pub max_concurrent_outbound_exchanges: usize,
+    pub maximum_concurrent_outbound_exchanges: usize,
 }
 
 impl Default for AntiEntropyLimits {
     fn default() -> Self {
         Self {
-            max_total_connections: 256,
-            max_connections_per_peer: 32,
-            max_requests_per_connection: 100_000,
-            max_frame_bytes_in_flight: 256 * 1024 * 1024,
-            max_frame_bytes_in_flight_per_peer: 32 * 1024 * 1024,
+            maximum_total_connections: 256,
+            maximum_connections_per_peer: 32,
+            maximum_requests_per_connection: 100_000,
+            maximum_frame_bytes_in_flight: 256 * 1024 * 1024,
+            maximum_frame_bytes_in_flight_per_peer: 32 * 1024 * 1024,
             accept_burst: DEFAULT_ACCEPT_BURST,
             accept_refill_interval: DEFAULT_ACCEPT_REFILL_INTERVAL,
-            max_concurrent_outbound_exchanges: DEFAULT_MAX_CONCURRENT_OUTBOUND_EXCHANGES,
+            maximum_concurrent_outbound_exchanges: DEFAULT_MAXIMUM_CONCURRENT_OUTBOUND_EXCHANGES,
         }
     }
 }
 
-/// Default [`AntiEntropyLimits::max_concurrent_outbound_exchanges`] (R-5); see
+/// Default [`AntiEntropyLimits::maximum_concurrent_outbound_exchanges`] (R-5); see
 /// there for the sizing.
-pub const DEFAULT_MAX_CONCURRENT_OUTBOUND_EXCHANGES: usize = 8;
+pub const DEFAULT_MAXIMUM_CONCURRENT_OUTBOUND_EXCHANGES: usize = 8;
 
 /// Default [`AntiEntropyLimits::accept_burst`] (M-40); see there for the sizing.
 pub const DEFAULT_ACCEPT_BURST: u32 = 8;
@@ -204,12 +204,12 @@ pub(crate) const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10);
 /// Most refusal sources a [`KeyedRefusalLog`] tracks at once (T77).
 ///
 /// Past it, every further source shares one overflow window, so the log is
-/// bounded at `MAX_REFUSAL_LOG_SOURCES + 1` first lines (plus as many expiry
+/// bounded at `MAXIMUM_REFUSAL_LOG_SOURCES + 1` first lines (plus as many expiry
 /// summaries) per [`REFUSAL_LOG_INTERVAL`] however many sources an attacker
 /// controls — ~13 lines a second at the ceiling, against the 100–190 MB/s one
 /// client produced before M-41. Sixty-four is past any honest allowlist's
 /// peers × refusal kinds and any honest set of misconfigured HTTP clients.
-pub(crate) const MAX_REFUSAL_LOG_SOURCES: usize = 64;
+pub(crate) const MAXIMUM_REFUSAL_LOG_SOURCES: usize = 64;
 
 /// Who a limiter refusal is logged against (T77) — the key of
 /// [`ConnectionLimiter::should_log_refusal`].
@@ -246,7 +246,7 @@ pub enum RefusalSource {
 ///   gets its own first line.
 /// * **Bounded the way `accept_rate` is.** A new source first prunes every
 ///   window that has closed and owes no report — state an absent entry already
-///   describes. Past [`MAX_REFUSAL_LOG_SOURCES`] live windows, new sources
+///   describes. Past [`MAXIMUM_REFUSAL_LOG_SOURCES`] live windows, new sources
 ///   share one overflow window instead of growing the map.
 /// * **Reported at expiry.** The first refusal a window swallows schedules a
 ///   report for the moment the window closes (a task on the current Tokio
@@ -263,7 +263,7 @@ pub enum RefusalSource {
 pub(crate) struct KeyedRefusalLog<K> {
     state: Arc<Mutex<RefusalWindows<K>>>,
     interval: Duration,
-    max_sources: usize,
+    maximum_sources: usize,
     /// Emits the expiry summary for a source (`None` = the overflow window).
     report: fn(Option<&K>, u64),
 }
@@ -286,15 +286,19 @@ where
     K: Clone + Eq + std::hash::Hash + Send + 'static,
 {
     /// A throttle allowing one line per source per `interval`, tracking at
-    /// most `max_sources` sources, and reporting swallowed counts through
+    /// most `maximum_sources` sources, and reporting swallowed counts through
     /// `report` when a window closes.
-    pub(crate) fn new(interval: Duration, max_sources: usize, report: fn(Option<&K>, u64)) -> Self {
+    pub(crate) fn new(
+        interval: Duration,
+        maximum_sources: usize,
+        report: fn(Option<&K>, u64),
+    ) -> Self {
         Self {
             state: Arc::new(Mutex::new(RefusalWindows {
                 windows: HashMap::new(),
             })),
             interval,
-            max_sources,
+            maximum_sources,
             report,
         }
     }
@@ -340,7 +344,7 @@ where
     }
 
     /// The map key `source` is counted under: its own, or the overflow
-    /// window's once [`Self::max_sources`] live windows exist.
+    /// window's once [`Self::maximum_sources`] live windows exist.
     fn resolve(&self, state: &mut RefusalWindows<K>, source: K, now: Instant) -> Option<K> {
         let key = Some(source);
         if state.windows.contains_key(&key) {
@@ -353,7 +357,7 @@ where
             window.report_armed || now.saturating_duration_since(window.opened) < interval
         });
         let tracked = state.windows.keys().filter(|key| key.is_some()).count();
-        if tracked >= self.max_sources {
+        if tracked >= self.maximum_sources {
             None
         } else {
             key
@@ -434,7 +438,7 @@ fn report_limiter_refusals(source: Option<&RefusalSource>, suppressed: u64) {
 pub enum Refusal {
     /// The global concurrent-connection budget is spent.
     Global,
-    /// This peer already holds `max_connections_per_peer` connections.
+    /// This peer already holds `maximum_connections_per_peer` connections.
     PerPeer,
     /// This peer is opening connections faster than its accept bucket refills.
     AcceptRate,
@@ -477,7 +481,7 @@ struct LimiterInner {
     global: Arc<Semaphore>,
     /// Live connection count per peer. Entries at 0 are removed, never leaked.
     per_peer: Mutex<HashMap<EndpointId, usize>>,
-    max_connections_per_peer: usize,
+    maximum_connections_per_peer: usize,
     /// CUMULATIVE count of admitted connections, as opposed to the concurrent
     /// counts above — the seam T42's reuse tests read to tell "the peer opened
     /// one connection and multiplexed over it" from "the peer dialled again".
@@ -491,8 +495,8 @@ struct LimiterInner {
     /// neither — two atomics could leave a refused grow charged to one. The
     /// critical section is a few integer operations per 64 KiB chunk.
     frame_bytes: Mutex<FrameBytes>,
-    max_frame_bytes: usize,
-    max_frame_bytes_per_peer: usize,
+    maximum_frame_bytes: usize,
+    maximum_frame_bytes_per_peer: usize,
     /// Per-peer accept buckets (M-40), as a GCRA "theoretical arrival time":
     /// the instant at which the peer's bucket is full again. Admitting advances
     /// it by one refill interval; a peer is admitted while doing so leaves it no
@@ -528,20 +532,20 @@ impl ConnectionLimiter {
     pub fn new(limits: AntiEntropyLimits) -> Self {
         Self {
             inner: Arc::new(LimiterInner {
-                global: Arc::new(Semaphore::new(limits.max_total_connections)),
+                global: Arc::new(Semaphore::new(limits.maximum_total_connections)),
                 per_peer: Mutex::new(HashMap::new()),
-                max_connections_per_peer: limits.max_connections_per_peer,
+                maximum_connections_per_peer: limits.maximum_connections_per_peer,
                 #[cfg(test)]
                 accepted_total: AtomicUsize::new(0),
                 frame_bytes: Mutex::new(FrameBytes::default()),
-                max_frame_bytes: limits.max_frame_bytes_in_flight,
-                max_frame_bytes_per_peer: limits.max_frame_bytes_in_flight_per_peer,
+                maximum_frame_bytes: limits.maximum_frame_bytes_in_flight,
+                maximum_frame_bytes_per_peer: limits.maximum_frame_bytes_in_flight_per_peer,
                 accept_rate: Mutex::new(HashMap::new()),
                 accept_burst: limits.accept_burst,
                 accept_refill_interval: limits.accept_refill_interval,
                 refusal_log: KeyedRefusalLog::new(
                     REFUSAL_LOG_INTERVAL,
-                    MAX_REFUSAL_LOG_SOURCES,
+                    MAXIMUM_REFUSAL_LOG_SOURCES,
                     report_limiter_refusals,
                 ),
             }),
@@ -553,7 +557,7 @@ impl ConnectionLimiter {
     /// yet reported.
     ///
     /// At most one `Some` per [`REFUSAL_LOG_INTERVAL`] per [`RefusalSource`]
-    /// (and at most [`MAX_REFUSAL_LOG_SOURCES`] + 1 sources), so a reconnect
+    /// (and at most [`MAXIMUM_REFUSAL_LOG_SOURCES`] + 1 sources), so a reconnect
     /// loop's log cost is fixed however fast it loops, and one peer's loop no
     /// longer hides another's refusals. What a window swallowed is reported by
     /// its own line when the window closes — see [`KeyedRefusalLog`].
@@ -623,7 +627,7 @@ impl ConnectionLimiter {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let current = per_peer.get(&peer).copied().unwrap_or(0);
-            if current >= self.inner.max_connections_per_peer {
+            if current >= self.inner.maximum_connections_per_peer {
                 // `permit` drops here, returning the global slot we just took.
                 return Err(Refusal::PerPeer);
             }
@@ -708,7 +712,7 @@ impl LimiterInner {
 /// message and ciborium's `Content` buffering (up to 4×) live under the
 /// reservation uncharged. A `Supply` batch's parsed directives are charged on
 /// top since T77 ([`Self::shrink_to`]). See
-/// [`AntiEntropyLimits::max_frame_bytes_in_flight`] for the measured multiples.
+/// [`AntiEntropyLimits::maximum_frame_bytes_in_flight`] for the measured multiples.
 pub struct FrameReservation {
     /// `None` for an unmetered reservation (outbound reads; see [`Self::unmetered`]).
     metered: Option<(Arc<LimiterInner>, EndpointId)>,
@@ -753,7 +757,7 @@ impl FrameReservation {
         let peer_held = bytes.per_peer.get(peer).copied().unwrap_or(0);
         let total = bytes.total.saturating_add(extra);
         let peer_total = peer_held.saturating_add(extra);
-        if total > inner.max_frame_bytes || peer_total > inner.max_frame_bytes_per_peer {
+        if total > inner.maximum_frame_bytes || peer_total > inner.maximum_frame_bytes_per_peer {
             return false;
         }
         bytes.total = total;
@@ -832,17 +836,17 @@ mod tests {
 
     fn limits(total: usize, per_peer: usize) -> AntiEntropyLimits {
         AntiEntropyLimits {
-            max_total_connections: total,
-            max_connections_per_peer: per_peer,
-            max_requests_per_connection: 1,
+            maximum_total_connections: total,
+            maximum_connections_per_peer: per_peer,
+            maximum_requests_per_connection: 1,
             ..AntiEntropyLimits::default()
         }
     }
 
     fn byte_limits(total: usize, per_peer: usize) -> AntiEntropyLimits {
         AntiEntropyLimits {
-            max_frame_bytes_in_flight: total,
-            max_frame_bytes_in_flight_per_peer: per_peer,
+            maximum_frame_bytes_in_flight: total,
+            maximum_frame_bytes_in_flight_per_peer: per_peer,
             ..AntiEntropyLimits::default()
         }
     }
@@ -896,7 +900,7 @@ mod tests {
         assert!(!inbound.grow_to(1), "a zero budget refuses everything");
     }
 
-    /// A: the per-peer cap admits exactly `max_connections_per_peer`, refuses the
+    /// A: the per-peer cap admits exactly `maximum_connections_per_peer`, refuses the
     /// next, and frees a slot when a guard drops — and prunes empty entries.
     #[test]
     fn per_peer_cap_admits_then_refuses_then_frees() {
@@ -1038,8 +1042,8 @@ mod tests {
     #[test]
     fn accept_rate_refusals_change_nothing_and_cap_refusals_spend_no_token() {
         let limiter = ConnectionLimiter::new(AntiEntropyLimits {
-            max_total_connections: 8,
-            max_connections_per_peer: 1,
+            maximum_total_connections: 8,
+            maximum_connections_per_peer: 1,
             ..rate_limits(2, Duration::from_secs(60))
         });
         let peer = SecretKey::generate().public();
@@ -1175,7 +1179,7 @@ mod tests {
         }
     }
 
-    /// T77: the table is bounded. Past `MAX_REFUSAL_LOG_SOURCES` live
+    /// T77: the table is bounded. Past `MAXIMUM_REFUSAL_LOG_SOURCES` live
     /// windows, new sources share ONE overflow window (one line, then
     /// quiet), and a closed window that owes no report is pruned when the
     /// next new source arrives.

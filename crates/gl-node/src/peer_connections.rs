@@ -148,7 +148,7 @@ impl PeerConnectionCache {
         Arc::clone(slots.entry(peer).or_default())
     }
 
-    /// Hand back a connection to `addr`, reusing the pooled one when `reuse`
+    /// Hand back a connection to `address`, reusing the pooled one when `reuse`
     /// allows it and it is still open, and dialling otherwise.
     ///
     /// The WHOLE acquire — including the wait for another task's in-flight dial
@@ -158,13 +158,13 @@ impl PeerConnectionCache {
     pub(crate) async fn acquire(
         &self,
         endpoint: &Endpoint,
-        addr: EndpointAddr,
+        address: EndpointAddr,
         allowlist: &PeerAllowlist,
         connect_timeout: Duration,
         reuse: Reuse,
         codec: p2p::protocol::WireCodec,
     ) -> Result<Acquired, AcquireError> {
-        let slot = self.slot_for(addr.id, allowlist);
+        let slot = self.slot_for(address.id, allowlist);
         let acquired = tokio::time::timeout(connect_timeout, async move {
             let mut pooled = slot.connection.lock().await;
             let live = match reuse {
@@ -187,7 +187,7 @@ impl PeerConnectionCache {
             // starting a second one.
             *pooled = None;
             let connection = endpoint
-                .connect(addr, codec.alpn())
+                .connect(address, codec.alpn())
                 .await
                 .map_err(|error| AcquireError::Dial(error.to_string()))?;
             *pooled = Some(connection.clone());

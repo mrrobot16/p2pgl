@@ -31,7 +31,7 @@ const AUTHOR_KEY: &str = "openledger-author";
 
 /// Domain string the v2 id preimage opens with: no v2 id is a v1 hash of
 /// anything.
-const ID_V2_DOMAIN: &[u8] = b"olid-v2";
+const IDENTIFIER_V2_DOMAIN: &[u8] = b"olid-v2";
 
 /// Which identity (and signature) format a record is in (Format v2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,14 +63,14 @@ impl RecordFormat {
 /// For transactions this is the `txid`; for non-transaction directives
 /// it is the `directiveId`. Both are 64-character lowercase hex SHA-256 strings.
 /// The identity format is the one the directive's own envelope declares.
-pub fn compute_content_id(directive: &Directive) -> String {
-    compute_content_id_with_envelope(directive, directive.metadata())
+pub fn compute_content_identifier(directive: &Directive) -> String {
+    compute_content_identifier_with_envelope(directive, directive.metadata())
 }
 
-/// [`compute_content_id`] for a body whose envelope is held apart from it —
+/// [`compute_content_identifier`] for a body whose envelope is held apart from it —
 /// the wire's case, where a supply entry's id is checked before its envelope
 /// is merged into the parsed body.
-pub fn compute_content_id_with_envelope(
+pub fn compute_content_identifier_with_envelope(
     directive: &Directive,
     envelope: &BTreeMap<String, String>,
 ) -> String {
@@ -80,7 +80,7 @@ pub fn compute_content_id_with_envelope(
         RecordFormat::V2 => {
             let author = envelope.get(AUTHOR_KEY).map(String::as_str).unwrap_or("");
             let mut hasher = Sha256::new();
-            hasher.update(ID_V2_DOMAIN);
+            hasher.update(IDENTIFIER_V2_DOMAIN);
             for field in [author.as_bytes(), canonical.as_bytes()] {
                 hasher.update((field.len() as u64).to_be_bytes());
                 hasher.update(field);
@@ -105,8 +105,8 @@ mod tests {
 
     /// CT-3: Worked `txid` fixture from §3.3.3 (normative).
     #[test]
-    fn test_ct3_worked_fixture_txid() {
-        let txn = Transaction {
+    fn test_ct3_worked_fixture_transaction_identifier() {
+        let transaction = Transaction {
             date: make_date(2024, 1, 15),
             flag: Flag::Complete,
             payee: Some("Acme Corp".to_owned()),
@@ -138,17 +138,19 @@ mod tests {
             metadata: BTreeMap::new(),
         };
 
-        let txid = compute_content_id(&Directive::Transaction(txn));
+        let transaction_identifier =
+            compute_content_identifier(&Directive::Transaction(transaction));
         assert_eq!(
-            txid, "dd4a9ec5ec298be6edaa02c4408c0b1cb1b25eb51426599b7eda600cfc5fa88f",
+            transaction_identifier,
+            "dd4a9ec5ec298be6edaa02c4408c0b1cb1b25eb51426599b7eda600cfc5fa88f",
             "CT-3: worked fixture txid must match §3.3.3"
         );
     }
 
     /// CT-3 extended: envelope metadata must not affect txid.
     #[test]
-    fn test_ct3_envelope_does_not_change_txid() {
-        let make_txn = |has_envelope: bool| -> Transaction {
+    fn test_ct3_envelope_does_not_change_transaction_identifier() {
+        let make_transaction = |has_envelope: bool| -> Transaction {
             let mut metadata = BTreeMap::new();
             if has_envelope {
                 metadata.insert("openledger-author".to_owned(), "peer-42".to_owned());
@@ -188,38 +190,41 @@ mod tests {
             }
         };
 
-        let txid_bare = compute_content_id(&Directive::Transaction(make_txn(false)));
-        let txid_envelope = compute_content_id(&Directive::Transaction(make_txn(true)));
+        let transaction_identifier_bare =
+            compute_content_identifier(&Directive::Transaction(make_transaction(false)));
+        let transaction_identifier_envelope =
+            compute_content_identifier(&Directive::Transaction(make_transaction(true)));
 
         assert_eq!(
-            txid_bare, txid_envelope,
+            transaction_identifier_bare, transaction_identifier_envelope,
             "envelope metadata must not change txid"
         );
         assert_eq!(
-            txid_bare,
+            transaction_identifier_bare,
             "dd4a9ec5ec298be6edaa02c4408c0b1cb1b25eb51426599b7eda600cfc5fa88f"
         );
     }
 
     #[test]
-    fn test_content_id_is_64_char_hex() {
+    fn test_content_identifier_is_64_char_hexadecimal() {
         let open = Open {
             date: make_date(2024, 1, 1),
             account: "Assets:Cash".to_owned(),
             currencies: vec!["USD".to_owned()],
             metadata: BTreeMap::new(),
         };
-        let id = compute_content_id(&Directive::Open(open));
-        assert_eq!(id.len(), 64, "content ID must be 64 hex characters");
+        let identifier = compute_content_identifier(&Directive::Open(open));
+        assert_eq!(identifier.len(), 64, "content ID must be 64 hex characters");
         assert!(
-            id.chars()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            identifier
+                .chars()
+                .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()),
             "content ID must be lowercase hex"
         );
     }
 
     #[test]
-    fn test_different_directives_different_ids() {
+    fn test_different_directives_different_identifiers() {
         let open_a = Directive::Open(Open {
             date: make_date(2024, 1, 1),
             account: "Assets:Cash".to_owned(),
@@ -233,23 +238,26 @@ mod tests {
             metadata: BTreeMap::new(),
         });
         assert_ne!(
-            compute_content_id(&open_a),
-            compute_content_id(&open_b),
+            compute_content_identifier(&open_a),
+            compute_content_identifier(&open_b),
             "different economic bodies must produce different content IDs"
         );
     }
 
     #[test]
-    fn test_content_id_stable_across_calls() {
+    fn test_content_identifier_stable_across_calls() {
         let open = Open {
             date: make_date(2024, 1, 1),
             account: "Assets:Cash".to_owned(),
             currencies: Vec::new(),
             metadata: BTreeMap::new(),
         };
-        let id1 = compute_content_id(&Directive::Open(open.clone()));
-        let id2 = compute_content_id(&Directive::Open(open));
-        assert_eq!(id1, id2, "content ID must be deterministic");
+        let identifier_1 = compute_content_identifier(&Directive::Open(open.clone()));
+        let identifier_2 = compute_content_identifier(&Directive::Open(open));
+        assert_eq!(
+            identifier_1, identifier_2,
+            "content ID must be deterministic"
+        );
     }
 
     // ── Identity v2 (Format v2, Facet A) ─────────────────────────────────
@@ -278,16 +286,16 @@ mod tests {
     /// against the preimage built by hand.
     #[test]
     fn identity_v2_binds_the_author_and_v1_does_not() {
-        let v1_a = compute_content_id(&open_by(Some("aa"), None));
-        let v1_b = compute_content_id(&open_by(Some("bb"), None));
+        let v1_a = compute_content_identifier(&open_by(Some("aa"), None));
+        let v1_b = compute_content_identifier(&open_by(Some("bb"), None));
         assert_eq!(v1_a, v1_b, "v1: the author is envelope, outside the id");
         assert_eq!(
             v1_a,
-            compute_content_id(&open_by(None, Some("3"))),
+            compute_content_identifier(&open_by(None, Some("3"))),
             "only \"2\" is v2"
         );
-        let v2_a = compute_content_id(&open_by(Some("aa"), Some(FORMAT_V2)));
-        let v2_b = compute_content_id(&open_by(Some("bb"), Some(FORMAT_V2)));
+        let v2_a = compute_content_identifier(&open_by(Some("aa"), Some(FORMAT_V2)));
+        let v2_b = compute_content_identifier(&open_by(Some("bb"), Some(FORMAT_V2)));
         assert_ne!(v2_a, v2_b, "v2: another author's copy is another record");
         assert_ne!(v2_a, v1_a);
         let body = economic_canonical_serialize(&open_by(None, None));
@@ -327,7 +335,7 @@ mod tests {
                 ("openledger-author".to_owned(), author.to_owned()),
                 (FORMAT_KEY.to_owned(), FORMAT_V2.to_owned()),
             ]);
-            compute_content_id_with_envelope(&body, &envelope)
+            compute_content_identifier_with_envelope(&body, &envelope)
         };
         let canonical = economic_canonical_serialize(&body);
         let first = &canonical[..4];
@@ -335,7 +343,7 @@ mod tests {
         assert_ne!(with(""), with("a"));
         assert_eq!(
             with("ab"),
-            compute_content_id(&{
+            compute_content_identifier(&{
                 let Directive::Open(mut open) = body.clone() else {
                     unreachable!()
                 };

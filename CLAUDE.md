@@ -64,6 +64,15 @@ HTTP, iroh P2P, config), `security` (signing). Design and audit history live in
   outbound firewall whose prompts stall anything that leaves loopback.
 - Record formats: the `ledger` library defaults to v1; `gl-node`'s config
   defaults to Format v2 (`format.wire2`, `format.idv2`).
+- Names in the Rust code are full words: no single letters (clippy's
+  `min_ident_chars` is denied, and `clippy.toml` clears its default
+  exceptions) and no abbreviations (`directory`, `identifier`, `transaction`,
+  `configuration`, not `dir`, `id`, `txn`, `cfg`). Generic parameters and
+  lifetimes (`T`, `'a`) are exempt. Kept as they are: names from outside the
+  code (std, serde, iroh, trait methods), module and file names, the `p2p`
+  crate, and acronyms such as `url` and `json`. A renamed field or argument
+  that serde or GraphQL sees keeps its outside name with
+  `#[serde(rename = "…")]` or `#[graphql(name = "…")]`.
 - Hooks rustfmt `.rs` files edited with Edit/Write. Files changed from Bash
   or a script are not formatted: run `cargo fmt --all`.
 

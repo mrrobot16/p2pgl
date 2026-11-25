@@ -1,75 +1,75 @@
-# Plan: full-word names in the Rust code (from intent.md, 2026-11-24)
+# Plan: no single-letter or abbreviated names in the Rust code (from intent.md, 2026-11-24)
 
 ## How each rename is made
 
-- **By hand, one function at a time,** reading what the name holds: `d` in
-  `Directive::Event(d)` becomes `event`, not `directive`; `e` becomes `error`
-  or `entry`; `a`, `b`, `c` in mesh tests become `node_a`, `node_b`,
-  `node_c`. No blind search-and-replace across files.
-- **Outside names pinned.** A field or variant that serde, async-graphql or
-  a file format names gets the old name as an attribute before its Rust name
-  changes: `#[serde(rename = "ledgersDir")]`, `#[graphql(name = "txid")]`.
-  `rename_all` already derives most outside names; a renamed field under it
-  gets an explicit `rename` with the old spelling. Hashed, signed, wire and
-  `.bean` names are string literals or pinned variants and do not move.
-- **Doc comments** that name a renamed item follow it. Doc comments on GraphQL
-  items are the schema's descriptions: where one names a renamed Rust item,
-  the schema files change in that description only (`cargo xtask schema`),
-  never in a type, field or argument name.
+- **Abbreviations by rust-analyzer's rename**, driven from a list: each name
+  the code defines (function, type, field, variant, constant, binding,
+  parameter, test) whose snake_case or CamelCase segments hold a listed
+  abbreviation gets the segment spelled out (`ledgers_dir` →
+  `ledgers_directory`, `MAX_RECORD_BYTES` → `MAXIMUM_RECORD_BYTES`,
+  `TransactionId` → `TransactionIdentifier`). rust-analyzer renames every
+  reference, across crates, and no string or comment; it refuses a name
+  that is not the code's own (std, serde, iroh, a trait method), which
+  stays.
+- **Single letters by hand:** a name is drafted from the binding's type and
+  use, every draft is read, then applied the same way. `d` in
+  `Directive::Event(d)` becomes `event`, `e` becomes `error` or `entry`, `a`,
+  `b`, `c` in mesh tests become `node_a`, `node_b`, `node_c`.
+- **A new name must not already be in scope**: checked before each rename,
+  so no binding starts to shadow or be shadowed by another.
+- **Outside names pinned first:** before a field, variant, resolver or
+  resolver argument that serde or async-graphql names is renamed, it gets
+  its old outside name as an attribute (`#[serde(rename = "ledgersDir")]`,
+  `#[graphql(name = "txid")]`). The schema test (011 unit 1) catches any
+  GraphQL change; the config, invite and inbox tests catch serde ones
+  (`deny_unknown_fields` makes a missed one fail to load).
+- **Not renamed:** module and file names, the `p2p` crate, acronyms other
+  than `p2p`/`udp`/`tcp` (`url`, `http`, `json`, `cbor`, `dag`, …), and
+  string literals.
+- **Doc comments** that name a renamed item follow it.
 - **Revert specs** (`scripts/revert_specs/*.json`): every `old`/`new` anchor
-  and every test-name filter in `runs` follows the code in the same unit.
-  The gate checks anchors (`--check-all`), not filters: a renamed test whose
-  filter is not updated would silently stop the check biting, so each unit
-  re-runs the revert checks of the files it touched.
-- **Living documents** that cite a renamed test or item (README, OPERATIONS,
-  trackers, build-log plans) follow it; dated audit reports and past
-  `log.md` entries do not.
+  and every test-name filter in `runs` follows the code in the same unit;
+  each unit re-runs the revert checks of the files it touched.
+- **Living documents** that cite a renamed test or item follow it; dated
+  audit reports and past `log.md` entries do not.
 
 ## Order of work
 
 Each unit is commit-sized, passes `scripts/gate.sh`, and leaves the test
-count and the committed GraphQL schema unchanged, descriptions apart.
+count and the committed GraphQL schemas unchanged.
 
-0. **011 unit 1 first:** `docs/api/schema.graphql`, `docs/api/node-schema.graphql`
-   and their tests.
-1. **`security`, `xtask`, the shell scripts** (`for i`, `s=`) — small; the
-   procedure is proven here.
-2. **`gl-node`** — the crate with the outside names: config keys, GraphQL,
-   bank inbox and invite files.
-3. **`p2p` src** — `protocol.rs`'s wire names pinned.
-4. **`p2p` tests** — `convergence.rs`, `m50_wire.rs` hold most of the
-   single letters (test nodes).
-5. **`ledger` src** — model, parse, serialize, DAG, read model, service.
-6. **`ledger` tests.**
-7. **Enforcement:**
-   - `clippy.toml` with `allowed-idents-below-min-chars` naming only the
-     generic letters in use, and `min_ident_chars = "deny"` in
-     `[workspace.lints.clippy]`;
-   - `cargo xtask names`: a Rust check of the names the code defines against
-     a list of abbreviations (the ones removed here, plus the UI repo's
-     list), with the accepted terms of art listed beside it; `gate.sh` runs
-     it;
-   - CLAUDE.md, *Conventions*: names are full words.
+0. **011 unit 1 first:** the published schemas and their tests (done).
+1. **`security`, `xtask`, the shell scripts' single letters** (done).
+2. **`gl-node`:** abbreviations (about 1,100 names defined), then its 115
+   single letters. The crate with most outside names: config keys,
+   GraphQL, the bank inbox, invites, Plaid's API.
+3. **`p2p`:** abbreviations (about 510), then 304 single letters;
+   `protocol.rs`'s wire names pinned.
+4. **`ledger`:** abbreviations (about 650), then 342 single letters.
+5. **Enforcement:** `clippy.toml` with `allowed-idents-below-min-chars`
+   naming only the generic letters in use and `min_ident_chars = "deny"` in
+   `[workspace.lints.clippy]`; `cargo xtask names`, a check of the names the
+   code defines against the abbreviation list, run by `gate.sh`; revert
+   checks for both; CLAUDE.md *Conventions*.
+
+A unit may split in two (abbreviations, then single letters) if it is too
+large to review as one.
 
 ## Risks
 
-- **An outside name changes by accident** — a GraphQL field, a config key,
-  a wire variant. Caught by the schema test, the config tests and the wire
-  tests (`m50_wire`, `format_v2`), and checked by reading every attribute
-  added.
+- **An outside name changes by accident:** the attribute is added before
+  the rename; the schema, config, invite, inbox and wire tests catch a miss.
+- **Debug output changes:** `{:?}` of a renamed struct prints the new field
+  names, in logs only; no test or tool reads them.
 - **A revert check stops biting** when its test is renamed and its filter is
   not: each unit re-runs the revert checks of the files it touched.
-- **Size:** thousands of edits in signing, merge, parse and serialize code.
-  Units are per crate so a reviewer reads renames only; the reviewer agent
-  is asked to look for any change that is not a rename.
-- **Merge pain** for work in flight: none today; nothing else starts until
-  the units are committed.
+- **A rename that is not only a rename:** units are per crate, and the
+  reviewer agent looks for any change that is not a rename or a pin.
 
 ## Alternatives rejected
 
-- **A scripted rename across the workspace** (sed or an LSP bulk rename):
-  fast, but it cannot choose `event` over `directive`, and it renames outside
-  names too.
+- **Text search-and-replace:** it cannot tell a name from a string, a
+  comment or another crate's item of the same spelling.
 - **Only new code follows the rule:** the existing names are what make the
   code hard to read.
 
@@ -77,8 +77,7 @@ count and the committed GraphQL schema unchanged, descriptions apart.
 
 - Per unit: the gate, the same test count, the schema test, and the revert
   checks of the touched files.
-- Unit 7: revert checks that bite — a reintroduced single-letter binding
-  fails clippy, a reintroduced `txn` fails `cargo xtask names`, an accepted
-  term (`url`) passes.
-- Docs: CLAUDE.md; CHANGELOG *Changed*: none for users (internal names
-  only), one line noting the convention for contributors.
+- Unit 5: revert checks that bite — a reintroduced single-letter binding
+  fails clippy, a reintroduced `txn` fails `cargo xtask names`, a generic
+  `T` and an accepted acronym (`url`) pass.
+- Docs: CLAUDE.md; CHANGELOG: nothing for users (internal names only).

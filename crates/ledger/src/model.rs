@@ -37,7 +37,7 @@ pub struct Amount {
 
 /// Cost specification for a posting (lot cost basis).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CostSpec {
+pub struct CostSpecification {
     /// Per-unit cost amount. `None` for empty cost `{}`.
     pub amount: Option<Amount>,
     /// Acquisition date override.
@@ -46,7 +46,7 @@ pub struct CostSpec {
 
 /// Price annotation on a posting.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PriceSpec {
+pub enum PriceSpecification {
     /// `@ NUMBER CURRENCY` — per-unit price.
     Unit(Amount),
     /// `@@ NUMBER CURRENCY` — total price for the lot.
@@ -61,8 +61,8 @@ pub struct Posting {
     pub account: String,
     /// `None` when the amount is elided (I2 — at most one per transaction).
     pub amount: Option<Amount>,
-    pub cost: Option<CostSpec>,
-    pub price: Option<PriceSpec>,
+    pub cost: Option<CostSpecification>,
+    pub price: Option<PriceSpecification>,
     pub metadata: Metadata,
 }
 
@@ -85,17 +85,20 @@ pub struct Transaction {
 impl Transaction {
     /// The `openledger-author` value (Iroh EndpointId).
     pub fn author(&self) -> Option<&str> {
-        self.metadata.get("openledger-author").map(|s| s.as_str())
+        self.metadata
+            .get("openledger-author")
+            .map(|author| author.as_str())
     }
 
     /// The `openledger-parents` value as a list of parent txid strings.
-    pub fn parent_ids(&self) -> Vec<&str> {
+    pub fn parent_identifiers(&self) -> Vec<&str> {
         self.metadata
             .get("openledger-parents")
-            .map(|s| {
-                s.split(',')
-                    .map(|p| p.trim())
-                    .filter(|p| !p.is_empty())
+            .map(|parents| {
+                parents
+                    .split(',')
+                    .map(|parent| parent.trim())
+                    .filter(|parent| !parent.is_empty())
                     .collect()
             })
             .unwrap_or_default()
@@ -105,14 +108,14 @@ impl Transaction {
     pub fn lamport_clock(&self) -> Option<u64> {
         self.metadata
             .get("openledger-lamport")
-            .and_then(|s| s.parse().ok())
+            .and_then(|lamport| lamport.parse().ok())
     }
 
     /// The `openledger-signature` value (hex Ed25519).
     pub fn signature(&self) -> Option<&str> {
         self.metadata
             .get("openledger-signature")
-            .map(|s| s.as_str())
+            .map(|text| text.as_str())
     }
 }
 
@@ -219,32 +222,32 @@ impl Directive {
     /// The date of this directive.
     pub fn date(&self) -> NaiveDate {
         match self {
-            Directive::Transaction(d) => d.date,
-            Directive::Open(d) => d.date,
-            Directive::Close(d) => d.date,
-            Directive::Commodity(d) => d.date,
-            Directive::Pad(d) => d.date,
-            Directive::Balance(d) => d.date,
-            Directive::Note(d) => d.date,
-            Directive::Document(d) => d.date,
-            Directive::Event(d) => d.date,
-            Directive::Price(d) => d.date,
+            Directive::Transaction(transaction) => transaction.date,
+            Directive::Open(open) => open.date,
+            Directive::Close(close) => close.date,
+            Directive::Commodity(commodity) => commodity.date,
+            Directive::Pad(pad) => pad.date,
+            Directive::Balance(balance) => balance.date,
+            Directive::Note(note) => note.date,
+            Directive::Document(document) => document.date,
+            Directive::Event(event) => event.date,
+            Directive::Price(price) => price.date,
         }
     }
 
     /// The metadata map for this directive.
     pub fn metadata(&self) -> &Metadata {
         match self {
-            Directive::Transaction(d) => &d.metadata,
-            Directive::Open(d) => &d.metadata,
-            Directive::Close(d) => &d.metadata,
-            Directive::Commodity(d) => &d.metadata,
-            Directive::Pad(d) => &d.metadata,
-            Directive::Balance(d) => &d.metadata,
-            Directive::Note(d) => &d.metadata,
-            Directive::Document(d) => &d.metadata,
-            Directive::Event(d) => &d.metadata,
-            Directive::Price(d) => &d.metadata,
+            Directive::Transaction(transaction) => &transaction.metadata,
+            Directive::Open(open) => &open.metadata,
+            Directive::Close(close) => &close.metadata,
+            Directive::Commodity(commodity) => &commodity.metadata,
+            Directive::Pad(pad) => &pad.metadata,
+            Directive::Balance(balance) => &balance.metadata,
+            Directive::Note(note) => &note.metadata,
+            Directive::Document(document) => &document.metadata,
+            Directive::Event(event) => &event.metadata,
+            Directive::Price(price) => &price.metadata,
         }
     }
 
@@ -258,7 +261,7 @@ impl Directive {
     pub fn lamport_clock(&self) -> Option<u64> {
         self.metadata()
             .get("openledger-lamport")
-            .and_then(|s| s.parse().ok())
+            .and_then(|text| text.parse().ok())
     }
 
     /// The type priority for canonical ordering (§3.3.2).

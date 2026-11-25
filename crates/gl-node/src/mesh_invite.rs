@@ -35,15 +35,16 @@ pub(crate) const REPLY_PREFIX: &str = "openledger-reply-v1.";
 
 /// The longest line accepted: an invitation for a mesh of a dozen servers is
 /// a few kilobytes.
-const MAX_LINE_BYTES: usize = 16 * 1024;
+const MAXIMUM_LINE_BYTES: usize = 16 * 1024;
 /// The most servers an invitation names besides its sender.
-const MAX_PEERS: usize = 64;
+const MAXIMUM_PEERS: usize = 64;
 
 /// A server of the mesh, as an invitation names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct MeshPeer {
-    pub node_id: String,
+    #[serde(rename = "nodeId")]
+    pub node_identifier: String,
     /// Where it is listed as listening (none: found through the relay).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub addresses: Vec<String>,
@@ -64,9 +65,11 @@ pub(crate) struct MeshFormat {
 pub(crate) struct MeshLine {
     /// The company's ledger name, the same on every node of its mesh.
     pub ledger: String,
-    pub mesh_id: String,
+    #[serde(rename = "meshId")]
+    pub mesh_identifier: String,
     /// The sender's node id for that ledger.
-    pub node_id: String,
+    #[serde(rename = "nodeId")]
+    pub node_identifier: String,
     /// Where the sender's endpoint listens: `host:port`.
     pub address: String,
     /// An invitation's: the mesh's gossip topic.
@@ -88,11 +91,16 @@ pub(crate) struct MeshLine {
 
 impl MeshLine {
     /// A reply's: its sender, and nothing of the mesh but its id.
-    pub(crate) fn reply(ledger: &str, mesh_id: &str, node_id: String, address: String) -> Self {
+    pub(crate) fn reply(
+        ledger: &str,
+        mesh_identifier: &str,
+        node_identifier: String,
+        address: String,
+    ) -> Self {
         MeshLine {
             ledger: ledger.to_owned(),
-            mesh_id: mesh_id.to_owned(),
-            node_id,
+            mesh_identifier: mesh_identifier.to_owned(),
+            node_identifier,
             address,
             swarm_topic: None,
             peers: Vec::new(),
@@ -105,7 +113,7 @@ impl MeshLine {
     /// Every server an invitation names: its sender, then the others.
     pub(crate) fn servers(&self) -> Vec<MeshPeer> {
         let mut servers = vec![MeshPeer {
-            node_id: self.node_id.clone(),
+            node_identifier: self.node_identifier.clone(),
             addresses: vec![self.address.clone()],
         }];
         servers.extend(self.peers.iter().cloned());
@@ -133,7 +141,7 @@ pub(crate) fn decode(prefix: &str, text: &str) -> Result<MeshLine, Refusal> {
     } else {
         "a reply"
     };
-    if text.len() > MAX_LINE_BYTES {
+    if text.len() > MAXIMUM_LINE_BYTES {
         return Err(refused(
             "INVALID_INPUT",
             format!("that is not {what}: too long"),
@@ -179,12 +187,12 @@ pub(crate) fn decode(prefix: &str, text: &str) -> Result<MeshLine, Refusal> {
             "its fields are not an invitation's or a reply's".to_owned()
         ));
     }
-    check_peer(&line.node_id, std::slice::from_ref(&line.address)).map_err(bad)?;
-    if line.peers.len() > MAX_PEERS {
-        return Err(bad(format!("it names more than {MAX_PEERS} servers")));
+    check_peer(&line.node_identifier, std::slice::from_ref(&line.address)).map_err(bad)?;
+    if line.peers.len() > MAXIMUM_PEERS {
+        return Err(bad(format!("it names more than {MAXIMUM_PEERS} servers")));
     }
     for peer in &line.peers {
-        check_peer(&peer.node_id, &peer.addresses).map_err(bad)?;
+        check_peer(&peer.node_identifier, &peer.addresses).map_err(bad)?;
     }
     for node in line.admin_nodes.iter().flatten() {
         node.parse::<iroh::EndpointId>()
@@ -198,15 +206,16 @@ pub(crate) fn decode(prefix: &str, text: &str) -> Result<MeshLine, Refusal> {
 
 /// `node_id` an `EndpointId` and `addresses` addresses a node may list for
 /// it, by the rules `p2p.peerAddresses` is held to.
-fn check_peer(node_id: &str, addresses: &[String]) -> Result<(), String> {
-    node_id
+fn check_peer(node_identifier: &str, addresses: &[String]) -> Result<(), String> {
+    node_identifier
         .parse::<iroh::EndpointId>()
-        .map_err(|_| format!("{node_id:?} is not a node id"))?;
+        .map_err(|_| format!("{node_identifier:?} is not a node id"))?;
     if addresses.is_empty() {
         return Ok(());
     }
-    let peers = std::collections::BTreeMap::from([(node_id.to_owned(), addresses.to_vec())]);
-    crate::peer_addresses::PeerAddresses::from_config(&peers).map(|_| ())
+    let peers =
+        std::collections::BTreeMap::from([(node_identifier.to_owned(), addresses.to_vec())]);
+    crate::peer_addresses::PeerAddresses::from_configuration(&peers).map(|_| ())
 }
 
 /// `host:port` for this node's endpoint, `host` the name or address other
@@ -238,27 +247,30 @@ pub(crate) fn address(host: &str, port: u16) -> Result<String, Refusal> {
 /// "disabled"`: the servers are reached at their addresses, never through n0.
 pub(crate) fn joined_settings(invitation: &MeshLine, port: u16) -> String {
     let servers = invitation.servers();
-    let ids: Vec<&str> = servers.iter().map(|peer| peer.node_id.as_str()).collect();
+    let identifiers: Vec<&str> = servers
+        .iter()
+        .map(|peer| peer.node_identifier.as_str())
+        .collect();
     let addresses: serde_json::Map<String, Value> = servers
         .iter()
         .filter(|peer| !peer.addresses.is_empty())
-        .map(|peer| (peer.node_id.clone(), json!(peer.addresses)))
+        .map(|peer| (peer.node_identifier.clone(), json!(peer.addresses)))
         .collect();
-    let mut p2p = json!({
+    let mut peer_to_peer = json!({
         "enabled": true,
-        "meshId": invitation.mesh_id,
+        "meshId": invitation.mesh_identifier,
         "swarmTopic": invitation.swarm_topic,
         "relayMode": "disabled",
         "listenPort": port,
-        "bootstrapEndpointIds": ids,
+        "bootstrapEndpointIds": identifiers,
         "peerAddresses": addresses,
-        "joinFrom": invitation.node_id,
+        "joinFrom": invitation.node_identifier,
     });
     if let Some(relay) = &invitation.relay_url {
-        p2p["relayMode"] = json!("custom");
-        p2p["relayUrl"] = json!(relay);
+        peer_to_peer["relayMode"] = json!("custom");
+        peer_to_peer["relayUrl"] = json!(relay);
     }
-    let mut settings = json!({ "signing": { "enabled": true }, "p2p": p2p });
+    let mut settings = json!({ "signing": { "enabled": true }, "p2p": peer_to_peer });
     if let Some(format) = invitation.format {
         settings["format"] = json!({ "wire2": format.wire2, "idv2": format.idv2 });
     }
@@ -280,10 +292,10 @@ pub(crate) fn with_peer(settings: &str, reply: &MeshLine) -> Result<String, Refu
             format!("the ledger's ledger.json does not parse: {error}"),
         )
     })?;
-    let p2p = value
+    let peer_to_peer = value
         .get_mut("p2p")
         .and_then(Value::as_object_mut)
-        .filter(|p2p| p2p.get("enabled") == Some(&Value::Bool(true)))
+        .filter(|peer_to_peer| peer_to_peer.get("enabled") == Some(&Value::Bool(true)))
         .ok_or_else(|| {
             refused(
                 "INVALID_INPUT",
@@ -293,16 +305,16 @@ pub(crate) fn with_peer(settings: &str, reply: &MeshLine) -> Result<String, Refu
                 ),
             )
         })?;
-    if p2p.get("meshId").and_then(Value::as_str) != Some(reply.mesh_id.as_str()) {
+    if peer_to_peer.get("meshId").and_then(Value::as_str) != Some(reply.mesh_identifier.as_str()) {
         return Err(refused(
             "LEDGER_CONFLICT",
             format!(
                 "that reply is for another mesh of \"{}\" (meshId {}): it answers another invitation",
-                reply.ledger, reply.mesh_id
+                reply.ledger, reply.mesh_identifier
             ),
         ));
     }
-    let peers = p2p
+    let peers = peer_to_peer
         .entry("bootstrapEndpointIds")
         .or_insert_with(|| json!([]));
     let Some(peers) = peers.as_array_mut() else {
@@ -313,26 +325,28 @@ pub(crate) fn with_peer(settings: &str, reply: &MeshLine) -> Result<String, Refu
     };
     if !peers
         .iter()
-        .any(|peer| peer.as_str() == Some(reply.node_id.as_str()))
+        .any(|peer| peer.as_str() == Some(reply.node_identifier.as_str()))
     {
-        peers.push(json!(reply.node_id));
+        peers.push(json!(reply.node_identifier));
     }
-    let addresses = p2p.entry("peerAddresses").or_insert_with(|| json!({}));
+    let addresses = peer_to_peer
+        .entry("peerAddresses")
+        .or_insert_with(|| json!({}));
     let Some(addresses) = addresses.as_object_mut() else {
         return Err(refused(
             "INVALID_INPUT",
             "p2p.peerAddresses is not an object",
         ));
     };
-    addresses.insert(reply.node_id.clone(), json!([reply.address]));
+    addresses.insert(reply.node_identifier.clone(), json!([reply.address]));
     Ok(serde_json::to_string_pretty(&value).expect("JSON") + "\n")
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::LedgerConfig;
+    use crate::config::LedgerConfiguration;
 
-    fn node_id() -> String {
+    fn node_identifier() -> String {
         iroh::SecretKey::generate().public().to_string()
     }
 
@@ -346,7 +360,7 @@ mod tests {
             ..MeshLine::reply(
                 "acme",
                 "6b18df34-6c47-4ad3-96b1-3ff9479f5e79",
-                node_id(),
+                node_identifier(),
                 "a.ledger.example:4433".into(),
             )
         }
@@ -356,22 +370,22 @@ mod tests {
         MeshLine::reply(
             "acme",
             "6b18df34-6c47-4ad3-96b1-3ff9479f5e79",
-            node_id(),
+            node_identifier(),
             "b.ledger.example:4434".into(),
         )
     }
 
-    fn joined(invitation: &MeshLine) -> LedgerConfig {
-        let dir = tempfile::Builder::new()
+    fn joined(invitation: &MeshLine) -> LedgerConfiguration {
+        let directory = tempfile::Builder::new()
             .prefix(".test-ledgers-")
             .tempdir_in(".")
             .expect("temp dir");
         std::fs::write(
-            dir.path().join("ledger.json"),
+            directory.path().join("ledger.json"),
             joined_settings(invitation, 4440),
         )
         .expect("write");
-        LedgerConfig::load_folder(dir.path()).expect("loads as a folder's")
+        LedgerConfiguration::load_folder(directory.path()).expect("loads as a folder's")
     }
 
     /// 005 step 5: an invitation and a reply round-trip as one line each,
@@ -385,10 +399,10 @@ mod tests {
     fn an_invitation_and_a_reply_are_each_one_line_and_only_what_they_say() {
         let invite = MeshLine {
             peers: vec![MeshPeer {
-                node_id: node_id(),
+                node_identifier: node_identifier(),
                 addresses: vec!["c.ledger.example:4433".into()],
             }],
-            admin_nodes: Some(vec![node_id()]),
+            admin_nodes: Some(vec![node_identifier()]),
             relay_url: Some("https://relay.ledger.example".into()),
             ..invitation()
         };
@@ -430,7 +444,7 @@ mod tests {
                 ..invite.clone()
             },
             MeshLine {
-                node_id: "not-a-node".into(),
+                node_identifier: "not-a-node".into(),
                 ..invite.clone()
             },
             MeshLine {
@@ -447,7 +461,7 @@ mod tests {
             },
             MeshLine {
                 peers: vec![MeshPeer {
-                    node_id: node_id(),
+                    node_identifier: node_identifier(),
                     addresses: vec!["c".into()],
                 }],
                 ..invite.clone()
@@ -483,22 +497,31 @@ mod tests {
     #[test]
     fn a_joining_node_is_in_the_mesh_with_the_inviter_as_its_peer() {
         let invite = invitation();
-        let config = joined(&invite);
-        assert!(config.signing.enabled && config.p2p.enabled);
-        assert_eq!(config.p2p.mesh_id.as_deref(), Some(invite.mesh_id.as_str()));
-        assert_eq!(Some(config.p2p.swarm_topic.clone()), invite.swarm_topic);
-        assert_eq!(config.p2p.listen_port, 4440);
-        assert_eq!(config.p2p.relay_mode, "disabled");
+        let configuration = joined(&invite);
+        assert!(configuration.signing.enabled && configuration.peer_to_peer.enabled);
         assert_eq!(
-            config.p2p.bootstrap_endpoint_ids,
-            std::slice::from_ref(&invite.node_id)
+            configuration.peer_to_peer.mesh_identifier.as_deref(),
+            Some(invite.mesh_identifier.as_str())
         );
         assert_eq!(
-            config.p2p.join_from.as_deref(),
-            Some(invite.node_id.as_str())
+            Some(configuration.peer_to_peer.swarm_topic.clone()),
+            invite.swarm_topic
+        );
+        assert_eq!(configuration.peer_to_peer.listen_port, 4440);
+        assert_eq!(configuration.peer_to_peer.relay_mode, "disabled");
+        assert_eq!(
+            configuration.peer_to_peer.bootstrap_endpoint_identifiers,
+            std::slice::from_ref(&invite.node_identifier)
         );
         assert_eq!(
-            config.p2p.peer_addresses.get(&invite.node_id),
+            configuration.peer_to_peer.join_from.as_deref(),
+            Some(invite.node_identifier.as_str())
+        );
+        assert_eq!(
+            configuration
+                .peer_to_peer
+                .peer_addresses
+                .get(&invite.node_identifier),
             Some(&vec![invite.address.clone()])
         );
     }
@@ -514,16 +537,16 @@ mod tests {
     /// third server refuses everything the second one writes.
     #[test]
     fn a_third_server_takes_every_server_of_the_mesh_and_its_rules() {
-        let (b, c) = (node_id(), node_id());
-        let admins = vec![b.clone()];
+        let (node_b, node_c) = (node_identifier(), node_identifier());
+        let admins = vec![node_b.clone()];
         let invite = MeshLine {
             peers: vec![
                 MeshPeer {
-                    node_id: b.clone(),
+                    node_identifier: node_b.clone(),
                     addresses: vec!["b.ledger.example:4434".into()],
                 },
                 MeshPeer {
-                    node_id: c.clone(),
+                    node_identifier: node_c.clone(),
                     addresses: Vec::new(),
                 },
             ],
@@ -535,29 +558,36 @@ mod tests {
             }),
             ..invitation()
         };
-        let config = joined(&invite);
+        let configuration = joined(&invite);
         assert_eq!(
-            config.p2p.bootstrap_endpoint_ids,
-            [invite.node_id.clone(), b.clone(), c.clone()]
+            configuration.peer_to_peer.bootstrap_endpoint_identifiers,
+            [
+                invite.node_identifier.clone(),
+                node_b.clone(),
+                node_c.clone()
+            ]
         );
         assert_eq!(
-            config.p2p.peer_addresses.get(&b),
+            configuration.peer_to_peer.peer_addresses.get(&node_b),
             Some(&vec!["b.ledger.example:4434".to_owned()])
         );
         assert!(
-            !config.p2p.peer_addresses.contains_key(&c),
+            !configuration
+                .peer_to_peer
+                .peer_addresses
+                .contains_key(&node_c),
             "found through the relay"
         );
-        assert_eq!(config.p2p.relay_mode, "custom");
+        assert_eq!(configuration.peer_to_peer.relay_mode, "custom");
         assert_eq!(
-            config.p2p.relay_url.as_deref(),
+            configuration.peer_to_peer.relay_url.as_deref(),
             Some("https://relay.ledger.example")
         );
-        assert_eq!(config.admin_nodes, Some(admins));
-        assert!(!config.format.wire2 && config.format.idv2);
+        assert_eq!(configuration.admin_nodes, Some(admins));
+        assert!(!configuration.format.wire2 && configuration.format.idv2);
         assert_eq!(
-            config.p2p.join_from.as_deref(),
-            Some(invite.node_id.as_str())
+            configuration.peer_to_peer.join_from.as_deref(),
+            Some(invite.node_identifier.as_str())
         );
     }
 
@@ -573,7 +603,7 @@ mod tests {
         let invite = invitation();
         let mine = joined_settings(
             &MeshLine {
-                node_id: node_id(),
+                node_identifier: node_identifier(),
                 ..invite.clone()
             },
             4433,
@@ -596,7 +626,7 @@ mod tests {
             "the inviter's peer and the new one, once: {peers:?}"
         );
         assert_eq!(
-            twice["p2p"]["peerAddresses"][&reply.node_id],
+            twice["p2p"]["peerAddresses"][&reply.node_identifier],
             json!(["b2.ledger.example:4434"])
         );
         let before: Value = serde_json::from_str(&mine).expect("JSON");
@@ -611,7 +641,7 @@ mod tests {
         );
 
         let other_mesh = MeshLine {
-            mesh_id: "another-mesh".into(),
+            mesh_identifier: "another-mesh".into(),
             ..reply.clone()
         };
         assert_eq!(

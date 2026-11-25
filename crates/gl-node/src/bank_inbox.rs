@@ -32,26 +32,29 @@ const FORMAT_VERSION: u32 = 1;
 /// The most transactions waiting at once: months of a busy company's banks.
 /// A fetch that would pass it stops before storing that page's place at Plaid,
 /// so nothing is lost; it goes on once some are booked or ignored.
-pub(crate) const MAX_WAITING: usize = 20_000;
+pub(crate) const MAXIMUM_WAITING: usize = 20_000;
 
 /// The most ignored transactions kept (each one is remembered so it is not
 /// fetched into the inbox again).
-pub(crate) const MAX_IGNORED: usize = 50_000;
+pub(crate) const MAXIMUM_IGNORED: usize = 50_000;
 
 /// The largest inbox file written or read: room for the caps with ordinary
 /// bank text (a transaction takes a few hundred bytes). A write past it is
 /// refused (`Full`) and changes nothing; a larger file is not read.
-const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAXIMUM_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A bank transaction waiting to be booked: what the bookkeeper sees, and all
 /// booking needs. Only these fields of Plaid's answer are kept.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InboxTransaction {
-    pub transaction_id: String,
+    #[serde(rename = "transactionId")]
+    pub transaction_identifier: String,
     /// The bank (Plaid item) and account it is from.
-    pub item_id: String,
-    pub account_id: String,
+    #[serde(rename = "itemId")]
+    pub item_identifier: String,
+    #[serde(rename = "accountId")]
+    pub account_identifier: String,
     /// The date the bank posted it.
     pub date: chrono::NaiveDate,
     /// As the bank account's posting will carry it: money out is negative
@@ -75,7 +78,8 @@ pub(crate) struct InboxTransaction {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct IgnoredTransaction {
-    pub item_id: String,
+    #[serde(rename = "itemId")]
+    pub item_identifier: String,
     /// When (RFC 3339, UTC) and by whom (a user id, or `operator`).
     pub at: String,
     pub by: String,
@@ -92,8 +96,9 @@ pub(crate) struct InboxContents {
 
 impl InboxContents {
     /// Whether the inbox has `transaction_id` already: waiting or ignored.
-    pub(crate) fn holds(&self, transaction_id: &str) -> bool {
-        self.waiting.contains_key(transaction_id) || self.ignored.contains_key(transaction_id)
+    pub(crate) fn holds(&self, transaction_identifier: &str) -> bool {
+        self.waiting.contains_key(transaction_identifier)
+            || self.ignored.contains_key(transaction_identifier)
     }
 
     /// Take what Plaid sent of transactions still waiting — by either fetch,
@@ -108,7 +113,7 @@ impl InboxContents {
     ) -> (usize, usize) {
         let mut updated = 0;
         for transaction in sent {
-            let Some(waiting) = self.waiting.get_mut(&transaction.transaction_id) else {
+            let Some(waiting) = self.waiting.get_mut(&transaction.transaction_identifier) else {
                 continue;
             };
             let Some(currency) = &transaction.currency else {
@@ -129,8 +134,8 @@ impl InboxContents {
             }
         }
         let mut dropped = 0;
-        for id in removed {
-            if self.waiting.remove(id).is_some() {
+        for identifier in removed {
+            if self.waiting.remove(identifier).is_some() {
                 dropped += 1;
             }
         }
@@ -155,21 +160,21 @@ pub(crate) enum InboxError {
         path: PathBuf,
         detail: String,
     },
-    /// The change would pass [`MAX_WAITING`] or [`MAX_IGNORED`]; nothing was
+    /// The change would pass [`MAXIMUM_WAITING`] or [`MAXIMUM_IGNORED`]; nothing was
     /// changed.
     Full(&'static str),
 }
 
 impl fmt::Display for InboxError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
             Self::Corrupt { path, detail } => write!(
-                f,
+                formatter,
                 "{} is not a bank inbox this node can read: {detail}",
                 path.display()
             ),
-            Self::Full(what) => write!(f, "the bank inbox is full: {what}"),
+            Self::Full(what) => write!(formatter, "the bank inbox is full: {what}"),
         }
     }
 }
@@ -192,8 +197,9 @@ pub(crate) struct BankInbox {
 }
 
 impl fmt::Debug for BankInbox {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BankInbox")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BankInbox")
             .field("path", &self.path)
             .field("waiting", &self.contents.waiting.len())
             .field("ignored", &self.contents.ignored.len())
@@ -205,7 +211,7 @@ impl BankInbox {
     /// Open `folder`'s inbox. No file is an empty inbox (nothing is written
     /// until a change). Temp files a crashed write left are deleted first.
     pub(crate) fn open(folder: &Path) -> Result<Self, InboxError> {
-        sweep_leftover_temp_files(folder);
+        sweep_leftover_temporary_files(folder);
         let path = folder.join(BANK_INBOX_FILE);
         let contents = read_inbox_file(&path)?.unwrap_or_default();
         Ok(Self {
@@ -221,9 +227,10 @@ impl BankInbox {
     }
 
     /// Remember that `transaction_id` was just booked (see [`Self::booked_lately`]).
-    pub(crate) fn note_booked(&mut self, transaction_id: &str) {
-        if self.booked.insert(transaction_id.to_owned()) {
-            self.booked_order.push_back(transaction_id.to_owned());
+    pub(crate) fn note_booked(&mut self, transaction_identifier: &str) {
+        if self.booked.insert(transaction_identifier.to_owned()) {
+            self.booked_order
+                .push_back(transaction_identifier.to_owned());
             if self.booked_order.len() > BOOKED_LATELY {
                 if let Some(oldest) = self.booked_order.pop_front() {
                     self.booked.remove(&oldest);
@@ -234,8 +241,8 @@ impl BankInbox {
 
     /// Whether `transaction_id` was booked since this node started — after a
     /// fetch running now read the books.
-    pub(crate) fn booked_lately(&self, transaction_id: &str) -> bool {
-        self.booked.contains(transaction_id)
+    pub(crate) fn booked_lately(&self, transaction_identifier: &str) -> bool {
+        self.booked.contains(transaction_identifier)
     }
 
     /// Change the inbox and store it: `change` works on a copy, which
@@ -250,12 +257,14 @@ impl BankInbox {
         if next == self.contents {
             return Ok(result);
         }
-        if next.waiting.len() > MAX_WAITING && next.waiting.len() > self.contents.waiting.len() {
+        if next.waiting.len() > MAXIMUM_WAITING && next.waiting.len() > self.contents.waiting.len()
+        {
             return Err(InboxError::Full(
                 "too many transactions waiting; book or ignore some first",
             ));
         }
-        if next.ignored.len() > MAX_IGNORED && next.ignored.len() > self.contents.ignored.len() {
+        if next.ignored.len() > MAXIMUM_IGNORED && next.ignored.len() > self.contents.ignored.len()
+        {
             return Err(InboxError::Full("too many ignored transactions"));
         }
         self.persist(&next)?;
@@ -274,7 +283,7 @@ impl BankInbox {
             path: self.path.clone(),
             detail: error.to_string(),
         })?;
-        if bytes.len() as u64 > MAX_FILE_BYTES {
+        if bytes.len() as u64 > MAXIMUM_FILE_BYTES {
             return Err(InboxError::Full("the inbox file would be too large"));
         }
         let folder = match self.path.parent() {
@@ -282,7 +291,7 @@ impl BankInbox {
             _ => Path::new("."),
         };
         let random = crate::access_list::random_bytes();
-        let temp = folder.join(format!(
+        let temporary = folder.join(format!(
             ".{BANK_INBOX_FILE}.{}.tmp",
             hex::encode(&random[..8])
         ));
@@ -293,16 +302,18 @@ impl BankInbox {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let written = open_checked(&temp, &options, FileTrust::NodePrivate, "bank inbox").and_then(
-            |mut checked| {
+        let written = open_checked(&temporary, &options, FileTrust::NodePrivate, "bank inbox")
+            .and_then(|mut checked| {
                 checked.file.write_all(&bytes)?;
                 checked.file.sync_all()?;
-                std::fs::rename(&temp, &self.path)
-            },
-        );
+                std::fs::rename(&temporary, &self.path)
+            });
         if let Err(source) = written {
-            let _ = std::fs::remove_file(&temp);
-            return Err(InboxError::Io { path: temp, source });
+            let _ = std::fs::remove_file(&temporary);
+            return Err(InboxError::Io {
+                path: temporary,
+                source,
+            });
         }
         if let Ok(directory) = std::fs::File::open(folder) {
             let _ = directory.sync_all();
@@ -328,7 +339,7 @@ fn read_inbox_file(path: &Path) -> Result<Option<InboxContents>, InboxError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(io_error(source)),
     };
-    let bytes = read_to_end_capped(checked.file, checked.metadata.len(), MAX_FILE_BYTES)
+    let bytes = read_to_end_capped(checked.file, checked.metadata.len(), MAXIMUM_FILE_BYTES)
         .map_err(io_error)?;
     let corrupt = |detail| InboxError::Corrupt {
         path: path.to_owned(),
@@ -346,15 +357,17 @@ fn read_inbox_file(path: &Path) -> Result<Option<InboxContents>, InboxError> {
 }
 
 /// The name of a temp file a crashed write left: `.bank-inbox.json.<hex>.tmp`.
-fn is_leftover_temp_file(name: &str) -> bool {
+fn is_leftover_temporary_file(name: &str) -> bool {
     name.strip_prefix(&format!(".{BANK_INBOX_FILE}."))
         .and_then(|rest| rest.strip_suffix(".tmp"))
-        .is_some_and(|middle| !middle.is_empty() && middle.bytes().all(|b| b.is_ascii_hexdigit()))
+        .is_some_and(|middle| {
+            !middle.is_empty() && middle.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 /// Delete the temp files a crashed write left in `folder`: regular files this
 /// uid owns only.
-fn sweep_leftover_temp_files(folder: &Path) {
+fn sweep_leftover_temporary_files(folder: &Path) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
@@ -362,7 +375,7 @@ fn sweep_leftover_temp_files(folder: &Path) {
         if !entry
             .file_name()
             .to_str()
-            .is_some_and(is_leftover_temp_file)
+            .is_some_and(is_leftover_temporary_file)
         {
             continue;
         }
@@ -390,11 +403,11 @@ fn sweep_leftover_temp_files(folder: &Path) {
 pub(crate) mod tests {
     use super::*;
 
-    pub(crate) fn waiting(id: &str, amount: &str) -> InboxTransaction {
+    pub(crate) fn waiting(identifier: &str, amount: &str) -> InboxTransaction {
         InboxTransaction {
-            transaction_id: id.to_owned(),
-            item_id: "item".to_owned(),
-            account_id: "acc1".to_owned(),
+            transaction_identifier: identifier.to_owned(),
+            item_identifier: "item".to_owned(),
+            account_identifier: "acc1".to_owned(),
             date: chrono::NaiveDate::from_ymd_opt(2026, 11, 2).unwrap(),
             amount: amount.parse().unwrap(),
             currency: "USD".to_owned(),
@@ -414,8 +427,8 @@ pub(crate) mod tests {
     /// them, so they are never fetched again.
     #[test]
     fn the_inbox_survives_a_reopen() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut inbox = BankInbox::open(dir.path()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut inbox = BankInbox::open(directory.path()).unwrap();
         assert!(inbox.contents().waiting.is_empty());
         inbox
             .update(|contents| {
@@ -425,7 +438,7 @@ pub(crate) mod tests {
                 contents.ignored.insert(
                     "t2".to_owned(),
                     IgnoredTransaction {
-                        item_id: "item".to_owned(),
+                        item_identifier: "item".to_owned(),
                         at: "2026-11-14T10:00:00Z".to_owned(),
                         by: "u1".to_owned(),
                         reason: Some("a transfer".to_owned()),
@@ -434,7 +447,7 @@ pub(crate) mod tests {
             })
             .unwrap();
 
-        let reopened = BankInbox::open(dir.path()).unwrap();
+        let reopened = BankInbox::open(directory.path()).unwrap();
         assert_eq!(reopened.contents(), inbox.contents());
         assert_eq!(
             reopened.contents().waiting["t1"].amount.to_string(),
@@ -444,7 +457,7 @@ pub(crate) mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.path().join(BANK_INBOX_FILE))
+            let mode = std::fs::metadata(directory.path().join(BANK_INBOX_FILE))
                 .unwrap()
                 .permissions()
                 .mode();
@@ -461,8 +474,8 @@ pub(crate) mod tests {
     /// grow the file without bound.
     #[test]
     fn a_foreign_file_or_a_full_inbox_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(BANK_INBOX_FILE);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(BANK_INBOX_FILE);
         std::fs::write(&path, br#"{"version":7,"waiting":{},"ignored":{}}"#).unwrap();
         #[cfg(unix)]
         {
@@ -470,21 +483,23 @@ pub(crate) mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         assert!(matches!(
-            BankInbox::open(dir.path()),
+            BankInbox::open(directory.path()),
             Err(InboxError::Corrupt { .. })
         ));
         std::fs::write(&path, b"not json").unwrap();
         assert!(matches!(
-            BankInbox::open(dir.path()),
+            BankInbox::open(directory.path()),
             Err(InboxError::Corrupt { .. })
         ));
 
         std::fs::remove_file(&path).unwrap();
-        let mut inbox = BankInbox::open(dir.path()).unwrap();
+        let mut inbox = BankInbox::open(directory.path()).unwrap();
         let full = inbox.update(|contents| {
-            for n in 0..=MAX_WAITING {
-                let id = format!("t{n}");
-                contents.waiting.insert(id.clone(), waiting(&id, "-1"));
+            for number in 0..=MAXIMUM_WAITING {
+                let identifier = format!("t{number}");
+                contents
+                    .waiting
+                    .insert(identifier.clone(), waiting(&identifier, "-1"));
             }
         });
         assert!(matches!(full, Err(InboxError::Full(_))));

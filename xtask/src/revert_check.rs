@@ -58,10 +58,10 @@ struct Check {
 
 /// A spec file's checks, in the order the file gives them.
 #[derive(Debug)]
-struct Spec(Vec<(String, Check)>);
+struct Specification(Vec<(String, Check)>);
 
-impl Spec {
-    fn parse(text: &str) -> Result<Spec, String> {
+impl Specification {
+    fn parse(text: &str) -> Result<Specification, String> {
         let ordered: Ordered = serde_json::from_str(text).map_err(|error| error.to_string())?;
         let mut checks = Vec::new();
         for (name, value) in ordered.0 {
@@ -70,7 +70,7 @@ impl Spec {
                 Check::from_value(&value).map_err(|error| format!("{name}: {error}"))?,
             ));
         }
-        Ok(Spec(checks))
+        Ok(Specification(checks))
     }
 
     fn get(&self, name: &str) -> Option<&Check> {
@@ -114,8 +114,9 @@ impl Check {
                 run.as_array()
                     .ok_or("a run is a list of strings")?
                     .iter()
-                    .map(|arg| {
-                        arg.as_str()
+                    .map(|argument| {
+                        argument
+                            .as_str()
                             .map(str::to_owned)
                             .ok_or("a run is a list of strings")
                     })
@@ -151,10 +152,12 @@ impl<'de> Deserialize<'de> for Ordered {
 
 /// Every anchor of `names` occurs exactly once in `root`; prints each that
 /// does not.
-fn check_anchors(root: &Path, spec: &Spec, names: &[String]) -> bool {
-    let mut ok = true;
+fn check_anchors(root: &Path, specification: &Specification, names: &[String]) -> bool {
+    let mut every_anchor_once = true;
     for name in names {
-        let check = spec.get(name).expect("names are checked against the spec");
+        let check = specification
+            .get(name)
+            .expect("names are checked against the spec");
         for edit in &check.edits {
             let count = std::fs::read_to_string(root.join(&edit.file))
                 .map(|text| text.matches(edit.old.as_str()).count())
@@ -164,11 +167,11 @@ fn check_anchors(root: &Path, spec: &Spec, names: &[String]) -> bool {
                     "{name}: anchor in {} occurs {count} times (must be 1)",
                     edit.file
                 );
-                ok = false;
+                every_anchor_once = false;
             }
         }
     }
-    ok
+    every_anchor_once
 }
 
 /// What one test run's output says.
@@ -197,13 +200,13 @@ fn verdict_of(output: &str) -> Verdict {
     }
 }
 
-fn work_dir() -> PathBuf {
+fn work_directory() -> PathBuf {
     std::env::var_os("REVERT_CHECK_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("openledger-revert-check"))
 }
 
-fn sync_tree(root: &Path, tree: &Path) -> Result<(), String> {
+fn synchronize_tree(root: &Path, tree: &Path) -> Result<(), String> {
     std::fs::create_dir_all(tree).map_err(|error| error.to_string())?;
     let status = Command::new("rsync")
         .args(["-a", "--delete", "--exclude", "target", "--exclude", ".git"])
@@ -242,14 +245,17 @@ fn run_check(root: &Path, work: &Path, tree: &Path, name: &str, check: &Check) -
         let _ = std::fs::write(tree.join(file), text);
     }
     for run in &check.runs {
-        let (filters, args) = match run.split_last() {
-            Some((filters, args)) => (filters.split_whitespace().collect::<Vec<_>>(), args),
+        let (filters, cargo_arguments) = match run.split_last() {
+            Some((filters, cargo_arguments)) => (
+                filters.split_whitespace().collect::<Vec<_>>(),
+                cargo_arguments,
+            ),
             None => continue,
         };
         let output = Command::new("cargo")
             .arg("test")
             .arg("--offline")
-            .args(args)
+            .args(cargo_arguments)
             .arg("--")
             .args(&filters)
             .current_dir(tree)
@@ -269,7 +275,11 @@ fn run_check(root: &Path, work: &Path, tree: &Path, name: &str, check: &Check) -
             Verdict::Bites(failed) => format!("bites: {} failed", failed.len()),
             Verdict::NothingFailed => "nothing failed".to_owned(),
         };
-        println!("  {} {}: {label}", args.join(" "), filters.join(" "));
+        println!(
+            "  {} {}: {label}",
+            cargo_arguments.join(" "),
+            filters.join(" ")
+        );
         if let Verdict::Bites(failed) = verdict {
             bit = true;
             for test in failed {
@@ -291,8 +301,8 @@ fn run_check(root: &Path, work: &Path, tree: &Path, name: &str, check: &Check) -
 
 /// The anchors of every spec file in `scripts/revert_specs` (the gate's check).
 fn check_all(root: &Path) -> ExitCode {
-    let dir = root.join("scripts/revert_specs");
-    let mut files: Vec<PathBuf> = match std::fs::read_dir(&dir) {
+    let directory = root.join("scripts/revert_specs");
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(&directory) {
         Ok(entries) => entries
             .filter_map(|entry| entry.ok().map(|entry| entry.path()))
             .filter(|path| {
@@ -301,34 +311,38 @@ fn check_all(root: &Path) -> ExitCode {
             })
             .collect(),
         Err(error) => {
-            eprintln!("{}: {error}", dir.display());
+            eprintln!("{}: {error}", directory.display());
             return ExitCode::FAILURE;
         }
     };
     files.sort();
-    let mut ok = true;
+    let mut every_file_passes = true;
     let mut total = 0;
     for file in &files {
-        let spec = match std::fs::read_to_string(file)
+        let specification = match std::fs::read_to_string(file)
             .map_err(|error| error.to_string())
-            .and_then(|text| Spec::parse(&text))
+            .and_then(|text| Specification::parse(&text))
         {
-            Ok(spec) => spec,
+            Ok(specification) => specification,
             Err(error) => {
                 println!("{}: {error}", file.display());
-                ok = false;
+                every_file_passes = false;
                 continue;
             }
         };
-        let names: Vec<String> = spec.0.iter().map(|(name, _)| name.clone()).collect();
+        let names: Vec<String> = specification
+            .0
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
         total += names.len();
         let file_name = file.file_name().unwrap_or_default().to_string_lossy();
-        if !check_anchors(root, &spec, &names) {
+        if !check_anchors(root, &specification, &names) {
             println!("  in {file_name}");
-            ok = false;
+            every_file_passes = false;
         }
     }
-    if ok {
+    if every_file_passes {
         println!(
             "{total} checks in {} spec files: every anchor occurs exactly once",
             files.len()
@@ -339,58 +353,68 @@ fn check_all(root: &Path) -> ExitCode {
     }
 }
 
-pub fn main(args: &[String]) -> ExitCode {
-    let root = crate::repo_root();
-    if args.first().map(String::as_str) == Some("--check-all") {
+pub fn main(arguments: &[String]) -> ExitCode {
+    let root = crate::repository_root();
+    if arguments.first().map(String::as_str) == Some("--check-all") {
         return check_all(&root);
     }
-    let anchors_only = args.first().map(String::as_str) == Some("--check");
-    let args = if anchors_only { &args[1..] } else { args };
-    let Some((spec_path, names)) = args.split_first() else {
+    let anchors_only = arguments.first().map(String::as_str) == Some("--check");
+    let arguments = if anchors_only {
+        &arguments[1..]
+    } else {
+        arguments
+    };
+    let Some((specification_path, names)) = arguments.split_first() else {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
-    let spec = match std::fs::read_to_string(spec_path)
+    let specification = match std::fs::read_to_string(specification_path)
         .map_err(|error| error.to_string())
-        .and_then(|text| Spec::parse(&text))
+        .and_then(|text| Specification::parse(&text))
     {
-        Ok(spec) => spec,
+        Ok(specification) => specification,
         Err(error) => {
-            eprintln!("{spec_path}: {error}");
+            eprintln!("{specification_path}: {error}");
             return ExitCode::FAILURE;
         }
     };
     let names: Vec<String> = if names.is_empty() {
-        spec.0.iter().map(|(name, _)| name.clone()).collect()
+        specification
+            .0
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
     } else {
         names.to_vec()
     };
     let unknown: Vec<&str> = names
         .iter()
-        .filter(|name| spec.get(name).is_none())
+        .filter(|name| specification.get(name).is_none())
         .map(String::as_str)
         .collect();
     if !unknown.is_empty() {
         eprintln!("unknown checks: {}", unknown.join(", "));
         return ExitCode::FAILURE;
     }
-    if !check_anchors(&root, &spec, &names) {
+    if !check_anchors(&root, &specification, &names) {
         return ExitCode::FAILURE;
     }
     if anchors_only {
         println!("{} checks: every anchor occurs exactly once", names.len());
         return ExitCode::SUCCESS;
     }
-    let work = work_dir();
+    let work = work_directory();
     let tree = work.join("tree");
-    if let Err(error) = sync_tree(&root, &tree) {
+    if let Err(error) = synchronize_tree(&root, &tree) {
         eprintln!("{error}");
         return ExitCode::FAILURE;
     }
     let mut toothless = Vec::new();
     for name in &names {
         println!("{name}");
-        let check = spec.get(name).expect("names are checked against the spec");
+        let check = specification
+            .get(name)
+            .expect("names are checked against the spec");
         if !run_check(&root, &work, &tree, name, check) {
             toothless.push(name.as_str());
         }
@@ -420,8 +444,8 @@ mod tests {
     /// Bug-catch: read the spec into a sorted map and checks run and print in
     /// name order, not in the order the spec file was written in.
     #[test]
-    fn a_spec_is_read_in_file_order() {
-        let spec = Spec::parse(
+    fn a_specification_is_read_in_file_order() {
+        let specification = Specification::parse(
             r#"{
               "Z-first": { "file": "a.rs", "old": "x", "new": "y",
                            "runs": [["-p", "ledger", "--lib", "one two"]] },
@@ -431,14 +455,21 @@ mod tests {
             }"#,
         )
         .expect("parses");
-        let names: Vec<&str> = spec.0.iter().map(|(name, _)| name.as_str()).collect();
+        let names: Vec<&str> = specification
+            .0
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
         assert_eq!(names, ["Z-first", "A-second"]);
-        assert_eq!(spec.get("A-second").expect("second").edits.len(), 2);
         assert_eq!(
-            spec.get("Z-first").expect("first").runs,
+            specification.get("A-second").expect("second").edits.len(),
+            2
+        );
+        assert_eq!(
+            specification.get("Z-first").expect("first").runs,
             [vec!["-p", "ledger", "--lib", "one two"]]
         );
-        assert!(Spec::parse(r#"{ "x": { "file": "a.rs", "runs": [] } }"#).is_err());
+        assert!(Specification::parse(r#"{ "x": { "file": "a.rs", "runs": [] } }"#).is_err());
     }
 
     /// `cargo test` output is read as the Python tool read it: a compile error
@@ -470,18 +501,30 @@ mod tests {
     /// elsewhere reverts the wrong place.
     #[test]
     fn an_anchor_must_occur_exactly_once() {
-        let dir = std::env::temp_dir().join(format!("xtask-anchor-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        std::fs::write(dir.join("a.rs"), "one two one").expect("write");
-        let spec = Spec::parse(
+        let directory = std::env::temp_dir().join(format!("xtask-anchor-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("dir");
+        std::fs::write(directory.join("a.rs"), "one two one").expect("write");
+        let specification = Specification::parse(
             r#"{ "once": { "file": "a.rs", "old": "two", "new": "2", "runs": [] },
                  "twice": { "file": "a.rs", "old": "one", "new": "1", "runs": [] },
                  "never": { "file": "a.rs", "old": "three", "new": "3", "runs": [] } }"#,
         )
         .expect("parses");
-        assert!(check_anchors(&dir, &spec, &["once".to_owned()]));
-        assert!(!check_anchors(&dir, &spec, &["twice".to_owned()]));
-        assert!(!check_anchors(&dir, &spec, &["never".to_owned()]));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(check_anchors(
+            &directory,
+            &specification,
+            &["once".to_owned()]
+        ));
+        assert!(!check_anchors(
+            &directory,
+            &specification,
+            &["twice".to_owned()]
+        ));
+        assert!(!check_anchors(
+            &directory,
+            &specification,
+            &["never".to_owned()]
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

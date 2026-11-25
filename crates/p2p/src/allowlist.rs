@@ -20,13 +20,13 @@ impl PeerAllowlist {
     /// Parse bootstrap `EndpointId` strings (hex or base32).
     ///
     /// Empty input yields an empty allowlist (no remote `Supply` is admitted).
-    pub fn parse(bootstrap_endpoint_ids: &[String]) -> Result<Self, String> {
+    pub fn parse(bootstrap_endpoint_identifiers: &[String]) -> Result<Self, String> {
         let mut admitted = HashSet::new();
-        for raw in bootstrap_endpoint_ids {
-            let endpoint_id = EndpointId::from_str(raw).map_err(|error| {
+        for raw in bootstrap_endpoint_identifiers {
+            let endpoint_identifier = EndpointId::from_str(raw).map_err(|error| {
                 format!("invalid p2p.bootstrapEndpointIds entry \"{raw}\": {error}")
             })?;
-            admitted.insert(endpoint_id);
+            admitted.insert(endpoint_identifier);
         }
         Ok(PeerAllowlist { admitted })
     }
@@ -54,7 +54,7 @@ mod tests {
     use super::*;
     use iroh::SecretKey;
 
-    fn endpoint_id_hex() -> String {
+    fn endpoint_identifier_hexadecimal() -> String {
         SecretKey::generate().public().to_string()
     }
 
@@ -68,18 +68,18 @@ mod tests {
 
     #[test]
     fn test_allowlist_admits_configured_peer_only() {
-        let trusted = endpoint_id_hex();
-        let trusted_ids = vec![trusted.clone()];
-        let allowlist = PeerAllowlist::parse(&trusted_ids).unwrap();
-        let trusted_id = EndpointId::from_str(&trusted).unwrap();
+        let trusted = endpoint_identifier_hexadecimal();
+        let trusted_identifiers = vec![trusted.clone()];
+        let allowlist = PeerAllowlist::parse(&trusted_identifiers).unwrap();
+        let trusted_identifier = EndpointId::from_str(&trusted).unwrap();
         let stranger = SecretKey::generate().public();
-        assert!(allowlist.admits(trusted_id));
+        assert!(allowlist.admits(trusted_identifier));
         assert!(!allowlist.admits(stranger));
         assert_eq!(allowlist.bootstrap_peers().len(), 1);
     }
 
     #[test]
-    fn test_invalid_bootstrap_id_rejected() {
+    fn test_invalid_bootstrap_identifier_rejected() {
         let error = PeerAllowlist::parse(&["not-an-endpoint-id".to_owned()]).unwrap_err();
         assert!(error.contains("bootstrapEndpointIds"));
         assert!(error.contains("not-an-endpoint-id"));

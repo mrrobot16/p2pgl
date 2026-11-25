@@ -55,7 +55,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
 
-use crate::hash::compute_content_id;
+use crate::hash::compute_content_identifier;
 use crate::model::{Close, Directive, Metadata, Open};
 use crate::validate::ValidationError;
 
@@ -78,7 +78,7 @@ struct LifecycleKey {
     date: NaiveDate,
     priority: u8,
     lamport: u64,
-    content_id: String,
+    content_identifier: String,
 }
 
 impl LifecycleKey {
@@ -92,7 +92,7 @@ impl LifecycleKey {
             date,
             priority: TRANSACTION_PRIORITY + 1,
             lamport: 0,
-            content_id: String::new(),
+            content_identifier: String::new(),
         }
     }
 }
@@ -219,23 +219,23 @@ impl AccountState {
     /// be a pure function of the stored directive set — a node that boots from
     /// the file and a node that ingested the same directives one by one have to
     /// agree.
-    pub fn record_lifecycle(&mut self, directive: &Directive, content_id: &str) {
+    pub fn record_lifecycle(&mut self, directive: &Directive, content_identifier: &str) {
         match directive {
-            Directive::Open(open) => self.record_open(open, content_id),
-            Directive::Close(close) => self.record_close(close, content_id),
+            Directive::Open(open) => self.record_open(open, content_identifier),
+            Directive::Close(close) => self.record_close(close, content_identifier),
             _ => {}
         }
     }
 
     /// Record an `open` directive's event. See [`Self::record_lifecycle`].
-    pub fn record_open(&mut self, open: &Open, content_id: &str) {
+    pub fn record_open(&mut self, open: &Open, content_identifier: &str) {
         self.insert_event(
             &open.account,
             LifecycleKey {
                 date: open.date,
                 priority: Directive::Open(open.clone()).type_priority(),
                 lamport: envelope_lamport(&open.metadata),
-                content_id: content_id.to_owned(),
+                content_identifier: content_identifier.to_owned(),
             },
             LifecycleEvent::Open {
                 currencies: open.currencies.clone(),
@@ -244,14 +244,14 @@ impl AccountState {
     }
 
     /// Record a `close` directive's event. See [`Self::record_lifecycle`].
-    pub fn record_close(&mut self, close: &Close, content_id: &str) {
+    pub fn record_close(&mut self, close: &Close, content_identifier: &str) {
         self.insert_event(
             &close.account,
             LifecycleKey {
                 date: close.date,
                 priority: Directive::Close(close.clone()).type_priority(),
                 lamport: envelope_lamport(&close.metadata),
-                content_id: content_id.to_owned(),
+                content_identifier: content_identifier.to_owned(),
             },
             LifecycleEvent::Close,
         );
@@ -302,8 +302,8 @@ impl AccountState {
             currencies: currencies.to_vec(),
             metadata: Metadata::new(),
         };
-        let content_id = compute_content_id(&Directive::Open(open.clone()));
-        self.record_open(&open, &content_id);
+        let content_identifier = compute_content_identifier(&Directive::Open(open.clone()));
+        self.record_open(&open, &content_identifier);
         Ok(())
     }
 
@@ -322,8 +322,8 @@ impl AccountState {
             account: account.to_owned(),
             metadata: Metadata::new(),
         };
-        let content_id = compute_content_id(&Directive::Close(close.clone()));
-        self.record_close(&close, &content_id);
+        let content_identifier = compute_content_identifier(&Directive::Close(close.clone()));
+        self.record_close(&close, &content_identifier);
         Ok(())
     }
 
@@ -422,7 +422,11 @@ impl AccountState {
         let Some(allowed) = allowed else {
             return Ok(());
         };
-        if !allowed.is_empty() && !allowed.iter().any(|c| c == currency) {
+        if !allowed.is_empty()
+            && !allowed
+                .iter()
+                .any(|allowed_currency| allowed_currency == currency)
+        {
             return Err(ValidationError::AccountCurrencyMismatch {
                 account: account.to_owned(),
                 currency: currency.to_owned(),
@@ -609,7 +613,7 @@ impl AccountState {
                 events
                     .iter()
                     .rev()
-                    .find(|(key, _)| !exclude.contains(&key.content_id)),
+                    .find(|(key, _)| !exclude.contains(&key.content_identifier)),
                 Some((_, LifecycleEvent::Open { .. }))
             )
         })
@@ -655,7 +659,7 @@ impl AccountState {
                 })
             })
             .collect();
-        summaries.sort_by(|a, b| a.name.cmp(&b.name));
+        summaries.sort_by(|first, second| first.name.cmp(&second.name));
         summaries
     }
 }
@@ -711,8 +715,8 @@ mod tests {
 
     fn apply(state: &mut AccountState, directives: &[Directive]) {
         for directive in directives {
-            let content_id = compute_content_id(directive);
-            state.record_lifecycle(directive, &content_id);
+            let content_identifier = compute_content_identifier(directive);
+            state.record_lifecycle(directive, &content_identifier);
         }
     }
 
@@ -724,7 +728,10 @@ mod tests {
         let mut indices: Vec<usize> = (0..directives.len()).collect();
         let mut permutations = 0usize;
         loop {
-            let ordered: Vec<Directive> = indices.iter().map(|&i| directives[i].clone()).collect();
+            let ordered: Vec<Directive> = indices
+                .iter()
+                .map(|&index| directives[index].clone())
+                .collect();
             let mut state = AccountState::new();
             apply(&mut state, &ordered);
             assert_eq!(
@@ -757,19 +764,19 @@ mod tests {
         if items.len() < 2 {
             return false;
         }
-        let mut i = items.len() - 1;
-        while i > 0 && items[i - 1] >= items[i] {
-            i -= 1;
+        let mut suffix_start = items.len() - 1;
+        while suffix_start > 0 && items[suffix_start - 1] >= items[suffix_start] {
+            suffix_start -= 1;
         }
-        if i == 0 {
+        if suffix_start == 0 {
             return false;
         }
-        let mut j = items.len() - 1;
-        while items[j] <= items[i - 1] {
-            j -= 1;
+        let mut successor = items.len() - 1;
+        while items[successor] <= items[suffix_start - 1] {
+            successor -= 1;
         }
-        items.swap(i - 1, j);
-        items[i..].reverse();
+        items.swap(suffix_start - 1, successor);
+        items[suffix_start..].reverse();
         true
     }
 
@@ -1053,7 +1060,10 @@ mod tests {
         let on = date(2024, 1, 1) + chrono::Days::new(u64::from(day));
         match open_directive("Assets:Cash", on, lamport) {
             Directive::Open(mut directive) if open => {
-                directive.currencies = currencies.iter().map(|c| (*c).to_owned()).collect();
+                directive.currencies = currencies
+                    .iter()
+                    .map(|currency| (*currency).to_owned())
+                    .collect();
                 Directive::Open(directive)
             }
             _ => close_directive("Assets:Cash", on, lamport),
@@ -1085,21 +1095,25 @@ mod tests {
             ],
         );
         let cash = "Assets:Cash";
-        let feb = date(2024, 2, 15);
+        let february = date(2024, 2, 15);
         assert!(
-            state.check_account_open(cash, feb).is_err(),
+            state.check_account_open(cash, february).is_err(),
             "authoring closes"
         );
         assert!(
-            state.check_account_opened_by(cash, feb).is_ok(),
+            state.check_account_opened_by(cash, february).is_ok(),
             "data does not"
         );
-        assert!(state.check_currency_admitted_by(cash, "USD", feb).is_ok());
+        assert!(state
+            .check_currency_admitted_by(cash, "USD", february)
+            .is_ok());
         assert!(matches!(
-            state.check_currency_admitted_by(cash, "GBP", feb),
+            state.check_currency_admitted_by(cash, "GBP", february),
             Err(ValidationError::AccountCurrencyMismatch { .. })
         ));
-        assert!(state.check_currency_admitted_by(cash, "EUR", feb).is_err());
+        assert!(state
+            .check_currency_admitted_by(cash, "EUR", february)
+            .is_err());
         assert!(state
             .check_currency_admitted_by(cash, "EUR", date(2024, 3, 1))
             .is_ok());
@@ -1107,11 +1121,13 @@ mod tests {
             state.check_account_opened_by(cash, date(2023, 12, 31)),
             Err(ValidationError::AccountNotOpen { .. })
         ));
-        assert!(state.check_account_opened_by("Assets:Other", feb).is_err());
+        assert!(state
+            .check_account_opened_by("Assets:Other", february)
+            .is_err());
 
         use std::ops::Bound;
         assert_eq!(
-            state.deciding_close_interval(cash, feb),
+            state.deciding_close_interval(cash, february),
             Some((
                 Bound::Excluded(date(2024, 2, 1)),
                 Bound::Excluded(date(2024, 3, 1))
@@ -1159,15 +1175,15 @@ mod tests {
                 .collect();
             let mut shuffled = directives.clone();
             let mut seed = order_seed;
-            for i in (1..shuffled.len()).rev() {
+            for index in (1..shuffled.len()).rev() {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                shuffled.swap(i, (seed >> 33) as usize % (i + 1));
+                shuffled.swap(index, (seed >> 33) as usize % (index + 1));
             }
             for ordered in [&directives, &shuffled] {
                 let mut state = AccountState::new();
                 apply(&mut state, ordered);
                 let fold_ever = state.events.get("Assets:Cash").and_then(|events| {
-                    events.values().any(|e| matches!(e, LifecycleEvent::Open { .. })).then(|| {
+                    events.values().any(|event| matches!(event, LifecycleEvent::Open { .. })).then(|| {
                         let last = date(2030, 1, 1);
                         union_by_fold(&state, "Assets:Cash", last).unwrap_or_else(|| {
                             // Closed at the end: the all-time union is still
@@ -1194,7 +1210,7 @@ mod tests {
                     for currency in ["USD", "EUR", "GBP"] {
                         let admitted = fold
                             .as_ref()
-                            .is_none_or(|u| u.is_empty() || u.iter().any(|c| c == currency));
+                            .is_none_or(|allowed| allowed.is_empty() || allowed.iter().any(|allowed_currency| allowed_currency == currency));
                         proptest::prop_assert_eq!(
                             state.check_currency_constraint_at("Assets:Cash", currency, at).is_ok(),
                             admitted,
@@ -1218,20 +1234,20 @@ mod tests {
         let pairs = 10_000u64;
         let mut state = AccountState::new();
         let first = date(2000, 1, 1);
-        let mut record = |directive: Directive, id: u64| {
-            state.record_lifecycle(&directive, &format!("{id:064x}"));
+        let mut record = |directive: Directive, identifier: u64| {
+            state.record_lifecycle(&directive, &format!("{identifier:064x}"));
         };
         let mut open = open_directive("Assets:Cash", first, 0);
-        if let Directive::Open(o) = &mut open {
-            o.currencies = vec!["USD".to_owned()];
+        if let Directive::Open(opened) = &mut open {
+            opened.currencies = vec!["USD".to_owned()];
         }
         record(open, 0);
         for pair in 0..pairs {
             let day = first + chrono::Days::new(2 * pair + 1);
             record(close_directive("Assets:Cash", day, 0), 2 * pair + 1);
             let mut open = open_directive("Assets:Cash", day + chrono::Days::new(1), 0);
-            if let Directive::Open(o) = &mut open {
-                o.currencies = vec!["EUR".to_owned()];
+            if let Directive::Open(opened) = &mut open {
+                opened.currencies = vec!["EUR".to_owned()];
             }
             record(open, 2 * pair + 2);
         }
@@ -1260,7 +1276,10 @@ mod tests {
     fn open_with(account: &str, on: NaiveDate, lamport: u64, currencies: &[&str]) -> Directive {
         match open_directive(account, on, lamport) {
             Directive::Open(mut open) => {
-                open.currencies = currencies.iter().map(|c| (*c).to_owned()).collect();
+                open.currencies = currencies
+                    .iter()
+                    .map(|currency| (*currency).to_owned())
+                    .collect();
                 Directive::Open(open)
             }
             other => other,
@@ -1280,7 +1299,10 @@ mod tests {
     /// Bug-catch: drop the sort and the list comes out in `HashMap` order.
     #[test]
     fn summaries_list_every_opened_account_sorted_by_name() {
-        let names: Vec<String> = (0..12).rev().map(|i| format!("Assets:A{i:02}")).collect();
+        let names: Vec<String> = (0..12)
+            .rev()
+            .map(|index| format!("Assets:A{index:02}"))
+            .collect();
         let mut directives: Vec<Directive> = names
             .iter()
             .enumerate()
@@ -1291,14 +1313,20 @@ mod tests {
         let mut expected: Vec<String> = names.clone();
         expected.sort();
         assert_eq!(
-            listed.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+            listed
+                .iter()
+                .map(|summary| summary.name.clone())
+                .collect::<Vec<_>>(),
             expected
         );
-        let a03 = listed.iter().find(|s| s.name == "Assets:A03").unwrap();
+        let a03 = listed
+            .iter()
+            .find(|summary| summary.name == "Assets:A03")
+            .unwrap();
         assert_eq!(a03.opened_on, date(2023, 6, 1), "the earliest open");
         assert!(listed
             .iter()
-            .all(|s| s.closed_on.is_none() && s.currencies.is_empty()));
+            .all(|summary| summary.closed_on.is_none() && summary.currencies.is_empty()));
     }
 
     /// 006, decision 3: `closed_on` is the date of the account's last
@@ -1336,7 +1364,10 @@ mod tests {
         );
         let mut indices: Vec<usize> = (0..directives.len()).collect();
         while next_permutation(&mut indices) {
-            let ordered: Vec<Directive> = indices.iter().map(|&i| directives[i].clone()).collect();
+            let ordered: Vec<Directive> = indices
+                .iter()
+                .map(|&index| directives[index].clone())
+                .collect();
             assert_eq!(summaries_of(&ordered), reference, "order {indices:?}");
         }
     }
@@ -1358,8 +1389,8 @@ mod tests {
         let currencies = |name: &str| {
             listed
                 .iter()
-                .find(|s| s.name == name)
-                .map(|s| s.currencies.clone())
+                .find(|summary| summary.name == name)
+                .map(|summary| summary.currencies.clone())
                 .unwrap()
         };
         assert_eq!(
@@ -1383,7 +1414,10 @@ mod tests {
             open_directive("Assets:Cash", date(2024, 1, 1), 2),
         ]);
         assert_eq!(
-            listed.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            listed
+                .iter()
+                .map(|summary| summary.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["Assets:Cash"]
         );
     }

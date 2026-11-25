@@ -1,7 +1,7 @@
 {
   "J-R1-an-accepted-node-is-no-peer": {
     "file": "crates/gl-node/src/mesh_invite.rs",
-    "old": "        peers.push(json!(reply.node_id));",
+    "old": "        peers.push(json!(reply.node_identifier));",
     "new": "",
     "runs": [
       [
@@ -15,7 +15,7 @@
   },
   "J-R2-a-join-without-join-from": {
     "file": "crates/gl-node/src/mesh_invite.rs",
-    "old": "        \"joinFrom\": invitation.node_id,",
+    "old": "        \"joinFrom\": invitation.node_identifier,",
     "new": "",
     "runs": [
       [
@@ -43,7 +43,7 @@
   },
   "J-R4-a-reply-from-another-mesh-accepted": {
     "file": "crates/gl-node/src/mesh_invite.rs",
-    "old": "    if p2p.get(\"meshId\").and_then(Value::as_str) != Some(reply.mesh_id.as_str()) {",
+    "old": "    if peer_to_peer.get(\"meshId\").and_then(Value::as_str) != Some(reply.mesh_identifier.as_str()) {",
     "new": "    if false {",
     "runs": [
       [
@@ -57,7 +57,7 @@
   },
   "J-R5-a-reply-accepted-without-p2p": {
     "file": "crates/gl-node/src/mesh_invite.rs",
-    "old": "        .filter(|p2p| p2p.get(\"enabled\") == Some(&Value::Bool(true)))",
+    "old": "        .filter(|peer_to_peer| peer_to_peer.get(\"enabled\") == Some(&Value::Bool(true)))",
     "new": "",
     "runs": [
       [

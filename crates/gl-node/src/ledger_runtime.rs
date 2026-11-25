@@ -19,34 +19,34 @@ use p2p::orphan_buffer::OrphanBuffer;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
-use crate::auth::AuthState;
-use crate::config::LedgerConfig;
+use crate::auth::AuthenticationState;
+use crate::config::LedgerConfiguration;
 use crate::graphql::broadcast::TransactionBroadcast;
-use crate::graphql::{build_schema_with_access, AppSchema, SharedLedger};
+use crate::graphql::{build_schema_with_access, ApplicationSchema, SharedLedger};
 use crate::health::HealthState;
 
 /// What a ledger needs from the node that hosts it.
 #[derive(Clone)]
 pub(crate) struct NodeSettings {
     /// `auth.enabled`.
-    pub auth_enabled: bool,
+    pub authentication_enabled: bool,
     /// The node's operator key (empty with auth off).
     pub operator_key: String,
     /// Whether GraphiQL (and so introspection) is on.
     pub graphiql: bool,
-    /// Whether strangers reach the node (L-09, `/health`): `NodeConfig::is_public`,
+    /// Whether strangers reach the node (L-09, `/health`): `NodeConfiguration::is_public`,
     /// a non-loopback bind or a TLS terminator in front (005).
     pub public_bind: bool,
     /// The node ids of the ledgers started so far, by id, with their ledger's
     /// name (003, decision 1): no two ledgers share a node key.
-    pub node_ids: NodeIds,
+    pub node_identifiers: NodeIdentifiers,
     /// The Plaid credentials and secret-store key from the environment (007),
     /// for the ledgers with `plaid.enabled`.
-    pub plaid: Arc<crate::plaid::PlaidEnv>,
+    pub plaid: Arc<crate::plaid::PlaidNodeEnvironment>,
 }
 
-/// See [`NodeSettings::node_ids`].
-pub(crate) type NodeIds = Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>;
+/// See [`NodeSettings::node_identifiers`].
+pub(crate) type NodeIdentifiers = Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>;
 
 /// A ledger's background tasks (`crate::LEDGER_TASKS`): ended by its stop.
 pub(crate) type Tasks = Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>;
@@ -75,16 +75,16 @@ pub(crate) struct StartFailed;
 /// report. A P2P ledger's key is created here on its first boot, as its start
 /// would create it.
 pub(crate) fn settle_node_keys(
-    ledgers: &[(String, LedgerConfig)],
-    node_ids: &NodeIds,
+    ledgers: &[(String, LedgerConfiguration)],
+    node_identifiers: &NodeIdentifiers,
 ) -> Vec<(String, String)> {
     let mut refused = Vec::new();
-    let mut ids = node_ids.lock().expect("node ids lock");
-    for (name, config) in ledgers {
-        let path = PathBuf::from(&config.p2p.secret_key_path);
-        let key = if config.p2p.enabled {
+    let mut identifiers = node_identifiers.lock().expect("node ids lock");
+    for (name, configuration) in ledgers {
+        let path = PathBuf::from(&configuration.peer_to_peer.secret_key_path);
+        let key = if configuration.peer_to_peer.enabled {
             crate::p2p_service::load_or_create_secret_key(&path)
-        } else if config.signing.enabled {
+        } else if configuration.signing.enabled {
             crate::p2p_service::load_secret_key(&path)
         } else {
             continue;
@@ -92,8 +92,8 @@ pub(crate) fn settle_node_keys(
         let Ok(key) = key else {
             continue;
         };
-        let id = key.author_id();
-        match ids.get(&id) {
+        let identifier = key.author_identifier();
+        match identifiers.get(&identifier) {
             Some(other) => refused.push((
                 name.clone(),
                 format!(
@@ -101,7 +101,7 @@ pub(crate) fn settle_node_keys(
                 ),
             )),
             None => {
-                ids.insert(id, name.clone());
+                identifiers.insert(identifier, name.clone());
             }
         }
     }
@@ -111,20 +111,20 @@ pub(crate) fn settle_node_keys(
 /// A started ledger: what the node serves it with, and what [`Self::stop`]
 /// shuts down.
 pub(crate) struct RunningLedger {
-    pub schema: AppSchema,
-    pub auth: AuthState,
+    pub schema: ApplicationSchema,
+    pub authentication: AuthenticationState,
     pub health: HealthState,
     /// The settings it was started with (conflict checks at runtime, 003).
-    pub config: LedgerConfig,
+    pub configuration: LedgerConfiguration,
     /// Its node id, when it has a key (signing or P2P).
-    pub node_id: Option<String>,
+    pub node_identifier: Option<String>,
     name: String,
-    node_ids: NodeIds,
+    node_identifiers: NodeIdentifiers,
     /// Every task it spawned (step 4): its stop ends them.
     tasks: Tasks,
     ledger: SharedLedger,
     file_watcher: Option<tokio::task::JoinHandle<()>>,
-    p2p_router: Option<iroh::protocol::Router>,
+    peer_to_peer_router: Option<iroh::protocol::Router>,
     /// Its bank connections, when `plaid.enabled` (007): closed first by
     /// [`Self::stop`], and by a removal before it judges the store.
     pub plaid: Option<Arc<crate::plaid::PlaidService>>,
@@ -137,7 +137,7 @@ pub(crate) struct RunningLedger {
 /// ledger's name (a `ledger` span).
 pub(crate) async fn start(
     name: &str,
-    config: &LedgerConfig,
+    configuration: &LedgerConfiguration,
     node: &NodeSettings,
 ) -> Result<RunningLedger, StartFailed> {
     use tracing::Instrument;
@@ -145,7 +145,7 @@ pub(crate) async fn start(
     let started = crate::LEDGER_TASKS
         .scope(
             Arc::clone(&tasks),
-            start_ledger(name, config, node)
+            start_ledger(name, configuration, node)
                 .instrument(tracing::info_span!("ledger", ledger = %name)),
         )
         .await;
@@ -162,7 +162,7 @@ pub(crate) async fn start(
             for task in tasks.lock().expect("ledger tasks lock").drain(..) {
                 task.abort();
             }
-            node.node_ids
+            node.node_identifiers
                 .lock()
                 .expect("node ids lock")
                 .retain(|_, owner| owner != name);
@@ -173,13 +173,13 @@ pub(crate) async fn start(
 
 async fn start_ledger(
     name: &str,
-    config: &LedgerConfig,
+    configuration: &LedgerConfiguration,
     node: &NodeSettings,
 ) -> Result<RunningLedger, StartFailed> {
     // 003: everything that can refuse the ledger is judged before anything is
     // spawned, so a refused ledger leaves no task running without its lock.
     // `auth.adminNodes` was parsed here last; it is checked first now.
-    let admin_nodes = match config.admin_node_ids() {
+    let admin_nodes = match configuration.admin_node_identifiers() {
         Ok(nodes) => nodes.map(std::sync::Arc::new),
         Err(error) => {
             error!(%error, "auth.adminNodes; this ledger is not served");
@@ -189,7 +189,7 @@ async fn start_ledger(
 
     // Ensure the ledger file's parent directory exists (§3.3). The `.bean` file
     // itself is deliberately NOT created here — see below.
-    let ledger_path = PathBuf::from(&config.ledger_path);
+    let ledger_path = PathBuf::from(&configuration.ledger_path);
     if let Err(error) = crate::ensure_ledger_parent_directory(&ledger_path) {
         error!(%error, path = %ledger_path.display(), "failed to create ledger directory");
         return Err(StartFailed);
@@ -226,14 +226,14 @@ async fn start_ledger(
     // Started under the ledger's lock, so the ledger's one secret-store
     // instance is this one; a ledger whose connections cannot be kept is not
     // served rather than served without them.
-    let plaid = if config.plaid.enabled {
-        let folder = match PathBuf::from(&config.ledger_path).parent() {
+    let plaid = if configuration.plaid.enabled {
+        let folder = match PathBuf::from(&configuration.ledger_path).parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
             _ => PathBuf::from("."),
         };
-        match crate::plaid::PlaidService::start(name, &folder, &config.plaid, &node.plaid) {
+        match crate::plaid::PlaidService::start(name, &folder, &configuration.plaid, &node.plaid) {
             Ok(service) => {
-                info!(environment = ?config.plaid.environment, "Plaid bank connections on");
+                info!(environment = ?configuration.plaid.environment, "Plaid bank connections on");
                 Some(Arc::new(service))
             }
             Err(error) => {
@@ -261,14 +261,14 @@ async fn start_ledger(
     // Format v2 (Facets A + B): the format this node writes through its API.
     // Those writes happen once the key's author id is set, so a v2 id is
     // computed over the final author.
-    let author_id = ledger::service::PLACEHOLDER_AUTHOR.to_owned();
+    let author_identifier = ledger::service::PLACEHOLDER_AUTHOR.to_owned();
     // 003 step 3 (review): the boot reads, hashes and verifies the whole file
     // — seconds for a large ledger — so it runs on the blocking pool, not on a
     // runtime worker the ledgers already started need for their P2P.
     let boot_path = ledger_path.clone();
-    let format = config.format.record_format();
+    let format = configuration.format.record_format();
     let booted = tokio::task::spawn_blocking(move || {
-        ledger::service::LedgerService::boot_emitting(&boot_path, author_id, format)
+        ledger::service::LedgerService::boot_emitting(&boot_path, author_identifier, format)
     })
     .await
     .unwrap_or_else(|panic| std::panic::resume_unwind(panic.into_panic()));
@@ -317,7 +317,7 @@ async fn start_ledger(
         warn!(
             quarantined = quarantined_count,
             unparsable_blocks = service.unparsable_block_count(),
-            ids = %service.quarantined_ids().join(", "),
+            ids = %service.quarantined_identifiers().join(", "),
             path = %ledger_path.display(),
             "{}", crate::QUARANTINE_BANNER
         );
@@ -327,7 +327,7 @@ async fn start_ledger(
     let shared_ledger: SharedLedger = Arc::new(RwLock::new(service));
 
     // The startup compaction used to run HERE, before the node key was loaded,
-    // before `set_author_id` and before `set_signer` (H-13): it rewrote the
+    // before `set_author_identifier` and before `set_signer` (H-13): it rewrote the
     // `.bean` with whatever envelope boot had — for a hand-typed record, none
     // — and the P2P tasks below started serving that file's contents before
     // the signer existed either. It now runs after the signer is installed
@@ -342,7 +342,7 @@ async fn start_ledger(
 
     // Peer registry — either from PeerNode (when P2P enabled) or empty default.
     let peer_registry: PeerRegistry;
-    let mut p2p_router = None;
+    let mut peer_to_peer_router = None;
 
     // Load the node's Ed25519 secret key ONCE, here, before anything consumes it
     // (L-04). The same 32 bytes are the iroh QUIC identity *and* the
@@ -359,8 +359,8 @@ async fn start_ledger(
     // invented one — the pre-L-04 behaviour of `build_signature_provider`,
     // preserved. Config validation already forces `signing.enabled` whenever
     // `p2p.enabled`, so the p2p branch covers both consumers.
-    let secret_key_path = PathBuf::from(&config.p2p.secret_key_path);
-    let node_secret_key = if config.p2p.enabled {
+    let secret_key_path = PathBuf::from(&configuration.peer_to_peer.secret_key_path);
+    let node_secret_key = if configuration.peer_to_peer.enabled {
         match crate::p2p_service::load_or_create_secret_key(&secret_key_path) {
             Ok(key) => Some(key),
             Err(error) => {
@@ -368,7 +368,7 @@ async fn start_ledger(
                 return Err(StartFailed);
             }
         }
-    } else if config.signing.enabled {
+    } else if configuration.signing.enabled {
         match crate::p2p_service::load_secret_key(&secret_key_path) {
             Ok(key) => Some(key),
             Err(error) => {
@@ -379,7 +379,7 @@ async fn start_ledger(
     } else {
         None
     };
-    let node_id = node_secret_key.as_ref().map(|key| key.author_id());
+    let node_identifier = node_secret_key.as_ref().map(|key| key.author_identifier());
 
     // 003, decision 1 (review M-2): a ledger's node key is its own. The same
     // key in two ledgers — a copied folder, or the config file pointed at a
@@ -389,16 +389,16 @@ async fn start_ledger(
     // config file's ledger, then the folders by name); this is the backstop
     // for a ledger started any other way.
     if let Some(secret_key) = node_secret_key.as_ref() {
-        let id = secret_key.author_id();
-        let mut ids = node.node_ids.lock().expect("node ids lock");
-        if let Some(other) = ids.get(&id).filter(|other| *other != name) {
+        let identifier = secret_key.author_identifier();
+        let mut identifiers = node.node_identifiers.lock().expect("node ids lock");
+        if let Some(other) = identifiers.get(&identifier).filter(|other| *other != name) {
             error!(
                 other_ledger = %other,
                 "this ledger's node key is also ledger \"{other}\"'s: one node id in two meshes would tie them together; give each ledger its own key; this ledger is not served"
             );
             return Err(StartFailed);
         }
-        ids.insert(id, name.to_owned());
+        identifiers.insert(identifier, name.to_owned());
     }
 
     // T80 / M-53: the author id is the key. Set here — as soon as the key is
@@ -409,11 +409,14 @@ async fn start_ledger(
     // own hand edits failed the verifier at their first boot, and turning P2P
     // on later quarantined its entire history at every boot. The P2P branch
     // below derives the same value from the endpoint and checks it matches.
-    if config.signing.enabled {
+    if configuration.signing.enabled {
         if let Some(secret_key) = node_secret_key.as_ref() {
-            let author_id = secret_key.author_id();
-            info!(author_id = %author_id, "ledger author id derived from the node key");
-            shared_ledger.write().await.set_author_id(author_id);
+            let author_identifier = secret_key.author_identifier();
+            info!(author_id = %author_identifier, "ledger author id derived from the node key");
+            shared_ledger
+                .write()
+                .await
+                .set_author_identifier(author_identifier);
         }
     }
 
@@ -425,13 +428,13 @@ async fn start_ledger(
     // One resolution, one value: the signer and the ALPN verification path both
     // receive this string, so neither reads `swarm_topic` for signature
     // purposes and the two cannot drift apart.
-    let signature_domain = config.p2p.signature_domain().to_owned();
+    let signature_domain = configuration.peer_to_peer.signature_domain().to_owned();
     // The domain doubles as a quasi-credential when it falls back to the swarm
     // topic (which is also the gossip join string), so the log names its
     // shape, never its value. R-9: with `meshId` unset on a signing node this
     // is a WARN whose remedy leads with "set p2p.meshId to your current
     // swarmTopic verbatim" — see `P2pConfig::log_signature_domain`.
-    config.p2p.log_signature_domain();
+    configuration.peer_to_peer.log_signature_domain();
 
     // Boot P2P if enabled (§3.4). Keep identity even when the allowlist is empty.
     //
@@ -440,26 +443,30 @@ async fn start_ledger(
     // are spawned further down, after the signer is installed and the first
     // compaction has run, so nothing this node serves or gossips can predate
     // its own identity.
-    let p2p_identity = if config.p2p.enabled {
+    let peer_to_peer_identity = if configuration.peer_to_peer.enabled {
         let Some(secret_key) = node_secret_key.as_ref() else {
             error!("p2p.enabled is true but no secret key was loaded; this ledger is not served");
             return Err(StartFailed);
         };
-        match crate::p2p_service::boot_p2p(&config.p2p, secret_key, config.format.wire_codec())
-            .await
+        match crate::p2p_service::boot_peer_to_peer(
+            &configuration.peer_to_peer,
+            secret_key,
+            configuration.format.wire_codec(),
+        )
+        .await
         {
             Ok(peer_node) => {
                 // §3.3.1: the ledger author IS the endpoint id. T80 set it from
                 // the key above (signing is forced on with P2P); the endpoint
                 // must agree, or this node would sign under one identity and
                 // announce another.
-                let iroh_author_id = peer_node.node_id();
-                info!(author_id = %iroh_author_id, "P2P identity derived from Iroh EndpointId");
-                let ledger_author = shared_ledger.read().await.author_id().to_owned();
-                if ledger_author != iroh_author_id {
+                let iroh_author_identifier = peer_node.node_identifier();
+                info!(author_id = %iroh_author_identifier, "P2P identity derived from Iroh EndpointId");
+                let ledger_author = shared_ledger.read().await.author_identifier().to_owned();
+                if ledger_author != iroh_author_identifier {
                     error!(
                         ledger_author = %ledger_author,
-                        endpoint_id = %iroh_author_id,
+                        endpoint_id = %iroh_author_identifier,
                         "the ledger author id derived from the node key differs from the P2P \
                          endpoint id — this ledger is not served (T80)"
                     );
@@ -479,13 +486,17 @@ async fn start_ledger(
 
                 // R-7 (T70): the anti-entropy bounds come from `p2p.antiEntropy*`,
                 // validated at boot; an absent key keeps the built-in default.
-                let limits = config.p2p.anti_entropy_limits();
+                let limits = configuration.peer_to_peer.anti_entropy_limits();
                 // H-19: the join peer (validated as allowlisted at config load).
-                let join_peer = config.p2p.join_from.as_ref().and_then(|raw| {
-                    p2p::allowlist::PeerAllowlist::parse(std::slice::from_ref(raw))
-                        .ok()
-                        .and_then(|peer| peer.bootstrap_peers().first().copied())
-                });
+                let join_peer = configuration
+                    .peer_to_peer
+                    .join_from
+                    .as_ref()
+                    .and_then(|raw| {
+                        p2p::allowlist::PeerAllowlist::parse(std::slice::from_ref(raw))
+                            .ok()
+                            .and_then(|peer| peer.bootstrap_peers().first().copied())
+                    });
                 if let Some(peer) = join_peer {
                     if shared_ledger.write().await.open_join_trust() {
                         info!(
@@ -508,9 +519,9 @@ async fn start_ledger(
                     broadcast: broadcast.clone(),
                     orphan_buffer: orphan_buffer.clone(),
                     allowlist: peer_node.allowlist().clone(),
-                    signing_enabled: config.signing.enabled,
-                    mesh_id: signature_domain.clone(),
-                    timeouts: config.p2p.anti_entropy_timeouts(),
+                    signing_enabled: configuration.signing.enabled,
+                    mesh_identifier: signature_domain.clone(),
+                    timeouts: configuration.peer_to_peer.anti_entropy_timeouts(),
                     limits,
                     limiter: crate::connection_limiter::ConnectionLimiter::new(limits),
                     // T42: one cache for the whole node — the router's clone,
@@ -520,7 +531,7 @@ async fn start_ledger(
                     supply_backoff: crate::anti_entropy_alpn::SupplyBackoff::default(),
                     join_peer,
                     // Format v2, Facet C: what this node dials and gossips in.
-                    wire_codec: config.format.wire_codec(),
+                    wire_codec: configuration.format.wire_codec(),
                 };
                 Some((peer_node, handler))
             }
@@ -543,14 +554,14 @@ async fn start_ledger(
     // ran before the signer was installed would persist an entry no peer will
     // ever accept, which is the exact failure L-11 closes.
     let Some(signer) =
-        crate::build_signature_provider(config, node_secret_key.as_ref(), &signature_domain)
+        crate::build_signature_provider(configuration, node_secret_key.as_ref(), &signature_domain)
     else {
         return Err(StartFailed);
     };
 
     // L-11: hand the service a signing callback so reconcile can stamp entries
     // the operator added by hand, exactly as `appendTransaction` stamps its own.
-    // `set_author_id` above has already run whenever signing is on (T80), so
+    // `set_author_identifier` above has already run whenever signing is on (T80), so
     // the author this signs for is the same `EndpointId` the key belongs to.
     // Installed only with signing enabled (T80, 0924 §5): a disabled provider
     // signs nothing, and installing it made the ledger report
@@ -561,12 +572,14 @@ async fn start_ledger(
         .write()
         .await
         .set_write_despite_signature_verdict(
-            config.signing.allow_writes_when_every_signature_fails,
+            configuration
+                .signing
+                .allow_writes_when_every_signature_fails,
         );
-    if config.signing.enabled {
+    if configuration.signing.enabled {
         let signer_for_reconcile = Arc::clone(&signer);
         shared_ledger.write().await.set_signer(Arc::new(
-            move |content_id: &str,
+            move |content_identifier: &str,
                   is_transaction: bool,
                   parents: &str,
                   lamport: &str,
@@ -575,7 +588,7 @@ async fn start_ledger(
                 signer_for_reconcile.sign_in(
                     p2p::union_merge::signature_version(format),
                     &security::signing::SignableMessage {
-                        content_id,
+                        content_identifier,
                         is_transaction,
                         parents,
                         lamport,
@@ -594,10 +607,10 @@ async fn start_ledger(
     // signer's own pass could not decide. Only with signing enabled: a
     // signing-off node produces and expects no signatures, and its history
     // stays unverified, which `verify_own_history` below says out loud.
-    if config.signing.enabled {
+    if configuration.signing.enabled {
         let mesh_id = signature_domain.clone();
         shared_ledger.write().await.set_verifier(Arc::new(
-            move |content_id: &str,
+            move |content_identifier: &str,
                   is_transaction: bool,
                   parents: &str,
                   lamport: &str,
@@ -607,7 +620,7 @@ async fn start_ledger(
                 security::signing::verify_signature_in(
                     p2p::union_merge::signature_version(format),
                     &security::signing::SignableMessage {
-                        content_id,
+                        content_identifier,
                         is_transaction,
                         parents,
                         lamport,
@@ -638,7 +651,7 @@ async fn start_ledger(
             let finalized = service.finalize_operator_input();
             info!(
                 finalized,
-                signing_enabled = config.signing.enabled,
+                signing_enabled = configuration.signing.enabled,
                 "operator input adopted at boot now carries this node's author id and \
                  signature; the startup compaction writes it to the .bean (H-13)"
             );
@@ -684,9 +697,9 @@ async fn start_ledger(
     // H-13 (d): the P2P tasks start only now — with the author id set, the
     // signer installed and the operator input finalised — so the first
     // directive this node ever serves or gossips already carries its identity.
-    let gossip_sender = match p2p_identity {
+    let gossip_sender = match peer_to_peer_identity {
         Some((peer_node, handler)) => {
-            p2p_router = Some(crate::p2p_service::spawn_router(
+            peer_to_peer_router = Some(crate::p2p_service::spawn_router(
                 &peer_node,
                 handler.clone(),
             ));
@@ -708,7 +721,7 @@ async fn start_ledger(
     // hand edits. Adoption itself is unconditional: see
     // `LedgerService::adopt_external_edits` for why "off" could only mean
     // "destroy the operator's edit during our own rewrite".
-    let file_watcher_handle = if config.watch_ledger_file {
+    let file_watcher_handle = if configuration.watch_ledger_file {
         let watcher_ledger = shared_ledger.clone();
         let watcher_path = ledger_path.clone();
         let handle = crate::spawn_in_span(async move {
@@ -758,7 +771,7 @@ async fn start_ledger(
                     // service-side short-circuit in `reconcile_file_staged`
                     // backs it up for anything this misses (a BOM'd file, an
                     // over-cap one).
-                    let is_own_write = match current.content_hash_hex() {
+                    let is_own_write = match current.content_hash_hexadecimal() {
                         Some(hash) => watcher_ledger.read().await.file_hash_is_current(&hash),
                         None => false,
                     };
@@ -774,8 +787,8 @@ async fn start_ledger(
                     // rest), and that rewrite is exactly the kind of write that
                     // must not run under the read-blocking write lock.
                     let permit = crate::ledger_commit::acquire_write_permit(&watcher_ledger).await;
-                    let mut svc = watcher_ledger.write().await;
-                    let committed = match svc.reconcile_file_staged() {
+                    let mut ledger_service = watcher_ledger.write().await;
+                    let committed = match ledger_service.reconcile_file_staged() {
                         Ok(result) => {
                             // M-37(b): a rejected-ONLY edit compacts too. The
                             // L-12 warning promises the canonical re-persist
@@ -785,7 +798,7 @@ async fn start_ledger(
                             // found the file gone.
                             if result.new_directives > 0
                                 || result.rejected > 0
-                                || svc.compaction_pending()
+                                || ledger_service.compaction_pending()
                             {
                                 info!(
                                     new = result.new_directives,
@@ -799,14 +812,14 @@ async fn start_ledger(
                                 // with the recovery.
                                 match crate::ledger_commit::prepare_or_recover(
                                     &watcher_ledger,
-                                    svc,
+                                    ledger_service,
                                     true,
                                     permit,
                                 )
                                 .await
                                 {
-                                    Ok((svc, pending, permit)) => {
-                                        drop(svc);
+                                    Ok((ledger_service, pending, permit)) => {
+                                        drop(ledger_service);
                                         crate::ledger_commit::commit_pending(
                                             &watcher_ledger,
                                             pending,
@@ -847,12 +860,12 @@ async fn start_ledger(
     // 002-users-and-roles: people's keys come from the ledger's access
     // records, judged on each request; the operator key stays the node's own.
     let access = crate::auth::access_source_for(
-        node.auth_enabled,
-        config,
+        node.authentication_enabled,
+        configuration,
         shared_ledger.clone(),
         admin_nodes,
     );
-    if !config.signing.enabled
+    if !configuration.signing.enabled
         && shared_ledger
             .read()
             .await
@@ -877,8 +890,8 @@ async fn start_ledger(
         access.clone(),
         plaid.clone(),
     );
-    let auth_state = AuthState {
-        enabled: node.auth_enabled,
+    let authentication_state = AuthenticationState {
+        enabled: node.authentication_enabled,
         api_key: node.operator_key.clone(),
         access,
     };
@@ -895,21 +908,21 @@ async fn start_ledger(
         ledger: shared_ledger,
         peer_registry,
         public_bind: node.public_bind,
-        auth: auth_state.clone(),
+        authentication: authentication_state.clone(),
     };
 
     Ok(RunningLedger {
         schema,
-        auth: auth_state,
+        authentication: authentication_state,
         health: health_state,
-        config: config.clone(),
-        node_id,
+        configuration: configuration.clone(),
+        node_identifier,
         name: name.to_owned(),
-        node_ids: Arc::clone(&node.node_ids),
+        node_identifiers: Arc::clone(&node.node_identifiers),
         tasks: Tasks::default(),
         ledger: ledger_for_shutdown,
         file_watcher: file_watcher_handle,
-        p2p_router,
+        peer_to_peer_router,
         plaid,
         _lock: ledger_lock,
     })
@@ -954,7 +967,7 @@ impl RunningLedger {
                            the journal is intact and will be folded in on the next boot");
         }
 
-        if let Some(router) = self.p2p_router {
+        if let Some(router) = self.peer_to_peer_router {
             if let Err(error) = router.shutdown().await {
                 warn!(%error, "P2P router shutdown error");
             }
@@ -969,10 +982,10 @@ impl RunningLedger {
         drop(crate::ledger_commit::acquire_write_permit(&self.ledger).await);
 
         // Its node id is free again (a ledger started later may have it).
-        if let Some(id) = &self.node_id {
-            let mut ids = self.node_ids.lock().expect("node ids lock");
-            if ids.get(id) == Some(&self.name) {
-                ids.remove(id);
+        if let Some(identifier) = &self.node_identifier {
+            let mut identifiers = self.node_identifiers.lock().expect("node ids lock");
+            if identifiers.get(identifier) == Some(&self.name) {
+                identifiers.remove(identifier);
             }
         }
     }
@@ -990,23 +1003,24 @@ mod tests {
 
     fn settings() -> NodeSettings {
         NodeSettings {
-            auth_enabled: true,
+            authentication_enabled: true,
             operator_key: "operator-key-for-the-runtime-tests-0123456789".to_owned(),
             graphiql: false,
             public_bind: false,
-            node_ids: NodeIds::default(),
+            node_identifiers: NodeIdentifiers::default(),
             plaid: Arc::default(),
         }
     }
 
-    fn ledger_at(path: &std::path::Path) -> LedgerConfig {
+    fn ledger_at(path: &std::path::Path) -> LedgerConfiguration {
         let file = tempfile::NamedTempFile::new().expect("config file");
         std::fs::write(file.path(), r#"{ "ledgerPath": "./data/ledger.bean" }"#).expect("write");
-        let mut config = crate::config::NodeConfig::load_from_path(&file.path().to_path_buf())
-            .expect("config")
-            .ledger_config();
-        config.ledger_path = path.to_string_lossy().into_owned();
-        config
+        let mut configuration =
+            crate::config::NodeConfiguration::load_from_path(&file.path().to_path_buf())
+                .expect("config")
+                .ledger_configuration();
+        configuration.ledger_path = path.to_string_lossy().into_owned();
+        configuration
     }
 
     /// 003: a ledger that cannot start leaves nothing behind — refused for its
@@ -1018,18 +1032,21 @@ mod tests {
     /// and a refused ledger leaves them running with no lock held.
     #[tokio::test]
     async fn a_ledger_that_cannot_start_leaves_nothing_behind() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("acme").join("ledger.bean");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("acme").join("ledger.bean");
 
         let mut bad_admins = ledger_at(&path);
         bad_admins.admin_nodes = Some(vec!["not-an-endpoint-id".to_owned()]);
         assert!(start("acme", &bad_admins, &settings()).await.is_err());
-        assert!(!dir.path().join("acme").exists(), "nothing was touched");
+        assert!(
+            !directory.path().join("acme").exists(),
+            "nothing was touched"
+        );
 
         let mut no_key = ledger_at(&path);
         no_key.signing.enabled = true;
-        no_key.p2p.mesh_id = Some("acme-mesh".to_owned());
-        no_key.p2p.secret_key_path = dir
+        no_key.peer_to_peer.mesh_identifier = Some("acme-mesh".to_owned());
+        no_key.peer_to_peer.secret_key_path = directory
             .path()
             .join("missing.secret")
             .to_string_lossy()
@@ -1050,18 +1067,18 @@ mod tests {
     /// neither keep nor remove.
     #[tokio::test]
     async fn a_ledger_with_plaid_on_needs_the_credentials_and_key() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("acme").join("ledger.bean");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("acme").join("ledger.bean");
         let mut plaid_on = ledger_at(&path);
         plaid_on.plaid.enabled = true;
 
         assert!(start("acme", &plaid_on, &settings()).await.is_err());
 
-        let with_env = NodeSettings {
-            plaid: Arc::new(crate::plaid::tests::env()),
+        let with_environment = NodeSettings {
+            plaid: Arc::new(crate::plaid::tests::environment()),
             ..settings()
         };
-        let running = start("acme", &plaid_on, &with_env)
+        let running = start("acme", &plaid_on, &with_environment)
             .await
             .expect("starts with the credentials, the lock released before");
         running.stop().await;
@@ -1076,22 +1093,24 @@ mod tests {
     /// removed ledger's tasks run on with the node.
     #[tokio::test]
     async fn a_stopped_ledger_leaves_no_task_running() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut config = ledger_at(&dir.path().join("acme.bean"));
-        config.watch_ledger_file = true;
-        let running = start("acme", &config, &settings()).await.expect("starts");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mut configuration = ledger_at(&directory.path().join("acme.bean"));
+        configuration.watch_ledger_file = true;
+        let running = start("acme", &configuration, &settings())
+            .await
+            .expect("starts");
         let tasks = running.tasks();
-        let (nested_tx, nested_rx) = tokio::sync::oneshot::channel();
+        let (nested_sender, nested_receiver) = tokio::sync::oneshot::channel();
         crate::LEDGER_TASKS
             .scope(Arc::clone(&tasks), async move {
                 crate::spawn_in_span(async move {
                     let nested = crate::spawn_in_span(std::future::pending::<()>());
-                    let _ = nested_tx.send(nested.abort_handle());
+                    let _ = nested_sender.send(nested.abort_handle());
                     std::future::pending::<()>().await
                 });
             })
             .await;
-        let nested = nested_rx.await.expect("the nested task was spawned");
+        let nested = nested_receiver.await.expect("the nested task was spawned");
         let all: Vec<tokio::task::AbortHandle> =
             tasks.lock().expect("tasks").iter().cloned().collect();
         assert_eq!(all.len(), 3, "the watcher, a task and the task it spawned");
@@ -1116,10 +1135,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_waits_for_a_write_begun_after_its_compaction() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        let dir = tempfile::tempdir().expect("tempdir");
+        let directory = tempfile::tempdir().expect("tempdir");
         let running = start(
             "acme",
-            &ledger_at(&dir.path().join("acme.bean")),
+            &ledger_at(&directory.path().join("acme.bean")),
             &settings(),
         )
         .await
@@ -1162,10 +1181,10 @@ mod tests {
     /// aborts its writes halfway.
     #[tokio::test]
     async fn a_commit_is_never_among_a_ledgers_tasks() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let directory = tempfile::tempdir().expect("tempdir");
         let running = start(
             "acme",
-            &ledger_at(&dir.path().join("acme.bean")),
+            &ledger_at(&directory.path().join("acme.bean")),
             &settings(),
         )
         .await
@@ -1190,23 +1209,25 @@ mod tests {
     /// Bug-catch: keep the claim and the ledger is refused, under any other
     /// name, as a copy of itself.
     #[tokio::test]
-    async fn a_refused_start_frees_its_node_id() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let key = dir.path().join("beta.secret");
+    async fn a_refused_start_frees_its_node_identifier() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let key = directory.path().join("beta.secret");
         crate::p2p_service::load_or_create_secret_key(&key).expect("a key");
-        let mut config = ledger_at(&dir.path().join("beta.bean"));
-        config.signing.enabled = true;
-        config.p2p.mesh_id = Some("beta-books".to_owned());
-        config.p2p.secret_key_path = key.to_string_lossy().into_owned();
+        let mut configuration = ledger_at(&directory.path().join("beta.bean"));
+        configuration.signing.enabled = true;
+        configuration.peer_to_peer.mesh_identifier = Some("beta-books".to_owned());
+        configuration.peer_to_peer.secret_key_path = key.to_string_lossy().into_owned();
         let node = settings();
-        assert!(
-            settle_node_keys(&[("beta".to_owned(), config.clone())], &node.node_ids).is_empty()
-        );
-        let mut refused = config.clone();
+        assert!(settle_node_keys(
+            &[("beta".to_owned(), configuration.clone())],
+            &node.node_identifiers
+        )
+        .is_empty());
+        let mut refused = configuration.clone();
         refused.admin_nodes = Some(vec!["not-an-endpoint-id".to_owned()]);
         assert!(start("beta", &refused, &node).await.is_err());
-        assert!(node.node_ids.lock().expect("node ids").is_empty());
-        let gamma = start("gamma", &config, &node)
+        assert!(node.node_identifiers.lock().expect("node ids").is_empty());
+        let gamma = start("gamma", &configuration, &node)
             .await
             .expect("the same key, served under another name");
         gamma.stop().await;
@@ -1220,22 +1241,22 @@ mod tests {
     /// identity the node has in the original's.
     #[tokio::test]
     async fn a_second_ledger_with_the_same_node_key_is_refused() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let original = dir.path().join("acme.secret");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let original = directory.path().join("acme.secret");
         crate::p2p_service::load_or_create_secret_key(&original).expect("a key");
-        let copy = dir.path().join("beta.secret");
+        let copy = directory.path().join("beta.secret");
         std::fs::copy(&original, &copy).expect("a copied key");
         let signing = |path: &std::path::Path, key: &std::path::Path, mesh: &str| {
-            let mut config = ledger_at(path);
-            config.signing.enabled = true;
-            config.p2p.mesh_id = Some(mesh.to_owned());
-            config.p2p.secret_key_path = key.to_string_lossy().into_owned();
-            config
+            let mut configuration = ledger_at(path);
+            configuration.signing.enabled = true;
+            configuration.peer_to_peer.mesh_identifier = Some(mesh.to_owned());
+            configuration.peer_to_peer.secret_key_path = key.to_string_lossy().into_owned();
+            configuration
         };
         let node = settings();
         let acme = start(
             "acme",
-            &signing(&dir.path().join("acme.bean"), &original, "acme"),
+            &signing(&directory.path().join("acme.bean"), &original, "acme"),
             &node,
         )
         .await
@@ -1243,7 +1264,7 @@ mod tests {
         assert!(
             start(
                 "beta",
-                &signing(&dir.path().join("beta.bean"), &copy, "beta"),
+                &signing(&directory.path().join("beta.bean"), &copy, "beta"),
                 &node
             )
             .await
@@ -1262,22 +1283,22 @@ mod tests {
     /// is served on one restart and its original on the next.
     #[test]
     fn shared_node_keys_are_settled_in_order() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let directory = tempfile::tempdir().expect("tempdir");
         let key = |name: &str, copy_of: Option<&str>| {
-            let path = dir.path().join(format!("{name}.secret"));
+            let path = directory.path().join(format!("{name}.secret"));
             match copy_of {
                 Some(original) => {
-                    std::fs::copy(dir.path().join(format!("{original}.secret")), &path)
+                    std::fs::copy(directory.path().join(format!("{original}.secret")), &path)
                         .expect("a copied key");
                 }
                 None => {
                     crate::p2p_service::load_or_create_secret_key(&path).expect("a key");
                 }
             }
-            let mut config = ledger_at(&dir.path().join(format!("{name}.bean")));
-            config.signing.enabled = true;
-            config.p2p.secret_key_path = path.to_string_lossy().into_owned();
-            (name.to_owned(), config)
+            let mut configuration = ledger_at(&directory.path().join(format!("{name}.bean")));
+            configuration.signing.enabled = true;
+            configuration.peer_to_peer.secret_key_path = path.to_string_lossy().into_owned();
+            (name.to_owned(), configuration)
         };
         let ledgers = vec![
             key("default", None),
@@ -1286,7 +1307,7 @@ mod tests {
             key("zeta", Some("beta")),
         ];
         for _ in 0..2 {
-            let refused: Vec<String> = settle_node_keys(&ledgers, &NodeIds::default())
+            let refused: Vec<String> = settle_node_keys(&ledgers, &NodeIdentifiers::default())
                 .into_iter()
                 .map(|(name, _)| name)
                 .collect();

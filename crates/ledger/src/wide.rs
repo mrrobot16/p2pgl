@@ -81,7 +81,7 @@ impl I256 {
     }
 
     /// `self × 10^exponent`, or `None` on overflow.
-    pub fn checked_mul_pow10(self, mut exponent: u32) -> Option<I256> {
+    pub fn checked_multiply_by_power_of_ten(self, mut exponent: u32) -> Option<I256> {
         let mut limbs = self.limbs;
         while exponent > 0 {
             let step = exponent.min(19);
@@ -121,13 +121,13 @@ impl I256 {
         I256::with_sign(self.negative, quotient)
     }
 
-    /// The value as an `i128` when its magnitude is at most `max_magnitude`.
-    pub fn to_i128_within(self, max_magnitude: u128) -> Option<i128> {
+    /// The value as an `i128` when its magnitude is at most `maximum_magnitude`.
+    pub fn to_i128_within(self, maximum_magnitude: u128) -> Option<i128> {
         if self.limbs[2] != 0 || self.limbs[3] != 0 {
             return None;
         }
         let magnitude = u128::from(self.limbs[0]) | (u128::from(self.limbs[1]) << 64);
-        if magnitude > max_magnitude || magnitude > i128::MAX as u128 {
+        if magnitude > maximum_magnitude || magnitude > i128::MAX as u128 {
             return None;
         }
         let value = magnitude as i128;
@@ -160,15 +160,15 @@ impl Ord for I256 {
     }
 }
 
-fn compare_magnitudes(a: &[u64; 4], b: &[u64; 4]) -> Ordering {
-    a.iter().rev().cmp(b.iter().rev())
+fn compare_magnitudes(left: &[u64; 4], right: &[u64; 4]) -> Ordering {
+    left.iter().rev().cmp(right.iter().rev())
 }
 
-fn add_magnitudes(a: &[u64; 4], b: &[u64; 4]) -> Option<[u64; 4]> {
+fn add_magnitudes(left: &[u64; 4], right: &[u64; 4]) -> Option<[u64; 4]> {
     let mut out = [0u64; 4];
     let mut carry = false;
     for index in 0..4 {
-        let (sum, first) = a[index].overflowing_add(b[index]);
+        let (sum, first) = left[index].overflowing_add(right[index]);
         let (sum, second) = sum.overflowing_add(u64::from(carry));
         out[index] = sum;
         carry = first || second;
@@ -177,11 +177,11 @@ fn add_magnitudes(a: &[u64; 4], b: &[u64; 4]) -> Option<[u64; 4]> {
 }
 
 /// `a − b` for `a ≥ b` (magnitudes).
-fn subtract_magnitudes(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+fn subtract_magnitudes(left: &[u64; 4], right: &[u64; 4]) -> [u64; 4] {
     let mut out = [0u64; 4];
     let mut borrow = false;
     for index in 0..4 {
-        let (difference, first) = a[index].overflowing_sub(b[index]);
+        let (difference, first) = left[index].overflowing_sub(right[index]);
         let (difference, second) = difference.overflowing_sub(u64::from(borrow));
         out[index] = difference;
         borrow = first || second;
@@ -277,7 +277,7 @@ mod tests {
         let mut value = I256::ZERO;
         for digit in digits.bytes() {
             value = value
-                .checked_mul_pow10(1)
+                .checked_multiply_by_power_of_ten(1)
                 .and_then(|shifted| shifted.checked_add(I256::from_i128(i128::from(digit - b'0'))))
                 .expect("literal fits");
         }
@@ -288,28 +288,39 @@ mod tests {
         }
     }
 
-    const MAX_256: &str =
+    const MAXIMUM_256: &str =
         "115792089237316195423570985008687907853269984665640564039457584007913129639935";
 
     #[test]
     fn edge_values_and_sign() {
-        let max = big(MAX_256);
-        assert_eq!(max.limbs, [u64::MAX; 4]);
-        assert!(max.checked_add(I256::from_i128(1)).is_none());
-        assert!(max.negated().checked_add(I256::from_i128(-1)).is_none());
+        let maximum = big(MAXIMUM_256);
+        assert_eq!(maximum.limbs, [u64::MAX; 4]);
+        assert!(maximum.checked_add(I256::from_i128(1)).is_none());
+        assert!(maximum.negated().checked_add(I256::from_i128(-1)).is_none());
         assert_eq!(
-            max.checked_add(max.negated()),
+            maximum.checked_add(maximum.negated()),
             Some(I256::ZERO),
             "x + (−x) is a non-negative zero"
         );
         assert!(!I256::ZERO.negated().is_negative());
         assert_eq!(I256::ZERO.negated(), I256::ZERO);
-        assert!(max.checked_mul_pow10(1).is_none());
-        assert_eq!(I256::ZERO.checked_mul_pow10(76), Some(I256::ZERO));
-        assert_eq!(big("1").checked_mul_pow10(78), None, "10^78 > 2^256");
-        assert_eq!(big("2").checked_mul_pow10(77), None, "2 × 10^77 > 2^256");
+        assert!(maximum.checked_multiply_by_power_of_ten(1).is_none());
         assert_eq!(
-            big("1").checked_mul_pow10(77),
+            I256::ZERO.checked_multiply_by_power_of_ten(76),
+            Some(I256::ZERO)
+        );
+        assert_eq!(
+            big("1").checked_multiply_by_power_of_ten(78),
+            None,
+            "10^78 > 2^256"
+        );
+        assert_eq!(
+            big("2").checked_multiply_by_power_of_ten(77),
+            None,
+            "2 × 10^77 > 2^256"
+        );
+        assert_eq!(
+            big("1").checked_multiply_by_power_of_ten(77),
             Some(big(&format!("1{}", "0".repeat(77))))
         );
         for value in [i128::MIN + 1, -1, 0, 1, i128::MAX] {
@@ -319,21 +330,21 @@ mod tests {
             );
         }
         assert_eq!(I256::from_i128(i128::MIN).to_i128_within(u128::MAX), None);
-        let mantissa_max = (1u128 << 96) - 1;
-        let at_max = I256::from_i128(mantissa_max as i128);
+        let mantissa_maximum = (1u128 << 96) - 1;
+        let at_maximum = I256::from_i128(mantissa_maximum as i128);
         assert_eq!(
-            at_max.to_i128_within(mantissa_max),
-            Some(mantissa_max as i128)
+            at_maximum.to_i128_within(mantissa_maximum),
+            Some(mantissa_maximum as i128)
         );
         assert_eq!(
-            at_max.negated().to_i128_within(mantissa_max),
-            Some(-(mantissa_max as i128))
+            at_maximum.negated().to_i128_within(mantissa_maximum),
+            Some(-(mantissa_maximum as i128))
         );
         assert_eq!(
-            at_max
+            at_maximum
                 .checked_add(I256::from_i128(1))
                 .unwrap()
-                .to_i128_within(mantissa_max),
+                .to_i128_within(mantissa_maximum),
             None
         );
         assert!(big("-5") < big("3") && big("-5") < big("-3") && big("7") > big("3"));
@@ -404,9 +415,9 @@ mod tests {
             assert_eq!(big(&below).div_pow10_round_half_even(dropped), big("1"));
         }
         // The largest magnitude still rounds without overflow.
-        let max = big(MAX_256);
+        let maximum = big(MAXIMUM_256);
         assert_eq!(
-            max.div_pow10_round_half_even(1),
+            maximum.div_pow10_round_half_even(1),
             big("11579208923731619542357098500868790785326998466564056403945758400791312963994")
         );
         assert_eq!(big("7").div_pow10_round_half_even(0), big("7"));

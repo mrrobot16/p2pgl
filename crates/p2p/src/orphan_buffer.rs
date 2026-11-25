@@ -24,9 +24,9 @@ use ledger::model::Directive;
 use crate::anti_entropy::RefusalCache;
 
 /// Maximum number of orphans to buffer.
-pub const MAX_ORPHANS: usize = 10_000;
+pub const MAXIMUM_ORPHANS: usize = 10_000;
 /// Maximum orphans attributed to a single peer (M-3).
-pub const MAX_ORPHANS_PER_PEER: usize = 1_000;
+pub const MAXIMUM_ORPHANS_PER_PEER: usize = 1_000;
 
 /// Maximum total *cost* of buffered orphans in bytes (0820-L8, 0902-L20).
 ///
@@ -41,21 +41,22 @@ pub const MAX_ORPHANS_PER_PEER: usize = 1_000;
 /// list that grows with the merge width) and both reverse indexes rode free. An
 /// envelope-heavy directive therefore cost the budget a small fraction of what
 /// it cost the allocator; see [`entry_cost_bytes`].
-pub const MAX_ORPHAN_BYTES: usize = 64 * 1024 * 1024;
-/// Maximum cost in bytes attributed to a single peer. See [`MAX_ORPHAN_BYTES`].
-pub const MAX_ORPHAN_BYTES_PER_PEER: usize = 16 * 1024 * 1024;
+pub const MAXIMUM_ORPHAN_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum cost in bytes attributed to a single peer. See [`MAXIMUM_ORPHAN_BYTES`].
+pub const MAXIMUM_ORPHAN_BYTES_PER_PEER: usize = 16 * 1024 * 1024;
 
 /// Maximum age for an orphan entry.
-pub const MAX_ORPHAN_AGE: Duration = Duration::from_secs(3600); // 1 hour
+pub const MAXIMUM_ORPHAN_AGE: Duration = Duration::from_secs(3600); // 1 hour
 
 /// Cadence for the background TTL sweep (L-20).
 ///
-/// Derived from [`MAX_ORPHAN_AGE`] rather than configured: it is not a policy
+/// Derived from [`MAXIMUM_ORPHAN_AGE`] rather than configured: it is not a policy
 /// knob, it is how often the policy is applied. A quarter of the TTL bounds how
 /// long an expired entry can keep holding budget at 25% of its own lifetime,
 /// for four sweeps per TTL over a buffer that is empty on a quiet mesh — which
 /// is exactly the case this timer exists for.
-pub const ORPHAN_EVICTION_INTERVAL: Duration = Duration::from_secs(MAX_ORPHAN_AGE.as_secs() / 4);
+pub const ORPHAN_EVICTION_INTERVAL: Duration =
+    Duration::from_secs(MAXIMUM_ORPHAN_AGE.as_secs() / 4);
 
 /// Prefix of the envelope metadata keys excluded from the economic body.
 ///
@@ -115,7 +116,7 @@ impl OrphanInsert {
 #[derive(Debug, Clone)]
 pub struct OrphanEntry {
     /// The content ID of this directive.
-    pub id: String,
+    pub identifier: String,
     /// The directive waiting for its parents.
     pub directive: Directive,
     /// The parent txids that are currently missing.
@@ -166,7 +167,7 @@ fn envelope_bytes(metadata: &BTreeMap<String, String>) -> usize {
 /// little, so that the budgets bound resident memory rather than tracking one
 /// summand of it.
 fn entry_cost_bytes(
-    id: &str,
+    identifier: &str,
     directive: &Directive,
     missing_parents: &[String],
     missing_accounts: &[String],
@@ -188,13 +189,13 @@ fn entry_cost_bytes(
         .map(|waited_on| {
             waited_on
                 .len()
-                .saturating_add(id.len())
+                .saturating_add(identifier.len())
                 .saturating_add(INDEX_ENTRY_OVERHEAD_BYTES)
         })
         .sum();
 
     ENTRY_OVERHEAD_BYTES
-        .saturating_add(id.len())
+        .saturating_add(identifier.len())
         .saturating_add(body)
         .saturating_add(envelope)
         .saturating_add(index)
@@ -234,17 +235,17 @@ pub struct OrphanBuffer {
     peer_bytes: HashMap<String, usize>,
     /// Total buffered cost in bytes.
     total_bytes: usize,
-    /// Global byte budget (`MAX_ORPHAN_BYTES`; overridable in tests).
-    max_bytes: usize,
-    /// Per-peer byte budget (`MAX_ORPHAN_BYTES_PER_PEER`; overridable in tests).
-    max_bytes_per_peer: usize,
+    /// Global byte budget (`MAXIMUM_ORPHAN_BYTES`; overridable in tests).
+    maximum_bytes: usize,
+    /// Per-peer byte budget (`MAXIMUM_ORPHAN_BYTES_PER_PEER`; overridable in tests).
+    maximum_bytes_per_peer: usize,
     /// A lower bound on every resident entry's `buffered_at` (L-54).
     ///
     /// `insert_waiting` used to run the full O(n) TTL sweep on EVERY insert —
     /// and `drain_orphans` re-buffers a freed entry through `insert_waiting`,
     /// under both the ledger and the buffer write locks, so a drain releasing k
     /// account-waiting entries paid k full passes over the buffer. Nothing can
-    /// have expired before `oldest_buffered_at + MAX_ORPHAN_AGE`, so a sweep
+    /// have expired before `oldest_buffered_at + MAXIMUM_ORPHAN_AGE`, so a sweep
     /// before then is pure waste; this makes the check O(1) and a pass happen
     /// only once something may genuinely be stale.
     ///
@@ -273,7 +274,7 @@ pub struct OrphanBuffer {
     /// Parent links of directives this buffer had to REFUSE for lack of room
     /// (T83 / L-95): id → the parents it was missing, and when that was seen.
     ///
-    /// A chain longer than [`MAX_ORPHANS_PER_PEER`], delivered in advert (hex)
+    /// A chain longer than [`MAXIMUM_ORPHANS_PER_PEER`], delivered in advert (hex)
     /// order, used to join a few directives per round: once the buffer was
     /// full, a directive whose parent had not yet arrived was dropped, and
     /// the next round fetched the chain in the same order again. The links
@@ -281,36 +282,36 @@ pub struct OrphanBuffer {
     /// ancestors-first ([`crate::anti_entropy::order_want_ancestors_first`]),
     /// so the chain arrives parent before child and stages without buffering.
     /// A hint only — it orders what is asked for, never what is accepted —
-    /// bounded by [`MAX_PARENT_HINT_IDS`] ids and aged out with the orphans.
+    /// bounded by [`MAXIMUM_PARENT_HINT_IDENTIFIERS`] ids and aged out with the orphans.
     ///
     /// T88 / L-107, decision (28): each hint also names the peer whose
     /// delivery left it, and no peer may hold more than
-    /// [`MAX_PARENT_HINT_IDS_PER_PEER`] of the table — before T88 one peer
+    /// [`MAXIMUM_PARENT_HINT_IDENTIFIERS_PER_PEER`] of the table — before T88 one peer
     /// serving ~33k orphans that name absent parents filled it for everyone,
     /// and an honest chain join crawled at the pre-T83 speed.
     parent_hints: HashMap<String, (Vec<String>, Instant, Option<String>)>,
     /// Ids held in `parent_hints` per delivering peer (T88).
-    parent_hint_ids_per_peer: HashMap<String, usize>,
+    parent_hint_identifiers_per_peer: HashMap<String, usize>,
     /// Every hint recorded, oldest first, with its time (T95 / L-134). Expiry
     /// pops the aged front only — T88 kept a lower bound and swept the whole
     /// table each time it moved, one full pass per distinct expiring time. An
     /// entry whose hint has since been forgotten or replaced is skipped.
     hint_order: std::collections::VecDeque<(Instant, String)>,
     /// Ids held in `parent_hints`, keys and parents together.
-    parent_hint_ids: usize,
+    parent_hint_identifiers: usize,
 }
 
 /// The most ids [`OrphanBuffer`]'s parent hints hold, keys and parents
 /// counted (T83 / L-95): 65,536 64-character ids, ~4 MiB of id text. Past it
 /// a hint is not recorded (after expired ones are dropped); a hint only
 /// orders the next Want, so a full table costs speed, never correctness.
-pub const MAX_PARENT_HINT_IDS: usize = 65_536;
+pub const MAXIMUM_PARENT_HINT_IDENTIFIERS: usize = 65_536;
 
-/// The most of [`MAX_PARENT_HINT_IDS`] one delivering peer's refused orphans
+/// The most of [`MAXIMUM_PARENT_HINT_IDENTIFIERS`] one delivering peer's refused orphans
 /// may hold (T88 / L-107, decision (28)): a quarter, 16,384 ids — the links of
 /// an ~8,000-directive chain past the per-peer orphan cap — so at least three
 /// other peers' hints always fit beside a hostile one's.
-pub const MAX_PARENT_HINT_IDS_PER_PEER: usize = MAX_PARENT_HINT_IDS / 4;
+pub const MAXIMUM_PARENT_HINT_IDENTIFIERS_PER_PEER: usize = MAXIMUM_PARENT_HINT_IDENTIFIERS / 4;
 
 impl OrphanBuffer {
     pub fn new() -> Self {
@@ -324,8 +325,8 @@ impl OrphanBuffer {
             peer_counts: HashMap::new(),
             peer_bytes: HashMap::new(),
             total_bytes: 0,
-            max_bytes: MAX_ORPHAN_BYTES,
-            max_bytes_per_peer: MAX_ORPHAN_BYTES_PER_PEER,
+            maximum_bytes: MAXIMUM_ORPHAN_BYTES,
+            maximum_bytes_per_peer: MAXIMUM_ORPHAN_BYTES_PER_PEER,
             oldest_buffered_at: None,
             #[cfg(test)]
             sweeps: 0,
@@ -333,26 +334,26 @@ impl OrphanBuffer {
             filter_steps: std::sync::atomic::AtomicUsize::new(0),
             refusals: RefusalCache::new(),
             parent_hints: HashMap::new(),
-            parent_hint_ids_per_peer: HashMap::new(),
+            parent_hint_identifiers_per_peer: HashMap::new(),
             hint_order: std::collections::VecDeque::new(),
-            parent_hint_ids: 0,
+            parent_hint_identifiers: 0,
         }
     }
 
     /// The parents `id` is known to be missing — from its buffered entry, or
     /// from the hint left when it was refused for lack of room (T83 / L-95).
     /// Empty when nothing is known.
-    pub fn known_missing_parents(&self, id: &str) -> Vec<String> {
+    pub fn known_missing_parents(&self, identifier: &str) -> Vec<String> {
         if let Some(entry) = self
             .copies
-            .get(id)
+            .get(identifier)
             .and_then(|peers| peers.first())
-            .and_then(|peer| self.entries.get(&(id.to_owned(), peer.clone())))
+            .and_then(|peer| self.entries.get(&(identifier.to_owned(), peer.clone())))
         {
             return entry.missing_parents.clone();
         }
         self.parent_hints
-            .get(id)
+            .get(identifier)
             .map(|(parents, _, _)| parents.clone())
             .unwrap_or_default()
     }
@@ -363,24 +364,28 @@ impl OrphanBuffer {
     /// another peer's copy, a peer that signed its own envelopes of an honest
     /// chain naming each record's CHILD as its parent turned the honest peer's
     /// Want child-first, one record per exchange.
-    pub fn known_missing_parents_from(&self, peer: &str, id: &str) -> Vec<String> {
-        if let Some(entry) = self.entries.get(&(id.to_owned(), Some(peer.to_owned()))) {
+    pub fn known_missing_parents_from(&self, peer: &str, identifier: &str) -> Vec<String> {
+        if let Some(entry) = self
+            .entries
+            .get(&(identifier.to_owned(), Some(peer.to_owned())))
+        {
             return entry.missing_parents.clone();
         }
         self.parent_hints
-            .get(id)
+            .get(identifier)
             .filter(|(_, _, from)| from.as_deref() == Some(peer))
             .map(|(parents, _, _)| parents.clone())
             .unwrap_or_default()
     }
 
     /// `peer`'s own buffered copy of `id` (T102).
-    fn own_copy(&self, peer: &str, id: &str) -> Option<&OrphanEntry> {
-        self.entries.get(&(id.to_owned(), Some(peer.to_owned())))
+    fn own_copy(&self, peer: &str, identifier: &str) -> Option<&OrphanEntry> {
+        self.entries
+            .get(&(identifier.to_owned(), Some(peer.to_owned())))
     }
 
     /// The ids `peer` has a buffered copy or a hint of (T102 / L-152).
-    fn ids_from(&self, peer: &str) -> impl Iterator<Item = &str> + '_ {
+    fn identifiers_from(&self, peer: &str) -> impl Iterator<Item = &str> + '_ {
         self.by_peer
             .get(peer)
             .into_iter()
@@ -395,11 +400,11 @@ impl OrphanBuffer {
     /// lookups only, not for the filters.
     pub fn parents_named_by(&self, peer: &str) -> Vec<String> {
         let mut parents: HashSet<&str> = HashSet::new();
-        for id in self.ids_from(peer) {
-            if let Some(entry) = self.own_copy(peer, id) {
+        for identifier in self.identifiers_from(peer) {
+            if let Some(entry) = self.own_copy(peer, identifier) {
                 parents.extend(entry.missing_parents.iter().map(String::as_str));
             }
-            if let Some((hinted, _, from)) = self.parent_hints.get(id) {
+            if let Some((hinted, _, from)) = self.parent_hints.get(identifier) {
                 if from.as_deref() == Some(peer) {
                     parents.extend(hinted.iter().map(String::as_str));
                 }
@@ -428,9 +433,9 @@ impl OrphanBuffer {
         if doomed.is_empty() && not_buffered.is_empty() {
             return (0, 0);
         }
-        want.retain(|id| !doomed.contains(id));
+        want.retain(|identifier| !doomed.contains(identifier));
         let after_doomed = want.len();
-        want.retain(|id| !not_buffered.contains(id));
+        want.retain(|identifier| !not_buffered.contains(identifier));
         (before - after_doomed, after_doomed - want.len())
     }
 
@@ -475,7 +480,7 @@ impl OrphanBuffer {
             return 0;
         }
         let before = want.len();
-        want.retain(|id| !doomed.contains(id));
+        want.retain(|identifier| !doomed.contains(identifier));
         before - want.len()
     }
 
@@ -492,15 +497,15 @@ impl OrphanBuffer {
         // What `peer`'s own copy of `id` says it waits on — `None` when this
         // node has no copy of it from `peer`, or that copy also waits on an
         // account.
-        let judged = |id: &str| -> Option<&[String]> {
-            if let Some(entry) = self.own_copy(peer, id) {
+        let judged = |identifier: &str| -> Option<&[String]> {
+            if let Some(entry) = self.own_copy(peer, identifier) {
                 return entry
                     .missing_accounts
                     .is_empty()
                     .then_some(entry.missing_parents.as_slice());
             }
             self.parent_hints
-                .get(id)
+                .get(identifier)
                 .filter(|(_, _, from)| from.as_deref() == Some(peer))
                 .map(|(parents, _, _)| parents.as_slice())
         };
@@ -508,8 +513,8 @@ impl OrphanBuffer {
         let mut verdict: HashMap<&str, bool> = HashMap::new();
         let mut on_stack: HashSet<&str> = HashSet::new();
         let roots: Vec<&str> = self
-            .ids_from(peer)
-            .filter(|id| wanted.contains(id))
+            .identifiers_from(peer)
+            .filter(|identifier| wanted.contains(identifier))
             .collect();
         for root in roots {
             #[cfg(test)]
@@ -534,11 +539,11 @@ impl OrphanBuffer {
                 #[cfg(test)]
                 self.filter_steps
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let (id, parents, next, doomed) = *frame;
+                let (identifier, parents, next, doomed) = *frame;
                 if !doomed || next == parents.len() {
                     stack.pop();
-                    on_stack.remove(id);
-                    verdict.insert(id, doomed);
+                    on_stack.remove(identifier);
+                    verdict.insert(identifier, doomed);
                     if let Some(caller) = stack.last_mut() {
                         caller.3 &= doomed;
                     }
@@ -575,7 +580,7 @@ impl OrphanBuffer {
         verdict
             .into_iter()
             .filter(|(_, doomed)| *doomed)
-            .map(|(id, _)| id.to_owned())
+            .map(|(identifier, _)| identifier.to_owned())
             .collect()
     }
 
@@ -601,7 +606,7 @@ impl OrphanBuffer {
             return 0;
         }
         let before = want.len();
-        want.retain(|id| !dropped.contains(id));
+        want.retain(|identifier| !dropped.contains(identifier));
         before - want.len()
     }
 
@@ -610,7 +615,7 @@ impl OrphanBuffer {
     /// (67): a copy with a recorded missing parent `holds` says this node now
     /// has — one that arrived through the `.bean` or another path that drains
     /// nothing — is kept in the Want: the exchange re-delivers it and it
-    /// stages at once. T95 dropped it for up to [`MAX_ORPHAN_AGE`]. T102 /
+    /// stages at once. T95 dropped it for up to [`MAXIMUM_ORPHAN_AGE`]. T102 /
     /// L-152: the roots are `peer`'s own buffered ids, not the whole Want.
     fn buffered_from_and_stuck(
         &self,
@@ -622,15 +627,16 @@ impl OrphanBuffer {
         // `peer`'s own buffered copy, waiting on parents only — one also
         // waiting on an account is kept, as in `retain_not_doomed` (the `open`
         // may be in this Want) — and none of them held here already.
-        let own = |id: &str| -> Option<&[String]> {
-            self.own_copy(peer, id)
+        let own = |identifier: &str| -> Option<&[String]> {
+            self.own_copy(peer, identifier)
                 .filter(|entry| {
                     entry.missing_accounts.is_empty()
                         && !entry.missing_parents.iter().any(|parent| holds(parent))
                 })
                 .map(|entry| entry.missing_parents.as_slice())
         };
-        let in_want = |id: &str| wanted.contains(id) && !already_dropped.contains(id);
+        let in_want =
+            |identifier: &str| wanted.contains(identifier) && !already_dropped.contains(identifier);
         // `true`: keep in the Want (not buffered from `peer`, or releasable).
         let mut keep: HashMap<&str, bool> = HashMap::new();
         let mut on_stack: HashSet<&str> = HashSet::new();
@@ -640,7 +646,7 @@ impl OrphanBuffer {
             .into_iter()
             .flatten()
             .map(String::as_str)
-            .filter(|id| in_want(id))
+            .filter(|identifier| in_want(identifier))
             .collect();
         for root in roots {
             if keep.contains_key(root) {
@@ -654,11 +660,11 @@ impl OrphanBuffer {
             let mut stack: Vec<(&str, &[String], usize, bool)> = vec![(root, parents, 0, false)];
             on_stack.insert(root);
             while let Some(frame) = stack.last_mut() {
-                let (id, parents, next, releasable) = *frame;
+                let (identifier, parents, next, releasable) = *frame;
                 if releasable || next == parents.len() {
                     stack.pop();
-                    on_stack.remove(id);
-                    keep.insert(id, releasable);
+                    on_stack.remove(identifier);
+                    keep.insert(identifier, releasable);
                     if let Some(caller) = stack.last_mut() {
                         caller.3 |= releasable;
                     }
@@ -686,7 +692,7 @@ impl OrphanBuffer {
         }
         keep.into_iter()
             .filter(|(_, kept)| !*kept)
-            .map(|(id, _)| id.to_owned())
+            .map(|(identifier, _)| identifier.to_owned())
             .collect()
     }
 
@@ -695,37 +701,37 @@ impl OrphanBuffer {
     /// `from_peer`'s share (T88 / L-107).
     fn remember_parent_hint(
         &mut self,
-        id: &str,
+        identifier: &str,
         parents: &[String],
         now: Instant,
         from_peer: Option<&str>,
     ) {
-        if parents.is_empty() || self.parent_hints.contains_key(id) {
+        if parents.is_empty() || self.parent_hints.contains_key(identifier) {
             return;
         }
         let cost = 1 + parents.len();
         let peer_held = |this: &Self| {
             from_peer
-                .and_then(|peer| this.parent_hint_ids_per_peer.get(peer))
+                .and_then(|peer| this.parent_hint_identifiers_per_peer.get(peer))
                 .copied()
                 .unwrap_or(0)
         };
-        if self.parent_hint_ids + cost > MAX_PARENT_HINT_IDS
-            || peer_held(self) + cost > MAX_PARENT_HINT_IDS_PER_PEER
+        if self.parent_hint_identifiers + cost > MAXIMUM_PARENT_HINT_IDENTIFIERS
+            || peer_held(self) + cost > MAXIMUM_PARENT_HINT_IDENTIFIERS_PER_PEER
         {
             // Expired hints first — only when one may have aged out, so a
             // peer at its share cannot make every refusal a full pass.
             self.sweep_expired_hints(now);
-            if self.parent_hint_ids + cost > MAX_PARENT_HINT_IDS
-                || peer_held(self) + cost > MAX_PARENT_HINT_IDS_PER_PEER
+            if self.parent_hint_identifiers + cost > MAXIMUM_PARENT_HINT_IDENTIFIERS
+                || peer_held(self) + cost > MAXIMUM_PARENT_HINT_IDENTIFIERS_PER_PEER
             {
                 return;
             }
         }
-        self.parent_hint_ids += cost;
+        self.parent_hint_identifiers += cost;
         if let Some(peer) = from_peer {
             *self
-                .parent_hint_ids_per_peer
+                .parent_hint_identifiers_per_peer
                 .entry(peer.to_owned())
                 .or_insert(0) += cost;
         }
@@ -734,69 +740,69 @@ impl OrphanBuffer {
         // was always dropped and that hint never expired — it held its share
         // of the peer's and the table's budget until its id arrived.
         self.parent_hints.insert(
-            id.to_owned(),
+            identifier.to_owned(),
             (parents.to_vec(), now, from_peer.map(str::to_owned)),
         );
         if let Some(peer) = from_peer {
             self.hints_by_peer
                 .entry(peer.to_owned())
                 .or_default()
-                .insert(id.to_owned());
+                .insert(identifier.to_owned());
         }
-        self.hint_order.push_back((now, id.to_owned()));
+        self.hint_order.push_back((now, identifier.to_owned()));
         // Forgotten hints leave their entry behind until it ages out; a peer
         // churning hints must not grow the queue past twice the hints the
         // table can hold. A hint costs at least two ids (its own and one
         // parent — none is recorded without a parent), so the table holds at
-        // most `MAX_PARENT_HINT_IDS / 2` hints. D6 (`docs/audits/RESIDUALS.md`):
+        // most `MAXIMUM_PARENT_HINT_IDENTIFIERS / 2` hints. D6 (`docs/audits/RESIDUALS.md`):
         // this compared the queue's HINTS with the table's IDS, `2 × 65,536`,
         // which is four times the live maximum.
-        if self.hint_order.len() > 2 * (MAX_PARENT_HINT_IDS / 2) {
+        if self.hint_order.len() > 2 * (MAXIMUM_PARENT_HINT_IDENTIFIERS / 2) {
             let hints = &self.parent_hints;
-            self.hint_order.retain(|(seen, id)| {
+            self.hint_order.retain(|(seen, identifier)| {
                 hints
-                    .get(id)
+                    .get(identifier)
                     .is_some_and(|(_, recorded, _)| recorded == seen)
             });
         }
     }
 
-    /// Drop hints older than [`MAX_ORPHAN_AGE`] (T95 / L-134): pop the aged
+    /// Drop hints older than [`MAXIMUM_ORPHAN_AGE`] (T95 / L-134): pop the aged
     /// front of `hint_order`, forgetting each hint still recorded at that
     /// time — the work is the number of expired hints, never the table.
     fn sweep_expired_hints(&mut self, now: Instant) {
         while let Some((seen, _)) = self.hint_order.front() {
-            if now.saturating_duration_since(*seen) < MAX_ORPHAN_AGE {
+            if now.saturating_duration_since(*seen) < MAXIMUM_ORPHAN_AGE {
                 break;
             }
-            let Some((seen, id)) = self.hint_order.pop_front() else {
+            let Some((seen, identifier)) = self.hint_order.pop_front() else {
                 break;
             };
             if self
                 .parent_hints
-                .get(&id)
+                .get(&identifier)
                 .is_some_and(|(_, recorded, _)| *recorded == seen)
             {
-                self.forget_parent_hint(&id);
+                self.forget_parent_hint(&identifier);
             }
         }
     }
 
     /// Forget the hint for `id` (it was buffered, or it arrived).
-    fn forget_parent_hint(&mut self, id: &str) {
-        if let Some((parents, _, peer)) = self.parent_hints.remove(id) {
+    fn forget_parent_hint(&mut self, identifier: &str) {
+        if let Some((parents, _, peer)) = self.parent_hints.remove(identifier) {
             let cost = 1 + parents.len();
-            self.parent_hint_ids = self.parent_hint_ids.saturating_sub(cost);
+            self.parent_hint_identifiers = self.parent_hint_identifiers.saturating_sub(cost);
             if let Some(peer) = peer {
-                if let Some(held) = self.parent_hint_ids_per_peer.get_mut(&peer) {
+                if let Some(held) = self.parent_hint_identifiers_per_peer.get_mut(&peer) {
                     *held = held.saturating_sub(cost);
                     if *held == 0 {
-                        self.parent_hint_ids_per_peer.remove(&peer);
+                        self.parent_hint_identifiers_per_peer.remove(&peer);
                     }
                 }
-                if let Some(ids) = self.hints_by_peer.get_mut(&peer) {
-                    ids.remove(id);
-                    if ids.is_empty() {
+                if let Some(identifiers) = self.hints_by_peer.get_mut(&peer) {
+                    identifiers.remove(identifier);
+                    if identifiers.is_empty() {
                         self.hints_by_peer.remove(&peer);
                     }
                 }
@@ -816,10 +822,10 @@ impl OrphanBuffer {
 
     /// Test-only constructor with small byte budgets.
     #[cfg(test)]
-    fn with_byte_budgets(max_bytes: usize, max_bytes_per_peer: usize) -> Self {
+    fn with_byte_budgets(maximum_bytes: usize, maximum_bytes_per_peer: usize) -> Self {
         OrphanBuffer {
-            max_bytes,
-            max_bytes_per_peer,
+            maximum_bytes,
+            maximum_bytes_per_peer,
             ..Self::new()
         }
     }
@@ -827,24 +833,36 @@ impl OrphanBuffer {
     /// Buffer an orphan waiting for missing parents.
     pub fn insert(
         &mut self,
-        id: String,
+        identifier: String,
         directive: Directive,
         missing_parents: Vec<String>,
         from_peer: Option<String>,
     ) -> OrphanInsert {
-        self.insert_waiting(id, directive, missing_parents, Vec::new(), from_peer)
+        self.insert_waiting(
+            identifier,
+            directive,
+            missing_parents,
+            Vec::new(),
+            from_peer,
+        )
     }
 
     /// Buffer an orphan waiting for an `open` on each of `missing_accounts`
     /// (M-09). Same budgets and TTL as the parent-wait path.
     pub fn insert_awaiting_accounts(
         &mut self,
-        id: String,
+        identifier: String,
         directive: Directive,
         missing_accounts: Vec<String>,
         from_peer: Option<String>,
     ) -> OrphanInsert {
-        self.insert_waiting(id, directive, Vec::new(), missing_accounts, from_peer)
+        self.insert_waiting(
+            identifier,
+            directive,
+            Vec::new(),
+            missing_accounts,
+            from_peer,
+        )
     }
 
     /// Buffer an orphan waiting on any mix of parents and accounts.
@@ -853,7 +871,7 @@ impl OrphanBuffer {
     /// load-bearing (L-20): TTL sweep, then containment, then the budgets.
     pub fn insert_waiting(
         &mut self,
-        id: String,
+        identifier: String,
         directive: Directive,
         missing_parents: Vec<String>,
         missing_accounts: Vec<String>,
@@ -878,12 +896,12 @@ impl OrphanBuffer {
         // it; another peer's copy of the same record is buffered beside it,
         // unless it waits on exactly the same parents and accounts (then it
         // releases with it, and a redelivery costs nothing).
-        let key: OrphanKey = (id.clone(), from_peer.clone());
+        let key: OrphanKey = (identifier.clone(), from_peer.clone());
         if self.entries.contains_key(&key)
-            || self.copies.get(&id).is_some_and(|peers| {
+            || self.copies.get(&identifier).is_some_and(|peers| {
                 peers.iter().any(|peer| {
                     self.entries
-                        .get(&(id.clone(), peer.clone()))
+                        .get(&(identifier.clone(), peer.clone()))
                         .is_some_and(|entry| {
                             entry.missing_parents == missing_parents
                                 && entry.missing_accounts == missing_accounts
@@ -894,33 +912,34 @@ impl OrphanBuffer {
             return OrphanInsert::Duplicate;
         }
 
-        if self.entries.len() >= MAX_ORPHANS {
-            self.remember_parent_hint(&id, &missing_parents, now, from_peer.as_deref());
+        if self.entries.len() >= MAXIMUM_ORPHANS {
+            self.remember_parent_hint(&identifier, &missing_parents, now, from_peer.as_deref());
             return OrphanInsert::BudgetExhausted;
         }
 
         // Byte budgets (0820-L8): entry counts alone let one peer pin ~1 GiB of
         // max-size bodies for the TTL; size the buffer as well. The size charged
         // is the entry's full cost, not its body alone (L-20).
-        let cost_bytes = entry_cost_bytes(&id, &directive, &missing_parents, &missing_accounts);
-        if self.total_bytes.saturating_add(cost_bytes) > self.max_bytes {
-            self.remember_parent_hint(&id, &missing_parents, now, from_peer.as_deref());
+        let cost_bytes =
+            entry_cost_bytes(&identifier, &directive, &missing_parents, &missing_accounts);
+        if self.total_bytes.saturating_add(cost_bytes) > self.maximum_bytes {
+            self.remember_parent_hint(&identifier, &missing_parents, now, from_peer.as_deref());
             return OrphanInsert::BudgetExhausted;
         }
 
-        if let Some(ref peer_id) = from_peer {
-            let count = self.peer_counts.get(peer_id).copied().unwrap_or(0);
-            if count >= MAX_ORPHANS_PER_PEER {
-                self.remember_parent_hint(&id, &missing_parents, now, from_peer.as_deref());
+        if let Some(ref peer_identifier) = from_peer {
+            let count = self.peer_counts.get(peer_identifier).copied().unwrap_or(0);
+            if count >= MAXIMUM_ORPHANS_PER_PEER {
+                self.remember_parent_hint(&identifier, &missing_parents, now, from_peer.as_deref());
                 return OrphanInsert::BudgetExhausted;
             }
-            let bytes = self.peer_bytes.get(peer_id).copied().unwrap_or(0);
-            if bytes.saturating_add(cost_bytes) > self.max_bytes_per_peer {
-                self.remember_parent_hint(&id, &missing_parents, now, from_peer.as_deref());
+            let bytes = self.peer_bytes.get(peer_identifier).copied().unwrap_or(0);
+            if bytes.saturating_add(cost_bytes) > self.maximum_bytes_per_peer {
+                self.remember_parent_hint(&identifier, &missing_parents, now, from_peer.as_deref());
                 return OrphanInsert::BudgetExhausted;
             }
         }
-        self.forget_parent_hint(&id);
+        self.forget_parent_hint(&identifier);
 
         // Build reverse indexes.
         for parent in &missing_parents {
@@ -936,19 +955,19 @@ impl OrphanBuffer {
                 .insert(key.clone());
         }
         self.copies
-            .entry(id.clone())
+            .entry(identifier.clone())
             .or_default()
             .push(from_peer.clone());
-        if let Some(ref peer_id) = from_peer {
+        if let Some(ref peer_identifier) = from_peer {
             self.by_peer
-                .entry(peer_id.clone())
+                .entry(peer_identifier.clone())
                 .or_default()
-                .insert(id.clone());
+                .insert(identifier.clone());
         }
 
-        if let Some(ref peer_id) = from_peer {
-            *self.peer_counts.entry(peer_id.clone()).or_insert(0) += 1;
-            *self.peer_bytes.entry(peer_id.clone()).or_insert(0) += cost_bytes;
+        if let Some(ref peer_identifier) = from_peer {
+            *self.peer_counts.entry(peer_identifier.clone()).or_insert(0) += 1;
+            *self.peer_bytes.entry(peer_identifier.clone()).or_insert(0) += cost_bytes;
         }
         self.total_bytes += cost_bytes;
 
@@ -959,7 +978,7 @@ impl OrphanBuffer {
         self.entries.insert(
             key,
             OrphanEntry {
-                id,
+                identifier,
                 directive,
                 missing_parents,
                 missing_accounts,
@@ -974,18 +993,25 @@ impl OrphanBuffer {
 
     /// Notify the buffer that a parent ID has arrived.
     /// Returns any orphans that are now fully resolved.
-    pub fn parent_arrived(&mut self, parent_id: &str) -> Vec<OrphanEntry> {
+    pub fn parent_arrived(&mut self, parent_identifier: &str) -> Vec<OrphanEntry> {
         // T83 / L-95: it is here now; nothing needs to be asked for it.
-        self.forget_parent_hint(parent_id);
+        self.forget_parent_hint(parent_identifier);
         // T102 / M-76: and any other copy of it still buffered is stale.
-        for peer in self.copies.get(parent_id).cloned().unwrap_or_default() {
-            self.remove(&(parent_id.to_owned(), peer));
+        for peer in self
+            .copies
+            .get(parent_identifier)
+            .cloned()
+            .unwrap_or_default()
+        {
+            self.remove(&(parent_identifier.to_owned(), peer));
         }
-        let Some(orphan_keys) = self.waiting_on.remove(parent_id) else {
+        let Some(orphan_keys) = self.waiting_on.remove(parent_identifier) else {
             return Vec::new();
         };
         self.release_resolved(orphan_keys, |entry| {
-            entry.missing_parents.retain(|p| p != parent_id)
+            entry
+                .missing_parents
+                .retain(|parent| parent != parent_identifier)
         })
     }
 
@@ -996,7 +1022,9 @@ impl OrphanBuffer {
             return Vec::new();
         };
         self.release_resolved(orphan_keys, |entry| {
-            entry.missing_accounts.retain(|a| a != account)
+            entry
+                .missing_accounts
+                .retain(|missing_account| missing_account != account)
         })
     }
 
@@ -1029,20 +1057,20 @@ impl OrphanBuffer {
     }
 
     /// Get all parent IDs we're still waiting on (for `want` messages).
-    pub fn wanted_parent_ids(&self) -> HashSet<String> {
+    pub fn wanted_parent_identifiers(&self) -> HashSet<String> {
         self.waiting_on.keys().cloned().collect()
     }
 
     /// Get all accounts whose `open` some buffered entry is waiting for (M-09).
     ///
-    /// Deliberately NOT part of [`Self::wanted_parent_ids`]: these are account
+    /// Deliberately NOT part of [`Self::wanted_parent_identifiers`]: these are account
     /// names, not content ids, and must never be put on the wire as `want`s.
     pub fn wanted_accounts(&self) -> HashSet<String> {
         self.waiting_on_account.keys().cloned().collect()
     }
 
     /// Number of buffered orphans.
-    pub fn len(&self) -> usize {
+    pub fn length(&self) -> usize {
         self.entries.len()
     }
 
@@ -1060,7 +1088,7 @@ impl OrphanBuffer {
         self.total_bytes
     }
 
-    /// Evict every entry older than [`MAX_ORPHAN_AGE`] as of `now`, returning
+    /// Evict every entry older than [`MAXIMUM_ORPHAN_AGE`] as of `now`, returning
     /// the ids removed.
     ///
     /// Public and `now`-parameterised on purpose (L-20). Eviction used to run
@@ -1079,7 +1107,7 @@ impl OrphanBuffer {
     ///
     /// The `gl-node` sweep holds the buffer's write lock for this entire pass,
     /// so nothing can buffer or drain an orphan while it runs. That is fine at
-    /// the current [`MAX_ORPHANS`] (10,000): the pass is two in-memory walks
+    /// the current [`MAXIMUM_ORPHANS`] (10,000): the pass is two in-memory walks
     /// with no I/O and no hashing — one `filter` over the entry map, then one
     /// `remove` per expired id, each unlinking that id from the wait indices
     /// and refunding its recorded `cost_bytes`. It is microseconds at this size,
@@ -1090,7 +1118,7 @@ impl OrphanBuffer {
     /// the accounting checkable: `debug_assert_accounting_drained` and
     /// `total_cost_bytes()` describe a buffer nobody is mutating mid-pass.
     ///
-    /// The trade flips if `MAX_ORPHANS` grows by an order of magnitude, since
+    /// The trade flips if `MAXIMUM_ORPHANS` grows by an order of magnitude, since
     /// the hold is linear in the buffer and the contention it creates is on the
     /// P2P receive path. Raising that constant is the signal to revisit this.
     ///
@@ -1110,7 +1138,7 @@ impl OrphanBuffer {
         let Some(oldest) = self.oldest_buffered_at else {
             return Vec::new();
         };
-        if now.saturating_duration_since(oldest) <= MAX_ORPHAN_AGE {
+        if now.saturating_duration_since(oldest) <= MAXIMUM_ORPHAN_AGE {
             return Vec::new();
         }
         #[cfg(test)]
@@ -1121,7 +1149,7 @@ impl OrphanBuffer {
         let mut expired: Vec<OrphanKey> = Vec::new();
         let mut survivors_oldest: Option<Instant> = None;
         for (key, entry) in &self.entries {
-            if now.saturating_duration_since(entry.buffered_at) > MAX_ORPHAN_AGE {
+            if now.saturating_duration_since(entry.buffered_at) > MAXIMUM_ORPHAN_AGE {
                 expired.push(key.clone());
             } else {
                 survivors_oldest = Some(
@@ -1134,10 +1162,13 @@ impl OrphanBuffer {
             self.remove(key);
         }
         self.oldest_buffered_at = survivors_oldest;
-        let mut ids: Vec<String> = expired.into_iter().map(|(id, _)| id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids
+        let mut identifiers: Vec<String> = expired
+            .into_iter()
+            .map(|(identifier, _)| identifier)
+            .collect();
+        identifiers.sort_unstable();
+        identifiers.dedup();
+        identifiers
     }
 
     /// Release count and cost accounting for a removed entry.
@@ -1147,19 +1178,19 @@ impl OrphanBuffer {
     /// recomputed refund would be smaller than the charge and leak budget.
     fn release_entry_accounting(&mut self, entry: &OrphanEntry) {
         self.total_bytes = self.total_bytes.saturating_sub(entry.cost_bytes);
-        let Some(peer_id) = entry.from_peer.as_deref() else {
+        let Some(peer_identifier) = entry.from_peer.as_deref() else {
             return;
         };
-        if let Some(count) = self.peer_counts.get_mut(peer_id) {
+        if let Some(count) = self.peer_counts.get_mut(peer_identifier) {
             *count = count.saturating_sub(1);
             if *count == 0 {
-                self.peer_counts.remove(peer_id);
+                self.peer_counts.remove(peer_identifier);
             }
         }
-        if let Some(bytes) = self.peer_bytes.get_mut(peer_id) {
+        if let Some(bytes) = self.peer_bytes.get_mut(peer_identifier) {
             *bytes = bytes.saturating_sub(entry.cost_bytes);
             if *bytes == 0 {
-                self.peer_bytes.remove(peer_id);
+                self.peer_bytes.remove(peer_identifier);
             }
         }
     }
@@ -1192,17 +1223,17 @@ impl OrphanBuffer {
 
     /// Drop a removed copy from the per-id and per-peer indexes (T102).
     fn unindex_copy(&mut self, key: &OrphanKey) {
-        let (id, peer) = key;
-        if let Some(peers) = self.copies.get_mut(id) {
+        let (identifier, peer) = key;
+        if let Some(peers) = self.copies.get_mut(identifier) {
             peers.retain(|held| held != peer);
             if peers.is_empty() {
-                self.copies.remove(id);
+                self.copies.remove(identifier);
             }
         }
         if let Some(peer) = peer {
-            if let Some(ids) = self.by_peer.get_mut(peer) {
-                ids.remove(id);
-                if ids.is_empty() {
+            if let Some(identifiers) = self.by_peer.get_mut(peer) {
+                identifiers.remove(identifier);
+                if identifiers.is_empty() {
                     self.by_peer.remove(peer);
                 }
             }
@@ -1296,7 +1327,7 @@ mod tests {
     fn l95_a_refused_orphan_leaves_its_parent_links_behind() {
         let mut buffer = OrphanBuffer::new();
         let peer = Some("peer".to_owned());
-        for index in 0..MAX_ORPHANS_PER_PEER {
+        for index in 0..MAXIMUM_ORPHANS_PER_PEER {
             let outcome = buffer.insert(
                 format!("full{index}"),
                 make_directive("filler"),
@@ -1330,31 +1361,37 @@ mod tests {
         // Bounded: a hint table at its cap records nothing more.
         let mut bounded = OrphanBuffer::new();
         let now = Instant::now();
-        for index in 0..MAX_PARENT_HINT_IDS / 2 {
+        for index in 0..MAXIMUM_PARENT_HINT_IDENTIFIERS / 2 {
             bounded.remember_parent_hint(&format!("h{index}"), &[format!("p{index}")], now, None);
         }
-        assert_eq!(bounded.parent_hint_ids, MAX_PARENT_HINT_IDS);
+        assert_eq!(
+            bounded.parent_hint_identifiers,
+            MAXIMUM_PARENT_HINT_IDENTIFIERS
+        );
         bounded.remember_parent_hint("one-more", &["p".to_owned()], now, None);
         assert!(bounded.known_missing_parents("one-more").is_empty());
-        assert_eq!(bounded.parent_hints.len(), MAX_PARENT_HINT_IDS / 2);
+        assert_eq!(
+            bounded.parent_hints.len(),
+            MAXIMUM_PARENT_HINT_IDENTIFIERS / 2
+        );
     }
 
     /// D6 (`docs/audits/RESIDUALS.md`): a peer that keeps recording hints and
     /// having them forgotten leaves stale entries in the expiry queue; the
     /// queue is compacted once it holds twice the hints the table can hold
-    /// (`MAX_PARENT_HINT_IDS / 2`), never four times as many.
+    /// (`MAXIMUM_PARENT_HINT_IDENTIFIERS / 2`), never four times as many.
     ///
-    /// Bug-catch: compare the queue with `2 * MAX_PARENT_HINT_IDS` again and
+    /// Bug-catch: compare the queue with `2 * MAXIMUM_PARENT_HINT_IDENTIFIERS` again and
     /// it grows to twice this bound.
     #[test]
     fn d6_the_hint_queue_stays_within_twice_the_live_hint_maximum() {
         let mut buffer = OrphanBuffer::new();
         let now = Instant::now();
-        let live_maximum = MAX_PARENT_HINT_IDS / 2;
+        let live_maximum = MAXIMUM_PARENT_HINT_IDENTIFIERS / 2;
         for index in 0..4 * live_maximum {
-            let id = format!("h{index}");
-            buffer.remember_parent_hint(&id, &[format!("p{index}")], now, None);
-            buffer.forget_parent_hint(&id);
+            let identifier = format!("h{index}");
+            buffer.remember_parent_hint(&identifier, &[format!("p{index}")], now, None);
+            buffer.forget_parent_hint(&identifier);
             assert!(
                 buffer.hint_order.len() <= 2 * live_maximum,
                 "after {index} churned hints the queue holds {}",
@@ -1365,7 +1402,7 @@ mod tests {
     }
 
     /// L-107 (T88, decision (28)): one delivering peer's refused orphans may
-    /// hold at most `MAX_PARENT_HINT_IDS_PER_PEER` of the hint table, so
+    /// hold at most `MAXIMUM_PARENT_HINT_IDENTIFIERS_PER_PEER` of the hint table, so
     /// another peer's hints still fit (A6-2 / X2-2: one peer filled the whole
     /// table and every honest chain join crawled).
     ///
@@ -1375,7 +1412,7 @@ mod tests {
     fn l107_one_peer_cannot_take_more_than_its_share_of_the_hint_table() {
         let mut buffer = OrphanBuffer::new();
         let now = Instant::now();
-        for index in 0..MAX_PARENT_HINT_IDS / 2 {
+        for index in 0..MAXIMUM_PARENT_HINT_IDENTIFIERS / 2 {
             buffer.remember_parent_hint(
                 &format!("hostile{index}"),
                 &[format!("absent{index}")],
@@ -1384,11 +1421,17 @@ mod tests {
             );
         }
         assert_eq!(
-            buffer.parent_hint_ids_per_peer.get("hostile").copied(),
-            Some(MAX_PARENT_HINT_IDS_PER_PEER),
+            buffer
+                .parent_hint_identifiers_per_peer
+                .get("hostile")
+                .copied(),
+            Some(MAXIMUM_PARENT_HINT_IDENTIFIERS_PER_PEER),
             "the hostile peer stops at its share"
         );
-        assert_eq!(buffer.parent_hint_ids, MAX_PARENT_HINT_IDS_PER_PEER);
+        assert_eq!(
+            buffer.parent_hint_identifiers,
+            MAXIMUM_PARENT_HINT_IDENTIFIERS_PER_PEER
+        );
         buffer.remember_parent_hint(
             "honest-link",
             &["honest-parent".to_owned()],
@@ -1401,7 +1444,9 @@ mod tests {
             "another peer's hint still fits"
         );
         buffer.forget_parent_hint("honest-link");
-        assert!(!buffer.parent_hint_ids_per_peer.contains_key("honest"));
+        assert!(!buffer
+            .parent_hint_identifiers_per_peer
+            .contains_key("honest"));
     }
 
     /// L-107 (T88): hints age out with the orphans' sweep, not only when the
@@ -1413,10 +1458,10 @@ mod tests {
         let mut buffer = OrphanBuffer::new();
         let then = Instant::now();
         buffer.remember_parent_hint("old", &["p".to_owned()], then, Some("peer"));
-        buffer.evict_expired(then + MAX_ORPHAN_AGE + Duration::from_secs(1));
+        buffer.evict_expired(then + MAXIMUM_ORPHAN_AGE + Duration::from_secs(1));
         assert!(buffer.known_missing_parents("old").is_empty());
-        assert_eq!(buffer.parent_hint_ids, 0);
-        assert!(buffer.parent_hint_ids_per_peer.is_empty());
+        assert_eq!(buffer.parent_hint_identifiers, 0);
+        assert!(buffer.parent_hint_identifiers_per_peer.is_empty());
     }
 
     /// L-106 (T88, decision (27)): a peer served X, this node refused X for
@@ -1431,29 +1476,44 @@ mod tests {
     fn l106_what_can_only_wait_on_a_record_this_peer_had_refused_is_not_wanted() {
         let mut buffer = OrphanBuffer::new();
         let now = Instant::now();
-        let x = "a".repeat(64);
-        assert!(buffer.refusals_mut().record("peer", &x, now));
+        let identifier_x = "a".repeat(64);
+        assert!(buffer.refusals_mut().record("peer", &identifier_x, now));
         let child = |name: &str| (name.to_owned(), make_directive(name));
-        let (c, d) = child("c");
-        buffer.insert(c.clone(), d, vec![x.clone()], Some("peer".to_owned()));
-        let (g, d) = child("g");
-        buffer.insert(g.clone(), d, vec![c.clone()], Some("peer".to_owned()));
-        let (other, d) = child("other");
+        let (identifier_c, directive) = child("c");
+        buffer.insert(
+            identifier_c.clone(),
+            directive,
+            vec![identifier_x.clone()],
+            Some("peer".to_owned()),
+        );
+        let (identifier_g, directive) = child("g");
+        buffer.insert(
+            identifier_g.clone(),
+            directive,
+            vec![identifier_c.clone()],
+            Some("peer".to_owned()),
+        );
+        let (other, directive) = child("other");
         buffer.insert(
             other.clone(),
-            d,
+            directive,
             vec!["b".repeat(64)],
             Some("peer".to_owned()),
         );
-        let (on_account, d) = child("on-account");
+        let (on_account, directive) = child("on-account");
         buffer.insert_waiting(
             on_account.clone(),
-            d,
-            vec![x.clone()],
+            directive,
+            vec![identifier_x.clone()],
             vec!["Assets:Later".to_owned()],
             Some("peer".to_owned()),
         );
-        let wanted = vec![g.clone(), c.clone(), other.clone(), on_account.clone()];
+        let wanted = vec![
+            identifier_g.clone(),
+            identifier_c.clone(),
+            other.clone(),
+            on_account.clone(),
+        ];
 
         let mut want = wanted.clone();
         assert_eq!(
@@ -1483,13 +1543,13 @@ mod tests {
     fn m66_another_peers_copy_does_not_decide_what_this_peer_is_asked_for() {
         let mut buffer = OrphanBuffer::new();
         let now = Instant::now();
-        let k = "b".repeat(64);
-        assert!(buffer.refusals_mut().record("honest", &k, now));
-        assert!(buffer.refusals_mut().record("mallory", &k, now));
+        let identifier_k = "b".repeat(64);
+        assert!(buffer.refusals_mut().record("honest", &identifier_k, now));
+        assert!(buffer.refusals_mut().record("mallory", &identifier_k, now));
         buffer.insert(
             "c".to_owned(),
             make_directive("c"),
-            vec![k.clone()],
+            vec![identifier_k.clone()],
             Some("mallory".to_owned()),
         );
         let mut want = vec!["c".to_owned()];
@@ -1514,12 +1574,13 @@ mod tests {
     fn l133_a_parent_this_node_now_holds_never_dooms_its_child() {
         let mut buffer = OrphanBuffer::new();
         let now = Instant::now();
-        let x = "c".repeat(64);
-        assert!(buffer.refusals_mut().record("peer", &x, now));
-        buffer.remember_parent_hint("c", std::slice::from_ref(&x), now, Some("peer"));
+        let identifier_x = "c".repeat(64);
+        assert!(buffer.refusals_mut().record("peer", &identifier_x, now));
+        buffer.remember_parent_hint("c", std::slice::from_ref(&identifier_x), now, Some("peer"));
         let mut want = vec!["c".to_owned()];
         assert_eq!(
-            buffer.retain_not_doomed("peer", &mut want, now, |id| id == x),
+            buffer.retain_not_doomed("peer", &mut want, now, |identifier| identifier
+                == identifier_x),
             0
         );
         assert_eq!(
@@ -1541,25 +1602,25 @@ mod tests {
         let now = Instant::now();
         let root = "d".repeat(64);
         assert!(buffer.refusals_mut().record("peer", &root, now));
-        let id = |index: usize| format!("{index:064}");
+        let identifier = |index: usize| format!("{index:064}");
         for index in 0..9_000usize {
             let parent = if index == 0 {
                 root.clone()
             } else {
-                id(index - 1)
+                identifier(index - 1)
             };
             if index < 1_000 {
                 buffer.insert(
-                    id(index),
-                    make_directive(&id(index)),
+                    identifier(index),
+                    make_directive(&identifier(index)),
                     vec![parent],
                     Some("peer".to_owned()),
                 );
             } else {
-                buffer.remember_parent_hint(&id(index), &[parent], now, Some("peer"));
+                buffer.remember_parent_hint(&identifier(index), &[parent], now, Some("peer"));
             }
         }
-        let mut want: Vec<String> = (0..9_000usize).rev().map(id).collect();
+        let mut want: Vec<String> = (0..9_000usize).rev().map(identifier).collect();
         let links = want.len();
         let dropped = buffer.retain_not_doomed("peer", &mut want, now, |_| false);
         let steps = buffer
@@ -1631,7 +1692,7 @@ mod tests {
         let released = buffer.parent_arrived(&honest_parent);
         assert_eq!(released.len(), 1);
         assert_eq!(released[0].from_peer.as_deref(), Some("h"));
-        assert_eq!(buffer.len(), 1, "the forged copy still waits");
+        assert_eq!(buffer.length(), 1, "the forged copy still waits");
         let _ = buffer.parent_arrived(&record);
         assert!(
             buffer.is_empty(),
@@ -1648,21 +1709,21 @@ mod tests {
     /// Bug-catch: take the roots from the Want again and the walk takes a step
     /// per advertised id.
     #[test]
-    fn l152_the_filters_walk_the_peers_own_ids_not_the_whole_want() {
+    fn l152_the_filters_walk_the_peers_own_identifiers_not_the_whole_want() {
         let mut buffer = OrphanBuffer::new();
         let now = Instant::now();
         let root = "d".repeat(64);
         assert!(buffer.refusals_mut().record("peer", &root, now));
-        let id = |index: usize| format!("{index:064}");
+        let identifier = |index: usize| format!("{index:064}");
         for index in 0..10usize {
             buffer.insert(
-                id(index),
-                make_directive(&id(index)),
+                identifier(index),
+                make_directive(&identifier(index)),
                 vec![root.clone()],
                 Some("peer".to_owned()),
             );
         }
-        let mut want: Vec<String> = (0..100_000usize).map(id).collect();
+        let mut want: Vec<String> = (0..100_000usize).map(identifier).collect();
         let (doomed, _) = buffer.filter_want_for("peer", &mut want, now, |_| false);
         let steps = buffer
             .filter_steps
@@ -1722,44 +1783,49 @@ mod tests {
         buffer.remember_parent_hint("b", &parent, start + step, Some("peer"));
         buffer.forget_parent_hint("a");
         buffer.remember_parent_hint("a", &parent, start + step * 2, Some("peer"));
-        buffer.sweep_expired_hints(start + MAX_ORPHAN_AGE + step);
+        buffer.sweep_expired_hints(start + MAXIMUM_ORPHAN_AGE + step);
         assert!(!buffer.parent_hints.contains_key("b"), "b aged out");
         assert!(
             buffer.parent_hints.contains_key("a"),
             "a is aged from its new time"
         );
-        buffer.sweep_expired_hints(start + MAX_ORPHAN_AGE + step * 2);
+        buffer.sweep_expired_hints(start + MAXIMUM_ORPHAN_AGE + step * 2);
         assert!(buffer.parent_hints.is_empty());
-        assert_eq!(buffer.parent_hint_ids, 0);
-        assert!(buffer.parent_hint_ids_per_peer.is_empty());
+        assert_eq!(buffer.parent_hint_identifiers, 0);
+        assert!(buffer.parent_hint_identifiers_per_peer.is_empty());
     }
 
     #[test]
-    fn test_insert_and_len() {
-        let mut buf = OrphanBuffer::new();
-        let d = make_directive("orphan-1");
+    fn test_insert_and_length() {
+        let mut buffer = OrphanBuffer::new();
+        let directive = make_directive("orphan-1");
         assert_eq!(
-            buf.insert("id1".to_owned(), d, vec!["parent1".to_owned()], None),
+            buffer.insert(
+                "id1".to_owned(),
+                directive,
+                vec!["parent1".to_owned()],
+                None
+            ),
             OrphanInsert::Buffered
         );
-        assert_eq!(buf.len(), 1);
-        assert!(!buf.is_empty());
+        assert_eq!(buffer.length(), 1);
+        assert!(!buffer.is_empty());
     }
 
     #[test]
-    fn test_duplicate_insert_is_noop() {
-        let mut buf = OrphanBuffer::new();
+    fn test_duplicate_insert_is_disabled() {
+        let mut buffer = OrphanBuffer::new();
         let d1 = make_directive("orphan-1");
         let d2 = make_directive("orphan-1");
-        buf.insert("id1".to_owned(), d1, vec!["p1".to_owned()], None);
-        let charged = buf.total_cost_bytes();
+        buffer.insert("id1".to_owned(), d1, vec!["p1".to_owned()], None);
+        let charged = buffer.total_cost_bytes();
         assert_eq!(
-            buf.insert("id1".to_owned(), d2, vec!["p1".to_owned()], None),
+            buffer.insert("id1".to_owned(), d2, vec!["p1".to_owned()], None),
             OrphanInsert::Duplicate
         );
-        assert_eq!(buf.len(), 1, "Duplicate insert should be no-op");
+        assert_eq!(buffer.length(), 1, "Duplicate insert should be no-op");
         assert_eq!(
-            buf.total_cost_bytes(),
+            buffer.total_cost_bytes(),
             charged,
             "a duplicate must not be charged a second time"
         );
@@ -1767,77 +1833,82 @@ mod tests {
 
     #[test]
     fn test_parent_arrived_resolves_orphan() {
-        let mut buf = OrphanBuffer::new();
-        let d = make_directive("orphan-waiting");
-        buf.insert("id1".to_owned(), d, vec!["parent1".to_owned()], None);
+        let mut buffer = OrphanBuffer::new();
+        let directive = make_directive("orphan-waiting");
+        buffer.insert(
+            "id1".to_owned(),
+            directive,
+            vec!["parent1".to_owned()],
+            None,
+        );
 
-        let resolved = buf.parent_arrived("parent1");
+        let resolved = buffer.parent_arrived("parent1");
         assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].id, "id1");
-        assert!(buf.is_empty(), "Resolved orphan should be removed");
+        assert_eq!(resolved[0].identifier, "id1");
+        assert!(buffer.is_empty(), "Resolved orphan should be removed");
     }
 
     #[test]
     fn test_parent_arrived_partial() {
-        let mut buf = OrphanBuffer::new();
-        let d = make_directive("two-parents");
-        buf.insert(
+        let mut buffer = OrphanBuffer::new();
+        let directive = make_directive("two-parents");
+        buffer.insert(
             "id1".to_owned(),
-            d,
+            directive,
             vec!["parent1".to_owned(), "parent2".to_owned()],
             None,
         );
 
         // Only one parent arrives.
-        let resolved = buf.parent_arrived("parent1");
+        let resolved = buffer.parent_arrived("parent1");
         assert!(resolved.is_empty(), "Still waiting for parent2");
-        assert_eq!(buf.len(), 1);
+        assert_eq!(buffer.length(), 1);
 
         // Second parent arrives.
-        let resolved = buf.parent_arrived("parent2");
+        let resolved = buffer.parent_arrived("parent2");
         assert_eq!(resolved.len(), 1);
-        assert!(buf.is_empty());
+        assert!(buffer.is_empty());
     }
 
     #[test]
     fn test_parent_arrived_unblocks_multiple() {
-        let mut buf = OrphanBuffer::new();
-        buf.insert(
+        let mut buffer = OrphanBuffer::new();
+        buffer.insert(
             "id1".to_owned(),
             make_directive("orphan-1"),
             vec!["shared_parent".to_owned()],
             None,
         );
-        buf.insert(
+        buffer.insert(
             "id2".to_owned(),
             make_directive("orphan-2"),
             vec!["shared_parent".to_owned()],
             None,
         );
-        assert_eq!(buf.len(), 2);
+        assert_eq!(buffer.length(), 2);
 
-        let resolved = buf.parent_arrived("shared_parent");
+        let resolved = buffer.parent_arrived("shared_parent");
         assert_eq!(resolved.len(), 2);
-        assert!(buf.is_empty());
+        assert!(buffer.is_empty());
     }
 
     #[test]
-    fn test_wanted_parent_ids() {
-        let mut buf = OrphanBuffer::new();
-        buf.insert(
+    fn test_wanted_parent_identifiers() {
+        let mut buffer = OrphanBuffer::new();
+        buffer.insert(
             "id1".to_owned(),
             make_directive("o1"),
             vec!["p1".to_owned(), "p2".to_owned()],
             None,
         );
-        buf.insert(
+        buffer.insert(
             "id2".to_owned(),
             make_directive("o2"),
             vec!["p2".to_owned(), "p3".to_owned()],
             None,
         );
 
-        let wanted = buf.wanted_parent_ids();
+        let wanted = buffer.wanted_parent_identifiers();
         assert_eq!(wanted.len(), 3);
         assert!(wanted.contains("p1"));
         assert!(wanted.contains("p2"));
@@ -1846,9 +1917,9 @@ mod tests {
 
     #[test]
     fn test_parent_arrived_nonexistent() {
-        let mut buf = OrphanBuffer::new();
+        let mut buffer = OrphanBuffer::new();
         // Should not panic on unknown parent.
-        let resolved = buf.parent_arrived("unknown");
+        let resolved = buffer.parent_arrived("unknown");
         assert!(resolved.is_empty());
     }
 
@@ -1856,8 +1927,8 @@ mod tests {
 
     #[test]
     fn test_account_opened_resolves_waiter() {
-        let mut buf = OrphanBuffer::new();
-        assert!(buf
+        let mut buffer = OrphanBuffer::new();
+        assert!(buffer
             .insert_awaiting_accounts(
                 "id1".to_owned(),
                 make_directive("waiting-on-open"),
@@ -1865,24 +1936,24 @@ mod tests {
                 None,
             )
             .accepted());
-        assert_eq!(buf.wanted_accounts().len(), 1);
+        assert_eq!(buffer.wanted_accounts().len(), 1);
         assert!(
-            buf.wanted_parent_ids().is_empty(),
+            buffer.wanted_parent_identifiers().is_empty(),
             "account names must never leak into `want` ids"
         );
 
-        assert!(buf.account_opened("Other:Account").is_empty());
-        let resolved = buf.account_opened("Assets:Cash");
+        assert!(buffer.account_opened("Other:Account").is_empty());
+        let resolved = buffer.account_opened("Assets:Cash");
         assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].id, "id1");
-        assert!(buf.is_empty());
-        assert!(buf.wanted_accounts().is_empty());
+        assert_eq!(resolved[0].identifier, "id1");
+        assert!(buffer.is_empty());
+        assert!(buffer.wanted_accounts().is_empty());
     }
 
     #[test]
     fn test_entry_waiting_on_both_needs_both() {
-        let mut buf = OrphanBuffer::new();
-        buf.insert_waiting(
+        let mut buffer = OrphanBuffer::new();
+        buffer.insert_waiting(
             "id1".to_owned(),
             make_directive("both"),
             vec!["p1".to_owned()],
@@ -1891,13 +1962,13 @@ mod tests {
         );
 
         assert!(
-            buf.account_opened("Assets:Cash").is_empty(),
+            buffer.account_opened("Assets:Cash").is_empty(),
             "still waiting on the parent"
         );
-        assert_eq!(buf.len(), 1);
-        let resolved = buf.parent_arrived("p1");
+        assert_eq!(buffer.length(), 1);
+        let resolved = buffer.parent_arrived("p1");
         assert_eq!(resolved.len(), 1);
-        assert!(buf.is_empty());
+        assert!(buffer.is_empty());
     }
 
     /// Full cost of one `make_directive("sizer")` entry waiting on one parent
@@ -1926,12 +1997,12 @@ mod tests {
             &[] as &[String],
             &["Assets:Cash".to_owned()],
         );
-        let mut buf = OrphanBuffer::with_byte_budgets(
+        let mut buffer = OrphanBuffer::with_byte_budgets(
             parent_unit + account_unit,
             (parent_unit + account_unit) * 10,
         );
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id1".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -1940,7 +2011,7 @@ mod tests {
             OrphanInsert::Buffered
         );
         assert_eq!(
-            buf.insert_awaiting_accounts(
+            buffer.insert_awaiting_accounts(
                 "id2".to_owned(),
                 make_directive("sizer"),
                 vec!["Assets:Cash".to_owned()],
@@ -1949,7 +2020,7 @@ mod tests {
             OrphanInsert::Buffered
         );
         assert_eq!(
-            buf.insert_awaiting_accounts(
+            buffer.insert_awaiting_accounts(
                 "id3".to_owned(),
                 make_directive("sizer"),
                 vec!["Assets:Cash".to_owned()],
@@ -1959,9 +2030,9 @@ mod tests {
             "the account waiter shares the global byte budget"
         );
         // Resolving an account waiter releases its bytes again.
-        assert_eq!(buf.account_opened("Assets:Cash").len(), 1);
+        assert_eq!(buffer.account_opened("Assets:Cash").len(), 1);
         assert_eq!(
-            buf.insert_awaiting_accounts(
+            buffer.insert_awaiting_accounts(
                 "id4".to_owned(),
                 make_directive("sizer"),
                 vec!["Assets:Cash".to_owned()],
@@ -1976,10 +2047,10 @@ mod tests {
         // 0820-L8: a peer's buffered cost is bounded, not just its entry count.
         let unit = parent_wait_unit();
         // Budget fits exactly two entries for one peer, plenty globally.
-        let mut buf = OrphanBuffer::with_byte_budgets(unit * 10, unit * 2);
+        let mut buffer = OrphanBuffer::with_byte_budgets(unit * 10, unit * 2);
         let peer = Some("peer-a".to_owned());
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id1".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -1988,7 +2059,7 @@ mod tests {
             OrphanInsert::Buffered
         );
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id2".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -1998,7 +2069,7 @@ mod tests {
         );
         // Third entry exceeds the peer's byte budget.
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id3".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -2008,7 +2079,7 @@ mod tests {
         );
         // A different peer still has budget.
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id4".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -2017,10 +2088,10 @@ mod tests {
             OrphanInsert::Buffered
         );
         // Resolving releases the bytes: peer-a can buffer again.
-        let resolved = buf.parent_arrived("p");
+        let resolved = buffer.parent_arrived("p");
         assert_eq!(resolved.len(), 3);
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id5".to_owned(),
                 make_directive("sizer"),
                 vec!["q".to_owned()],
@@ -2034,9 +2105,9 @@ mod tests {
     fn test_global_byte_budget() {
         let unit = parent_wait_unit();
         // Global budget fits two entries regardless of peer attribution.
-        let mut buf = OrphanBuffer::with_byte_budgets(unit * 2, unit * 10);
+        let mut buffer = OrphanBuffer::with_byte_budgets(unit * 2, unit * 10);
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id1".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -2045,7 +2116,7 @@ mod tests {
             OrphanInsert::Buffered
         );
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id2".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -2054,7 +2125,7 @@ mod tests {
             OrphanInsert::Buffered
         );
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id3".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -2066,11 +2137,11 @@ mod tests {
 
     #[test]
     fn test_per_peer_quota() {
-        let mut buf = OrphanBuffer::new();
+        let mut buffer = OrphanBuffer::new();
         let peer = Some("peer-a".to_owned());
-        for index in 0..MAX_ORPHANS_PER_PEER {
+        for index in 0..MAXIMUM_ORPHANS_PER_PEER {
             assert_eq!(
-                buf.insert(
+                buffer.insert(
                     format!("id-{index}"),
                     make_directive("orphan"),
                     vec!["parent".to_owned()],
@@ -2081,7 +2152,7 @@ mod tests {
             );
         }
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "overflow".to_owned(),
                 make_directive("overflow"),
                 vec!["parent".to_owned()],
@@ -2090,7 +2161,7 @@ mod tests {
             OrphanInsert::BudgetExhausted
         );
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "other".to_owned(),
                 make_directive("other"),
                 vec!["parent".to_owned()],
@@ -2117,9 +2188,9 @@ mod tests {
         envelope.insert("openledger-lamport".to_owned(), "123456".to_owned());
         envelope.insert("openledger-parents".to_owned(), parents.join(","));
         match make_directive("envelope-heavy") {
-            Directive::Transaction(txn) => Directive::Transaction(Transaction {
+            Directive::Transaction(transaction) => Directive::Transaction(Transaction {
                 metadata: envelope,
-                ..txn
+                ..transaction
             }),
             other => other,
         }
@@ -2164,10 +2235,10 @@ mod tests {
              whole flood: it would admit {body_only_would_admit} of {ATTEMPTS}"
         );
 
-        let mut buf = OrphanBuffer::with_byte_budgets(budget, budget);
+        let mut buffer = OrphanBuffer::with_byte_budgets(budget, budget);
         let admitted = (0..ATTEMPTS)
             .filter(|index| {
-                buf.insert(
+                buffer.insert(
                     format!("id{index}"),
                     directive.clone(),
                     parents.clone(),
@@ -2182,20 +2253,20 @@ mod tests {
              (body_only={body_only} full_cost={full_cost})"
         );
         assert!(
-            buf.total_cost_bytes() <= budget,
+            buffer.total_cost_bytes() <= budget,
             "the tracked cost must stay inside the budget it gates on"
         );
 
         // And the accounting is symmetric: drain what can be resolved, evict the
         // rest, and the buffer owns nothing.
-        buf.parent_arrived(&parents[0]);
+        buffer.parent_arrived(&parents[0]);
         for parent in &parents[1..] {
-            buf.parent_arrived(parent);
+            buffer.parent_arrived(parent);
         }
-        buf.evict_expired(Instant::now() + MAX_ORPHAN_AGE + Duration::from_secs(1));
-        assert!(buf.is_empty(), "drain + evict must empty the buffer");
+        buffer.evict_expired(Instant::now() + MAXIMUM_ORPHAN_AGE + Duration::from_secs(1));
+        assert!(buffer.is_empty(), "drain + evict must empty the buffer");
         assert_eq!(
-            buf.total_cost_bytes(),
+            buffer.total_cost_bytes(),
             0,
             "every charged byte must be refunded once the buffer empties"
         );
@@ -2205,31 +2276,31 @@ mod tests {
     /// charged, even though their wait lists shrank in place first.
     #[test]
     fn test_accounting_returns_to_zero_after_partial_resolution() {
-        let mut buf = OrphanBuffer::new();
-        assert_eq!(buf.total_cost_bytes(), 0);
-        buf.insert_waiting(
+        let mut buffer = OrphanBuffer::new();
+        assert_eq!(buffer.total_cost_bytes(), 0);
+        buffer.insert_waiting(
             "id1".to_owned(),
             make_directive("both"),
             vec!["p1".to_owned(), "p2".to_owned()],
             vec!["Assets:Cash".to_owned()],
             Some("peer-a".to_owned()),
         );
-        let charged = buf.total_cost_bytes();
+        let charged = buffer.total_cost_bytes();
         assert!(charged > 0);
 
         // Two of the three reasons clear without releasing the entry.
-        assert!(buf.parent_arrived("p1").is_empty());
-        assert!(buf.account_opened("Assets:Cash").is_empty());
+        assert!(buffer.parent_arrived("p1").is_empty());
+        assert!(buffer.account_opened("Assets:Cash").is_empty());
         assert_eq!(
-            buf.total_cost_bytes(),
+            buffer.total_cost_bytes(),
             charged,
             "a partially-resolved entry is still resident and still charged"
         );
 
-        assert_eq!(buf.parent_arrived("p2").len(), 1);
-        assert!(buf.is_empty());
+        assert_eq!(buffer.parent_arrived("p2").len(), 1);
+        assert!(buffer.is_empty());
         assert_eq!(
-            buf.total_cost_bytes(),
+            buffer.total_cost_bytes(),
             0,
             "the refund must be the amount charged, not a recomputation over the \
              shrunken wait lists"
@@ -2240,29 +2311,29 @@ mod tests {
     /// insert, no other traffic. This is the method `gl-node`'s timer drives.
     #[test]
     fn test_evict_expired_drops_stale_entries_without_any_insert() {
-        let mut buf = OrphanBuffer::new();
+        let mut buffer = OrphanBuffer::new();
         // Taken *before* the insert, so it is no later than the entry's own
         // `buffered_at` and `at_ttl` is genuinely "at most one TTL later".
         let before_insert = Instant::now();
-        buf.insert(
+        buffer.insert(
             "id1".to_owned(),
             make_directive("stale"),
             vec!["p".to_owned()],
             Some("peer-a".to_owned()),
         );
-        assert_eq!(buf.len(), 1);
+        assert_eq!(buffer.length(), 1);
 
         // Exactly at the TTL is not yet "older than" it.
-        let at_ttl = before_insert + MAX_ORPHAN_AGE;
-        assert!(buf.evict_expired(at_ttl).is_empty());
-        assert_eq!(buf.len(), 1, "an entry at exactly the TTL survives");
+        let at_ttl = before_insert + MAXIMUM_ORPHAN_AGE;
+        assert!(buffer.evict_expired(at_ttl).is_empty());
+        assert_eq!(buffer.length(), 1, "an entry at exactly the TTL survives");
 
         let past_ttl = at_ttl + Duration::from_secs(1);
-        assert_eq!(buf.evict_expired(past_ttl), vec!["id1".to_owned()]);
-        assert!(buf.is_empty(), "the sweep alone must empty the buffer");
-        assert_eq!(buf.total_cost_bytes(), 0);
+        assert_eq!(buffer.evict_expired(past_ttl), vec!["id1".to_owned()]);
+        assert!(buffer.is_empty(), "the sweep alone must empty the buffer");
+        assert_eq!(buffer.total_cost_bytes(), 0);
         assert!(
-            buf.wanted_parent_ids().is_empty(),
+            buffer.wanted_parent_identifiers().is_empty(),
             "eviction must clear the reverse index too, or `want` names a parent \
              nothing is waiting for"
         );
@@ -2276,9 +2347,9 @@ mod tests {
     #[test]
     fn test_rebuffering_does_not_sweep_until_something_can_have_expired() {
         const ENTRIES: usize = 500;
-        let mut buf = OrphanBuffer::new();
+        let mut buffer = OrphanBuffer::new();
         for index in 0..ENTRIES {
-            buf.insert_awaiting_accounts(
+            buffer.insert_awaiting_accounts(
                 format!("id{index}"),
                 make_directive(&format!("wait-{index}")),
                 vec!["Assets:Cash".to_owned()],
@@ -2287,46 +2358,46 @@ mod tests {
         }
         // The drain: release everything waiting on the account, then put each
         // entry back under a new blocking account, one insert at a time.
-        let freed = buf.account_opened("Assets:Cash");
+        let freed = buffer.account_opened("Assets:Cash");
         assert_eq!(freed.len(), ENTRIES);
         for entry in freed {
-            let outcome = buf.insert_awaiting_accounts(
-                entry.id,
+            let outcome = buffer.insert_awaiting_accounts(
+                entry.identifier,
                 entry.directive,
                 vec!["Assets:Bank".to_owned()],
                 entry.from_peer,
             );
             assert_eq!(outcome, OrphanInsert::Buffered);
         }
-        assert_eq!(buf.len(), ENTRIES);
+        assert_eq!(buffer.length(), ENTRIES);
         assert_eq!(
-            buf.sweeps,
+            buffer.sweeps,
             0,
             "{} inserts must not have run a single O(n) TTL pass",
             ENTRIES * 2
         );
         // The background sweep is O(1) too while nothing is old enough.
-        assert!(buf.evict_expired(Instant::now()).is_empty());
-        assert_eq!(buf.sweeps, 0);
+        assert!(buffer.evict_expired(Instant::now()).is_empty());
+        assert_eq!(buffer.sweeps, 0);
 
         // Once the oldest CAN have expired, exactly one pass runs, evicts, and
         // re-derives the bound (the buffer is empty, so there is none).
-        let later = Instant::now() + MAX_ORPHAN_AGE + Duration::from_secs(1);
-        assert_eq!(buf.evict_expired(later).len(), ENTRIES);
-        assert_eq!(buf.sweeps, 1);
-        assert!(buf.is_empty());
-        assert_eq!(buf.total_cost_bytes(), 0);
-        assert!(buf.evict_expired(later).is_empty());
-        assert_eq!(buf.sweeps, 1, "an empty buffer is never swept");
+        let later = Instant::now() + MAXIMUM_ORPHAN_AGE + Duration::from_secs(1);
+        assert_eq!(buffer.evict_expired(later).len(), ENTRIES);
+        assert_eq!(buffer.sweeps, 1);
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.total_cost_bytes(), 0);
+        assert!(buffer.evict_expired(later).is_empty());
+        assert_eq!(buffer.sweeps, 1, "an empty buffer is never swept");
     }
 
     /// L-54: the bound is a LOWER bound, so a pass is never skipped while an
     /// entry is stale, and survivors keep their own expiry after a pass.
     #[test]
     fn test_amortized_eviction_never_skips_a_stale_entry() {
-        let mut buf = OrphanBuffer::new();
+        let mut buffer = OrphanBuffer::new();
         let before = Instant::now();
-        buf.insert(
+        buffer.insert(
             "old".to_owned(),
             make_directive("old"),
             vec!["p".to_owned()],
@@ -2335,7 +2406,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         let middle = Instant::now();
         std::thread::sleep(Duration::from_millis(5));
-        buf.insert(
+        buffer.insert(
             "new".to_owned(),
             make_directive("new"),
             vec!["q".to_owned()],
@@ -2343,16 +2414,16 @@ mod tests {
         );
 
         // Past "old"'s TTL but not "new"'s: exactly "old" goes.
-        let between = middle + MAX_ORPHAN_AGE;
-        assert!(between > before + MAX_ORPHAN_AGE);
-        assert_eq!(buf.evict_expired(between), vec!["old".to_owned()]);
-        assert_eq!(buf.len(), 1);
+        let between = middle + MAXIMUM_ORPHAN_AGE;
+        assert!(between > before + MAXIMUM_ORPHAN_AGE);
+        assert_eq!(buffer.evict_expired(between), vec!["old".to_owned()]);
+        assert_eq!(buffer.length(), 1);
         // The re-derived bound still covers "new".
-        let past_new = Instant::now() + MAX_ORPHAN_AGE + Duration::from_secs(1);
-        assert_eq!(buf.evict_expired(past_new), vec!["new".to_owned()]);
+        let past_new = Instant::now() + MAXIMUM_ORPHAN_AGE + Duration::from_secs(1);
+        assert_eq!(buffer.evict_expired(past_new), vec!["new".to_owned()]);
         // Removing the oldest by resolution leaves a stale (early) bound: it
         // costs at most one pass, which evicts nothing wrongly.
-        buf.insert(
+        buffer.insert(
             "a".to_owned(),
             make_directive("a"),
             vec!["pa".to_owned()],
@@ -2362,45 +2433,48 @@ mod tests {
         // Taken before "b" is inserted, so "b" is at most one TTL old at
         // `b_at_ttl` — while the stale bound ("a") is strictly older than that.
         let before_b = Instant::now();
-        buf.insert(
+        buffer.insert(
             "b".to_owned(),
             make_directive("b"),
             vec!["pb".to_owned()],
             None,
         );
-        assert_eq!(buf.parent_arrived("pa").len(), 1);
-        let sweeps_before = buf.sweeps;
-        let b_at_ttl = before_b + MAX_ORPHAN_AGE;
-        assert!(buf.evict_expired(b_at_ttl).is_empty(), "b is still fresh");
-        assert_eq!(buf.len(), 1);
+        assert_eq!(buffer.parent_arrived("pa").len(), 1);
+        let sweeps_before = buffer.sweeps;
+        let b_at_ttl = before_b + MAXIMUM_ORPHAN_AGE;
+        assert!(
+            buffer.evict_expired(b_at_ttl).is_empty(),
+            "b is still fresh"
+        );
+        assert_eq!(buffer.length(), 1);
         assert_eq!(
-            buf.sweeps,
+            buffer.sweeps,
             sweeps_before + 1,
             "the stale bound cost one pass"
         );
-        assert!(buf.evict_expired(b_at_ttl).is_empty());
-        assert_eq!(buf.sweeps, sweeps_before + 1, "...which corrected it");
+        assert!(buffer.evict_expired(b_at_ttl).is_empty());
+        assert_eq!(buffer.sweeps, sweeps_before + 1, "...which corrected it");
     }
 
     /// L-34: the refusal cache the buffer hosts is aged out by the same
     /// timer-driven sweep, even when there are no orphans at all.
     #[test]
     fn test_evict_expired_also_ages_out_refusals() {
-        let mut buf = OrphanBuffer::new();
-        let id = format!("{:064x}", 7);
+        let mut buffer = OrphanBuffer::new();
+        let identifier = format!("{:064x}", 7);
         let now = Instant::now();
-        assert!(buf.refusals_mut().record("peer-a", &id, now));
-        assert!(buf.refusals().is_refused("peer-a", &id, now));
-        buf.evict_expired(now + crate::anti_entropy::REFUSAL_CACHE_TTL);
-        assert!(buf.refusals().is_empty());
+        assert!(buffer.refusals_mut().record("peer-a", &identifier, now));
+        assert!(buffer.refusals().is_refused("peer-a", &identifier, now));
+        buffer.evict_expired(now + crate::anti_entropy::REFUSAL_CACHE_TTL);
+        assert!(buffer.refusals().is_empty());
     }
 
     /// The sweep cadence stays a derivation of the TTL, not an independent
     /// number that can drift away from it.
     #[test]
     fn test_eviction_interval_is_derived_from_the_ttl() {
-        assert_eq!(ORPHAN_EVICTION_INTERVAL * 4, MAX_ORPHAN_AGE);
-        assert!(ORPHAN_EVICTION_INTERVAL < MAX_ORPHAN_AGE);
+        assert_eq!(ORPHAN_EVICTION_INTERVAL * 4, MAXIMUM_ORPHAN_AGE);
+        assert!(ORPHAN_EVICTION_INTERVAL < MAXIMUM_ORPHAN_AGE);
     }
 
     /// L-20(c): at a full buffer, a re-gossiped duplicate reports itself as a
@@ -2409,10 +2483,10 @@ mod tests {
     fn test_duplicate_insert_at_a_full_buffer_reports_duplicate_not_full() {
         let unit = parent_wait_unit();
         // Budget for exactly one entry: the buffer is full after the first.
-        let mut buf = OrphanBuffer::with_byte_budgets(unit, unit);
+        let mut buffer = OrphanBuffer::with_byte_budgets(unit, unit);
         let peer = Some("peer-a".to_owned());
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id1".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -2420,11 +2494,11 @@ mod tests {
             ),
             OrphanInsert::Buffered
         );
-        let charged = buf.total_cost_bytes();
+        let charged = buffer.total_cost_bytes();
 
         // A genuinely new entry is refused — the buffer really is full.
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id2".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -2435,7 +2509,7 @@ mod tests {
 
         // The same id arriving again is a duplicate, not a refusal.
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id1".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -2444,9 +2518,9 @@ mod tests {
             OrphanInsert::Duplicate,
             "a duplicate at a full buffer must not be reported as buffer-full"
         );
-        assert_eq!(buf.len(), 1);
+        assert_eq!(buffer.length(), 1);
         assert_eq!(
-            buf.total_cost_bytes(),
+            buffer.total_cost_bytes(),
             charged,
             "the duplicate must not be charged against the budget a second time"
         );
@@ -2456,16 +2530,16 @@ mod tests {
     /// re-attributing it to a second peer does not add a second peer row.
     #[test]
     fn test_duplicate_insert_does_not_double_charge_the_peer() {
-        let mut buf = OrphanBuffer::new();
-        buf.insert(
+        let mut buffer = OrphanBuffer::new();
+        buffer.insert(
             "id1".to_owned(),
             make_directive("sizer"),
             vec!["p".to_owned()],
             Some("peer-a".to_owned()),
         );
-        let charged = buf.total_cost_bytes();
+        let charged = buffer.total_cost_bytes();
         assert_eq!(
-            buf.insert(
+            buffer.insert(
                 "id1".to_owned(),
                 make_directive("sizer"),
                 vec!["p".to_owned()],
@@ -2473,10 +2547,10 @@ mod tests {
             ),
             OrphanInsert::Duplicate
         );
-        assert_eq!(buf.total_cost_bytes(), charged);
+        assert_eq!(buffer.total_cost_bytes(), charged);
         // Resolving the one entry must return the accounting to zero — proof
         // that no second peer row was opened for the duplicate.
-        assert_eq!(buf.parent_arrived("p").len(), 1);
-        assert_eq!(buf.total_cost_bytes(), 0);
+        assert_eq!(buffer.parent_arrived("p").len(), 1);
+        assert_eq!(buffer.total_cost_bytes(), 0);
     }
 }

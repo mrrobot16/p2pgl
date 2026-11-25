@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::hash::compute_content_id;
+use crate::hash::compute_content_identifier;
 use crate::model::*;
 
 // ─── DAG node ────────────────────────────────────────────────────────────────
@@ -40,7 +40,7 @@ pub struct LedgerDag {
     /// The content ids of access records (`crate::access_record`), in
     /// insertion order: the few records the node's access list is folded from
     /// on every request, without scanning the whole DAG.
-    access_ids: Vec<String>,
+    access_identifiers: Vec<String>,
     /// Changes whenever an access record is inserted: a number drawn from a
     /// counter shared by every DAG in the process, so a rebuilt DAG never
     /// repeats a value an earlier one had (`access_generation`).
@@ -72,8 +72,8 @@ pub struct LedgerDag {
     /// It is bounded, and tightly, which is why no pruning is warranted:
     ///
     /// * One parked edge per (child, missing-parent) pair, so the total is at
-    ///   most `transactions × MAX_PARENTS`.
-    /// * `MAX_PARENTS` (256) is now enforced on **every** ingress — the wire
+    ///   most `transactions × MAXIMUM_PARENTS`.
+    /// * `MAXIMUM_PARENTS` (256) is now enforced on **every** ingress — the wire
     ///   path always did, and T41 added it at boot and at reconcile. Before
     ///   that, a hand-written file could name unboundedly many parents on one
     ///   transaction, and this map was bounded only by file size.
@@ -87,7 +87,7 @@ pub struct LedgerDag {
     pending_children: HashMap<String, Vec<String>>,
     /// Per-insert node-visit budget for the I8 check (L-14).
     ///
-    /// Always [`MAX_CYCLE_CHECK_VISITS`] in production; overridable only from
+    /// Always [`MAXIMUM_CYCLE_CHECK_VISITS`] in production; overridable only from
     /// tests, so the exhaustion branch can be exercised without building a
     /// 16,384-node adversarial graph.
     cycle_check_budget: usize,
@@ -104,47 +104,64 @@ pub struct LedgerDag {
 /// it turns an unbounded per-insert cost into a constant one, at the price of
 /// refusing that directive. 16,384 is far above anything the honest shapes can
 /// reach and far below the point where the cost is noticeable.
-const MAX_CYCLE_CHECK_VISITS: usize = 16_384;
+const MAXIMUM_CYCLE_CHECK_VISITS: usize = 16_384;
 
 /// Result of inserting a directive into the DAG.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InsertResult {
     /// Successfully inserted (new directive).
-    Inserted { content_id: String },
+    Inserted { content_identifier: String },
     /// Already present (G-Set idempotency).
-    Duplicate { content_id: String },
+    Duplicate { content_identifier: String },
 }
 
 /// Error from a DAG insert operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DagError {
     /// I8: adding this transaction would create a cycle.
-    CycleDetected { txid: String },
+    CycleDetected { transaction_identifier: String },
     /// A parent txid is not (yet) in the DAG.
-    MissingParent { txid: String, parent: String },
+    MissingParent {
+        transaction_identifier: String,
+        parent: String,
+    },
     /// L-14: the I8 acyclicity check could not be answered within
-    /// [`MAX_CYCLE_CHECK_VISITS`], so the directive is refused rather than
+    /// [`MAXIMUM_CYCLE_CHECK_VISITS`], so the directive is refused rather than
     /// admitted unchecked. Only reachable on a deliberately crafted parent
     /// graph — see [`LedgerDag::check_no_cycle`].
-    CycleCheckExhausted { txid: String, visits: usize },
+    CycleCheckExhausted {
+        transaction_identifier: String,
+        visits: usize,
+    },
 }
 
 impl std::fmt::Display for DagError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DagError::CycleDetected { txid } => {
-                write!(f, "Cycle detected: adding {txid} would create a cycle")
-            }
-            DagError::MissingParent { txid, parent } => {
+            DagError::CycleDetected {
+                transaction_identifier,
+            } => {
                 write!(
-                    f,
-                    "Missing parent: {txid} references unknown parent {parent}"
+                    formatter,
+                    "Cycle detected: adding {transaction_identifier} would create a cycle"
                 )
             }
-            DagError::CycleCheckExhausted { txid, visits } => {
+            DagError::MissingParent {
+                transaction_identifier,
+                parent,
+            } => {
                 write!(
-                    f,
-                    "Acyclicity check for {txid} exceeded {visits} node visits; \
+                    formatter,
+                    "Missing parent: {transaction_identifier} references unknown parent {parent}"
+                )
+            }
+            DagError::CycleCheckExhausted {
+                transaction_identifier,
+                visits,
+            } => {
+                write!(
+                    formatter,
+                    "Acyclicity check for {transaction_identifier} exceeded {visits} node visits; \
                      refusing the directive rather than admitting it unchecked"
                 )
             }
@@ -160,10 +177,10 @@ impl LedgerDag {
             nodes: HashMap::new(),
             heads: HashSet::new(),
             insertion_order: Vec::new(),
-            access_ids: Vec::new(),
+            access_identifiers: Vec::new(),
             access_generation: 0,
             pending_children: HashMap::new(),
-            cycle_check_budget: MAX_CYCLE_CHECK_VISITS,
+            cycle_check_budget: MAXIMUM_CYCLE_CHECK_VISITS,
         }
     }
 
@@ -180,25 +197,29 @@ impl LedgerDag {
         directive: Directive,
         require_parents: bool,
     ) -> Result<InsertResult, DagError> {
-        let content_id = compute_content_id(&directive);
+        let content_identifier = compute_content_identifier(&directive);
 
         // G-Set dedup: if already present, no-op.
-        if self.nodes.contains_key(&content_id) {
-            return Ok(InsertResult::Duplicate { content_id });
+        if self.nodes.contains_key(&content_identifier) {
+            return Ok(InsertResult::Duplicate { content_identifier });
         }
 
         let parents = match &directive {
-            Directive::Transaction(txn) => txn.parent_ids().iter().map(|s| s.to_string()).collect(),
+            Directive::Transaction(transaction) => transaction
+                .parent_identifiers()
+                .iter()
+                .map(|text| text.to_string())
+                .collect(),
             _ => Vec::new(),
         };
 
         // Validate parent links for transactions.
         if matches!(directive, Directive::Transaction(_)) && require_parents {
-            for parent_id in &parents {
-                if !parent_id.is_empty() && !self.nodes.contains_key(parent_id) {
+            for parent_identifier in &parents {
+                if !parent_identifier.is_empty() && !self.nodes.contains_key(parent_identifier) {
                     return Err(DagError::MissingParent {
-                        txid: content_id,
-                        parent: parent_id.clone(),
+                        transaction_identifier: content_identifier,
+                        parent: parent_identifier.clone(),
                     });
                 }
             }
@@ -211,7 +232,7 @@ impl LedgerDag {
         // them, so a transaction with K parents costs one traversal rather than
         // K independent ones.
         if matches!(directive, Directive::Transaction(_)) {
-            self.check_no_cycle(&content_id, &parents)?;
+            self.check_no_cycle(&content_identifier, &parents)?;
         }
 
         // Insert the node, adopting any reverse edges that were parked while
@@ -222,7 +243,7 @@ impl LedgerDag {
         let is_transaction = matches!(directive, Directive::Transaction(_));
         let backfilled_children = self
             .pending_children
-            .remove(&content_id)
+            .remove(&content_identifier)
             .unwrap_or_default();
         let has_children = !backfilled_children.is_empty();
         let node = DagNode {
@@ -231,12 +252,12 @@ impl LedgerDag {
             children: backfilled_children,
         };
         if crate::access_record::is_access_record(&node.directive) {
-            self.access_ids.push(content_id.clone());
+            self.access_identifiers.push(content_identifier.clone());
             self.access_generation =
                 NEXT_ACCESS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        self.nodes.insert(content_id.clone(), node);
-        self.insertion_order.push(content_id.clone());
+        self.nodes.insert(content_identifier.clone(), node);
+        self.insertion_order.push(content_identifier.clone());
 
         // Update parent→child edges and head tracking.
         if is_transaction {
@@ -244,42 +265,42 @@ impl LedgerDag {
             // backfilled child means it was superseded by a directive that
             // arrived earlier, so it must NOT enter the frontier (L-17).
             if !has_children {
-                self.heads.insert(content_id.clone());
+                self.heads.insert(content_identifier.clone());
             }
 
             // Parents are no longer heads (they now have a child).
-            for parent_id in &parents {
-                if !parent_id.is_empty() {
-                    self.heads.remove(parent_id);
-                    match self.nodes.get_mut(parent_id) {
-                        Some(parent_node) => parent_node.children.push(content_id.clone()),
+            for parent_identifier in &parents {
+                if !parent_identifier.is_empty() {
+                    self.heads.remove(parent_identifier);
+                    match self.nodes.get_mut(parent_identifier) {
+                        Some(parent_node) => parent_node.children.push(content_identifier.clone()),
                         // Parent not here (yet): park the reverse edge so the
                         // parent's own insert can adopt it.
                         None => self
                             .pending_children
-                            .entry(parent_id.clone())
+                            .entry(parent_identifier.clone())
                             .or_default()
-                            .push(content_id.clone()),
+                            .push(content_identifier.clone()),
                     }
                 }
             }
         }
 
-        Ok(InsertResult::Inserted { content_id })
+        Ok(InsertResult::Inserted { content_identifier })
     }
 
-    /// I8: refuse `new_id` if adding it with these `parents` would close a cycle.
+    /// I8: refuse `new_identifier` if adding it with these `parents` would close a cycle.
     ///
     /// # What has to be true for a cycle (L-14)
     ///
-    /// `new_id` is not in the DAG — [`Self::insert`] checked that immediately
-    /// above — so a cycle means some path `parent → … → new_id` already exists.
-    /// The final hop of that path is an edge *into* `new_id`, and only a node
+    /// `new_identifier` is not in the DAG — [`Self::insert`] checked that immediately
+    /// above — so a cycle means some path `parent → … → new_identifier` already exists.
+    /// The final hop of that path is an edge *into* `new_identifier`, and only a node
     /// that is present can carry one. By [`Self::pending_children`]'s invariant,
     /// the present nodes naming an absent id as a parent are exactly
-    /// `pending_children[new_id]`. So, writing `S = pending_children[new_id]`:
+    /// `pending_children[new_identifier]`. So, writing `S = pending_children[new_identifier]`:
     ///
-    /// > a cycle exists **iff** `new_id` is one of its own parents, or some
+    /// > a cycle exists **iff** `new_identifier` is one of its own parents, or some
     /// > `x ∈ S` is an ancestor-or-self of one of the parents.
     ///
     /// Two consequences, and they are the whole fix:
@@ -318,10 +339,10 @@ impl LedgerDag {
     ///
     /// A more elaborate file can still make both closures large at once (two
     /// long chains, one hanging off the seed and one above the parent). That is
-    /// what [`MAX_CYCLE_CHECK_VISITS`] is for: the budget caps each insert's
+    /// what [`MAXIMUM_CYCLE_CHECK_VISITS`] is for: the budget caps each insert's
     /// cost and the directive is refused rather than admitted unchecked. Boot
     /// tolerates that refusal per directive (L-17) and logs it.
-    fn check_no_cycle(&self, new_id: &str, parents: &[String]) -> Result<(), DagError> {
+    fn check_no_cycle(&self, new_identifier: &str, parents: &[String]) -> Result<(), DagError> {
         let targets: HashSet<&str> = parents
             .iter()
             .map(String::as_str)
@@ -331,13 +352,13 @@ impl LedgerDag {
             return Ok(());
         }
         // A directive naming itself as a parent is a one-node cycle.
-        if targets.contains(new_id) {
+        if targets.contains(new_identifier) {
             return Err(DagError::CycleDetected {
-                txid: new_id.to_owned(),
+                transaction_identifier: new_identifier.to_owned(),
             });
         }
 
-        let Some(seeds) = self.pending_children.get(new_id) else {
+        let Some(seeds) = self.pending_children.get(new_identifier) else {
             return Ok(());
         };
         let seed_set: HashSet<&str> = seeds.iter().map(String::as_str).collect();
@@ -359,7 +380,7 @@ impl LedgerDag {
             };
             if budget < 2 {
                 return Err(DagError::CycleCheckExhausted {
-                    txid: new_id.to_owned(),
+                    transaction_identifier: new_identifier.to_owned(),
                     visits: self.cycle_check_budget,
                 });
             }
@@ -367,7 +388,7 @@ impl LedgerDag {
 
             if targets.contains(descendant) || seed_set.contains(ancestor) {
                 return Err(DagError::CycleDetected {
-                    txid: new_id.to_owned(),
+                    transaction_identifier: new_identifier.to_owned(),
                 });
             }
 
@@ -388,7 +409,7 @@ impl LedgerDag {
         }
     }
 
-    /// The current heads that a NEW transaction whose content id is `new_id`
+    /// The current heads that a NEW transaction whose content id is `new_identifier`
     /// can name as its parents without closing a cycle (L-40).
     ///
     /// # The bug this closes
@@ -411,7 +432,7 @@ impl LedgerDag {
     /// transactions — the victim's included. The only acyclic outcome is for
     /// the new transaction not to name anything that already descends from it.
     /// By [`Self::pending_children`]'s invariant those are exactly the
-    /// descendants-or-self of `pending_children[new_id]`, which is the same set
+    /// descendants-or-self of `pending_children[new_identifier]`, which is the same set
     /// [`Self::check_no_cycle`] searches, so excluding them makes the insert's
     /// check pass by construction rather than by luck. The planted edge then
     /// resolves normally when the new transaction lands, in the one direction
@@ -419,7 +440,7 @@ impl LedgerDag {
     ///
     /// # Cost
     ///
-    /// Nothing on an honest ledger: `pending_children[new_id]` is empty unless
+    /// Nothing on an honest ledger: `pending_children[new_identifier]` is empty unless
     /// something already names this exact body, so this is one hash lookup and
     /// a copy of the heads — what the caller built before. Otherwise the walk
     /// is capped at half the I8 budget, which also guarantees the insert's own
@@ -428,20 +449,20 @@ impl LedgerDag {
     /// parentless transaction can never close a cycle, and losing the parent
     /// links of one write on a deliberately crafted graph is a far smaller cost
     /// than refusing the write.
-    pub fn heads_admissible_as_parents_of(&self, new_id: &str) -> Vec<&str> {
-        let Some(seeds) = self.pending_children.get(new_id) else {
+    pub fn heads_admissible_as_parents_of(&self, new_identifier: &str) -> Vec<&str> {
+        let Some(seeds) = self.pending_children.get(new_identifier) else {
             return self.heads.iter().map(String::as_str).collect();
         };
 
         let mut descendants: HashSet<&str> = seeds.iter().map(String::as_str).collect();
         let mut frontier: Vec<&str> = descendants.iter().copied().collect();
         let mut budget = self.cycle_check_budget / 2;
-        while let Some(id) = frontier.pop() {
+        while let Some(identifier) = frontier.pop() {
             if budget == 0 {
                 return Vec::new();
             }
             budget -= 1;
-            if let Some(node) = self.nodes.get(id) {
+            if let Some(node) = self.nodes.get(identifier) {
                 for child in &node.children {
                     if descendants.insert(child.as_str()) {
                         frontier.push(child.as_str());
@@ -465,7 +486,7 @@ impl LedgerDag {
     }
 
     /// Total number of directives in the G-Set.
-    pub fn len(&self) -> usize {
+    pub fn length(&self) -> usize {
         self.nodes.len()
     }
 
@@ -475,22 +496,26 @@ impl LedgerDag {
     }
 
     /// Get a directive by its content ID.
-    pub fn get(&self, content_id: &str) -> Option<&Directive> {
-        self.nodes.get(content_id).map(|n| &n.directive)
+    pub fn get(&self, content_identifier: &str) -> Option<&Directive> {
+        self.nodes
+            .get(content_identifier)
+            .map(|node| &node.directive)
     }
 
     /// Get a mutable reference to a directive by its content ID.
     ///
     /// Used for post-insert metadata stamping (e.g., signatures).
-    pub fn get_mut(&mut self, content_id: &str) -> Option<&mut Directive> {
-        self.nodes.get_mut(content_id).map(|n| &mut n.directive)
+    pub fn get_mut(&mut self, content_identifier: &str) -> Option<&mut Directive> {
+        self.nodes
+            .get_mut(content_identifier)
+            .map(|node| &mut node.directive)
     }
 
     /// Iterate all directives in insertion order.
     pub fn directives(&self) -> Vec<&Directive> {
         self.insertion_order
             .iter()
-            .filter_map(|id| self.nodes.get(id).map(|n| &n.directive))
+            .filter_map(|identifier| self.nodes.get(identifier).map(|node| &node.directive))
             .collect()
     }
 
@@ -498,21 +523,25 @@ impl LedgerDag {
     pub fn transactions(&self) -> Vec<&Transaction> {
         self.directives()
             .into_iter()
-            .filter_map(|d| match d {
-                Directive::Transaction(t) => Some(t),
+            .filter_map(|directive| match directive {
+                Directive::Transaction(transaction) => Some(transaction),
                 _ => None,
             })
             .collect()
     }
 
     /// Get the parent txids for a given content ID.
-    pub fn parents_of(&self, content_id: &str) -> Option<&[String]> {
-        self.nodes.get(content_id).map(|n| n.parents.as_slice())
+    pub fn parents_of(&self, content_identifier: &str) -> Option<&[String]> {
+        self.nodes
+            .get(content_identifier)
+            .map(|node| node.parents.as_slice())
     }
 
     /// Get the child txids for a given content ID.
-    pub fn children_of(&self, content_id: &str) -> Option<&[String]> {
-        self.nodes.get(content_id).map(|n| n.children.as_slice())
+    pub fn children_of(&self, content_identifier: &str) -> Option<&[String]> {
+        self.nodes
+            .get(content_identifier)
+            .map(|node| node.children.as_slice())
     }
 
     /// The transactions in the G-Set that name `missing` as a parent while it
@@ -539,23 +568,26 @@ impl LedgerDag {
     /// Every access record in the DAG with its content id, in insertion order
     /// (`crate::access_record`). Cheap: an index, not a scan.
     pub fn access_records(&self) -> impl Iterator<Item = (&str, &Directive)> + '_ {
-        self.access_ids.iter().filter_map(|id| {
+        self.access_identifiers.iter().filter_map(|identifier| {
             self.nodes
-                .get(id)
-                .map(|node| (id.as_str(), &node.directive))
+                .get(identifier)
+                .map(|node| (identifier.as_str(), &node.directive))
         })
     }
 
     /// Every content ID in the G-Set, in no particular order, without
     /// allocating — for membership sweeps such as the L-13 rebuild check
-    /// (M-46), where [`Self::content_ids`]' insertion order is not needed.
-    pub fn ids(&self) -> impl Iterator<Item = &str> + '_ {
+    /// (M-46), where [`Self::content_identifiers`]' insertion order is not needed.
+    pub fn identifiers(&self) -> impl Iterator<Item = &str> + '_ {
         self.nodes.keys().map(String::as_str)
     }
 
     /// All content IDs in the G-Set.
-    pub fn content_ids(&self) -> Vec<&str> {
-        self.insertion_order.iter().map(|s| s.as_str()).collect()
+    pub fn content_identifiers(&self) -> Vec<&str> {
+        self.insertion_order
+            .iter()
+            .map(|identifier| identifier.as_str())
+            .collect()
     }
 }
 
@@ -580,36 +612,39 @@ impl LedgerDag {
     /// possible — so a helper that skipped it would leave the DAG in a state no
     /// real insert can produce and would quietly disable the check in every test
     /// that uses it.
-    pub fn insert_with_fake_id(
+    pub fn insert_with_fake_identifier(
         &mut self,
-        fake_id: String,
+        fake_identifier: String,
         directive: Directive,
         parents: Vec<String>,
     ) {
-        let backfilled_children = self.pending_children.remove(&fake_id).unwrap_or_default();
+        let backfilled_children = self
+            .pending_children
+            .remove(&fake_identifier)
+            .unwrap_or_default();
         let node = DagNode {
             directive,
             parents: parents.clone(),
             children: backfilled_children,
         };
-        self.nodes.insert(fake_id.clone(), node);
-        self.insertion_order.push(fake_id.clone());
+        self.nodes.insert(fake_identifier.clone(), node);
+        self.insertion_order.push(fake_identifier.clone());
 
         // Update parent→child edges.
-        for parent_id in &parents {
-            if !parent_id.is_empty() {
-                self.heads.remove(parent_id);
-                match self.nodes.get_mut(parent_id) {
-                    Some(parent_node) => parent_node.children.push(fake_id.clone()),
+        for parent_identifier in &parents {
+            if !parent_identifier.is_empty() {
+                self.heads.remove(parent_identifier);
+                match self.nodes.get_mut(parent_identifier) {
+                    Some(parent_node) => parent_node.children.push(fake_identifier.clone()),
                     None => self
                         .pending_children
-                        .entry(parent_id.clone())
+                        .entry(parent_identifier.clone())
                         .or_default()
-                        .push(fake_id.clone()),
+                        .push(fake_identifier.clone()),
                 }
             }
         }
-        self.heads.insert(fake_id);
+        self.heads.insert(fake_identifier);
     }
 }
 
@@ -632,9 +667,9 @@ mod tests {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
 
-    fn make_txn(narration: &str, parent_ids: &[&str]) -> Directive {
+    fn make_transaction(narration: &str, parent_identifiers: &[&str]) -> Directive {
         let mut metadata = BTreeMap::new();
-        let parents_str = parent_ids.join(",");
+        let parents_str = parent_identifiers.join(",");
         metadata.insert("openledger-parents".to_owned(), parents_str);
         metadata.insert("openledger-author".to_owned(), "test-peer".to_owned());
         metadata.insert("openledger-lamport".to_owned(), "1".to_owned());
@@ -690,19 +725,19 @@ mod tests {
         let mut dag = LedgerDag::new();
 
         // The directive we will eventually insert; its content id is `h`.
-        let d = make_txn("cycle-node", &["PID"]);
-        let h = compute_content_id(&d);
+        let directive = make_transaction("cycle-node", &["PID"]);
+        let directive_identifier = compute_content_identifier(&directive);
 
         // Pre-insert a node "PID" that references `h` as a parent, making `h` an
         // ancestor of "PID". Inserting `d` (id `h`, parent "PID") then closes the
         // cycle h -> PID -> h.
-        dag.insert_with_fake_id(
+        dag.insert_with_fake_identifier(
             "PID".to_owned(),
-            make_txn("parent-node", &[]),
-            vec![h.clone()],
+            make_transaction("parent-node", &[]),
+            vec![directive_identifier.clone()],
         );
 
-        let result = dag.insert(d, false);
+        let result = dag.insert(directive, false);
         assert!(
             matches!(result, Err(DagError::CycleDetected { .. })),
             "expected CycleDetected, got {result:?}"
@@ -719,21 +754,21 @@ mod tests {
         length: usize,
         root_parent: Option<&str>,
     ) -> Vec<String> {
-        let mut ids = Vec::with_capacity(length);
+        let mut identifiers = Vec::with_capacity(length);
         let mut parent = root_parent.map(str::to_owned);
         for index in 0..length {
-            let txn = match &parent {
-                Some(p) => make_txn(&format!("{tag}-{index}"), &[p.as_str()]),
-                None => make_txn(&format!("{tag}-{index}"), &[]),
+            let transaction = match &parent {
+                Some(parent) => make_transaction(&format!("{tag}-{index}"), &[parent.as_str()]),
+                None => make_transaction(&format!("{tag}-{index}"), &[]),
             };
-            let id = match dag.insert(txn, false).unwrap() {
-                InsertResult::Inserted { content_id } => content_id,
+            let identifier = match dag.insert(transaction, false).unwrap() {
+                InsertResult::Inserted { content_identifier } => content_identifier,
                 other => panic!("expected insert, got {other:?}"),
             };
-            parent = Some(id.clone());
-            ids.push(id);
+            parent = Some(identifier.clone());
+            identifiers.push(identifier);
         }
-        ids
+        identifiers
     }
 
     #[test]
@@ -752,14 +787,17 @@ mod tests {
 
         // Pre-compute the chain ids, exactly as an attacker would offline.
         let mut probe = LedgerDag::new();
-        let ids = insert_chain(&mut probe, "link", 200, None);
+        let identifiers = insert_chain(&mut probe, "link", 200, None);
 
-        let decoy = make_txn("decoy", &ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let decoy = make_transaction(
+            "decoy",
+            &identifiers.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
         dag.insert(decoy, false).unwrap();
 
         let inserted = insert_chain(&mut dag, "link", 200, None);
-        assert_eq!(inserted, ids, "the chain must load identically");
-        assert_eq!(dag.len(), 201);
+        assert_eq!(inserted, identifiers, "the chain must load identically");
+        assert_eq!(dag.length(), 201);
     }
 
     #[test]
@@ -774,19 +812,20 @@ mod tests {
         // Work out `X`'s id first: it is the next link of a separate chain.
         let mut probe = LedgerDag::new();
         let above = insert_chain(&mut probe, "above", 40, None);
-        let x_id = compute_content_id(&make_txn("x", &[above[39].as_str()]));
+        let x_identifier =
+            compute_content_identifier(&make_transaction("x", &[above[39].as_str()]));
 
         // Seed references the not-yet-present X, and a long chain hangs off it.
-        let seed = make_txn("seed", &[x_id.as_str()]);
-        let seed_id = match dag.insert(seed, false).unwrap() {
-            InsertResult::Inserted { content_id } => content_id,
+        let seed = make_transaction("seed", &[x_identifier.as_str()]);
+        let seed_identifier = match dag.insert(seed, false).unwrap() {
+            InsertResult::Inserted { content_identifier } => content_identifier,
             other => panic!("{other:?}"),
         };
-        insert_chain(&mut dag, "below", 40, Some(&seed_id));
+        insert_chain(&mut dag, "below", 40, Some(&seed_identifier));
         let above = insert_chain(&mut dag, "above", 40, None);
 
         let error = dag
-            .insert(make_txn("x", &[above[39].as_str()]), false)
+            .insert(make_transaction("x", &[above[39].as_str()]), false)
             .unwrap_err();
         assert!(
             matches!(error, DagError::CycleCheckExhausted { visits: 8, .. }),
@@ -810,18 +849,18 @@ mod tests {
         let mut probe = LedgerDag::new();
         let probe_chain = insert_chain(&mut probe, "c", 1, None);
         let _ = probe_chain;
-        let x_body = make_txn("x", &[]);
-        let x_id = compute_content_id(&x_body);
+        let x_body = make_transaction("x", &[]);
+        let x_identifier = compute_content_identifier(&x_body);
 
-        let root = make_txn("chain-root", &[x_id.as_str()]);
-        let root_id = match dag.insert(root, false).unwrap() {
-            InsertResult::Inserted { content_id } => content_id,
+        let root = make_transaction("chain-root", &[x_identifier.as_str()]);
+        let root_identifier = match dag.insert(root, false).unwrap() {
+            InsertResult::Inserted { content_identifier } => content_identifier,
             other => panic!("{other:?}"),
         };
-        let chain = insert_chain(&mut dag, "c", 64, Some(&root_id));
+        let chain = insert_chain(&mut dag, "c", 64, Some(&root_identifier));
 
         let error = dag
-            .insert(make_txn("x", &[chain[63].as_str()]), false)
+            .insert(make_transaction("x", &[chain[63].as_str()]), false)
             .unwrap_err();
         assert!(
             matches!(error, DagError::CycleDetected { .. }),
@@ -834,11 +873,11 @@ mod tests {
     #[test]
     fn l40_admissible_parents_are_all_heads_on_an_honest_dag() {
         let mut dag = LedgerDag::new();
-        let a = insert_chain(&mut dag, "a", 3, None);
-        let b = insert_chain(&mut dag, "b", 2, None);
+        let chain_a = insert_chain(&mut dag, "a", 3, None);
+        let chain_b = insert_chain(&mut dag, "b", 2, None);
         let mut admissible = dag.heads_admissible_as_parents_of(&"f".repeat(64));
         admissible.sort_unstable();
-        let mut heads = vec![a[2].as_str(), b[1].as_str()];
+        let mut heads = vec![chain_a[2].as_str(), chain_b[1].as_str()];
         heads.sort_unstable();
         assert_eq!(admissible, heads);
     }
@@ -849,18 +888,18 @@ mod tests {
     #[test]
     fn l40_heads_descending_from_a_dangling_pointer_are_excluded() {
         let mut dag = LedgerDag::new();
-        let victim = make_txn("victim", &[]);
-        let victim_id = compute_content_id(&victim);
+        let victim = make_transaction("victim", &[]);
+        let victim_identifier = compute_content_identifier(&victim);
 
-        let planted = make_txn("planted", &[victim_id.as_str()]);
-        let planted_id = match dag.insert(planted, false).unwrap() {
-            InsertResult::Inserted { content_id } => content_id,
+        let planted = make_transaction("planted", &[victim_identifier.as_str()]);
+        let planted_identifier = match dag.insert(planted, false).unwrap() {
+            InsertResult::Inserted { content_identifier } => content_identifier,
             other => panic!("{other:?}"),
         };
-        let below = insert_chain(&mut dag, "below", 2, Some(&planted_id));
+        let below = insert_chain(&mut dag, "below", 2, Some(&planted_identifier));
         let unrelated = insert_chain(&mut dag, "unrelated", 1, None);
 
-        let admissible = dag.heads_admissible_as_parents_of(&victim_id);
+        let admissible = dag.heads_admissible_as_parents_of(&victim_identifier);
         assert_eq!(admissible, vec![unrelated[0].as_str()]);
         assert!(!admissible.contains(&below[1].as_str()));
 
@@ -869,15 +908,18 @@ mod tests {
         let all_heads: Vec<&str> = all_heads.iter().map(String::as_str).collect();
         let mut cyclic = dag.clone();
         assert!(matches!(
-            cyclic.insert(make_txn("victim", &all_heads), false),
+            cyclic.insert(make_transaction("victim", &all_heads), false),
             Err(DagError::CycleDetected { .. })
         ));
         // ... and naming the admissible ones is not.
         let admissible: Vec<String> = admissible.into_iter().map(str::to_owned).collect();
         let admissible: Vec<&str> = admissible.iter().map(String::as_str).collect();
-        dag.insert(make_txn("victim", &admissible), false)
+        dag.insert(make_transaction("victim", &admissible), false)
             .expect("L-40: the admissible parents must never close a cycle");
-        assert!(dag.children_of(&victim_id).unwrap().contains(&planted_id));
+        assert!(dag
+            .children_of(&victim_identifier)
+            .unwrap()
+            .contains(&planted_identifier));
     }
 
     /// Past half the I8 budget the walk gives up on parents entirely — a
@@ -886,26 +928,28 @@ mod tests {
     #[test]
     fn l40_an_exhausted_walk_yields_no_parents_rather_than_a_refusal() {
         let mut dag = LedgerDag::with_cycle_check_budget(8);
-        let victim_id = compute_content_id(&make_txn("victim", &[]));
-        let planted = make_txn("planted", &[victim_id.as_str()]);
-        let planted_id = match dag.insert(planted, false).unwrap() {
-            InsertResult::Inserted { content_id } => content_id,
+        let victim_identifier = compute_content_identifier(&make_transaction("victim", &[]));
+        let planted = make_transaction("planted", &[victim_identifier.as_str()]);
+        let planted_identifier = match dag.insert(planted, false).unwrap() {
+            InsertResult::Inserted { content_identifier } => content_identifier,
             other => panic!("{other:?}"),
         };
-        insert_chain(&mut dag, "below", 10, Some(&planted_id));
+        insert_chain(&mut dag, "below", 10, Some(&planted_identifier));
         insert_chain(&mut dag, "unrelated", 1, None);
 
-        assert!(dag.heads_admissible_as_parents_of(&victim_id).is_empty());
-        dag.insert(make_txn("victim", &[]), false).unwrap();
+        assert!(dag
+            .heads_admissible_as_parents_of(&victim_identifier)
+            .is_empty());
+        dag.insert(make_transaction("victim", &[]), false).unwrap();
     }
 
     #[test]
     fn test_self_parent_is_a_cycle() {
         let mut dag = LedgerDag::new();
-        let body = make_txn("self", &[]);
-        let own_id = compute_content_id(&body);
+        let body = make_transaction("self", &[]);
+        let own_identifier = compute_content_identifier(&body);
         let error = dag
-            .insert(make_txn("self", &[own_id.as_str()]), false)
+            .insert(make_transaction("self", &[own_identifier.as_str()]), false)
             .unwrap_err();
         assert!(matches!(error, DagError::CycleDetected { .. }), "{error:?}");
     }
@@ -916,18 +960,18 @@ mod tests {
         // inserts cleanly (the fast path returns false for each fresh hash).
         let mut dag = LedgerDag::new();
         let mut parent = String::new();
-        for i in 0..64 {
-            let txn = if parent.is_empty() {
-                make_txn(&format!("n{i}"), &[])
+        for index in 0..64 {
+            let transaction = if parent.is_empty() {
+                make_transaction(&format!("n{index}"), &[])
             } else {
-                make_txn(&format!("n{i}"), &[parent.as_str()])
+                make_transaction(&format!("n{index}"), &[parent.as_str()])
             };
-            parent = match dag.insert(txn, false).unwrap() {
-                InsertResult::Inserted { content_id } => content_id,
+            parent = match dag.insert(transaction, false).unwrap() {
+                InsertResult::Inserted { content_identifier } => content_identifier,
                 other => panic!("expected insert, got {other:?}"),
             };
         }
-        assert_eq!(dag.len(), 64);
+        assert_eq!(dag.length(), 64);
     }
 
     // ── Basic insert ─────────────────────────────────────────────────────
@@ -936,7 +980,7 @@ mod tests {
     fn test_empty_dag() {
         let dag = LedgerDag::new();
         assert!(dag.is_empty());
-        assert_eq!(dag.len(), 0);
+        assert_eq!(dag.length(), 0);
         assert!(dag.heads().is_empty());
     }
 
@@ -946,7 +990,7 @@ mod tests {
         let open = make_open("Assets:Cash");
         let result = dag.insert(open, false).unwrap();
         assert!(matches!(result, InsertResult::Inserted { .. }));
-        assert_eq!(dag.len(), 1);
+        assert_eq!(dag.length(), 1);
         // Non-transactions don't affect heads.
         assert!(dag.heads().is_empty());
     }
@@ -954,11 +998,13 @@ mod tests {
     #[test]
     fn test_insert_genesis_transaction() {
         let mut dag = LedgerDag::new();
-        let txn = make_txn("Genesis", &[]);
-        let result = dag.insert(txn, false).unwrap();
+        let transaction = make_transaction("Genesis", &[]);
+        let result = dag.insert(transaction, false).unwrap();
         match result {
-            InsertResult::Inserted { ref content_id } => {
-                assert!(dag.heads().contains(content_id));
+            InsertResult::Inserted {
+                ref content_identifier,
+            } => {
+                assert!(dag.heads().contains(content_identifier));
             }
             _ => panic!("Expected Inserted"),
         }
@@ -968,15 +1014,15 @@ mod tests {
     // ── G-Set dedup ──────────────────────────────────────────────────────
 
     #[test]
-    fn test_duplicate_is_noop() {
+    fn test_duplicate_is_disabled() {
         let mut dag = LedgerDag::new();
-        let txn = make_txn("Dedup test", &[]);
-        let first = dag.insert(txn.clone(), false).unwrap();
-        let second = dag.insert(txn, false).unwrap();
+        let transaction = make_transaction("Dedup test", &[]);
+        let first = dag.insert(transaction.clone(), false).unwrap();
+        let second = dag.insert(transaction, false).unwrap();
 
         assert!(matches!(first, InsertResult::Inserted { .. }));
         assert!(matches!(second, InsertResult::Duplicate { .. }));
-        assert_eq!(dag.len(), 1);
+        assert_eq!(dag.length(), 1);
     }
 
     // ── Parent-child edges ───────────────────────────────────────────────
@@ -986,26 +1032,29 @@ mod tests {
         let mut dag = LedgerDag::new();
 
         // Genesis.
-        let genesis = make_txn("Genesis", &[]);
-        let genesis_id = match dag.insert(genesis, false).unwrap() {
-            InsertResult::Inserted { content_id } => content_id,
+        let genesis = make_transaction("Genesis", &[]);
+        let genesis_identifier = match dag.insert(genesis, false).unwrap() {
+            InsertResult::Inserted { content_identifier } => content_identifier,
             _ => panic!("Expected Inserted"),
         };
 
         // Child referencing genesis.
-        let child = make_txn("Child", &[&genesis_id]);
-        let child_id = match dag.insert(child, false).unwrap() {
-            InsertResult::Inserted { content_id } => content_id,
+        let child = make_transaction("Child", &[&genesis_identifier]);
+        let child_identifier = match dag.insert(child, false).unwrap() {
+            InsertResult::Inserted { content_identifier } => content_identifier,
             _ => panic!("Expected Inserted"),
         };
 
         // Genesis is no longer a head; child is.
-        assert!(!dag.heads().contains(&genesis_id));
-        assert!(dag.heads().contains(&child_id));
+        assert!(!dag.heads().contains(&genesis_identifier));
+        assert!(dag.heads().contains(&child_identifier));
         assert_eq!(dag.heads().len(), 1);
 
         // Parent → child edge.
-        assert!(dag.children_of(&genesis_id).unwrap().contains(&child_id));
+        assert!(dag
+            .children_of(&genesis_identifier)
+            .unwrap()
+            .contains(&child_identifier));
     }
 
     /// L-17: the same two directives, inserted child-first.
@@ -1017,10 +1066,10 @@ mod tests {
     /// transaction that had already been superseded.
     #[test]
     fn test_out_of_order_insert_backfills_children_and_heads() {
-        let genesis = make_txn("Genesis", &[]);
-        let genesis_id = compute_content_id(&genesis);
-        let child = make_txn("Child", &[&genesis_id]);
-        let child_id = compute_content_id(&child);
+        let genesis = make_transaction("Genesis", &[]);
+        let genesis_identifier = compute_content_identifier(&genesis);
+        let child = make_transaction("Child", &[&genesis_identifier]);
+        let child_identifier = compute_content_identifier(&child);
 
         let mut dag = LedgerDag::new();
         // Child first — its parent does not exist yet.
@@ -1034,14 +1083,16 @@ mod tests {
         dag.insert(genesis, false).unwrap();
 
         assert!(
-            dag.children_of(&genesis_id).unwrap().contains(&child_id),
+            dag.children_of(&genesis_identifier)
+                .unwrap()
+                .contains(&child_identifier),
             "L-17: the parent must adopt the reverse edge parked by its child"
         );
         assert!(
-            !dag.heads().contains(&genesis_id),
+            !dag.heads().contains(&genesis_identifier),
             "L-17: a parent that already has a child is not a head"
         );
-        assert!(dag.heads().contains(&child_id));
+        assert!(dag.heads().contains(&child_identifier));
         assert_eq!(
             dag.heads().len(),
             1,
@@ -1053,15 +1104,19 @@ mod tests {
     /// all — forward and reversed loads of the same chain agree exactly (L-17).
     #[test]
     fn test_heads_and_children_are_insertion_order_independent() {
-        let a = make_txn("A", &[]);
-        let a_id = compute_content_id(&a);
-        let b = make_txn("B", &[&a_id]);
-        let b_id = compute_content_id(&b);
-        let c = make_txn("C", &[&b_id]);
-        let c_id = compute_content_id(&c);
+        let transaction_a = make_transaction("A", &[]);
+        let a_identifier = compute_content_identifier(&transaction_a);
+        let transaction_b = make_transaction("B", &[&a_identifier]);
+        let b_identifier = compute_content_identifier(&transaction_b);
+        let transaction_c = make_transaction("C", &[&b_identifier]);
+        let c_identifier = compute_content_identifier(&transaction_c);
 
-        let forward = [a.clone(), b.clone(), c.clone()];
-        let reversed = [c, b, a];
+        let forward = [
+            transaction_a.clone(),
+            transaction_b.clone(),
+            transaction_c.clone(),
+        ];
+        let reversed = [transaction_c, transaction_b, transaction_a];
 
         let mut snapshots = Vec::new();
         for order in [forward, reversed] {
@@ -1069,10 +1124,16 @@ mod tests {
             for directive in order {
                 dag.insert(directive, false).unwrap();
             }
-            let mut children: Vec<(String, Vec<String>)> = [&a_id, &b_id, &c_id]
-                .iter()
-                .map(|id| ((*id).clone(), dag.children_of(id).unwrap().to_vec()))
-                .collect();
+            let mut children: Vec<(String, Vec<String>)> =
+                [&a_identifier, &b_identifier, &c_identifier]
+                    .iter()
+                    .map(|identifier| {
+                        (
+                            (*identifier).clone(),
+                            dag.children_of(identifier).unwrap().to_vec(),
+                        )
+                    })
+                    .collect();
             children.sort();
             let mut heads: Vec<String> = dag.heads().iter().cloned().collect();
             heads.sort();
@@ -1083,7 +1144,11 @@ mod tests {
             snapshots[0], snapshots[1],
             "L-17: insertion order must not change heads or children"
         );
-        assert_eq!(snapshots[0].0, vec![c_id], "only C is a head either way");
+        assert_eq!(
+            snapshots[0].0,
+            vec![c_identifier],
+            "only C is a head either way"
+        );
     }
 
     // ── Missing parent (strict mode) ─────────────────────────────────────
@@ -1091,16 +1156,16 @@ mod tests {
     #[test]
     fn test_missing_parent_strict_rejected() {
         let mut dag = LedgerDag::new();
-        let txn = make_txn("Orphan", &["nonexistent_parent_id"]);
-        let err = dag.insert(txn, true).unwrap_err();
-        assert!(matches!(err, DagError::MissingParent { .. }));
+        let transaction = make_transaction("Orphan", &["nonexistent_parent_id"]);
+        let error = dag.insert(transaction, true).unwrap_err();
+        assert!(matches!(error, DagError::MissingParent { .. }));
     }
 
     #[test]
     fn test_missing_parent_lenient_accepted() {
         let mut dag = LedgerDag::new();
-        let txn = make_txn("Orphan", &["nonexistent_parent_id"]);
-        let result = dag.insert(txn, false);
+        let transaction = make_transaction("Orphan", &["nonexistent_parent_id"]);
+        let result = dag.insert(transaction, false);
         assert!(result.is_ok());
     }
 
@@ -1111,8 +1176,8 @@ mod tests {
         let mut dag = LedgerDag::new();
 
         // Two independent genesis transactions.
-        let genesis_a = make_txn("Genesis A", &[]);
-        let genesis_b = make_txn("Genesis B", &[]);
+        let genesis_a = make_transaction("Genesis A", &[]);
+        let genesis_b = make_transaction("Genesis B", &[]);
 
         dag.insert(genesis_a, false).unwrap();
         dag.insert(genesis_b, false).unwrap();
@@ -1124,22 +1189,22 @@ mod tests {
     fn test_merge_reduces_heads() {
         let mut dag = LedgerDag::new();
 
-        let genesis_a = make_txn("Genesis A", &[]);
-        let id_a = match dag.insert(genesis_a, false).unwrap() {
-            InsertResult::Inserted { content_id } => content_id,
+        let genesis_a = make_transaction("Genesis A", &[]);
+        let identifier_a = match dag.insert(genesis_a, false).unwrap() {
+            InsertResult::Inserted { content_identifier } => content_identifier,
             _ => panic!(),
         };
 
-        let genesis_b = make_txn("Genesis B", &[]);
-        let id_b = match dag.insert(genesis_b, false).unwrap() {
-            InsertResult::Inserted { content_id } => content_id,
+        let genesis_b = make_transaction("Genesis B", &[]);
+        let identifier_b = match dag.insert(genesis_b, false).unwrap() {
+            InsertResult::Inserted { content_identifier } => content_identifier,
             _ => panic!(),
         };
 
         assert_eq!(dag.heads().len(), 2);
 
         // Merge: a transaction with both as parents.
-        let merge = make_txn("Merge", &[&id_a, &id_b]);
+        let merge = make_transaction("Merge", &[&identifier_a, &identifier_b]);
         dag.insert(merge, false).unwrap();
 
         assert_eq!(dag.heads().len(), 1);
@@ -1151,9 +1216,9 @@ mod tests {
     fn test_get_directive() {
         let mut dag = LedgerDag::new();
         let open = make_open("Assets:Cash");
-        let id = compute_content_id(&open);
+        let identifier = compute_content_identifier(&open);
         dag.insert(open, false).unwrap();
-        assert!(dag.get(&id).is_some());
+        assert!(dag.get(&identifier).is_some());
         assert!(dag.get("nonexistent").is_none());
     }
 
@@ -1162,24 +1227,24 @@ mod tests {
         let mut dag = LedgerDag::new();
         dag.insert(make_open("Assets:Cash"), false).unwrap();
         dag.insert(make_open("Equity:Opening"), false).unwrap();
-        dag.insert(make_txn("Genesis", &[]), false).unwrap();
+        dag.insert(make_transaction("Genesis", &[]), false).unwrap();
 
         assert_eq!(dag.directives().len(), 3);
         assert_eq!(dag.transactions().len(), 1);
     }
 
     #[test]
-    fn test_content_ids() {
+    fn test_content_identifiers() {
         let mut dag = LedgerDag::new();
         dag.insert(make_open("Assets:Cash"), false).unwrap();
-        dag.insert(make_txn("Genesis", &[]), false).unwrap();
+        dag.insert(make_transaction("Genesis", &[]), false).unwrap();
 
-        let ids = dag.content_ids();
-        assert_eq!(ids.len(), 2);
+        let identifiers = dag.content_identifiers();
+        assert_eq!(identifiers.len(), 2);
 
         // `ids()` is the same set, unordered.
-        let mut unordered: Vec<&str> = dag.ids().collect();
-        let mut ordered = ids.clone();
+        let mut unordered: Vec<&str> = dag.identifiers().collect();
+        let mut ordered = identifiers.clone();
         unordered.sort_unstable();
         ordered.sort_unstable();
         assert_eq!(unordered, ordered);

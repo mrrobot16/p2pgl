@@ -6,7 +6,7 @@
 //! [`ledger::journal::FileTrust::NodePrivate`], the checks the node key gets
 //! (no symlink, a regular file owned by this uid, one link, mode 0600). Each
 //! value is sealed with AES-256-GCM under a key that lives outside the data
-//! folder, in [`SECRETS_KEY_ENV_VAR`], so the file alone decrypts nothing. The
+//! folder, in [`SECRETS_KEY_ENVIRONMENT_VARIABLE`], so the file alone decrypts nothing. The
 //! associated data binds each value to its name: a value copied under another
 //! name fails to open instead of being served as that other secret. It does not
 //! bind the ledger's name, so the store follows its folder when a removed
@@ -37,7 +37,7 @@ use ledger::journal::{open_checked, read_to_end_capped, FileTrust};
 
 /// The environment variable holding the store key: 64 hex characters
 /// (`openssl rand -hex 32`). Kept out of the data folder, like the operator key.
-pub(crate) const SECRETS_KEY_ENV_VAR: &str = "GL_NODE_SECRETS_KEY";
+pub(crate) const SECRETS_KEY_ENVIRONMENT_VARIABLE: &str = "GL_NODE_SECRETS_KEY";
 
 /// The store's file name inside a ledger folder.
 pub(crate) const SECRET_STORE_FILE: &str = "secrets.json";
@@ -50,9 +50,9 @@ const AAD_DOMAIN: &[u8] = b"openledger/secret-store/v1";
 
 /// A store holds a handful of tokens; anything this large is not ours. Both
 /// [`SecretStore::open`] and the write path hold to it.
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
+const MAXIMUM_FILE_BYTES: u64 = 1024 * 1024;
 
-const MAX_NAME_BYTES: usize = 256;
+const MAXIMUM_NAME_BYTES: usize = 256;
 
 const NONCE_BYTES: usize = 12;
 
@@ -71,14 +71,14 @@ impl Secret {
 }
 
 impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret([redacted])")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Secret([redacted])")
     }
 }
 
 impl fmt::Display for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[redacted]")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[redacted]")
     }
 }
 
@@ -86,13 +86,13 @@ impl fmt::Display for Secret {
 pub(crate) struct StoreKey(Zeroizing<[u8; 32]>);
 
 impl StoreKey {
-    /// Parse the value of [`SECRETS_KEY_ENV_VAR`] (`crate::plaid::PlaidEnv`
+    /// Parse the value of [`SECRETS_KEY_ENVIRONMENT_VARIABLE`] (`crate::plaid::PlaidEnvironment`
     /// reads it, an empty one as unset): 64 hex characters, surrounding whitespace ignored. A refusal never
     /// repeats the value.
-    pub(crate) fn from_hex(text: &str) -> Result<Self, SecretStoreError> {
+    pub(crate) fn from_hexadecimal(text: &str) -> Result<Self, SecretStoreError> {
         let refused = || {
             SecretStoreError::Key(format!(
-                "{SECRETS_KEY_ENV_VAR} must be 64 hex characters (32 bytes), as \
+                "{SECRETS_KEY_ENVIRONMENT_VARIABLE} must be 64 hex characters (32 bytes), as \
                  `openssl rand -hex 32` prints"
             ))
         };
@@ -108,8 +108,8 @@ impl StoreKey {
 }
 
 impl fmt::Debug for StoreKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("StoreKey([redacted])")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("StoreKey([redacted])")
     }
 }
 
@@ -147,35 +147,35 @@ pub(crate) enum SecretStoreError {
 }
 
 impl fmt::Display for SecretStoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Key(message) => f.write_str(message),
+            Self::Key(message) => formatter.write_str(message),
             Self::Io { path, source } => {
-                write!(f, "secret store {}: {source}", path.display())
+                write!(formatter, "secret store {}: {source}", path.display())
             }
             Self::Seal { path, name } => {
                 write!(
-                    f,
+                    formatter,
                     "secret store {}: sealing {name:?} failed",
                     path.display()
                 )
             }
             Self::TooLarge { path } => write!(
-                f,
-                "secret store {}: refusing to write more than {MAX_FILE_BYTES} bytes",
+                formatter,
+                "secret store {}: refusing to write more than {MAXIMUM_FILE_BYTES} bytes",
                 path.display()
             ),
             Self::Corrupt { path, detail } => {
-                write!(f, "secret store {} is unreadable: {detail}", path.display())
+                write!(formatter, "secret store {} is unreadable: {detail}", path.display())
             }
             Self::WontOpen { path, name } => write!(
-                f,
+                formatter,
                 "secret store {}: the value {name:?} does not open with this key — \
-                 {SECRETS_KEY_ENV_VAR} is not the key it was written with, or the value \
+                 {SECRETS_KEY_ENVIRONMENT_VARIABLE} is not the key it was written with, or the value \
                  was moved or altered",
                 path.display()
             ),
-            Self::BadName(detail) => write!(f, "secret name refused: {detail}"),
+            Self::BadName(detail) => write!(formatter, "secret name refused: {detail}"),
         }
     }
 }
@@ -205,8 +205,9 @@ pub(crate) struct SecretStore {
 }
 
 impl fmt::Debug for SecretStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SecretStore")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SecretStore")
             .field("path", &self.path)
             .field("ledger", &self.ledger)
             .field("names", &self.entries.keys().collect::<Vec<_>>())
@@ -224,7 +225,7 @@ impl SecretStore {
         ledger: &str,
         key: &StoreKey,
     ) -> Result<Self, SecretStoreError> {
-        sweep_leftover_temp_files(folder);
+        sweep_leftover_temporary_files(folder);
         let path = folder.join(SECRET_STORE_FILE);
         let cipher = Aes256Gcm::new_from_slice(key.0.as_slice())
             .map_err(|_| SecretStoreError::Key("the store key is not 32 bytes".to_owned()))?;
@@ -359,7 +360,7 @@ impl SecretStore {
         };
         let bytes =
             serde_json::to_vec_pretty(&file).map_err(|error| self.corrupt(error.to_string()))?;
-        if bytes.len() as u64 > MAX_FILE_BYTES {
+        if bytes.len() as u64 > MAXIMUM_FILE_BYTES {
             return Err(SecretStoreError::TooLarge {
                 path: self.path.clone(),
             });
@@ -369,7 +370,7 @@ impl SecretStore {
             _ => Path::new("."),
         };
         let random = crate::access_list::random_bytes();
-        let temp = folder.join(format!(
+        let temporary = folder.join(format!(
             ".{SECRET_STORE_FILE}.{}.tmp",
             hex::encode(&random[..8])
         ));
@@ -380,15 +381,18 @@ impl SecretStore {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let written = open_checked(&temp, &options, FileTrust::NodePrivate, "secret store")
+        let written = open_checked(&temporary, &options, FileTrust::NodePrivate, "secret store")
             .and_then(|mut checked| {
                 checked.file.write_all(&bytes)?;
                 checked.file.sync_all()?;
-                std::fs::rename(&temp, &self.path)
+                std::fs::rename(&temporary, &self.path)
             });
         if let Err(source) = written {
-            let _ = std::fs::remove_file(&temp);
-            return Err(SecretStoreError::Io { path: temp, source });
+            let _ = std::fs::remove_file(&temporary);
+            return Err(SecretStoreError::Io {
+                path: temporary,
+                source,
+            });
         }
         if let Ok(directory) = std::fs::File::open(folder) {
             let _ = directory.sync_all();
@@ -425,7 +429,7 @@ fn read_store_file(path: &Path) -> Result<Option<BTreeMap<String, SealedEntry>>,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(io_error(source)),
     };
-    let bytes = read_to_end_capped(checked.file, checked.metadata.len(), MAX_FILE_BYTES)
+    let bytes = read_to_end_capped(checked.file, checked.metadata.len(), MAXIMUM_FILE_BYTES)
         .map_err(io_error)?;
     let file: StoreFile =
         serde_json::from_slice(&bytes).map_err(|error| corrupt(error.to_string()))?;
@@ -439,17 +443,19 @@ fn read_store_file(path: &Path) -> Result<Option<BTreeMap<String, SealedEntry>>,
 }
 
 /// The name of a temp file a crashed write left: `.secrets.json.<hex>.tmp`.
-fn is_leftover_temp_file(name: &str) -> bool {
+fn is_leftover_temporary_file(name: &str) -> bool {
     name.strip_prefix(&format!(".{SECRET_STORE_FILE}."))
         .and_then(|rest| rest.strip_suffix(".tmp"))
-        .is_some_and(|middle| !middle.is_empty() && middle.bytes().all(|b| b.is_ascii_hexdigit()))
+        .is_some_and(|middle| {
+            !middle.is_empty() && middle.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 /// Delete the temp files a crashed write left in `folder`. Each is an encrypted
 /// copy of the store as it was, which would outlive a later
 /// [`SecretStore::remove`]. Only regular files this uid owns; a failure is
 /// logged and the open goes on.
-fn sweep_leftover_temp_files(folder: &Path) {
+fn sweep_leftover_temporary_files(folder: &Path) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
@@ -457,7 +463,7 @@ fn sweep_leftover_temp_files(folder: &Path) {
         if !entry
             .file_name()
             .to_str()
-            .is_some_and(is_leftover_temp_file)
+            .is_some_and(is_leftover_temporary_file)
         {
             continue;
         }
@@ -486,9 +492,9 @@ fn sweep_leftover_temp_files(folder: &Path) {
 }
 
 fn check_name(name: &str) -> Result<(), SecretStoreError> {
-    if name.is_empty() || name.len() > MAX_NAME_BYTES {
+    if name.is_empty() || name.len() > MAXIMUM_NAME_BYTES {
         return Err(SecretStoreError::BadName(format!(
-            "a name is 1 to {MAX_NAME_BYTES} bytes"
+            "a name is 1 to {MAXIMUM_NAME_BYTES} bytes"
         )));
     }
     if name.chars().any(char::is_control) {
@@ -514,7 +520,7 @@ mod tests {
     }
 
     fn same_key(key: &StoreKey) -> StoreKey {
-        StoreKey::from_hex(&hex::encode(key.0.as_slice())).expect("hex round trip")
+        StoreKey::from_hexadecimal(&hex::encode(key.0.as_slice())).expect("hex round trip")
     }
 
     #[cfg(unix)]
@@ -532,13 +538,13 @@ mod tests {
     /// token at restart.
     #[test]
     fn secret_store_round_trips_across_reopen() {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let key = StoreKey::generate();
-        let mut first = store(dir.path(), "acme", &key);
+        let mut first = store(directory.path(), "acme", &key);
         first.put("plaid/item-1", &Secret::new(TOKEN)).unwrap();
         first.put("plaid/item-2", &Secret::new("second")).unwrap();
 
-        let reopened = store(dir.path(), "acme", &same_key(&key));
+        let reopened = store(directory.path(), "acme", &same_key(&key));
         assert_eq!(
             reopened.get("plaid/item-1").unwrap().unwrap().expose(),
             TOKEN
@@ -560,11 +566,11 @@ mod tests {
     /// or error that formats it (007: tokens are never logged).
     #[test]
     fn secret_store_values_print_redacted() {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let key = StoreKey::generate();
-        let key_hex = hex::encode(key.0.as_slice());
+        let key_hexadecimal = hex::encode(key.0.as_slice());
         let secret = Secret::new(TOKEN);
-        let mut opened = store(dir.path(), "acme", &key);
+        let mut opened = store(directory.path(), "acme", &key);
         opened.put("plaid/item-1", &secret).unwrap();
 
         for printed in [
@@ -574,7 +580,10 @@ mod tests {
             format!("{opened:?}"),
         ] {
             assert!(!printed.contains(TOKEN), "token printed: {printed}");
-            assert!(!printed.contains(&key_hex), "key printed: {printed}");
+            assert!(
+                !printed.contains(&key_hexadecimal),
+                "key printed: {printed}"
+            );
         }
         assert_eq!(format!("{secret}"), "[redacted]");
     }
@@ -584,12 +593,12 @@ mod tests {
     /// Bug-catch: writing the plaintext (or the key) next to the ciphertext.
     #[test]
     fn secret_store_file_holds_no_plaintext() {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let key = StoreKey::generate();
-        store(dir.path(), "acme", &key)
+        store(directory.path(), "acme", &key)
             .put("plaid/item-1", &Secret::new(TOKEN))
             .unwrap();
-        let text = file_text(dir.path());
+        let text = file_text(directory.path());
         assert!(!text.contains(TOKEN));
         assert!(!text.contains(&hex::encode(TOKEN)));
         assert!(!text.contains(&hex::encode(key.0.as_slice())));
@@ -602,18 +611,21 @@ mod tests {
     /// sync, hours after boot reported success.
     #[test]
     fn secret_store_refuses_the_wrong_key_at_open() {
-        let dir = tempfile::tempdir().unwrap();
-        store(dir.path(), "acme", &StoreKey::generate())
+        let directory = tempfile::tempdir().unwrap();
+        store(directory.path(), "acme", &StoreKey::generate())
             .put("plaid/item-1", &Secret::new(TOKEN))
             .unwrap();
         let other = StoreKey::generate();
-        let error = SecretStore::open(dir.path(), "acme", &other).unwrap_err();
+        let error = SecretStore::open(directory.path(), "acme", &other).unwrap_err();
         assert!(
             matches!(error, SecretStoreError::WontOpen { .. }),
             "{error}"
         );
         let message = error.to_string();
-        assert!(message.contains(SECRETS_KEY_ENV_VAR), "{message}");
+        assert!(
+            message.contains(SECRETS_KEY_ENVIRONMENT_VARIABLE),
+            "{message}"
+        );
         assert!(
             !message.contains(&hex::encode(other.0.as_slice())),
             "{message}"
@@ -626,22 +638,22 @@ mod tests {
     /// served as another's.
     #[test]
     fn secret_store_value_moved_to_another_name_does_not_open() {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let key = StoreKey::generate();
-        let mut opened = store(dir.path(), "acme", &key);
+        let mut opened = store(directory.path(), "acme", &key);
         opened.put("plaid/item-1", &Secret::new(TOKEN)).unwrap();
         opened.put("plaid/item-2", &Secret::new("second")).unwrap();
 
-        let mut file: StoreFile = serde_json::from_str(&file_text(dir.path())).unwrap();
+        let mut file: StoreFile = serde_json::from_str(&file_text(directory.path())).unwrap();
         let moved = file.entries["plaid/item-1"].clone();
         file.entries.insert("plaid/item-2".to_owned(), moved);
         std::fs::write(
-            dir.path().join(SECRET_STORE_FILE),
+            directory.path().join(SECRET_STORE_FILE),
             serde_json::to_vec(&file).unwrap(),
         )
         .unwrap();
 
-        let error = SecretStore::open(dir.path(), "acme", &key).unwrap_err();
+        let error = SecretStore::open(directory.path(), "acme", &key).unwrap_err();
         assert!(
             matches!(&error, SecretStoreError::WontOpen { name, .. } if name == "plaid/item-2"),
             "{error}"
@@ -681,19 +693,19 @@ mod tests {
     #[test]
     fn secret_store_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let key = StoreKey::generate();
-        store(dir.path(), "acme", &key)
+        store(directory.path(), "acme", &key)
             .put("plaid/item-1", &Secret::new(TOKEN))
             .unwrap();
-        let path = dir.path().join(SECRET_STORE_FILE);
+        let path = directory.path().join(SECRET_STORE_FILE);
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
 
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
-        let error = SecretStore::open(dir.path(), "acme", &key).unwrap_err();
+        let error = SecretStore::open(directory.path(), "acme", &key).unwrap_err();
         assert!(matches!(error, SecretStoreError::Io { .. }), "{error}");
     }
 
@@ -703,19 +715,19 @@ mod tests {
     /// on disk, against the 30-day deletion promise.
     #[test]
     fn secret_store_remove_leaves_no_ciphertext() {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let key = StoreKey::generate();
-        let mut opened = store(dir.path(), "acme", &key);
+        let mut opened = store(directory.path(), "acme", &key);
         opened.put("plaid/item-1", &Secret::new(TOKEN)).unwrap();
-        let file: StoreFile = serde_json::from_str(&file_text(dir.path())).unwrap();
+        let file: StoreFile = serde_json::from_str(&file_text(directory.path())).unwrap();
         let ciphertext = file.entries["plaid/item-1"].ciphertext.clone();
 
         assert!(opened.remove("plaid/item-1").unwrap());
         assert!(!opened.remove("plaid/item-1").unwrap());
-        let text = file_text(dir.path());
+        let text = file_text(directory.path());
         assert!(!text.contains(&ciphertext));
         assert!(!text.contains("plaid/item-1"));
-        assert!(store(dir.path(), "acme", &key)
+        assert!(store(directory.path(), "acme", &key)
             .get("plaid/item-1")
             .unwrap()
             .is_none());
@@ -726,18 +738,20 @@ mod tests {
     /// Bug-catch: without the sweep, an encrypted copy of a removed token
     /// outlives the removal for good.
     #[test]
-    fn secret_store_open_deletes_leftover_temp_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let leftover = dir
+    fn secret_store_open_deletes_leftover_temporary_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let leftover = directory
             .path()
             .join(format!(".{SECRET_STORE_FILE}.0123abcd.tmp"));
-        let unrelated = dir.path().join(format!(".{SECRET_STORE_FILE}.notes.tmp"));
+        let unrelated = directory
+            .path()
+            .join(format!(".{SECRET_STORE_FILE}.notes.tmp"));
         for path in [&leftover, &unrelated] {
             std::fs::write(path, "{}").unwrap();
             set_owner_only(path);
         }
 
-        store(dir.path(), "acme", &StoreKey::generate());
+        store(directory.path(), "acme", &StoreKey::generate());
         assert!(!leftover.exists());
         assert!(unrelated.exists());
     }
@@ -748,12 +762,12 @@ mod tests {
     /// AES-GCM's confidentiality and authenticity.
     #[test]
     fn secret_store_seals_each_put_with_a_fresh_nonce() {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let key = StoreKey::generate();
-        let mut opened = store(dir.path(), "acme", &key);
+        let mut opened = store(directory.path(), "acme", &key);
         opened.put("a", &Secret::new(TOKEN)).unwrap();
         opened.put("b", &Secret::new(TOKEN)).unwrap();
-        let file: StoreFile = serde_json::from_str(&file_text(dir.path())).unwrap();
+        let file: StoreFile = serde_json::from_str(&file_text(directory.path())).unwrap();
         assert_ne!(file.entries["a"].nonce, file.entries["b"].nonce);
     }
 
@@ -764,9 +778,9 @@ mod tests {
     /// the next boot refuses.
     #[test]
     fn secret_store_refuses_to_write_past_the_size_cap() {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let key = StoreKey::generate();
-        let mut opened = store(dir.path(), "acme", &key);
+        let mut opened = store(directory.path(), "acme", &key);
         opened.put("small", &Secret::new(TOKEN)).unwrap();
 
         let large = "x".repeat(600 * 1024);
@@ -777,7 +791,9 @@ mod tests {
         );
         assert_eq!(opened.names().collect::<Vec<_>>(), ["small"]);
         assert_eq!(
-            store(dir.path(), "acme", &key).names().collect::<Vec<_>>(),
+            store(directory.path(), "acme", &key)
+                .names()
+                .collect::<Vec<_>>(),
             ["small"]
         );
     }
@@ -786,13 +802,16 @@ mod tests {
     ///
     /// Bug-catch: echoing a mistyped key into the boot log.
     #[test]
-    fn store_key_parses_only_64_hex_characters() {
+    fn store_key_parses_only_64_hexadecimal_characters() {
         let good = "ab".repeat(32);
-        assert!(StoreKey::from_hex(&good).is_ok());
-        assert!(StoreKey::from_hex(&format!("  {good}\n")).is_ok());
+        assert!(StoreKey::from_hexadecimal(&good).is_ok());
+        assert!(StoreKey::from_hexadecimal(&format!("  {good}\n")).is_ok());
         for bad in ["", "ab", &"ab".repeat(33), &"zz".repeat(32)] {
-            let message = StoreKey::from_hex(bad).unwrap_err().to_string();
-            assert!(message.contains(SECRETS_KEY_ENV_VAR), "{message}");
+            let message = StoreKey::from_hexadecimal(bad).unwrap_err().to_string();
+            assert!(
+                message.contains(SECRETS_KEY_ENVIRONMENT_VARIABLE),
+                "{message}"
+            );
             if !bad.is_empty() {
                 assert!(!message.contains(bad), "{message}");
             }
@@ -806,16 +825,16 @@ mod tests {
     /// this one's.
     #[test]
     fn secret_store_refuses_an_unknown_format() {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let key = StoreKey::generate();
-        let path = dir.path().join(SECRET_STORE_FILE);
+        let path = directory.path().join(SECRET_STORE_FILE);
         for text in [
             r#"{"version":2,"entries":{}}"#,
             r#"{"version":1,"entries":{},"extra":true}"#,
         ] {
             std::fs::write(&path, text).unwrap();
             set_owner_only(&path);
-            let error = SecretStore::open(dir.path(), "acme", &key).unwrap_err();
+            let error = SecretStore::open(directory.path(), "acme", &key).unwrap_err();
             assert!(matches!(error, SecretStoreError::Corrupt { .. }), "{error}");
         }
     }
@@ -825,12 +844,12 @@ mod tests {
     /// Bug-catch: an empty or newline-bearing name written into the file.
     #[test]
     fn secret_store_refuses_bad_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut opened = store(dir.path(), "acme", &StoreKey::generate());
+        let directory = tempfile::tempdir().unwrap();
+        let mut opened = store(directory.path(), "acme", &StoreKey::generate());
         for name in ["", "a\nb", &"x".repeat(257)] {
             let error = opened.put(name, &Secret::new(TOKEN)).unwrap_err();
             assert!(matches!(error, SecretStoreError::BadName(_)), "{error}");
         }
-        assert!(!dir.path().join(SECRET_STORE_FILE).exists());
+        assert!(!directory.path().join(SECRET_STORE_FILE).exists());
     }
 }

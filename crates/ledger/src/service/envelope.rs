@@ -10,9 +10,9 @@ use super::*;
 /// txid passes validation and then never resolves, leaving the directive an
 /// orphan that squats buffer space for its full TTL and re-Wants forever
 /// (L-29).
-pub(super) fn parent_txid_is_well_formed(parent_id: &str) -> bool {
-    parent_id.len() == 64
-        && parent_id
+pub(super) fn parent_transaction_identifier_is_well_formed(parent_identifier: &str) -> bool {
+    parent_identifier.len() == 64
+        && parent_identifier
             .chars()
             .all(|character| matches!(character, '0'..='9' | 'a'..='f'))
 }
@@ -68,7 +68,7 @@ pub const ENVELOPE_KEYS: &[&str] = &[
 /// in `p2p` and applied to the wire ONLY, so a hand-written `.bean` could carry
 /// an `openledger-parents` list of any length — which is precisely what L-14's
 /// decoy transaction does, naming every id in the chain that follows it.
-pub const MAX_PARENTS: usize = 256;
+pub const MAXIMUM_PARENTS: usize = 256;
 
 // There is deliberately NO remote per-author head bound any more (T72 / H-21;
 // decided 2026-09-23). T64 refused a parentless remote transaction once its
@@ -82,24 +82,24 @@ pub const MAX_PARENTS: usize = 256;
 // [`validate_parent_fan_in`], neither of which reads a per-replica count.
 
 /// Reject a directive whose `openledger-parents` fan-in exceeds
-/// [`MAX_PARENTS`] (T41).
+/// [`MAXIMUM_PARENTS`] (T41).
 ///
 /// Only transactions carry parents, so nothing else can fail this.
 pub fn validate_parent_fan_in(directive: &Directive) -> Result<(), ServiceError> {
     let Directive::Transaction(transaction) = directive else {
         return Ok(());
     };
-    let count = transaction.parent_ids().len();
-    if count > MAX_PARENTS {
+    let count = transaction.parent_identifiers().len();
+    if count > MAXIMUM_PARENTS {
         return Err(ServiceError::InvalidInput {
-            message: format!("openledger-parents has {count} entries (max {MAX_PARENTS})"),
+            message: format!("openledger-parents has {count} entries (max {MAXIMUM_PARENTS})"),
         });
     }
     Ok(())
 }
 
 /// Which of the admissible heads a locally stamped transaction names as its
-/// parents (T64 / H-16; T72 / L-68) — at most [`MAX_PARENTS`] of them.
+/// parents (T64 / H-16; T72 / L-68) — at most [`MAXIMUM_PARENTS`] of them.
 ///
 /// `candidates` is every admissible head with its author; it is sorted here,
 /// so callers may pass it in any order. Returns the chosen ids in ascending
@@ -110,7 +110,7 @@ pub fn validate_parent_fan_in(directive: &Directive) -> Result<(), ServiceError>
 /// When the heads fit, all of them. Otherwise, with `A` distinct head authors:
 ///
 /// 1. **Author diversity first.** Walking the heads smallest-id first, take a
-///    head while its author has fewer than `max(1, MAX_PARENTS / A)` taken.
+///    head while its author has fewer than `max(1, MAXIMUM_PARENTS / A)` taken.
 /// 2. **Then smallest id.** Fill the remaining slots with the smallest-id heads
 ///    not yet taken.
 ///
@@ -120,21 +120,24 @@ pub fn validate_parent_fan_in(directive: &Directive) -> Result<(), ServiceError>
 ///
 /// # Why not smallest id alone (L-68)
 ///
-/// T64 named the `MAX_PARENTS` lexicographically smallest heads. A content id
+/// T64 named the `MAXIMUM_PARENTS` lexicographically smallest heads. A content id
 /// is a SHA-256 over the body, and a narration field is free text, so an
 /// author can grind ids: ~10 candidate bodies per head kept every attacker
 /// head below every honest one, and the victim's appends named only attacker
 /// heads. Each honest append then became a permanent head mesh-wide — never
 /// merged by anyone — and the frontier grew by one per honest write. Under
-/// rule 1 the attacker's share of one append is capped at `MAX_PARENTS / A`
+/// rule 1 the attacker's share of one append is capped at `MAXIMUM_PARENTS / A`
 /// however small its ids are, so an honest author's head (at most a few per
 /// author, since every append merges that author's previous ones) is always
 /// named; grinding ids buys the attacker nothing but which of its own heads
 /// are merged first.
 pub fn select_parents<'a>(candidates: &mut [(&'a str, Option<&'a str>)]) -> Vec<&'a str> {
     candidates.sort_unstable();
-    if candidates.len() <= MAX_PARENTS {
-        return candidates.iter().map(|(id, _)| *id).collect();
+    if candidates.len() <= MAXIMUM_PARENTS {
+        return candidates
+            .iter()
+            .map(|(identifier, _)| *identifier)
+            .collect();
     }
     let distinct_authors = candidates
         .iter()
@@ -142,12 +145,12 @@ pub fn select_parents<'a>(candidates: &mut [(&'a str, Option<&'a str>)]) -> Vec<
         .collect::<HashSet<Option<&str>>>()
         .len()
         .max(1);
-    let per_author = (MAX_PARENTS / distinct_authors).max(1);
+    let per_author = (MAXIMUM_PARENTS / distinct_authors).max(1);
     let mut taken_by_author: HashMap<Option<&str>, usize> = HashMap::new();
     let mut chosen = vec![false; candidates.len()];
     let mut taken = 0usize;
     for (index, (_, author)) in candidates.iter().enumerate() {
-        if taken == MAX_PARENTS {
+        if taken == MAXIMUM_PARENTS {
             break;
         }
         let count = taken_by_author.entry(*author).or_insert(0);
@@ -158,7 +161,7 @@ pub fn select_parents<'a>(candidates: &mut [(&'a str, Option<&'a str>)]) -> Vec<
         }
     }
     for flag in chosen.iter_mut() {
-        if taken == MAX_PARENTS {
+        if taken == MAXIMUM_PARENTS {
             break;
         }
         if !*flag {
@@ -170,7 +173,7 @@ pub fn select_parents<'a>(candidates: &mut [(&'a str, Option<&'a str>)]) -> Vec<
         .iter()
         .zip(chosen)
         .filter(|(_, chosen)| *chosen)
-        .map(|((id, _), _)| *id)
+        .map(|((identifier, _), _)| *identifier)
         .collect()
 }
 
@@ -285,7 +288,9 @@ pub fn validate_body_strings(directive: &Directive) -> Result<(), ServiceError> 
                 }
                 if let Some(ref price) = posting.price {
                     let currency = match price {
-                        PriceSpec::Unit(amount) | PriceSpec::Total(amount) => &amount.currency,
+                        PriceSpecification::Unit(amount) | PriceSpecification::Total(amount) => {
+                            &amount.currency
+                        }
                     };
                     validate_body_string("currency", currency)?;
                 }

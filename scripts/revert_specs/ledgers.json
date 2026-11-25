@@ -99,7 +99,7 @@
   },
   "L-R8-two-ledgers-one-mesh": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "            && domains.contains_key(config.p2p.signature_domain())",
+    "old": "            && domains.contains_key(configuration.peer_to_peer.signature_domain())",
     "new": "            && domains.contains_key(\"never a mesh id\")",
     "runs": [
       [
@@ -113,8 +113,8 @@
   },
   "L-R9-two-ledgers-one-topic": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "        } else if config.p2p.enabled && topics.contains_key(config.p2p.swarm_topic.as_str()) {",
-    "new": "        } else if config.p2p.enabled && topics.contains_key(\"never a topic\") {",
+    "old": "        } else if configuration.peer_to_peer.enabled\n            && topics.contains_key(configuration.peer_to_peer.swarm_topic.as_str())\n        {",
+    "new": "        } else if configuration.peer_to_peer.enabled && topics.contains_key(\"never a topic\") {",
     "runs": [
       [
         "-p",
@@ -127,7 +127,7 @@
   },
   "L-R10-two-ledgers-one-port": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "            && ports.contains_key(&config.p2p.listen_port)",
+    "old": "            && ports.contains_key(&configuration.peer_to_peer.listen_port)",
     "new": "            && ports.contains_key(&1)",
     "runs": [
       [
@@ -141,7 +141,7 @@
   },
   "L-R11-max-ledgers-ignored": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "        } else if served >= max_ledgers {",
+    "old": "        } else if served >= maximum_ledgers {",
     "new": "        } else if served >= usize::MAX {",
     "runs": [
       [
@@ -155,22 +155,22 @@
   },
   "L-R12-ledger-path-inside-ledgers-dir": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "            .starts_with(lexical_normalize(&cwd.join(&self.ledgers_dir)))",
-    "new": "            .starts_with(lexical_normalize(&cwd.join(&self.ledgers_dir)).join(\"never\"))",
+    "old": "            lexical_normalize(&current_directory.join(&self.ledgers_directory)),\n        ) {",
+    "new": "            lexical_normalize(&current_directory.join(&self.ledgers_directory)).join(\"never\"),\n        ) {",
     "runs": [
       [
         "-p",
         "gl-node",
         "--bin",
         "gl-node",
-        "ledgers_dir_and_max_ledgers_are_checked"
+        "ledgers_directory_and_maximum_ledgers_are_checked"
       ]
     ]
   },
   "L-R13-something-touched-before-admin-nodes": {
     "file": "crates/gl-node/src/ledger_runtime.rs",
-    "old": "    let admin_nodes = match config.admin_node_ids() {",
-    "new": "    let _ = crate::ensure_ledger_parent_directory(std::path::Path::new(&config.ledger_path));\n    let admin_nodes = match config.admin_node_ids() {",
+    "old": "    let admin_nodes = match configuration.admin_node_identifiers() {",
+    "new": "    let _ = crate::ensure_ledger_parent_directory(std::path::Path::new(&configuration.ledger_path));\n    let admin_nodes = match configuration.admin_node_identifiers() {",
     "runs": [
       [
         "-p",
@@ -211,8 +211,8 @@
   },
   "L-R16-node-id-ignores-ledger": {
     "file": "crates/gl-node/src/main.rs",
-    "old": "    let config = if ledger == config::DEFAULT_LEDGER {",
-    "new": "    let config = if !ledger.is_empty() {",
+    "old": "    let configuration = if ledger == config::DEFAULT_LEDGER {",
+    "new": "    let configuration = if !ledger.is_empty() {",
     "runs": [
       [
         "-p",
@@ -262,8 +262,8 @@
   },
   "L-R19-two-ledgers-one-node-key": {
     "file": "crates/gl-node/src/ledger_runtime.rs",
-    "old": "        if let Some(other) = ids.get(&id).filter(|other| *other != name) {",
-    "new": "        if let Some(other) = ids.get(\"never a node id\").filter(|other| *other != name) {",
+    "old": "        if let Some(other) = identifiers.get(&identifier).filter(|other| *other != name) {",
+    "new": "        if let Some(other) = identifiers.get(\"never a node identifier\").filter(|other| *other != name) {",
     "runs": [
       [
         "-p",
@@ -304,8 +304,8 @@
   },
   "L-R22-slots-taken-before-the-key-check": {
     "file": "crates/gl-node/src/ledgers.rs",
-    "old": "        .layer(middleware::from_fn_with_state(slots, take_a_slot))\n        .layer(middleware::from_fn_with_state(auth, auth::auth_middleware))",
-    "new": "        .layer(middleware::from_fn_with_state(auth, auth::auth_middleware))\n        .layer(middleware::from_fn_with_state(slots, take_a_slot))",
+    "old": "        .layer(middleware::from_fn_with_state(slots, take_a_slot))\n        .layer(middleware::from_fn_with_state(\n            authentication,\n            auth::authentication_middleware,\n        ))",
+    "new": "        .layer(middleware::from_fn_with_state(authentication, auth::authentication_middleware))\n        .layer(middleware::from_fn_with_state(slots, take_a_slot))",
     "runs": [
       [
         "-p",
@@ -318,21 +318,21 @@
   },
   "L-R23-request-cap-unchecked": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "        if !(1..=MAX_MAX_CONNECTIONS).contains(&self.http.max_requests_per_ledger) {",
-    "new": "        if !(0..=MAX_MAX_CONNECTIONS).contains(&self.http.max_requests_per_ledger) {",
+    "old": "        if !(1..=MAXIMUM_MAXIMUM_CONNECTIONS).contains(&self.http.maximum_requests_per_ledger) {",
+    "new": "        if !(0..=MAXIMUM_MAXIMUM_CONNECTIONS).contains(&self.http.maximum_requests_per_ledger) {",
     "runs": [
       [
         "-p",
         "gl-node",
         "--bin",
         "gl-node",
-        "ledgers_dir_and_max_ledgers_are_checked"
+        "ledgers_directory_and_maximum_ledgers_are_checked"
       ]
     ]
   },
   "L-R24-node-keys-not-settled": {
     "file": "crates/gl-node/src/ledger_runtime.rs",
-    "old": "        match ids.get(&id) {",
+    "old": "        match identifiers.get(&identifier) {",
     "new": "        match None::<&String> {",
     "runs": [
       [
@@ -346,8 +346,8 @@
   },
   "L-R25-config-file-ledger-settled-last": {
     "file": "crates/gl-node/src/main.rs",
-    "old": "        ledger_runtime::settle_node_keys(&queue, &node.node_ids)",
-    "new": "        ledger_runtime::settle_node_keys(&queue.iter().rev().cloned().collect::<Vec<_>>(), &node.node_ids)",
+    "old": "        ledger_runtime::settle_node_keys(&queue, &node.node_identifiers)",
+    "new": "        ledger_runtime::settle_node_keys(&queue.iter().rev().cloned().collect::<Vec<_>>(), &node.node_identifiers)",
     "runs": [
       [
         "-p",
@@ -360,8 +360,8 @@
   },
   "L-R26-one-set-of-slots-for-every-ledger": {
     "file": "crates/gl-node/src/ledgers.rs",
-    "old": "        Arc::new(tokio::sync::Semaphore::new(self.max_requests))",
-    "new": "        {\n            static SHARED: std::sync::OnceLock<Slots> = std::sync::OnceLock::new();\n            SHARED\n                .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(self.max_requests)))\n                .clone()\n        }",
+    "old": "        Arc::new(tokio::sync::Semaphore::new(self.maximum_requests))",
+    "new": "        {\n            static SHARED: std::sync::OnceLock<Slots> = std::sync::OnceLock::new();\n            SHARED\n                .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(self.maximum_requests)))\n                .clone()\n        }",
     "runs": [
       [
         "-p",
@@ -402,7 +402,7 @@
   },
   "L-R29-folder-ledgers-get-full-tables": {
     "file": "crates/gl-node/src/ledgers.rs",
-    "old": "            limiter.with_max_buckets(LEDGER_MAX_BUCKETS)",
+    "old": "            limiter.with_maximum_buckets(LEDGER_MAXIMUM_BUCKETS)",
     "new": "            limiter",
     "runs": [
       [
@@ -416,8 +416,8 @@
   },
   "L-R30-table-cap-ignored": {
     "file": "crates/gl-node/src/rate_limit.rs",
-    "old": "        self.max_buckets = max_buckets.min(MAX_BUCKETS);",
-    "new": "        let _ = max_buckets;",
+    "old": "        self.maximum_buckets = maximum_buckets.min(MAXIMUM_BUCKETS);",
+    "new": "        let _ = maximum_buckets;",
     "runs": [
       [
         "-p",
@@ -437,8 +437,8 @@
   },
   "L-R31-rate-limit-table-chosen-by-name": {
     "file": "crates/gl-node/src/ledgers.rs",
-    "old": "                Some(Served::Running { auth, limiter, .. }) => (operator\n                    || auth.authenticate(request.headers()).await.is_some())\n                .then_some(limiter),",
-    "new": "                Some(Served::Running { auth, limiter, .. }) => {\n                    let _ = auth;\n                    Some(limiter)\n                }",
+    "old": "                Some(Served::Running {\n                    authentication,\n                    limiter,\n                    ..\n                }) => (operator\n                    || authentication\n                        .authenticate(request.headers())\n                        .await\n                        .is_some())\n                .then_some(limiter),",
+    "new": "                Some(Served::Running { authentication, limiter, .. }) => {\n                    let _ = authentication;\n                    Some(limiter)\n                }",
     "runs": [
       [
         "-p",
@@ -507,8 +507,8 @@
   },
   "L-R36-an-added-ledger-gets-no-key": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "        if config.p2p.enabled || config.signing.enabled {\n            let key = Path::new(&config.p2p.secret_key_path);",
-    "new": "        if false {\n            let key = Path::new(&config.p2p.secret_key_path);",
+    "old": "        if configuration.peer_to_peer.enabled || configuration.signing.enabled {\n            let key = Path::new(&configuration.peer_to_peer.secret_key_path);",
+    "new": "        if false {\n            let key = Path::new(&configuration.peer_to_peer.secret_key_path);",
     "runs": [
       [
         "-p",
@@ -521,7 +521,7 @@
   },
   "L-R37-an-add-skips-the-conflict-check": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "        if let Some(reason) = self.conflict(name, &config).await {\n            return Err(discard(refused(\"LEDGER_CONFLICT\", reason)));",
+    "old": "        if let Some(reason) = self.conflict(name, &configuration).await {\n            return Err(discard(refused(\"LEDGER_CONFLICT\", reason)));",
     "new": "        if let Some(reason) = None::<String> {\n            return Err(discard(refused(\"LEDGER_CONFLICT\", reason)));",
     "runs": [
       [
@@ -598,8 +598,8 @@
       },
       {
         "file": "crates/gl-node/src/ledger_admin.rs",
-        "old": "        let config = LedgerConfig::load_folder(&folder)\n            .map_err(|error| refused(\"INVALID_INPUT\", error.to_string()))?;",
-        "new": "        if let Some(Taken::Running(Some(running))) = self.ledgers.take(name).await {\n            stop(name, *running).await;\n        }\n        let config = LedgerConfig::load_folder(&folder)\n            .map_err(|error| refused(\"INVALID_INPUT\", error.to_string()))?;"
+        "old": "        let configuration = LedgerConfiguration::load_folder(&folder)\n            .map_err(|error| refused(\"INVALID_INPUT\", error.to_string()))?;",
+        "new": "        if let Some(Taken::Running(Some(running))) = self.ledgers.take(name).await {\n            stop(name, *running).await;\n        }\n        let configuration = LedgerConfiguration::load_folder(&folder)\n            .map_err(|error| refused(\"INVALID_INPUT\", error.to_string()))?;"
       }
     ],
     "runs": [
@@ -628,7 +628,7 @@
   },
   "L-R44-a-removed-folder-left-in-place": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "    std::fs::rename(ledgers_dir.join(name), &target)?;",
+    "old": "    std::fs::rename(ledgers_directory.join(name), &target)?;",
     "new": "    std::fs::create_dir(&target)?;",
     "runs": [
       [
@@ -656,7 +656,7 @@
   },
   "L-R46-gl-node-ledger-not-dispatched": {
     "file": "crates/gl-node/src/main.rs",
-    "old": "        Some(\"ledger\") => CliAction::Ledger(args.collect()),",
+    "old": "        Some(\"ledger\") => CliAction::Ledger(arguments.collect()),",
     "new": "",
     "runs": [
       [
@@ -720,7 +720,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "a_refused_start_frees_its_node_id"
+        "a_refused_start_frees_its_node_identifier"
       ]
     ]
   },
@@ -748,7 +748,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "the_image_configs_keep_their_ledgers_in_the_volume"
+        "the_image_configurations_keep_their_ledgers_in_the_volume"
       ]
     ]
   },
@@ -790,7 +790,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "the_image_configs_keep_their_ledgers_in_the_volume"
+        "the_image_configurations_keep_their_ledgers_in_the_volume"
       ]
     ]
   }

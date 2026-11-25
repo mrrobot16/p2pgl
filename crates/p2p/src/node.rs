@@ -12,10 +12,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use crate::allowlist::PeerAllowlist;
-use crate::topic::derive_topic_id;
+use crate::topic::derive_topic_identifier;
 
 /// The ID of a peer (Iroh NodeId as hex string).
-pub type PeerId = String;
+pub type PeerIdentifier = String;
 /// Connected peer state.
 ///
 /// Live-neighbor membership only. It used to carry an `advertised heads` list
@@ -28,13 +28,13 @@ pub type PeerId = String;
 #[derive(Debug, Clone)]
 pub struct PeerState {
     /// Peer's Iroh NodeId (hex).
-    pub id: PeerId,
+    pub identifier: PeerIdentifier,
 }
 
 /// Shared peer registry — tracks which peers are currently connected.
 #[derive(Debug, Clone, Default)]
 pub struct PeerRegistry {
-    peers: Arc<RwLock<HashMap<PeerId, PeerState>>>,
+    peers: Arc<RwLock<HashMap<PeerIdentifier, PeerState>>>,
 }
 
 impl PeerRegistry {
@@ -43,21 +43,21 @@ impl PeerRegistry {
     }
 
     /// Register or refresh a connected peer.
-    pub fn upsert(&self, id: PeerId) {
+    pub fn upsert(&self, identifier: PeerIdentifier) {
         let mut peers = self
             .peers
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        peers.insert(id.clone(), PeerState { id });
+        peers.insert(identifier.clone(), PeerState { identifier });
     }
 
     /// Remove a peer.
-    pub fn remove(&self, id: &str) {
+    pub fn remove(&self, identifier: &str) {
         let mut peers = self
             .peers
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        peers.remove(id);
+        peers.remove(identifier);
     }
 
     /// Get all connected peers.
@@ -88,7 +88,7 @@ impl PeerRegistry {
 /// covered. Pass the ids to [`PeerAllowlist::parse`] and hand the allowlist to
 /// [`PeerNode::new`] — that is, and now visibly is, the only route in.
 #[derive(Debug, Clone)]
-pub struct PeerNodeConfig {
+pub struct PeerNodeConfiguration {
     /// The swarm topic string (default: "openledger/transactions").
     pub swarm_topic: String,
     /// Anti-entropy interval in milliseconds.
@@ -103,9 +103,9 @@ pub struct PeerNodeConfig {
     pub anti_entropy_interval_ms: u64,
 }
 
-impl Default for PeerNodeConfig {
+impl Default for PeerNodeConfiguration {
     fn default() -> Self {
-        PeerNodeConfig {
+        PeerNodeConfiguration {
             swarm_topic: crate::topic::DEFAULT_SWARM_TOPIC.to_owned(),
             anti_entropy_interval_ms: 5000,
         }
@@ -124,7 +124,7 @@ pub struct PeerNode {
     /// Connected peer registry.
     pub registry: PeerRegistry,
     /// Configuration.
-    config: PeerNodeConfig,
+    configuration: PeerNodeConfiguration,
     /// Admission list for inbound `Supply` (C-4).
     allowlist: PeerAllowlist,
 }
@@ -138,20 +138,20 @@ impl PeerNode {
     pub fn new(
         endpoint: Endpoint,
         gossip: Gossip,
-        config: PeerNodeConfig,
+        configuration: PeerNodeConfiguration,
         allowlist: PeerAllowlist,
     ) -> Self {
         PeerNode {
             endpoint,
             gossip,
             registry: PeerRegistry::new(),
-            config,
+            configuration,
             allowlist,
         }
     }
 
     /// The local node's EndpointId (for openledger-author stamping).
-    pub fn node_id(&self) -> String {
+    pub fn node_identifier(&self) -> String {
         self.endpoint.id().to_string()
     }
 
@@ -166,8 +166,8 @@ impl PeerNode {
     }
 
     /// The configuration.
-    pub fn config(&self) -> &PeerNodeConfig {
-        &self.config
+    pub fn configuration(&self) -> &PeerNodeConfiguration {
+        &self.configuration
     }
 
     /// Admission list for inbound gossip `Supply`.
@@ -176,8 +176,8 @@ impl PeerNode {
     }
 
     /// The gossip TopicId for this node's swarm.
-    pub fn topic_id(&self) -> iroh_gossip::TopicId {
-        derive_topic_id(&self.config.swarm_topic)
+    pub fn topic_identifier(&self) -> iroh_gossip::TopicId {
+        derive_topic_identifier(&self.configuration.swarm_topic)
     }
 
     /// Number of connected peers.
@@ -227,19 +227,23 @@ mod tests {
         registry.upsert("peer-1".to_owned());
         registry.upsert("peer-2".to_owned());
 
-        let mut ids: Vec<String> = registry.list().into_iter().map(|peer| peer.id).collect();
-        ids.sort();
-        assert_eq!(ids, vec!["peer-1".to_owned(), "peer-2".to_owned()]);
+        let mut identifiers: Vec<String> = registry
+            .list()
+            .into_iter()
+            .map(|peer| peer.identifier)
+            .collect();
+        identifiers.sort();
+        assert_eq!(identifiers, vec!["peer-1".to_owned(), "peer-2".to_owned()]);
 
         registry.remove("peer-2");
         assert_eq!(registry.count(), 1);
-        assert_eq!(registry.list()[0].id, "peer-1");
+        assert_eq!(registry.list()[0].identifier, "peer-1");
     }
 
     #[test]
-    fn test_default_config() {
-        let config = PeerNodeConfig::default();
-        assert_eq!(config.swarm_topic, "openledger/transactions");
-        assert_eq!(config.anti_entropy_interval_ms, 5000);
+    fn test_default_configuration() {
+        let configuration = PeerNodeConfiguration::default();
+        assert_eq!(configuration.swarm_topic, "openledger/transactions");
+        assert_eq!(configuration.anti_entropy_interval_ms, 5000);
     }
 }

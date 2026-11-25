@@ -6,7 +6,7 @@
 use bytes::Bytes;
 use std::collections::BTreeMap;
 
-use ledger::hash::compute_content_id;
+use ledger::hash::compute_content_identifier;
 use ledger::model::Directive;
 use ledger::serialize::economic_canonical_serialize;
 
@@ -14,14 +14,14 @@ use crate::protocol::{DirectiveKind, SupplyEntry, WireCodec, WireMessage};
 
 /// Create an announce message for a directive that was just inserted locally.
 pub fn make_announce(directive: &Directive) -> WireMessage {
-    let id = compute_content_id(directive);
+    let identifier = compute_content_identifier(directive);
     let kind = DirectiveKind::from_directive(directive);
-    WireMessage::announce(id, kind)
+    WireMessage::announce(identifier, kind)
 }
 
 /// Create a supply entry for a directive (for responding to `want` requests).
 pub fn make_supply_entry(directive: &Directive) -> SupplyEntry {
-    let id = compute_content_id(directive);
+    let identifier = compute_content_identifier(directive);
     let kind = DirectiveKind::from_directive(directive);
     let economic_bean = economic_canonical_serialize(directive);
 
@@ -29,7 +29,7 @@ pub fn make_supply_entry(directive: &Directive) -> SupplyEntry {
     let envelope = extract_envelope(directive);
 
     SupplyEntry {
-        id,
+        identifier,
         kind,
         economic_bean,
         envelope,
@@ -37,8 +37,8 @@ pub fn make_supply_entry(directive: &Directive) -> SupplyEntry {
 }
 
 /// Encode a gossip broadcast message as bytes (for iroh-gossip sender).
-pub fn encode_broadcast(msg: &WireMessage) -> Result<Bytes, String> {
-    let cbor = msg.to_cbor()?;
+pub fn encode_broadcast(message: &WireMessage) -> Result<Bytes, String> {
+    let cbor = message.to_cbor()?;
     Ok(Bytes::from(cbor))
 }
 
@@ -52,8 +52,8 @@ pub fn decode_broadcast(data: &[u8]) -> Result<WireMessage, String> {
 
 /// [`encode_broadcast`] in `codec` (Format v2, Facet C): a wire-v2 node
 /// gossips on its own topic, in its own encoding.
-pub fn encode_broadcast_in(codec: WireCodec, msg: &WireMessage) -> Result<Bytes, String> {
-    Ok(Bytes::from(msg.to_cbor_in(codec)?))
+pub fn encode_broadcast_in(codec: WireCodec, message: &WireMessage) -> Result<Bytes, String> {
+    Ok(Bytes::from(message.to_cbor_in(codec)?))
 }
 
 /// [`decode_broadcast`] in `codec`: the same gates as the anti-entropy path.
@@ -79,16 +79,16 @@ pub fn decode_broadcast_in(codec: WireCodec, data: &[u8]) -> Result<WireMessage,
 /// `ALLOWED_ENVELOPE_KEYS` already uses on the receive side.
 fn extract_envelope(directive: &Directive) -> BTreeMap<String, String> {
     let metadata = match directive {
-        Directive::Transaction(txn) => &txn.metadata,
+        Directive::Transaction(transaction) => &transaction.metadata,
         Directive::Open(open) => &open.metadata,
         Directive::Close(close) => &close.metadata,
-        Directive::Commodity(c) => &c.metadata,
-        Directive::Pad(p) => &p.metadata,
-        Directive::Balance(b) => &b.metadata,
-        Directive::Note(n) => &n.metadata,
-        Directive::Document(d) => &d.metadata,
-        Directive::Event(e) => &e.metadata,
-        Directive::Price(p) => &p.metadata,
+        Directive::Commodity(commodity) => &commodity.metadata,
+        Directive::Pad(pad) => &pad.metadata,
+        Directive::Balance(balance) => &balance.metadata,
+        Directive::Note(note) => &note.metadata,
+        Directive::Document(document) => &document.metadata,
+        Directive::Event(event) => &event.metadata,
+        Directive::Price(price) => &price.metadata,
     };
 
     metadata
@@ -151,10 +151,12 @@ mod tests {
     #[test]
     fn test_make_announce() {
         let directive = sample_transaction();
-        let msg = make_announce(&directive);
-        match msg {
-            WireMessage::Announce { id, kind, .. } => {
-                assert_eq!(id.len(), 64, "Content ID should be 64-char hex");
+        let message = make_announce(&directive);
+        match message {
+            WireMessage::Announce {
+                identifier, kind, ..
+            } => {
+                assert_eq!(identifier.len(), 64, "Content ID should be 64-char hex");
                 assert_eq!(kind, DirectiveKind::Transaction);
             }
             _ => panic!("Expected Announce"),
@@ -166,7 +168,7 @@ mod tests {
         let directive = sample_transaction();
         let entry = make_supply_entry(&directive);
 
-        assert_eq!(entry.id.len(), 64);
+        assert_eq!(entry.identifier.len(), 64);
         assert_eq!(entry.kind, DirectiveKind::Transaction);
         assert!(!entry.economic_bean.is_empty());
 
@@ -183,21 +185,21 @@ mod tests {
     #[test]
     fn test_broadcast_roundtrip() {
         let directive = sample_transaction();
-        let msg = make_announce(&directive);
-        let encoded = encode_broadcast(&msg).unwrap();
+        let message = make_announce(&directive);
+        let encoded = encode_broadcast(&message).unwrap();
         let decoded = decode_broadcast(&encoded).unwrap();
-        assert_eq!(msg, decoded);
+        assert_eq!(message, decoded);
     }
 
     #[test]
-    fn test_supply_content_id_matches_economic_body() {
+    fn test_supply_content_identifier_matches_economic_body() {
         let directive = sample_transaction();
         let entry = make_supply_entry(&directive);
 
         // Verify: hash(economic_bean) == id (§3.4.1 verification rule).
-        let computed_id = compute_content_id(&directive);
+        let computed_identifier = compute_content_identifier(&directive);
         assert_eq!(
-            entry.id, computed_id,
+            entry.identifier, computed_identifier,
             "Supply entry id must match hash of economic body"
         );
     }
@@ -206,22 +208,22 @@ mod tests {
     /// and neither encoding reads the other's bytes.
     #[test]
     fn wire_v2_broadcast_roundtrips_and_is_not_v1() {
-        let msg = WireMessage::announce("a".repeat(64), DirectiveKind::Transaction);
-        let v2 = encode_broadcast_in(WireCodec::V2, &msg).unwrap();
-        assert_eq!(decode_broadcast_in(WireCodec::V2, &v2).unwrap(), msg);
+        let message = WireMessage::announce("a".repeat(64), DirectiveKind::Transaction);
+        let v2 = encode_broadcast_in(WireCodec::V2, &message).unwrap();
+        assert_eq!(decode_broadcast_in(WireCodec::V2, &v2).unwrap(), message);
         assert!(decode_broadcast(&v2).is_err());
-        let v1 = encode_broadcast(&msg).unwrap();
+        let v1 = encode_broadcast(&message).unwrap();
         assert!(decode_broadcast_in(WireCodec::V2, &v1).is_err());
     }
 
     #[test]
     fn test_decode_broadcast_rejects_unsupported_version() {
-        let msg = WireMessage::Announce {
-            v: 2,
-            id: "abc".to_owned(),
+        let message = WireMessage::Announce {
+            version: 2,
+            identifier: "abc".to_owned(),
             kind: DirectiveKind::Transaction,
         };
-        let encoded = encode_broadcast(&msg).unwrap();
+        let encoded = encode_broadcast(&message).unwrap();
         let error = decode_broadcast(&encoded).unwrap_err();
         assert!(error.contains("Unsupported version") || error.contains("version"));
     }

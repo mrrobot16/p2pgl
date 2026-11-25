@@ -29,8 +29,8 @@
   },
   "PD-R3-address-for-a-stranger": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "peers.peer_ids().find(|peer| !allowlist.admits(**peer))",
-    "new": "peers.peer_ids().find(|_| false)",
+    "old": "peers\n            .peer_identifiers()\n            .find(|peer| !allowlist.admits(**peer))",
+    "new": "peers.peer_identifiers().find(|_| false)",
     "runs": [
       [
         "-p",
@@ -85,8 +85,8 @@
   },
   "PD-R7-warning-only-when-no-addresses-at-all": {
     "file": "crates/gl-node/src/p2p_service.rs",
-    "old": "            .filter(|peer| !config.peer_addresses.contains_key(*peer))",
-    "new": "            .filter(|_| config.peer_addresses.is_empty())",
+    "old": "            .filter(|peer| !configuration.peer_addresses.contains_key(*peer))",
+    "new": "            .filter(|_| configuration.peer_addresses.is_empty())",
     "runs": [
       [
         "-p",
@@ -99,8 +99,8 @@
   },
   "PD-R8-listen-port-ignored": {
     "file": "crates/gl-node/src/p2p_service.rs",
-    "old": "    let builder = if config.listen_port == 0 {",
-    "new": "    let builder = if true || config.listen_port == 0 {",
+    "old": "    let builder = if configuration.listen_port == 0 {",
+    "new": "    let builder = if true || configuration.listen_port == 0 {",
     "runs": [
       [
         "-p",
@@ -141,7 +141,7 @@
   },
   "PD-R11-relay-url-beside-another-mode": {
     "file": "crates/gl-node/src/config.rs",
-    "old": "            if self.p2p.relay_mode != \"custom\" {",
+    "old": "            if self.peer_to_peer.relay_mode != \"custom\" {",
     "new": "            if false {",
     "runs": [
       [
@@ -183,7 +183,7 @@
   },
   "PD-R14-custom-without-relay-stays-silent": {
     "file": "crates/gl-node/src/p2p_service.rs",
-    "old": "        || (config.relay_mode == \"custom\" && config.relay_url.is_none())",
+    "old": "        || (configuration.relay_mode == \"custom\" && configuration.relay_url.is_none())",
     "new": "        || false",
     "runs": [
       [
@@ -211,7 +211,7 @@
   },
   "PD-R16-node-id-not-routed": {
     "file": "crates/gl-node/src/main.rs",
-    "old": "        Some(\"--node-id\") => CliAction::NodeId(args.collect()),",
+    "old": "        Some(\"--node-id\") => CliAction::NodeIdentifier(arguments.collect()),",
     "new": "        Some(\"--node-id\") => CliAction::Version,",
     "runs": [
       [
@@ -219,7 +219,7 @@
         "gl-node",
         "--test",
         "shipped_binary",
-        "node_id_prints_the_id_the_node_will_have_before_it_starts"
+        "node_identifier_prints_the_identifier_the_node_will_have_before_it_starts"
       ]
     ]
   },
@@ -261,7 +261,7 @@
         "gl-node",
         "--test",
         "shipped_binary",
-        "node_id_never_creates_a_key_for_a_signing_only_node"
+        "node_identifier_never_creates_a_key_for_a_signing_only_node"
       ]
     ]
   }

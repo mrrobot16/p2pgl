@@ -8,13 +8,13 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use iroh::EndpointId;
-use ledger::hash::compute_content_id;
+use ledger::hash::compute_content_identifier;
 use ledger::model::*;
 use ledger::parse::{parse_file_bounded, BoundedParseErrors, ParseLimits};
 
 use crate::allowlist::PeerAllowlist;
 use crate::protocol::{
-    bounded_display, is_content_id, DirectiveKind, SupplyEntry, MAX_DECODE_ERROR_CHARS,
+    bounded_display, is_content_identifier, DirectiveKind, SupplyEntry, MAXIMUM_DECODE_ERROR_CHARS,
 };
 
 /// Closed set of envelope keys accepted on remote `Supply` (§3.3.1).
@@ -26,10 +26,10 @@ const ALLOWED_ENVELOPE_KEYS: &[&str] = ledger::service::ENVELOPE_KEYS;
 /// Maximum byte length of any single envelope value (M-4 DoS bound).
 ///
 /// The largest legitimate value is `openledger-parents` at
-/// `MAX_PARENTS × (64-hex + comma)` ≈ 16.6 KiB; 32 KiB leaves headroom while
+/// `MAXIMUM_PARENTS × (64-hex + comma)` ≈ 16.6 KiB; 32 KiB leaves headroom while
 /// cheaply rejecting the ~16 MiB blobs that would otherwise be split into an
 /// enormous parent list.
-const MAX_ENVELOPE_VALUE_LEN: usize = 32 * 1024;
+const MAXIMUM_ENVELOPE_VALUE_LENGTH: usize = 32 * 1024;
 
 /// Maximum number of parents in `openledger-parents`.
 ///
@@ -38,7 +38,7 @@ const MAX_ENVELOPE_VALUE_LEN: usize = 32 * 1024;
 /// rule (and the same reason) as [`ALLOWED_ENVELOPE_KEYS`]. The cap lived here
 /// alone until T41, which is why it applied to arriving `Supply` entries and
 /// not to a hand-written file.
-use ledger::service::MAX_PARENTS;
+use ledger::service::MAXIMUM_PARENTS;
 
 /// Exclusive ceiling on an accepted remote `openledger-lamport` (0820-M3
 /// completion, H-07).
@@ -46,7 +46,7 @@ use ledger::service::MAX_PARENTS;
 /// Aliases the ledger's constant rather than repeating the number, so what a
 /// peer may send can never drift from what this node's own clock and stamp
 /// sites are bounded by — the same rule (and the same reason) as
-/// [`ALLOWED_ENVELOPE_KEYS`] and [`MAX_PARENTS`]. The cap lived here alone until
+/// [`ALLOWED_ENVELOPE_KEYS`] and [`MAXIMUM_PARENTS`]. The cap lived here alone until
 /// T46, which is exactly why it bounded what a node *accepted* while nothing
 /// bounded what it *stamped*.
 ///
@@ -84,33 +84,33 @@ pub enum MergeError {
 }
 
 impl std::fmt::Display for MergeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MergeError::ContentHashMismatch { claimed, computed } => {
                 write!(
-                    f,
+                    formatter,
                     "Content hash mismatch: claimed {claimed}, computed {computed}"
                 )
             }
-            MergeError::ParseError(e) => write!(f, "Parse error: {e}"),
-            MergeError::ValidationError(e) => write!(f, "Validation error: {e}"),
+            MergeError::ParseError(error) => write!(formatter, "Parse error: {error}"),
+            MergeError::ValidationError(error) => write!(formatter, "Validation error: {error}"),
             MergeError::EnvelopeMissing(field) => {
-                write!(f, "Missing required envelope field: {field}")
+                write!(formatter, "Missing required envelope field: {field}")
             }
-            MergeError::InvalidSignature(reason) => write!(f, "Invalid signature: {reason}"),
+            MergeError::InvalidSignature(reason) => write!(formatter, "Invalid signature: {reason}"),
             MergeError::ResourceLimitExceeded(reason) => {
-                write!(f, "Resource limit exceeded: {reason}")
+                write!(formatter, "Resource limit exceeded: {reason}")
             }
-            MergeError::CycleDetected => write!(f, "DAG cycle detected (I8)"),
-            MergeError::InvalidEnvelope(reason) => write!(f, "Invalid envelope: {reason}"),
+            MergeError::CycleDetected => write!(formatter, "DAG cycle detected (I8)"),
+            MergeError::InvalidEnvelope(reason) => write!(formatter, "Invalid envelope: {reason}"),
             MergeError::BodyEnvelopeKey(reason) => {
-                write!(f, "Envelope key in economic body: {reason}")
+                write!(formatter, "Envelope key in economic body: {reason}")
             }
             MergeError::BodyControlCharacter(reason) => {
-                write!(f, "Control character in economic body: {reason}")
+                write!(formatter, "Control character in economic body: {reason}")
             }
             MergeError::ElidedPosting => write!(
-                f,
+                formatter,
                 "Elided posting in economic body: remote bodies must arrive with every posting amount resolved"
             ),
         }
@@ -123,14 +123,17 @@ impl std::error::Error for MergeError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeResult {
     /// The entry was new and successfully merged.
-    Inserted { id: String },
+    Inserted { identifier: String },
     /// The entry was already present (idempotent, I4).
-    Duplicate { id: String },
+    Duplicate { identifier: String },
     /// The entry was rejected for a validation reason.
-    Rejected { id: String, reason: MergeError },
+    Rejected {
+        identifier: String,
+        reason: MergeError,
+    },
     /// The entry's parents are missing; buffered as an orphan.
     Orphaned {
-        id: String,
+        identifier: String,
         missing_parents: Vec<String>,
     },
 }
@@ -139,13 +142,13 @@ pub enum MergeResult {
 ///
 /// Three is enough to see the shape of a broken body; the total is reported
 /// alongside, so nothing is hidden by the cap — only not materialised.
-pub const MAX_REPORTED_PARSE_ERRORS: usize = 3;
+pub const MAXIMUM_REPORTED_PARSE_ERRORS: usize = 3;
 
 /// Longest rendering of any one parse error in a `MergeError` (H-18).
 ///
-/// One number with `protocol::MAX_DECODE_ERROR_CHARS`, for one reason: this is
+/// One number with `protocol::MAXIMUM_DECODE_ERROR_CHARS`, for one reason: this is
 /// the text a `warn!` on the intake path carries, and it is the peer's text.
-const MAX_PARSE_ERROR_CHARS: usize = MAX_DECODE_ERROR_CHARS;
+const MAXIMUM_PARSE_ERROR_CHARS: usize = MAXIMUM_DECODE_ERROR_CHARS;
 
 /// Parse and validate a supply entry from a remote peer.
 ///
@@ -162,8 +165,8 @@ const MAX_PARSE_ERROR_CHARS: usize = MAX_DECODE_ERROR_CHARS;
 /// parsed, re-serialised and hashed before any of these were looked at
 /// (audit §5), and the parse itself was the H-18 amplifier — one `ParseError`
 /// per failed block, all of them kept and Debug-rendered. It is now
-/// [`ledger::parse::parse_file_bounded`] with [`MAX_REPORTED_PARSE_ERRORS`],
-/// each kept error rendered through a [`MAX_PARSE_ERROR_CHARS`]-character
+/// [`ledger::parse::parse_file_bounded`] with [`MAXIMUM_REPORTED_PARSE_ERRORS`],
+/// each kept error rendered through a [`MAXIMUM_PARSE_ERROR_CHARS`]-character
 /// [`bounded_display`], so both the peak allocation and the error's size are
 /// constants the body's length cannot move.
 ///
@@ -200,18 +203,18 @@ pub fn validate_supply_entry(entry: &SupplyEntry) -> Result<Directive, MergeErro
     // under a malformed id can never have been asked for and can never be
     // remembered; refusing it here, before the body is even looked at, also
     // means `ContentHashMismatch` below only ever carries 64 hex characters.
-    if !is_content_id(&entry.id) {
+    if !is_content_identifier(&entry.identifier) {
         return Err(MergeError::InvalidEnvelope(format!(
             "entry id is not a content id ({} bytes; expected 64 lowercase hex characters)",
-            entry.id.len()
+            entry.identifier.len()
         )));
     }
 
-    if entry.economic_bean.len() > ledger::service::MAX_ECONOMIC_BEAN_LENGTH {
+    if entry.economic_bean.len() > ledger::service::MAXIMUM_ECONOMIC_BEAN_LENGTH {
         return Err(MergeError::ResourceLimitExceeded(format!(
             "economic_bean is {} bytes (max {})",
             entry.economic_bean.len(),
-            ledger::service::MAX_ECONOMIC_BEAN_LENGTH
+            ledger::service::MAXIMUM_ECONOMIC_BEAN_LENGTH
         )));
     }
 
@@ -236,10 +239,10 @@ pub fn validate_supply_entry(entry: &SupplyEntry) -> Result<Directive, MergeErro
     // 1. Parse the economic body — bounded in its errors (H-18) and in its
     // cardinalities (T75 / M-48): the parse stops at the first count past a
     // §3.12 cap, so a 61,678-posting body is refused at its 1,201st body line
-    // (`ParseLimits::max_body_lines`) before a single posting is parsed.
+    // (`ParseLimits::maximum_body_lines`) before a single posting is parsed.
     let directives = parse_file_bounded(
         &entry.economic_bean,
-        MAX_REPORTED_PARSE_ERRORS,
+        MAXIMUM_REPORTED_PARSE_ERRORS,
         // T81 / M-51: `WIRE`, not `RESOURCE` — a peer's directive is
         // history, so the two caps T75 introduced take their legacy ceilings
         // here, as `stage_remote_directive` and boot apply them.
@@ -284,10 +287,11 @@ pub fn validate_supply_entry(entry: &SupplyEntry) -> Result<Directive, MergeErro
     // it is not a length because an operator diffing two ids wants both.
     // Format v2: the id is checked against the envelope the entry carries — a
     // v2 id covers the author — before that envelope is merged into the body.
-    let computed = ledger::hash::compute_content_id_with_envelope(&directive, &entry.envelope);
-    if computed != entry.id {
+    let computed =
+        ledger::hash::compute_content_identifier_with_envelope(&directive, &entry.envelope);
+    if computed != entry.identifier {
         return Err(MergeError::ContentHashMismatch {
-            claimed: entry.id.clone(),
+            claimed: entry.identifier.clone(),
             computed,
         });
     }
@@ -350,16 +354,16 @@ pub fn validate_supply_entry(entry: &SupplyEntry) -> Result<Directive, MergeErro
     if let Some(parents_value) = metadata.get("openledger-parents") {
         // Bound parent fan-in (M-4): each parent becomes a `waiting_on` entry
         // in the orphan buffer, so an unbounded list is a memory-exhaustion
-        // vector. Split identically to `Transaction::parent_ids`.
-        let parent_ids: Vec<&str> = parents_value
+        // vector. Split identically to `Transaction::parent_identifiers`.
+        let parent_identifiers: Vec<&str> = parents_value
             .split(',')
             .map(str::trim)
-            .filter(|p| !p.is_empty())
+            .filter(|parent| !parent.is_empty())
             .collect();
-        if parent_ids.len() > MAX_PARENTS {
+        if parent_identifiers.len() > MAXIMUM_PARENTS {
             return Err(MergeError::ResourceLimitExceeded(format!(
-                "openledger-parents has {} entries (max {MAX_PARENTS})",
-                parent_ids.len()
+                "openledger-parents has {} entries (max {MAXIMUM_PARENTS})",
+                parent_identifiers.len()
             )));
         }
 
@@ -371,12 +375,12 @@ pub fn validate_supply_entry(entry: &SupplyEntry) -> Result<Directive, MergeErro
         // lowercase and lookups exact, so an uppercased spelling of a real txid
         // would pass a case-insensitive check and then never resolve.
         //
-        // T49: the predicate moved to `protocol::is_content_id` unchanged, so
+        // T49: the predicate moved to `protocol::is_content_identifier` unchanged, so
         // the advert reader (M-26) and the gossip `Announce` id (L-53) — which
         // had no form check at all — enforce the SAME rule as this one rather
         // than a second spelling of it that can drift.
-        for parent_id in &parent_ids {
-            if !is_content_id(parent_id) {
+        for parent_identifier in &parent_identifiers {
+            if !is_content_identifier(parent_identifier) {
                 return Err(MergeError::InvalidEnvelope(
                     "openledger-parents contains a malformed txid (expected 64 lowercase hex characters)"
                         .to_owned(),
@@ -402,7 +406,7 @@ pub fn validate_supply_entry(entry: &SupplyEntry) -> Result<Directive, MergeErro
         // per-directive ADVANCE bound (the ratchet) is not here: it depends on
         // the receiver's clock, so it lives where the clock does.
         let lamport_ok = !lamport.is_empty()
-            && lamport.bytes().all(|b| b.is_ascii_digit())
+            && lamport.bytes().all(|byte| byte.is_ascii_digit())
             && lamport
                 .parse::<u64>()
                 .is_ok_and(ledger::service::lamport_value_is_legal);
@@ -420,8 +424,8 @@ pub fn validate_supply_entry(entry: &SupplyEntry) -> Result<Directive, MergeErro
 ///
 /// Each kept error goes through [`bounded_display`] as it is formatted, so a
 /// single error whose message is most of the body (a long token, say) is cut
-/// at [`MAX_PARSE_ERROR_CHARS`] and never exists in full outside the
-/// `ParseError` itself. The result is at most `MAX_REPORTED_PARSE_ERRORS` such
+/// at [`MAXIMUM_PARSE_ERROR_CHARS`] and never exists in full outside the
+/// `ParseError` itself. The result is at most `MAXIMUM_REPORTED_PARSE_ERRORS` such
 /// renderings plus a count — a constant, whatever the body was.
 fn render_parse_errors(bounded: &BoundedParseErrors) -> String {
     use std::fmt::Write as _;
@@ -430,7 +434,7 @@ fn render_parse_errors(bounded: &BoundedParseErrors) -> String {
         if index > 0 {
             rendered.push_str("; ");
         }
-        rendered.push_str(&bounded_display(error, MAX_PARSE_ERROR_CHARS));
+        rendered.push_str(&bounded_display(error, MAXIMUM_PARSE_ERROR_CHARS));
     }
     if bounded.total > bounded.errors.len() {
         let _ = write!(
@@ -446,7 +450,7 @@ fn render_parse_errors(bounded: &BoundedParseErrors) -> String {
 ///
 /// Every legitimate key is under 32 characters; a longer one is peer-chosen
 /// text and is reported by length.
-const MAX_ECHOED_ENVELOPE_KEY_CHARS: usize = 64;
+const MAXIMUM_ECHOED_ENVELOPE_KEY_CHARS: usize = 64;
 
 fn validate_supply_envelope(envelope: &BTreeMap<String, String>) -> Result<(), MergeError> {
     for (key, value) in envelope {
@@ -454,7 +458,7 @@ fn validate_supply_envelope(envelope: &BTreeMap<String, String>) -> Result<(), M
             // M-41: the key is peer-chosen. Short ones are quoted (Debug-
             // escaped, so a control character cannot break the log line);
             // anything longer is described by its length.
-            let shown = if key.chars().count() <= MAX_ECHOED_ENVELOPE_KEY_CHARS {
+            let shown = if key.chars().count() <= MAXIMUM_ECHOED_ENVELOPE_KEY_CHARS {
                 format!("unsupported envelope key: {key:?}")
             } else {
                 format!("unsupported envelope key ({} bytes long)", key.len())
@@ -464,9 +468,9 @@ fn validate_supply_envelope(envelope: &BTreeMap<String, String>) -> Result<(), M
         // Reject oversized values before any downstream parsing (M-4). This
         // caps the giant `openledger-parents` blobs cheaply, before the parent
         // list is split/collected.
-        if value.len() > MAX_ENVELOPE_VALUE_LEN {
+        if value.len() > MAXIMUM_ENVELOPE_VALUE_LENGTH {
             return Err(MergeError::ResourceLimitExceeded(format!(
-                "envelope value for {key} is {} bytes (max {MAX_ENVELOPE_VALUE_LEN})",
+                "envelope value for {key} is {} bytes (max {MAXIMUM_ENVELOPE_VALUE_LENGTH})",
                 value.len()
             )));
         }
@@ -486,8 +490,8 @@ pub fn signature_version(
     format: ledger::hash::RecordFormat,
 ) -> security::signing::SignatureVersion {
     match format {
-        ledger::hash::RecordFormat::V1 => security::signing::SignatureVersion::V3,
-        ledger::hash::RecordFormat::V2 => security::signing::SignatureVersion::V4,
+        ledger::hash::RecordFormat::V1 => security::signing::SignatureVersion::VersionThree,
+        ledger::hash::RecordFormat::V2 => security::signing::SignatureVersion::VersionFour,
     }
 }
 
@@ -533,7 +537,7 @@ pub fn signature_version(
 pub fn verify_remote_signature(
     directive: &Directive,
     signing_enabled: bool,
-    mesh_id: &str,
+    mesh_identifier: &str,
 ) -> Result<(), MergeError> {
     if !signing_enabled {
         return Ok(());
@@ -547,7 +551,7 @@ pub fn verify_remote_signature(
         .get("openledger-signature")
         .ok_or_else(|| MergeError::EnvelopeMissing("openledger-signature".to_owned()))?;
 
-    let content_id = compute_content_id(directive);
+    let content_identifier = compute_content_identifier(directive);
     let is_transaction = matches!(directive, Directive::Transaction(_));
     let parents = metadata
         .get("openledger-parents")
@@ -559,14 +563,14 @@ pub fn verify_remote_signature(
     security::signing::verify_signature_in(
         signature_version(ledger::hash::RecordFormat::of(directive)),
         &security::signing::SignableMessage {
-            content_id: &content_id,
+            content_identifier: &content_identifier,
             is_transaction,
             parents,
             lamport,
         },
         signature,
         author,
-        mesh_id,
+        mesh_identifier,
     )
     .map_err(|error| MergeError::InvalidSignature(error.to_string()))
 }
@@ -583,12 +587,12 @@ pub fn verify_author_allowlisted(
     let author = directive_metadata(directive)
         .get("openledger-author")
         .ok_or_else(|| MergeError::EnvelopeMissing("openledger-author".to_owned()))?;
-    let endpoint_id = EndpointId::from_str(author).map_err(|error| {
+    let endpoint_identifier = EndpointId::from_str(author).map_err(|error| {
         MergeError::InvalidEnvelope(format!(
             "openledger-author is not a valid EndpointId: {error}"
         ))
     })?;
-    if !allowlist.admits(endpoint_id) {
+    if !allowlist.admits(endpoint_identifier) {
         return Err(MergeError::InvalidEnvelope(
             "openledger-author is not on the peer allowlist".to_owned(),
         ));
@@ -599,32 +603,32 @@ pub fn verify_author_allowlisted(
 /// Immutable envelope metadata on any directive.
 pub(crate) fn directive_metadata(directive: &Directive) -> &BTreeMap<String, String> {
     match directive {
-        Directive::Transaction(d) => &d.metadata,
-        Directive::Open(d) => &d.metadata,
-        Directive::Close(d) => &d.metadata,
-        Directive::Commodity(d) => &d.metadata,
-        Directive::Pad(d) => &d.metadata,
-        Directive::Balance(d) => &d.metadata,
-        Directive::Note(d) => &d.metadata,
-        Directive::Document(d) => &d.metadata,
-        Directive::Event(d) => &d.metadata,
-        Directive::Price(d) => &d.metadata,
+        Directive::Transaction(transaction) => &transaction.metadata,
+        Directive::Open(open) => &open.metadata,
+        Directive::Close(close) => &close.metadata,
+        Directive::Commodity(commodity) => &commodity.metadata,
+        Directive::Pad(pad) => &pad.metadata,
+        Directive::Balance(balance) => &balance.metadata,
+        Directive::Note(note) => &note.metadata,
+        Directive::Document(document) => &document.metadata,
+        Directive::Event(event) => &event.metadata,
+        Directive::Price(price) => &price.metadata,
     }
 }
 
 /// Get a mutable reference to a directive's metadata.
 fn directive_metadata_mut(directive: &mut Directive) -> &mut BTreeMap<String, String> {
     match directive {
-        Directive::Transaction(d) => &mut d.metadata,
-        Directive::Open(d) => &mut d.metadata,
-        Directive::Close(d) => &mut d.metadata,
-        Directive::Commodity(d) => &mut d.metadata,
-        Directive::Pad(d) => &mut d.metadata,
-        Directive::Balance(d) => &mut d.metadata,
-        Directive::Note(d) => &mut d.metadata,
-        Directive::Document(d) => &mut d.metadata,
-        Directive::Event(d) => &mut d.metadata,
-        Directive::Price(d) => &mut d.metadata,
+        Directive::Transaction(transaction) => &mut transaction.metadata,
+        Directive::Open(open) => &mut open.metadata,
+        Directive::Close(close) => &mut close.metadata,
+        Directive::Commodity(commodity) => &mut commodity.metadata,
+        Directive::Pad(pad) => &mut pad.metadata,
+        Directive::Balance(balance) => &mut balance.metadata,
+        Directive::Note(note) => &mut note.metadata,
+        Directive::Document(document) => &mut document.metadata,
+        Directive::Event(event) => &mut event.metadata,
+        Directive::Price(price) => &mut price.metadata,
     }
 }
 
@@ -633,14 +637,14 @@ fn directive_metadata_mut(directive: &mut Directive) -> &mut BTreeMap<String, St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ledger::hash::compute_content_id;
+    use ledger::hash::compute_content_identifier;
     use ledger::parse::parse_file;
     use ledger::serialize::economic_canonical_serialize;
     use rust_decimal_macros::dec;
     use std::collections::BTreeMap;
 
     fn make_valid_supply_entry() -> SupplyEntry {
-        let txn = Transaction {
+        let transaction = Transaction {
             date: chrono::NaiveDate::from_ymd_opt(2024, 1, 15).unwrap(),
             flag: Flag::Complete,
             payee: Some("Acme Corp".to_owned()),
@@ -671,12 +675,12 @@ mod tests {
             ],
             metadata: BTreeMap::new(),
         };
-        let directive = Directive::Transaction(txn);
-        let id = compute_content_id(&directive);
+        let directive = Directive::Transaction(transaction);
+        let identifier = compute_content_identifier(&directive);
         let economic_bean = economic_canonical_serialize(&directive);
 
         SupplyEntry {
-            id,
+            identifier,
             kind: DirectiveKind::Transaction,
             economic_bean,
             envelope: BTreeMap::from([
@@ -705,7 +709,7 @@ mod tests {
             .unwrap_or("");
         provider
             .sign(&SignableMessage {
-                content_id: &entry.id,
+                content_identifier: &entry.identifier,
                 is_transaction,
                 parents,
                 lamport,
@@ -721,13 +725,13 @@ mod tests {
 
         let directive = result.unwrap();
         // Envelope metadata should be attached.
-        if let Directive::Transaction(txn) = &directive {
+        if let Directive::Transaction(transaction) = &directive {
             assert_eq!(
-                txn.metadata.get("openledger-author"),
+                transaction.metadata.get("openledger-author"),
                 Some(&"peer-1".to_owned())
             );
             assert_eq!(
-                txn.metadata.get("openledger-lamport"),
+                transaction.metadata.get("openledger-lamport"),
                 Some(&"5".to_owned())
             );
         } else {
@@ -738,7 +742,8 @@ mod tests {
     #[test]
     fn test_validate_content_hash_mismatch() {
         let mut entry = make_valid_supply_entry();
-        entry.id = "0000000000000000000000000000000000000000000000000000000000000000".to_owned();
+        entry.identifier =
+            "0000000000000000000000000000000000000000000000000000000000000000".to_owned();
 
         let result = validate_supply_entry(&entry);
         assert!(matches!(
@@ -773,15 +778,15 @@ mod tests {
 
     /// A well-formed but wrong id: the body checks are what these two tests
     /// are about, and since T66 a malformed id is refused before the body
-    /// (see `test_validate_rejects_malformed_entry_id`).
-    fn well_formed_wrong_id() -> String {
+    /// (see `test_validate_rejects_malformed_entry_identifier`).
+    fn well_formed_wrong_identifier() -> String {
         "0".repeat(64)
     }
 
     #[test]
     fn test_validate_empty_body() {
         let entry = SupplyEntry {
-            id: well_formed_wrong_id(),
+            identifier: well_formed_wrong_identifier(),
             kind: DirectiveKind::Transaction,
             economic_bean: "".to_owned(),
             envelope: BTreeMap::new(),
@@ -794,7 +799,7 @@ mod tests {
     #[test]
     fn test_validate_unparseable_body() {
         let entry = SupplyEntry {
-            id: well_formed_wrong_id(),
+            identifier: well_formed_wrong_identifier(),
             kind: DirectiveKind::Transaction,
             economic_bean: "this is not valid beancount".to_owned(),
             envelope: BTreeMap::new(),
@@ -805,32 +810,32 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_rejects_malformed_parent_txid() {
+    fn test_validate_rejects_malformed_parent_transaction_identifier() {
         // 0820-L8 completion: garbage parents must be rejected before the
         // orphan buffer, not an hour after.
         let mut entry = make_valid_supply_entry();
         entry
             .envelope
             .insert("openledger-parents".to_owned(), "not-a-txid".to_owned());
-        let err = validate_supply_entry(&entry).unwrap_err();
+        let error = validate_supply_entry(&entry).unwrap_err();
         assert!(
-            matches!(err, MergeError::InvalidEnvelope(_)),
-            "expected InvalidEnvelope, got {err:?}"
+            matches!(error, MergeError::InvalidEnvelope(_)),
+            "expected InvalidEnvelope, got {error:?}"
         );
     }
 
     #[test]
-    fn test_validate_rejects_lamport_u64_max() {
+    fn test_validate_rejects_lamport_u64_maximum() {
         // 0820-M3 completion: a saturating-clock pin at u64::MAX must be
         // rejected at the door.
         let mut entry = make_valid_supply_entry();
         entry
             .envelope
             .insert("openledger-lamport".to_owned(), u64::MAX.to_string());
-        let err = validate_supply_entry(&entry).unwrap_err();
+        let error = validate_supply_entry(&entry).unwrap_err();
         assert!(
-            matches!(err, MergeError::InvalidEnvelope(_)),
-            "expected InvalidEnvelope, got {err:?}"
+            matches!(error, MergeError::InvalidEnvelope(_)),
+            "expected InvalidEnvelope, got {error:?}"
         );
     }
 
@@ -868,7 +873,7 @@ mod tests {
             metadata: BTreeMap::new(),
         });
         SupplyEntry {
-            id: compute_content_id(&directive),
+            identifier: compute_content_identifier(&directive),
             kind: DirectiveKind::Open,
             economic_bean: economic_canonical_serialize(&directive),
             envelope: BTreeMap::new(),
@@ -920,20 +925,20 @@ mod tests {
         // length cap) must be rejected before it reaches the orphan buffer.
         let mut entry = make_valid_supply_entry();
         let parent = "a".repeat(64);
-        let parents = std::iter::repeat_n(parent.as_str(), MAX_PARENTS + 1)
+        let parents = std::iter::repeat_n(parent.as_str(), MAXIMUM_PARENTS + 1)
             .collect::<Vec<_>>()
             .join(",");
         assert!(
-            parents.len() <= MAX_ENVELOPE_VALUE_LEN,
+            parents.len() <= MAXIMUM_ENVELOPE_VALUE_LENGTH,
             "test should hit the count cap, not the length cap"
         );
         entry
             .envelope
             .insert("openledger-parents".to_owned(), parents);
-        let err = validate_supply_entry(&entry).unwrap_err();
+        let error = validate_supply_entry(&entry).unwrap_err();
         assert!(
-            matches!(err, MergeError::ResourceLimitExceeded(_)),
-            "expected ResourceLimitExceeded, got {err:?}"
+            matches!(error, MergeError::ResourceLimitExceeded(_)),
+            "expected ResourceLimitExceeded, got {error:?}"
         );
     }
 
@@ -944,12 +949,12 @@ mod tests {
         let mut entry = make_valid_supply_entry();
         entry.envelope.insert(
             "openledger-parents".to_owned(),
-            "a".repeat(MAX_ENVELOPE_VALUE_LEN + 1),
+            "a".repeat(MAXIMUM_ENVELOPE_VALUE_LENGTH + 1),
         );
-        let err = validate_supply_entry(&entry).unwrap_err();
+        let error = validate_supply_entry(&entry).unwrap_err();
         assert!(
-            matches!(err, MergeError::ResourceLimitExceeded(_)),
-            "expected ResourceLimitExceeded, got {err:?}"
+            matches!(error, MergeError::ResourceLimitExceeded(_)),
+            "expected ResourceLimitExceeded, got {error:?}"
         );
     }
 
@@ -962,11 +967,11 @@ mod tests {
             metadata: BTreeMap::new(),
         };
         let directive = Directive::Open(open);
-        let id = compute_content_id(&directive);
+        let identifier = compute_content_identifier(&directive);
         let economic_bean = economic_canonical_serialize(&directive);
 
         let entry = SupplyEntry {
-            id,
+            identifier,
             kind: DirectiveKind::Open,
             economic_bean,
             envelope: BTreeMap::from([("openledger-author".to_owned(), "peer-2".to_owned())]),
@@ -982,7 +987,7 @@ mod tests {
     fn ct4_union_merge_commutativity() {
         // Two distinct transactions. Merging A then B should produce the
         // same aggregate balances as merging B then A.
-        let txn_a = Transaction {
+        let transaction_a = Transaction {
             date: chrono::NaiveDate::from_ymd_opt(2024, 1, 10).unwrap(),
             flag: Flag::Complete,
             payee: None,
@@ -1014,7 +1019,7 @@ mod tests {
             metadata: BTreeMap::new(),
         };
 
-        let txn_b = Transaction {
+        let transaction_b = Transaction {
             date: chrono::NaiveDate::from_ymd_opt(2024, 1, 20).unwrap(),
             flag: Flag::Complete,
             payee: Some("Vendor".to_owned()),
@@ -1046,15 +1051,15 @@ mod tests {
             metadata: BTreeMap::new(),
         };
 
-        let dir_a = Directive::Transaction(txn_a.clone());
-        let dir_b = Directive::Transaction(txn_b.clone());
-        let id_a = compute_content_id(&dir_a);
-        let id_b = compute_content_id(&dir_b);
-        let bean_a = economic_canonical_serialize(&dir_a);
-        let bean_b = economic_canonical_serialize(&dir_b);
+        let directory_a = Directive::Transaction(transaction_a.clone());
+        let directory_b = Directive::Transaction(transaction_b.clone());
+        let identifier_a = compute_content_identifier(&directory_a);
+        let identifier_b = compute_content_identifier(&directory_b);
+        let bean_a = economic_canonical_serialize(&directory_a);
+        let bean_b = economic_canonical_serialize(&directory_b);
 
         let entry_a = SupplyEntry {
-            id: id_a.clone(),
+            identifier: identifier_a.clone(),
             kind: DirectiveKind::Transaction,
             economic_bean: bean_a,
             envelope: BTreeMap::from([
@@ -1065,7 +1070,7 @@ mod tests {
         };
 
         let entry_b = SupplyEntry {
-            id: id_b.clone(),
+            identifier: identifier_b.clone(),
             kind: DirectiveKind::Transaction,
             economic_bean: bean_b,
             envelope: BTreeMap::from([
@@ -1090,23 +1095,26 @@ mod tests {
         dag2.insert(validated_a2, false).unwrap();
 
         // Both DAGs should contain exactly the same content IDs.
-        let mut ids1: Vec<&str> = dag1.content_ids().into_iter().collect();
-        let mut ids2: Vec<&str> = dag2.content_ids().into_iter().collect();
-        ids1.sort();
-        ids2.sort();
-        assert_eq!(ids1, ids2, "Same entries regardless of merge order");
+        let mut identifiers_1: Vec<&str> = dag1.content_identifiers().into_iter().collect();
+        let mut identifiers_2: Vec<&str> = dag2.content_identifiers().into_iter().collect();
+        identifiers_1.sort();
+        identifiers_2.sort();
+        assert_eq!(
+            identifiers_1, identifiers_2,
+            "Same entries regardless of merge order"
+        );
 
         // Both should produce the same read model balances.
         let mut rm1 = ledger::read_model::ReadModel::default();
-        for id in &ids1 {
-            if let Some(d) = dag1.get(id) {
-                rm1.index_directive(d);
+        for identifier in &identifiers_1 {
+            if let Some(directive) = dag1.get(identifier) {
+                rm1.index_directive(directive);
             }
         }
         let mut rm2 = ledger::read_model::ReadModel::default();
-        for id in &ids2 {
-            if let Some(d) = dag2.get(id) {
-                rm2.index_directive(d);
+        for identifier in &identifiers_2 {
+            if let Some(directive) = dag2.get(identifier) {
+                rm2.index_directive(directive);
             }
         }
 
@@ -1138,7 +1146,7 @@ mod tests {
         // must validate I1–I3 before DAG insert. This test verifies the
         // content hash still works correctly and the unbalanced nature
         // is detectable by the validation layer.
-        let unbalanced_txn = Transaction {
+        let unbalanced_transaction = Transaction {
             date: chrono::NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
             flag: Flag::Complete,
             payee: None,
@@ -1170,12 +1178,12 @@ mod tests {
             metadata: BTreeMap::new(),
         };
 
-        let directive = Directive::Transaction(unbalanced_txn.clone());
-        let id = compute_content_id(&directive);
+        let directive = Directive::Transaction(unbalanced_transaction.clone());
+        let identifier = compute_content_identifier(&directive);
         let bean = economic_canonical_serialize(&directive);
 
         let entry = SupplyEntry {
-            id,
+            identifier,
             kind: DirectiveKind::Transaction,
             economic_bean: bean,
             envelope: BTreeMap::from([
@@ -1189,9 +1197,9 @@ mod tests {
         let parsed = validate_supply_entry(&entry).unwrap();
 
         // But I1 validation should catch the imbalance.
-        if let Directive::Transaction(txn) = &parsed {
+        if let Directive::Transaction(transaction) = &parsed {
             let account_state = ledger::validate::AccountState::new();
-            let result = ledger::validate::validate_transaction(txn, &account_state);
+            let result = ledger::validate::validate_transaction(transaction, &account_state);
             assert!(
                 result.is_err(),
                 "Remote unbalanced transaction must be rejected by I1 validation"
@@ -1208,10 +1216,10 @@ mod tests {
         let entry = make_valid_supply_entry();
         let parsed = validate_supply_entry(&entry).unwrap();
 
-        if let Directive::Transaction(txn) = &parsed {
+        if let Directive::Transaction(transaction) = &parsed {
             // Use an empty account state (no accounts opened).
             let account_state = ledger::validate::AccountState::new();
-            let result = ledger::validate::validate_transaction(txn, &account_state);
+            let result = ledger::validate::validate_transaction(transaction, &account_state);
             assert!(
                 result.is_err(),
                 "Remote transaction to unopened account must be rejected by I3 validation"
@@ -1245,7 +1253,7 @@ mod tests {
 
         let provider = PeerKeySignatureProvider::generate();
         let mut entry = make_valid_supply_entry();
-        let author = provider.public_key_hex();
+        let author = provider.public_key_hexadecimal();
         let signature = sign_supply_entry(&provider, &entry);
         entry
             .envelope
@@ -1266,9 +1274,10 @@ mod tests {
         let attacker = PeerKeySignatureProvider::generate();
         let mut entry = make_valid_supply_entry();
         let forged = sign_supply_entry(&attacker, &entry);
-        entry
-            .envelope
-            .insert("openledger-author".to_owned(), author.public_key_hex());
+        entry.envelope.insert(
+            "openledger-author".to_owned(),
+            author.public_key_hexadecimal(),
+        );
         entry
             .envelope
             .insert("openledger-signature".to_owned(), forged);
@@ -1287,9 +1296,10 @@ mod tests {
         let provider = PeerKeySignatureProvider::generate();
         let mut entry = make_valid_supply_entry();
         let signature = sign_supply_entry(&provider, &entry);
-        entry
-            .envelope
-            .insert("openledger-author".to_owned(), provider.public_key_hex());
+        entry.envelope.insert(
+            "openledger-author".to_owned(),
+            provider.public_key_hexadecimal(),
+        );
         entry
             .envelope
             .insert("openledger-signature".to_owned(), signature);
@@ -1315,9 +1325,10 @@ mod tests {
         let provider = PeerKeySignatureProvider::generate();
         let mut entry = make_valid_supply_entry();
         let signature = sign_supply_entry(&provider, &entry);
-        entry
-            .envelope
-            .insert("openledger-author".to_owned(), provider.public_key_hex());
+        entry.envelope.insert(
+            "openledger-author".to_owned(),
+            provider.public_key_hexadecimal(),
+        );
         entry
             .envelope
             .insert("openledger-signature".to_owned(), signature);
@@ -1363,7 +1374,7 @@ mod tests {
     #[test]
     fn test_oversized_economic_bean_rejected() {
         let mut entry = make_valid_supply_entry();
-        entry.economic_bean = "x".repeat(ledger::service::MAX_ECONOMIC_BEAN_LENGTH + 1);
+        entry.economic_bean = "x".repeat(ledger::service::MAXIMUM_ECONOMIC_BEAN_LENGTH + 1);
         assert!(matches!(
             validate_supply_entry(&entry),
             Err(MergeError::ResourceLimitExceeded(_))
@@ -1469,7 +1480,7 @@ mod tests {
             .next()
             .expect("attack body must hold exactly one directive");
         SupplyEntry {
-            id: compute_content_id(&parsed),
+            identifier: compute_content_identifier(&parsed),
             kind,
             economic_bean,
             envelope: BTreeMap::from([
@@ -1505,8 +1516,8 @@ mod tests {
             economic_canonical_serialize(&directive),
         );
         assert_eq!(
-            entry.id,
-            compute_content_id(&directive),
+            entry.identifier,
+            compute_content_identifier(&directive),
             "the elided body hashes to exactly the id shipped with it"
         );
 
@@ -1528,8 +1539,8 @@ mod tests {
         );
         let entry = entry_for_body(DirectiveKind::Transaction, body);
         assert_eq!(
-            entry.id,
-            compute_content_id(&clean),
+            entry.identifier,
+            compute_content_identifier(&clean),
             "the smuggled key is invisible to the content hash"
         );
 
@@ -1605,22 +1616,22 @@ mod tests {
         // in every trial balance drawn from it. The wire path re-parses the
         // canonical body through `parse_file`, so the parser's ASCII-only rule
         // covers the mesh as well as the disk.
-        let mut txn = sample_transaction("Homoglyph", false);
-        txn.postings[0].account = "Assets:C\u{0430}sh".to_owned();
-        let directive = Directive::Transaction(txn);
+        let mut transaction = sample_transaction("Homoglyph", false);
+        transaction.postings[0].account = "Assets:C\u{0430}sh".to_owned();
+        let directive = Directive::Transaction(transaction);
 
         // The account name is inside what the content hash covers, so the
         // entry's I5 check passes by construction: only the charset rule
         // rejects it.
         let clean = Directive::Transaction(sample_transaction("Homoglyph", false));
         assert_ne!(
-            compute_content_id(&directive),
-            compute_content_id(&clean),
+            compute_content_identifier(&directive),
+            compute_content_identifier(&clean),
             "the confusable account must be part of the hashed body"
         );
 
         let entry = SupplyEntry {
-            id: compute_content_id(&directive),
+            identifier: compute_content_identifier(&directive),
             kind: DirectiveKind::Transaction,
             economic_bean: economic_canonical_serialize(&directive),
             envelope: BTreeMap::from([
@@ -1651,28 +1662,28 @@ mod tests {
         // perfectly under I1. Like L-25, the wire path inherits the rule for
         // free because `validate_supply_entry` re-parses the canonical body
         // through `parse_file` before anything else runs.
-        let mut txn = sample_transaction("Minting", false);
-        txn.postings[0].amount = Some(Amount {
+        let mut transaction = sample_transaction("Minting", false);
+        transaction.postings[0].amount = Some(Amount {
             number: dec!(10_000_000),
             currency: "AAPL".to_owned(),
         });
-        txn.postings[0].cost = Some(ledger::model::CostSpec {
+        transaction.postings[0].cost = Some(ledger::model::CostSpecification {
             amount: Some(Amount {
                 number: dec!(0),
                 currency: "USD".to_owned(),
             }),
             date: None,
         });
-        txn.postings[1].amount = Some(Amount {
+        transaction.postings[1].amount = Some(Amount {
             number: dec!(0),
             currency: "USD".to_owned(),
         });
-        let directive = Directive::Transaction(txn);
+        let directive = Directive::Transaction(transaction);
 
         // The cost is inside what the content hash covers, so the entry's I5
         // check passes by construction: only the L-16 rule rejects it.
         let entry = SupplyEntry {
-            id: compute_content_id(&directive),
+            identifier: compute_content_identifier(&directive),
             kind: DirectiveKind::Transaction,
             economic_bean: economic_canonical_serialize(&directive),
             envelope: BTreeMap::from([
@@ -1700,7 +1711,7 @@ mod tests {
             number: dec!(10),
             currency: "AAPL".to_owned(),
         });
-        honest.postings[0].cost = Some(ledger::model::CostSpec {
+        honest.postings[0].cost = Some(ledger::model::CostSpecification {
             amount: Some(Amount {
                 number: dec!(150),
                 currency: "USD".to_owned(),
@@ -1719,12 +1730,13 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_rejects_uppercase_hex_parent() {
+    fn test_validate_rejects_uppercase_hexadecimal_parent() {
         // L-29: stored ids are lowercase and lookups are exact, so an uppercase
         // spelling of a real txid validates and then never resolves — a
         // TTL-long orphan and perpetual re-Want churn.
-        let real_parent =
-            compute_content_id(&Directive::Transaction(sample_transaction("parent", false)));
+        let real_parent = compute_content_identifier(&Directive::Transaction(sample_transaction(
+            "parent", false,
+        )));
         let uppercase = real_parent.to_ascii_uppercase();
         assert_ne!(real_parent, uppercase, "fixture must contain hex letters");
 
@@ -1751,17 +1763,21 @@ mod tests {
     fn test_make_supply_entry_output_is_accepted() {
         // No over-rejection: an entry built by our own serve path from a
         // properly stamped directive still validates.
-        let mut txn = sample_transaction("Honest", false);
-        txn.metadata
+        let mut transaction = sample_transaction("Honest", false);
+        transaction
+            .metadata
             .insert("openledger-author".to_owned(), "peer-1".to_owned());
-        txn.metadata
+        transaction
+            .metadata
             .insert("openledger-lamport".to_owned(), "7".to_owned());
-        txn.metadata
+        transaction
+            .metadata
             .insert("openledger-parents".to_owned(), "".to_owned());
-        txn.metadata
+        transaction
+            .metadata
             .insert("openledger-signature".to_owned(), "ab".repeat(64));
 
-        let entry = crate::gossip::make_supply_entry(&Directive::Transaction(txn));
+        let entry = crate::gossip::make_supply_entry(&Directive::Transaction(transaction));
         let result = validate_supply_entry(&entry);
         assert!(result.is_ok(), "honest entry must pass: {result:?}");
     }
@@ -1770,12 +1786,12 @@ mod tests {
 
     const RECONCILE_MESH: &str = "mesh-for-reconcile";
 
-    fn temp_bean_path(tag: &str) -> std::path::PathBuf {
-        let nanos = std::time::SystemTime::now()
+    fn temporary_bean_path(tag: &str) -> std::path::PathBuf {
+        let nanoseconds = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("openledger-l11-{tag}-{nanos}.bean"))
+        std::env::temp_dir().join(format!("openledger-l11-{tag}-{nanoseconds}.bean"))
     }
 
     /// The per-call signing closure the `*_signing` mutation methods take,
@@ -1788,10 +1804,10 @@ mod tests {
         is_transaction: bool,
     ) -> impl Fn(&str, &str, &str) -> Option<String> {
         let provider = std::sync::Arc::clone(provider);
-        move |content_id: &str, parents: &str, lamport: &str| {
+        move |content_identifier: &str, parents: &str, lamport: &str| {
             use security::signing::SignatureProvider;
             provider.sign(&security::signing::SignableMessage {
-                content_id,
+                content_identifier,
                 is_transaction,
                 parents,
                 lamport,
@@ -1814,10 +1830,10 @@ mod tests {
                 RECONCILE_MESH.to_owned(),
             ));
         let mut service =
-            ledger::service::LedgerService::boot(path, provider.public_key_hex()).unwrap();
+            ledger::service::LedgerService::boot(path, provider.public_key_hexadecimal()).unwrap();
         let for_signer = std::sync::Arc::clone(&provider);
         service.set_signer(std::sync::Arc::new(
-            move |content_id: &str,
+            move |content_identifier: &str,
                   is_transaction: bool,
                   parents: &str,
                   lamport: &str,
@@ -1826,7 +1842,7 @@ mod tests {
                 for_signer.sign_in(
                     super::signature_version(format),
                     &security::signing::SignableMessage {
-                        content_id,
+                        content_identifier,
                         is_transaction,
                         parents,
                         lamport,
@@ -1857,7 +1873,7 @@ mod tests {
         // signature at all. It was in this node's DAG, in its `.bean`, in every
         // report — and every peer refused it forever, silently. Split-brain by
         // text editor.
-        let path = temp_bean_path("signed");
+        let path = temporary_bean_path("signed");
         let (mut service, provider) = signing_service(&path, 11);
         let date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
         service
@@ -1881,7 +1897,7 @@ mod tests {
             .dag()
             .directives()
             .into_iter()
-            .find(|d| matches!(d, Directive::Transaction(_)))
+            .find(|directive| matches!(directive, Directive::Transaction(_)))
             .expect("the adopted transaction")
             .clone();
 
@@ -1889,7 +1905,7 @@ mod tests {
         let metadata = directive_metadata(&adopted);
         assert_eq!(
             metadata.get("openledger-author"),
-            Some(&provider.public_key_hex()),
+            Some(&provider.public_key_hexadecimal()),
             "operator input is a local append: this node is the author"
         );
         assert!(metadata.contains_key("openledger-signature"));
@@ -1904,7 +1920,7 @@ mod tests {
 
         // The signature is over the id the DAG actually stores it under.
         assert!(service
-            .get_directive(&compute_content_id(&adopted))
+            .get_directive(&compute_content_identifier(&adopted))
             .is_some());
 
         std::fs::remove_file(path).ok();
@@ -1928,7 +1944,7 @@ mod tests {
     fn test_a_recovered_commit_failure_still_signs_the_next_adoption() {
         use std::os::unix::fs::PermissionsExt;
 
-        let directory = temp_bean_path("recovered").with_extension("dir");
+        let directory = temporary_bean_path("recovered").with_extension("dir");
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("ledger.bean");
         let (mut service, provider) = signing_service(&path, 14);
@@ -1982,12 +1998,12 @@ mod tests {
             .dag()
             .directives()
             .into_iter()
-            .find(|d| matches!(d, Directive::Transaction(_)))
+            .find(|directive| matches!(directive, Directive::Transaction(_)))
             .expect("the adopted transaction")
             .clone();
         assert_eq!(
             directive_metadata(&adopted).get("openledger-author"),
-            Some(&provider.public_key_hex()),
+            Some(&provider.public_key_hexadecimal()),
         );
         assert!(
             peer_would_accept(&adopted).is_ok(),
@@ -2018,7 +2034,7 @@ mod tests {
         // apparatus: it takes the entry reconcile actually adopted, proves it
         // carries this node's signature, and hands it to the real
         // `validate_supply_entry` + `verify_remote_signature` pair a peer runs.
-        let path = temp_bean_path("uppercase-parent");
+        let path = temporary_bean_path("uppercase-parent");
         let (mut service, provider) = signing_service(&path, 13);
         let date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
         service
@@ -2028,7 +2044,7 @@ mod tests {
             .open_account("Assets:Cash".to_owned(), date, vec![])
             .unwrap();
 
-        // A real, well-formed parent id — uppercased. `is_content_id` rejects
+        // A real, well-formed parent id — uppercased. `is_content_identifier` rejects
         // this spelling precisely because stored ids are lowercase and lookups
         // are exact, so it would never resolve anywhere. T73 / L-75: the
         // lowercase control below must name a parent that EXISTS, so it is a
@@ -2066,7 +2082,7 @@ mod tests {
                 sign_with(&provider, true),
             )
             .unwrap()
-            .txid;
+            .transaction_identifier;
         let shouted = lowercase.to_uppercase();
         let mut content = std::fs::read_to_string(&path).unwrap();
         content.push_str(&format!(
@@ -2083,7 +2099,7 @@ mod tests {
             .dag()
             .directives()
             .into_iter()
-            .find(|d| matches!(d, Directive::Transaction(t) if t.narration.as_deref() == Some("Shouted parent")))
+            .find(|directive| matches!(directive, Directive::Transaction(candidate) if candidate.narration.as_deref() == Some("Shouted parent")))
             .cloned()
         {
             // Unreachable while T51's guard stands. Reached, it means the guard
@@ -2096,7 +2112,7 @@ mod tests {
                 .unwrap_or_default();
             assert_eq!(
                 author,
-                provider.public_key_hex(),
+                provider.public_key_hexadecimal(),
                 "the divergence needs this node to be the author"
             );
             let verdict = peer_would_accept(&adopted);
@@ -2134,7 +2150,7 @@ mod tests {
             .dag()
             .directives()
             .into_iter()
-            .find(|d| matches!(d, Directive::Transaction(t) if t.narration.as_deref() == Some("Quiet parent")))
+            .find(|directive| matches!(directive, Directive::Transaction(transaction) if transaction.narration.as_deref() == Some("Quiet parent")))
             .expect("the lowercase-parent entry must be adopted")
             .clone();
         assert!(
@@ -2155,7 +2171,7 @@ mod tests {
         // The sharp edge of "sign what will be stored": I2 resolves the elided
         // amount, so the STORED body hashes differently from the parsed one. A
         // signature over the pre-resolution id verifies nowhere.
-        let path = temp_bean_path("elided");
+        let path = temporary_bean_path("elided");
         let (mut service, _provider) = signing_service(&path, 12);
         let date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
         service
@@ -2178,7 +2194,7 @@ mod tests {
             .dag()
             .directives()
             .into_iter()
-            .find(|d| matches!(d, Directive::Transaction(_)))
+            .find(|directive| matches!(directive, Directive::Transaction(_)))
             .expect("the adopted transaction")
             .clone();
 
@@ -2196,7 +2212,7 @@ mod tests {
         // An entry that arrived from a peer (or round-tripped through our own
         // file) keeps its own author and its own signature — re-signing would
         // destroy a valid one and claim someone else's write.
-        let path = temp_bean_path("preserved");
+        let path = temporary_bean_path("preserved");
         let (mut service, _provider) = signing_service(&path, 13);
         let date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
         service
@@ -2211,32 +2227,37 @@ mod tests {
             &[99u8; 32],
             RECONCILE_MESH.to_owned(),
         );
-        let mut txn = sample_transaction("Peer entry", false);
-        txn.postings[0].account = "Expenses:Food".to_owned();
-        txn.postings[1].account = "Assets:Cash".to_owned();
-        txn.metadata
-            .insert("openledger-author".to_owned(), peer.public_key_hex());
-        txn.metadata
+        let mut transaction = sample_transaction("Peer entry", false);
+        transaction.postings[0].account = "Expenses:Food".to_owned();
+        transaction.postings[1].account = "Assets:Cash".to_owned();
+        transaction.metadata.insert(
+            "openledger-author".to_owned(),
+            peer.public_key_hexadecimal(),
+        );
+        transaction
+            .metadata
             .insert("openledger-lamport".to_owned(), "77".to_owned());
-        txn.metadata
+        transaction
+            .metadata
             .insert("openledger-parents".to_owned(), String::new());
-        let directive = Directive::Transaction(txn.clone());
+        let directive = Directive::Transaction(transaction.clone());
         use security::signing::SignatureProvider;
         let signature = peer
             .sign(&security::signing::SignableMessage {
-                content_id: &compute_content_id(&directive),
+                content_identifier: &compute_content_identifier(&directive),
                 is_transaction: true,
                 parents: "",
                 lamport: "77",
             })
             .unwrap();
-        txn.metadata
+        transaction
+            .metadata
             .insert("openledger-signature".to_owned(), signature.clone());
 
         let mut content = std::fs::read_to_string(&path).unwrap();
         content.push('\n');
         content.push_str(&ledger::serialize::full_file_serialize(
-            &[Directive::Transaction(txn)],
+            &[Directive::Transaction(transaction)],
             &[],
         ));
         std::fs::write(&path, &content).unwrap();
@@ -2246,14 +2267,14 @@ mod tests {
             .dag()
             .directives()
             .into_iter()
-            .find(|d| matches!(d, Directive::Transaction(_)))
+            .find(|directive| matches!(directive, Directive::Transaction(_)))
             .expect("the adopted transaction")
             .clone();
 
         let metadata = directive_metadata(&adopted);
         assert_eq!(
             metadata.get("openledger-author"),
-            Some(&peer.public_key_hex()),
+            Some(&peer.public_key_hexadecimal()),
             "the peer's authorship must survive adoption"
         );
         assert_eq!(metadata.get("openledger-signature"), Some(&signature));
@@ -2267,7 +2288,7 @@ mod tests {
     fn test_reconcile_without_a_signer_is_unchanged() {
         // Signing disabled: no signer is installed, adoption is byte-for-byte
         // what it was, and nothing claims a signature it does not have.
-        let path = temp_bean_path("unsigned");
+        let path = temporary_bean_path("unsigned");
         let mut service =
             ledger::service::LedgerService::boot(&path, "plain-node".to_owned()).unwrap();
         let date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
@@ -2287,7 +2308,7 @@ mod tests {
             .dag()
             .directives()
             .into_iter()
-            .find(|d| matches!(d, Directive::Transaction(_)))
+            .find(|directive| matches!(directive, Directive::Transaction(_)))
             .expect("the adopted transaction")
             .clone();
         let metadata = directive_metadata(&adopted);
@@ -2341,7 +2362,7 @@ mod tests {
         // directive the victim authored was refused by every peer — silently,
         // because the mutation still returned success, and permanently, because
         // boot re-derives the clock from the file.
-        let path = temp_bean_path("lamport-ceiling");
+        let path = temporary_bean_path("lamport-ceiling");
         let mut service =
             ledger::service::LedgerService::boot(&path, "victim-node".to_owned()).unwrap();
         let date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
@@ -2355,10 +2376,13 @@ mod tests {
 
         // The consequence that matters: this node can still author, and what it
         // authors is accepted by the next hop.
-        let id = service
+        let identifier = service
             .open_account("Assets:Cash".to_owned(), date, vec!["USD".to_owned()])
             .expect("authoring must still succeed after the ingest");
-        let authored = service.get_directive(&id).expect("just authored").clone();
+        let authored = service
+            .get_directive(&identifier)
+            .expect("just authored")
+            .clone();
         assert!(
             peer_envelope_check(&authored).is_ok(),
             "a locally-authored directive must pass the peer-side envelope check; \
@@ -2372,10 +2396,13 @@ mod tests {
         drop(service);
         let mut rebooted =
             ledger::service::LedgerService::boot(&path, "victim-node".to_owned()).unwrap();
-        let id = rebooted
+        let identifier = rebooted
             .open_account("Assets:Savings".to_owned(), date, vec!["USD".to_owned()])
             .expect("authoring must still succeed after a restart");
-        let authored = rebooted.get_directive(&id).expect("just authored").clone();
+        let authored = rebooted
+            .get_directive(&identifier)
+            .expect("just authored")
+            .clone();
         assert!(
             peer_envelope_check(&authored).is_ok(),
             "after a restart, a locally-authored directive must still pass the peer-side \
@@ -2439,16 +2466,20 @@ mod tests {
     /// `openledger-*` key had ever been accepted. Built directly, because the
     /// public ingest path refuses it (H-06).
     fn poisoned_directive() -> Directive {
-        let mut txn = sample_transaction("Poisoned", false);
-        txn.metadata
+        let mut transaction = sample_transaction("Poisoned", false);
+        transaction
+            .metadata
             .insert("openledger-author".to_owned(), "peer-1".to_owned());
-        txn.metadata
+        transaction
+            .metadata
             .insert("openledger-lamport".to_owned(), "5".to_owned());
-        txn.metadata
+        transaction
+            .metadata
             .insert("openledger-parents".to_owned(), "".to_owned());
-        txn.metadata
+        transaction
+            .metadata
             .insert("openledger-custom".to_owned(), "x".to_owned());
-        Directive::Transaction(txn)
+        Directive::Transaction(transaction)
     }
 
     #[test]
@@ -2512,14 +2543,14 @@ mod tests {
 
     /// T66: a malformed id is refused first, before the body is looked at.
     #[test]
-    fn test_validate_rejects_malformed_entry_id() {
+    fn test_validate_rejects_malformed_entry_identifier() {
         let mut entry = make_valid_supply_entry();
-        entry.id = "abc".to_owned();
+        entry.identifier = "abc".to_owned();
         let error = validate_supply_entry(&entry).unwrap_err();
         assert!(matches!(error, MergeError::InvalidEnvelope(_)), "{error}");
         // Uppercase hex is malformed too (L-29).
         let mut entry = make_valid_supply_entry();
-        entry.id = entry.id.to_ascii_uppercase();
+        entry.identifier = entry.identifier.to_ascii_uppercase();
         assert!(matches!(
             validate_supply_entry(&entry),
             Err(MergeError::InvalidEnvelope(_))
@@ -2542,7 +2573,7 @@ mod tests {
 
     /// H-18: a body that passes the block-count gate and then fails many
     /// times inside the bounded parser reports the first three plus a count,
-    /// each rendering cut at `MAX_PARSE_ERROR_CHARS`.
+    /// each rendering cut at `MAXIMUM_PARSE_ERROR_CHARS`.
     #[test]
     fn test_bounded_parser_reports_first_errors_plus_a_count() {
         let mut entry = make_valid_supply_entry();
@@ -2553,7 +2584,7 @@ mod tests {
             " stray\n".repeat(100_000),
             "k".repeat(256 * 1024)
         );
-        assert!(entry.economic_bean.len() <= ledger::service::MAX_ECONOMIC_BEAN_LENGTH);
+        assert!(entry.economic_bean.len() <= ledger::service::MAXIMUM_ECONOMIC_BEAN_LENGTH);
         assert_eq!(
             ledger::parse::count_directive_headers(&entry.economic_bean),
             1
@@ -2590,7 +2621,7 @@ mod tests {
             rendered.ends_with(crate::protocol::TRUNCATION_MARKER),
             "{rendered}"
         );
-        assert!(rendered.chars().count() < MAX_PARSE_ERROR_CHARS + 64);
+        assert!(rendered.chars().count() < MAXIMUM_PARSE_ERROR_CHARS + 64);
     }
 
     /// M-41: every echo shape renders under 512 characters — a 2 MiB id, a
@@ -2598,23 +2629,25 @@ mod tests {
     /// is quoted Debug-escaped so it cannot break a log line.
     #[test]
     fn test_every_refusal_renders_under_512_chars() {
-        let mib = 1024 * 1024;
+        let mebibytes = 1024 * 1024;
 
         let mut entry = make_valid_supply_entry();
-        entry.id = "0".repeat(2 * mib);
+        entry.identifier = "0".repeat(2 * mebibytes);
         let error = validate_supply_entry(&entry).unwrap_err();
         assert!(matches!(error, MergeError::InvalidEnvelope(_)), "{error}");
         assert!(error.to_string().len() < 512, "{}", error.to_string().len());
 
         let mut entry = make_valid_supply_entry();
-        entry.envelope.insert("K".repeat(15 * mib), "v".to_owned());
+        entry
+            .envelope
+            .insert("K".repeat(15 * mebibytes), "v".to_owned());
         let error = validate_supply_entry(&entry).unwrap_err();
         assert!(matches!(error, MergeError::InvalidEnvelope(_)), "{error}");
         assert!(error.to_string().len() < 512, "{}", error.to_string().len());
         assert!(error.to_string().contains("15728640 bytes long"), "{error}");
 
         let mut entry = make_valid_supply_entry();
-        entry.economic_bean = format!("2024-01-01 {}", "k".repeat(mib - 12));
+        entry.economic_bean = format!("2024-01-01 {}", "k".repeat(mebibytes - 12));
         let error = validate_supply_entry(&entry).unwrap_err();
         assert!(matches!(error, MergeError::ParseError(_)), "{error}");
         assert!(error.to_string().len() < 512, "{}", error.to_string().len());
@@ -2635,7 +2668,7 @@ mod tests {
         // A content-hash mismatch carries the claimed id whole — it is 64 hex
         // characters by construction after the id-form check.
         let mut entry = make_valid_supply_entry();
-        entry.id = "0".repeat(64);
+        entry.identifier = "0".repeat(64);
         let error = validate_supply_entry(&entry).unwrap_err();
         let MergeError::ContentHashMismatch { claimed, .. } = &error else {
             panic!("{error}");
@@ -2708,19 +2741,19 @@ mod tests {
     #[test]
     fn test_validate_refuses_each_cardinality_cap_on_the_wire() {
         use ledger::limits::{
-            MAX_CURRENCIES_PER_OPEN, MAX_CURRENCIES_PER_OPEN_LEGACY,
-            MAX_POSTING_METADATA_KEYS_PER_TRANSACTION,
-            MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
+            MAXIMUM_CURRENCIES_PER_OPEN, MAXIMUM_CURRENCIES_PER_OPEN_LEGACY,
+            MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION,
+            MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY,
         };
         use ledger::service::{
-            MAX_LINKS_PER_TRANSACTION, MAX_METADATA_KEYS_PER_DIRECTIVE,
-            MAX_POSTINGS_PER_TRANSACTION, MAX_TAGS_PER_TRANSACTION,
+            MAXIMUM_LINKS_PER_TRANSACTION, MAXIMUM_METADATA_KEYS_PER_DIRECTIVE,
+            MAXIMUM_POSTINGS_PER_TRANSACTION, MAXIMUM_TAGS_PER_TRANSACTION,
         };
-        let postings = MAX_POSTINGS_PER_TRANSACTION;
-        let tags = MAX_TAGS_PER_TRANSACTION;
-        let links = MAX_LINKS_PER_TRANSACTION;
-        let metadata = MAX_METADATA_KEYS_PER_DIRECTIVE;
-        let posting_metadata = MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY;
+        let postings = MAXIMUM_POSTINGS_PER_TRANSACTION;
+        let tags = MAXIMUM_TAGS_PER_TRANSACTION;
+        let links = MAXIMUM_LINKS_PER_TRANSACTION;
+        let metadata = MAXIMUM_METADATA_KEYS_PER_DIRECTIVE;
+        let posting_metadata = MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY;
 
         // Every count at its cap at once: admitted.
         validate_body(
@@ -2766,23 +2799,32 @@ mod tests {
         );
         validate_body(
             DirectiveKind::Transaction,
-            capped_transaction_body(2, 0, 0, 0, MAX_POSTING_METADATA_KEYS_PER_TRANSACTION + 1),
+            capped_transaction_body(
+                2,
+                0,
+                0,
+                0,
+                MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION + 1,
+            ),
         )
         .expect("history over T75's authoring cap crosses the wire (M-51)");
 
         // L-78: currencies in an `open`.
         let open = |count: usize| {
-            let list: Vec<String> = (0..count).map(|i| format!("C{i:03}")).collect();
+            let list: Vec<String> = (0..count).map(|index| format!("C{index:03}")).collect();
             format!("2024-01-01 open Assets:Cash {}\n", list.join(","))
         };
-        validate_body(DirectiveKind::Open, open(MAX_CURRENCIES_PER_OPEN_LEGACY))
-            .expect("an open at the legacy currency ceiling is admitted");
-        validate_body(DirectiveKind::Open, open(MAX_CURRENCIES_PER_OPEN + 1))
+        validate_body(
+            DirectiveKind::Open,
+            open(MAXIMUM_CURRENCIES_PER_OPEN_LEGACY),
+        )
+        .expect("an open at the legacy currency ceiling is admitted");
+        validate_body(DirectiveKind::Open, open(MAXIMUM_CURRENCIES_PER_OPEN + 1))
             .expect("history over T75's authoring cap crosses the wire (M-51)");
         assert_resource_refusal(
             validate_body(
                 DirectiveKind::Open,
-                open(MAX_CURRENCIES_PER_OPEN_LEGACY + 1),
+                open(MAXIMUM_CURRENCIES_PER_OPEN_LEGACY + 1),
             ),
             "Too many currencies in one open",
         );
@@ -2797,7 +2839,9 @@ mod tests {
             "2024-01-01 open Assets:A US{}\n",
             ",US".repeat((1024 * 1024 - 30) / 4)
         );
-        assert!(body.len() > 786_000 && body.len() <= ledger::service::MAX_ECONOMIC_BEAN_LENGTH);
+        assert!(
+            body.len() > 786_000 && body.len() <= ledger::service::MAXIMUM_ECONOMIC_BEAN_LENGTH
+        );
         assert_resource_refusal(
             validate_body(DirectiveKind::Open, body),
             "Too many currencies in one open",
@@ -2809,18 +2853,21 @@ mod tests {
     /// is measured under the counting allocator in `tests/decode_memory.rs`.)
     #[test]
     fn test_validate_refuses_the_audited_flood_shapes() {
-        let mib = 1024 * 1024;
+        let mebibytes = 1024 * 1024;
         let line = "  Assets:A 1 USD\n";
-        let postings = format!("2024-01-01 *\n{}", line.repeat((mib - 40) / line.len()));
+        let postings = format!(
+            "2024-01-01 *\n{}",
+            line.repeat((mebibytes - 40) / line.len())
+        );
         let with_meta = "  Assets:A 1 USD\n  k: \"\"\n";
         let postings_meta = format!(
             "2024-01-01 *\n{}",
-            with_meta.repeat((mib - 40) / with_meta.len())
+            with_meta.repeat((mebibytes - 40) / with_meta.len())
         );
-        let tags = format!("2024-01-01 *{}\n", " #a".repeat((mib - 20) / 3));
+        let tags = format!("2024-01-01 *{}\n", " #a".repeat((mebibytes - 20) / 3));
         let currencies = format!(
             "2024-01-01 open Assets:A US{}\n",
-            ",US".repeat((mib - 30) / 3)
+            ",US".repeat((mebibytes - 30) / 3)
         );
         for (kind, body, needle) in [
             (DirectiveKind::Transaction, postings, "Too many body lines"),
@@ -2832,7 +2879,7 @@ mod tests {
             (DirectiveKind::Transaction, tags, "Too many tags"),
             (DirectiveKind::Open, currencies, "Too many currencies"),
         ] {
-            assert!(body.len() <= ledger::service::MAX_ECONOMIC_BEAN_LENGTH);
+            assert!(body.len() <= ledger::service::MAXIMUM_ECONOMIC_BEAN_LENGTH);
             assert_resource_refusal(validate_body(kind, body), needle);
         }
     }
@@ -2843,7 +2890,7 @@ mod tests {
     /// post-parse call refuses these: the parser caps counts, not lengths.
     #[test]
     fn test_validate_runs_the_resource_limits_after_the_parse() {
-        let narration = "n".repeat(ledger::service::MAX_NARRATION_LENGTH + 1);
+        let narration = "n".repeat(ledger::service::MAXIMUM_NARRATION_LENGTH + 1);
         assert_resource_refusal(
             validate_body(
                 DirectiveKind::Transaction,
@@ -2853,7 +2900,7 @@ mod tests {
             ),
             "Narration too long",
         );
-        let payee = "p".repeat(ledger::service::MAX_PAYEE_LENGTH + 1);
+        let payee = "p".repeat(ledger::service::MAXIMUM_PAYEE_LENGTH + 1);
         assert_resource_refusal(
             validate_body(
                 DirectiveKind::Transaction,
@@ -2864,7 +2911,7 @@ mod tests {
             "Payee too long",
         );
         // At the caps: admitted.
-        let narration = "n".repeat(ledger::service::MAX_NARRATION_LENGTH);
+        let narration = "n".repeat(ledger::service::MAXIMUM_NARRATION_LENGTH);
         validate_body(
             DirectiveKind::Transaction,
             format!("2024-01-15 * \"{narration}\"\n  Assets:Cash  1 USD\n  Equity:Open  -1 USD\n"),

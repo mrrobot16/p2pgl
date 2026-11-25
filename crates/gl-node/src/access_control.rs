@@ -41,13 +41,13 @@ impl std::fmt::Display for Role {
 /// The authenticated caller of one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
-    pub who: CallerId,
+    pub who: CallerIdentifier,
     pub role: Role,
 }
 
 /// Who a caller is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CallerId {
+pub enum CallerIdentifier {
     /// The node's operator key (`auth.apiKey`, `GL_NODE_API_KEY`, the generated
     /// key file) — or anyone at all on a loopback node with auth turned off.
     /// Admin on this node only; never replicated.
@@ -61,7 +61,7 @@ impl Caller {
     /// The node's operator: admin.
     pub fn operator() -> Self {
         Caller {
-            who: CallerId::Operator,
+            who: CallerIdentifier::Operator,
             role: Role::Admin,
         }
     }
@@ -110,14 +110,14 @@ struct AccessControlExtension;
 impl Extension for AccessControlExtension {
     async fn parse_query(
         &self,
-        ctx: &ExtensionContext<'_>,
+        context: &ExtensionContext<'_>,
         query: &str,
         variables: &Variables,
         next: NextParseQuery<'_>,
     ) -> ServerResult<ExecutableDocument> {
-        let document = next.run(ctx, query, variables).await?;
+        let document = next.run(context, query, variables).await?;
         let needed = required_role(&document);
-        match caller(ctx) {
+        match caller(context) {
             Some(caller) if caller.role >= needed => Ok(document),
             Some(caller) => Err(forbidden(format!(
                 "this key's role is {}; the request needs {needed}",
@@ -133,8 +133,8 @@ impl Extension for AccessControlExtension {
 /// The request's caller, as the auth middleware attached it. There is no
 /// fallback: a request that reached the schema any other way has none, and is
 /// refused. (Tests attach the operator themselves: `ExecuteAsOperator`.)
-fn caller<'a>(ctx: &ExtensionContext<'a>) -> Option<&'a Caller> {
-    ctx.data_opt::<Caller>()
+fn caller<'a>(context: &ExtensionContext<'a>) -> Option<&'a Caller> {
+    context.data_opt::<Caller>()
 }
 
 fn forbidden(message: String) -> ServerError {

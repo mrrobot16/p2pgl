@@ -40,26 +40,29 @@ node.log are kept, and their path printed.";
 
 struct Options {
     ledgers: usize,
-    p2p: bool,
+    peer_to_peer: bool,
     entries: usize,
     mesh: bool,
     binary: PathBuf,
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
+fn parse(arguments: &[String]) -> Result<Options, String> {
     let mut options = Options {
         ledgers: 100,
-        p2p: false,
+        peer_to_peer: false,
         entries: 0,
         mesh: false,
-        binary: crate::repo_root().join("target/release/gl-node"),
+        binary: crate::repository_root().join("target/release/gl-node"),
     };
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
         let mut value = |name: &str| -> Result<String, String> {
-            args.next().cloned().ok_or(format!("{name} needs a value"))
+            remaining
+                .next()
+                .cloned()
+                .ok_or(format!("{name} needs a value"))
         };
-        match arg.as_str() {
+        match argument.as_str() {
             "--ledgers" => {
                 options.ledgers = value("--ledgers")?
                     .parse()
@@ -81,7 +84,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                         .join(raw)
                 };
             }
-            "--p2p" => options.p2p = true,
+            "--p2p" => options.peer_to_peer = true,
             "--mesh" => options.mesh = true,
             "-h" | "--help" => return Err(USAGE.to_owned()),
             other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
@@ -93,8 +96,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
-pub fn main(args: &[String]) -> ExitCode {
-    let options = match parse(args) {
+pub fn main(arguments: &[String]) -> ExitCode {
+    let options = match parse(arguments) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("{message}");
@@ -125,7 +128,7 @@ pub fn main(args: &[String]) -> ExitCode {
 // ── Small helpers ───────────────────────────────────────────────────────────
 
 /// `bytes` random bytes from the OS, hex.
-fn random_hex(bytes: usize) -> String {
+fn random_hexadecimal(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
     fs::File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut buffer))
@@ -134,18 +137,18 @@ fn random_hex(bytes: usize) -> String {
 }
 
 fn random_below(bound: u32) -> u32 {
-    let hex = random_hex(4);
-    u32::from_str_radix(&hex, 16).expect("hex") % bound
+    let hexadecimal = random_hexadecimal(4);
+    u32::from_str_radix(&hexadecimal, 16).expect("hex") % bound
 }
 
 /// A fresh work directory under the system's temp dir.
-fn work_dir(prefix: &str) -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!("{prefix}{}", random_hex(6)));
-    fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    Ok(dir)
+fn work_directory(prefix: &str) -> Result<PathBuf, String> {
+    let directory = std::env::temp_dir().join(format!("{prefix}{}", random_hexadecimal(6)));
+    fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    Ok(directory)
 }
 
-fn free_tcp_port() -> Result<u16, String> {
+fn free_stream_port() -> Result<u16, String> {
     TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .map(|address| address.port())
@@ -156,15 +159,15 @@ fn free_tcp_port() -> Result<u16, String> {
 /// 32768+ on Linux), so no socket the running nodes open on their own lands on
 /// one before its ledger binds it, and free on IPv4 and IPv6 alike, as the
 /// endpoint binds both families. Each stays bound until all are chosen.
-fn free_udp_ports(count: usize) -> Vec<u16> {
+fn free_datagram_ports(count: usize) -> Vec<u16> {
     let mut held = Vec::new();
     choose_ports(count, |port| {
         match (
             UdpSocket::bind(("0.0.0.0", port)),
             UdpSocket::bind(("::", port)),
         ) {
-            (Ok(v4), Ok(v6)) => {
-                held.push((v4, v6));
+            (Ok(version_four_socket), Ok(version_six_socket)) => {
+                held.push((version_four_socket, version_six_socket));
                 true
             }
             _ => false,
@@ -262,7 +265,7 @@ fn http(
 }
 
 fn dechunk(mut rest: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut decoded = Vec::new();
     while let Some(line_end) = rest.windows(2).position(|window| window == b"\r\n") {
         let size_text = String::from_utf8_lossy(&rest[..line_end]);
         let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
@@ -271,10 +274,10 @@ fn dechunk(mut rest: &[u8]) -> Vec<u8> {
         if size == 0 || rest.len() < size {
             break;
         }
-        out.extend_from_slice(&rest[..size]);
+        decoded.extend_from_slice(&rest[..size]);
         rest = rest.get(size + 2..).unwrap_or(&[]);
     }
-    out
+    decoded
 }
 
 /// A GraphQL request that must succeed: its `data`.
@@ -304,18 +307,18 @@ fn answers(port: u16, path: &str, key: &str) -> bool {
     )
 }
 
-fn rss_kib(pid: u32) -> u64 {
+fn resident_kibibytes(process_identifier: u32) -> u64 {
     Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .args(["-o", "rss=", "-p", &process_identifier.to_string()])
         .output()
         .ok()
         .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok())
         .unwrap_or(0)
 }
 
-fn open_files(pid: u32) -> usize {
+fn open_files(process_identifier: u32) -> usize {
     Command::new("lsof")
-        .args(["-p", &pid.to_string()])
+        .args(["-p", &process_identifier.to_string()])
         .output()
         .map(|output| {
             String::from_utf8_lossy(&output.stdout)
@@ -426,8 +429,11 @@ fn wait_for(
 
 /// Run `body` in a fresh work directory: removed on success, kept (and named)
 /// on failure.
-fn in_work_dir(prefix: &str, body: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
-    let work = work_dir(prefix)?;
+fn in_work_directory(
+    prefix: &str,
+    body: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let work = work_directory(prefix)?;
     let result = body(&work);
     match &result {
         Ok(()) => {
@@ -450,8 +456,8 @@ fn client(index: usize) -> String {
     )
 }
 
-fn ledger_settings(p2p: bool, name: &str) -> Value {
-    if !p2p {
+fn ledger_settings(peer_to_peer: bool, name: &str) -> Value {
+    if !peer_to_peer {
         return json!({});
     }
     json!({
@@ -460,8 +466,8 @@ fn ledger_settings(p2p: bool, name: &str) -> Value {
             "enabled": true,
             "relayMode": "disabled",
             "bootstrapEndpointIds": [],
-            "meshId": format!("measure-{name}-{}", random_hex(8)),
-            "swarmTopic": format!("measure/{name}-{}", random_hex(8)),
+            "meshId": format!("measure-{name}-{}", random_hexadecimal(8)),
+            "swarmTopic": format!("measure/{name}-{}", random_hexadecimal(8)),
         },
     })
 }
@@ -501,38 +507,38 @@ fn book(entries: usize) -> String {
 // ── One node ────────────────────────────────────────────────────────────────
 
 fn run_one(options: &Options) -> Result<(), String> {
-    if options.entries > 0 && options.p2p {
+    if options.entries > 0 && options.peer_to_peer {
         return Err(
             "--entries is for P2P off: typed entries are signed at boot, which needs each ledger's key first"
                 .to_owned(),
         );
     }
-    in_work_dir("gl-node-measure-", |work| {
-        let port = free_tcp_port()?;
-        let key = random_hex(32);
+    in_work_directory("gl-node-measure-", |work| {
+        let port = free_stream_port()?;
+        let key = random_hexadecimal(32);
         let names: Vec<String> = (1..options.ledgers)
             .map(|index| format!("l{index:03}"))
             .collect();
-        let mut config = json!({
+        let mut configuration = json!({
             "ledgerPath": "ledger.bean",
             "port": port,
             "auth": { "enabled": true, "apiKey": "" },
             "trustedProxies": ["127.0.0.1"],
         });
-        if let (Some(config), Some(extra)) = (
-            config.as_object_mut(),
-            ledger_settings(options.p2p, "default").as_object(),
+        if let (Some(fields), Some(extra)) = (
+            configuration.as_object_mut(),
+            ledger_settings(options.peer_to_peer, "default").as_object(),
         ) {
-            config.extend(extra.clone());
+            fields.extend(extra.clone());
         }
-        write_json(&work.join("gl-node.config.json"), &config)?;
+        write_json(&work.join("gl-node.config.json"), &configuration)?;
         let mut books = vec![work.join("ledger.bean")];
         for name in &names {
             let folder = work.join("data/ledgers").join(name);
             fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
             write_json(
                 &folder.join("ledger.json"),
-                &ledger_settings(options.p2p, name),
+                &ledger_settings(options.peer_to_peer, name),
             )?;
             books.push(folder.join("ledger.bean"));
         }
@@ -559,9 +565,9 @@ fn run_one(options: &Options) -> Result<(), String> {
             Duration::from_secs(600),
         )?;
         let boot = started.elapsed();
-        let pid = node.child.id();
-        let rss_booted = rss_kib(pid);
-        let files = open_files(pid);
+        let process_identifier = node.child.id();
+        let resident_booted = resident_kibibytes(process_identifier);
+        let files = open_files(process_identifier);
 
         let write_started = Instant::now();
         for (index, name) in std::iter::once("default".to_owned())
@@ -577,7 +583,7 @@ fn run_one(options: &Options) -> Result<(), String> {
             )?;
         }
         let write = write_started.elapsed();
-        let rss_written = rss_kib(pid);
+        let resident_written = resident_kibibytes(process_identifier);
 
         let stop_started = Instant::now();
         let code = node.stop(Duration::from_secs(300))?;
@@ -587,10 +593,10 @@ fn run_one(options: &Options) -> Result<(), String> {
             python_json(&[
                 ("ledgers", json!(options.ledgers)),
                 ("entries_per_ledger", json!(options.entries)),
-                ("p2p", json!(options.p2p)),
+                ("p2p", json!(options.peer_to_peer)),
                 ("boot_seconds", json!(round(boot))),
-                ("rss_mib_booted", json!(mib(rss_booted))),
-                ("rss_mib_after_writes", json!(mib(rss_written))),
+                ("rss_mib_booted", json!(mebibytes(resident_booted))),
+                ("rss_mib_after_writes", json!(mebibytes(resident_written))),
                 ("open_files", json!(files)),
                 ("write_seconds", json!(round(write))),
                 ("stop_seconds", json!(round(stop))),
@@ -667,8 +673,8 @@ fn round(duration: Duration) -> f64 {
     (duration.as_secs_f64() * 100.0).round() / 100.0
 }
 
-fn mib(kib: u64) -> f64 {
-    (kib as f64 / 1024.0 * 10.0).round() / 10.0
+fn mebibytes(kibibytes: u64) -> f64 {
+    (kibibytes as f64 / 1024.0 * 10.0).round() / 10.0
 }
 
 // ── Two nodes, every ledger meshed with its pair ────────────────────────────
@@ -677,8 +683,8 @@ struct Side {
     home: PathBuf,
     port: u16,
     key: String,
-    udp: Vec<u16>,
-    ids: Vec<String>,
+    datagram_ports: Vec<u16>,
+    node_identifiers: Vec<String>,
 }
 
 /// Two nodes, `--ledgers` ledgers each, every ledger paired with its namesake
@@ -686,7 +692,7 @@ struct Side {
 /// relay). One entry per ledger is written on node A; reports how long until
 /// node B holds every one, and checks no entry crossed into another ledger.
 fn run_mesh(options: &Options) -> Result<(), String> {
-    in_work_dir("gl-node-mesh-", |work| {
+    in_work_directory("gl-node-mesh-", |work| {
         let names: Vec<String> = std::iter::once("default".to_owned())
             .chain((1..options.ledgers).map(|index| format!("l{index:03}")))
             .collect();
@@ -694,46 +700,45 @@ fn run_mesh(options: &Options) -> Result<(), String> {
             .iter()
             .map(|name| {
                 (
-                    format!("mesh-{name}-{}", random_hex(8)),
-                    format!("measure/{name}-{}", random_hex(8)),
+                    format!("mesh-{name}-{}", random_hexadecimal(8)),
+                    format!("measure/{name}-{}", random_hexadecimal(8)),
                 )
             })
             .collect();
-        let mut ports = free_udp_ports(2 * names.len()).into_iter();
+        let mut ports = free_datagram_ports(2 * names.len()).into_iter();
         let mut sides = Vec::new();
         for side in ["a", "b"] {
             let home = work.join(side);
             fs::create_dir_all(&home).map_err(|error| error.to_string())?;
             sides.push(Side {
                 home,
-                port: free_tcp_port()?,
-                key: random_hex(32),
-                udp: names
+                port: free_stream_port()?,
+                key: random_hexadecimal(32),
+                datagram_ports: names
                     .iter()
                     .map(|_| ports.next().expect("enough ports"))
                     .collect(),
-                ids: Vec::new(),
+                node_identifiers: Vec::new(),
             });
         }
 
-        let p2p = |side: &Side, index: usize, peer: Option<&Side>| -> Value {
+        let peer_to_peer_section = |side: &Side, index: usize, peer: Option<&Side>| -> Value {
             let mut section = json!({
                 "enabled": true,
                 "relayMode": "disabled",
                 "meshId": pairs[index].0,
                 "swarmTopic": pairs[index].1,
-                "listenPort": side.udp[index],
+                "listenPort": side.datagram_ports[index],
                 "bootstrapEndpointIds": [],
             });
             if let Some(peer) = peer {
-                let id = &peer.ids[index];
-                section["bootstrapEndpointIds"] = json!([id]);
-                section["peerAddresses"] =
-                    json!({ id.as_str(): [format!("127.0.0.1:{}", peer.udp[index])] });
+                let node_identifier = &peer.node_identifiers[index];
+                section["bootstrapEndpointIds"] = json!([node_identifier]);
+                section["peerAddresses"] = json!({ node_identifier.as_str(): [format!("127.0.0.1:{}", peer.datagram_ports[index])] });
             }
             section
         };
-        let write_configs = |side: &Side, peer: Option<&Side>| -> Result<(), String> {
+        let write_configurations = |side: &Side, peer: Option<&Side>| -> Result<(), String> {
             write_json(
                 &side.home.join("gl-node.config.json"),
                 &json!({
@@ -742,7 +747,7 @@ fn run_mesh(options: &Options) -> Result<(), String> {
                     "auth": { "enabled": true, "apiKey": "" },
                     "trustedProxies": ["127.0.0.1"],
                     "signing": { "enabled": true },
-                    "p2p": p2p(side, 0, peer),
+                    "p2p": peer_to_peer_section(side, 0, peer),
                 }),
             )?;
             for (index, name) in names.iter().enumerate().skip(1) {
@@ -750,14 +755,14 @@ fn run_mesh(options: &Options) -> Result<(), String> {
                 fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
                 write_json(
                     &folder.join("ledger.json"),
-                    &json!({ "signing": { "enabled": true }, "p2p": p2p(side, index, peer) }),
+                    &json!({ "signing": { "enabled": true }, "p2p": peer_to_peer_section(side, index, peer) }),
                 )?;
             }
             Ok(())
         };
 
         for side in &mut sides {
-            write_configs(side, None)?;
+            write_configurations(side, None)?;
             for name in &names {
                 let mut command = Command::new(&options.binary);
                 command
@@ -777,12 +782,12 @@ fn run_mesh(options: &Options) -> Result<(), String> {
                         String::from_utf8_lossy(&output.stderr)
                     ));
                 }
-                side.ids
+                side.node_identifiers
                     .push(String::from_utf8_lossy(&output.stdout).trim().to_owned());
             }
         }
-        write_configs(&sides[0], Some(&sides[1]))?;
-        write_configs(&sides[1], Some(&sides[0]))?;
+        write_configurations(&sides[0], Some(&sides[1]))?;
+        write_configurations(&sides[1], Some(&sides[0]))?;
 
         let mut nodes = Vec::new();
         for side in &sides {
@@ -800,7 +805,7 @@ fn run_mesh(options: &Options) -> Result<(), String> {
             )?;
         }
 
-        let (a, b) = (&sides[0], &sides[1]);
+        let (node_a, node_b) = (&sides[0], &sides[1]);
         let mut clients = 0usize;
         let mut next_client = || {
             clients += 1;
@@ -809,9 +814,9 @@ fn run_mesh(options: &Options) -> Result<(), String> {
         for name in &names {
             for account in ["Assets:Cash", "Income:Sales"] {
                 graphql(
-                    a.port,
+                    node_a.port,
                     &path_of(name, "graphql"),
-                    &a.key,
+                    &node_a.key,
                     &format!(
                         r#"mutation {{ openAccount(name: "{account}", date: "2026-01-01") }}"#
                     ),
@@ -819,9 +824,9 @@ fn run_mesh(options: &Options) -> Result<(), String> {
                 )?;
             }
             graphql(
-                a.port,
+                node_a.port,
                 &path_of(name, "graphql"),
-                &a.key,
+                &node_a.key,
                 &format!(
                     r#"mutation {{ appendTransaction(input: {{ date: "2026-01-02", narration: "entry in {name}", postings: [{{ account: "Assets:Cash", amount: {{ number: "1", currency: "USD" }} }}, {{ account: "Income:Sales" }}] }}) {{ txid }} }}"#
                 ),
@@ -837,9 +842,9 @@ fn run_mesh(options: &Options) -> Result<(), String> {
                 }
                 // A poll that fails is a poll that saw nothing yet.
                 let Ok(data) = graphql(
-                    b.port,
+                    node_b.port,
                     &path_of(name, "graphql"),
-                    &b.key,
+                    &node_b.key,
                     "{ journal { narration } }",
                     &next_client(),
                 ) else {
@@ -900,17 +905,17 @@ mod tests {
     /// node without P2P while the operator reads the numbers as with it.
     #[test]
     fn options_parse_as_the_usage_says() {
-        let args =
+        let arguments =
             |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_owned).collect() };
-        let options = parse(&args("--ledgers 10 --p2p --binary /x/gl-node")).expect("parses");
+        let options = parse(&arguments("--ledgers 10 --p2p --binary /x/gl-node")).expect("parses");
         assert_eq!(
-            (options.ledgers, options.p2p, options.mesh),
+            (options.ledgers, options.peer_to_peer, options.mesh),
             (10, true, false)
         );
         assert_eq!(options.binary, PathBuf::from("/x/gl-node"));
-        assert_eq!(parse(&args("")).expect("defaults").ledgers, 100);
+        assert_eq!(parse(&arguments("")).expect("defaults").ledgers, 100);
         for bad in ["--p2pp", "--ledgers", "--ledgers ten", "--ledgers 0"] {
-            assert!(parse(&args(bad)).is_err(), "{bad}");
+            assert!(parse(&arguments(bad)).is_err(), "{bad}");
         }
     }
 

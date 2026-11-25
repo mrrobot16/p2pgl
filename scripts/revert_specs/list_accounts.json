@@ -1,7 +1,7 @@
 {
   "LA-R1-chart-unsorted": {
     "file": "crates/ledger/src/accounts.rs",
-    "old": "        summaries.sort_by(|a, b| a.name.cmp(&b.name));\n",
+    "old": "        summaries.sort_by(|first, second| first.name.cmp(&second.name));\n",
     "new": "",
     "runs": [
       [

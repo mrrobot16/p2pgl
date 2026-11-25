@@ -182,7 +182,7 @@ else
   # Exactly one key, and Docker's: apt trusts every key in the file, so a
   # second one appended to the download would be trusted too.
   listing=$(gpg --show-keys --with-colons "$key" 2>/dev/null || true)
-  keys=$(awk -F: '$1 == "pub" { n++ } END { print n + 0 }' <<< "$listing")
+  keys=$(awk -F: '$1 == "pub" { count++ } END { print count + 0 }' <<< "$listing")
   fingerprint=$(awk -F: '$1 == "pub" { primary = 1; next } primary && $1 == "fpr" { print $10; primary = 0 }' <<< "$listing")
   if [[ "$keys" != 1 || "$fingerprint" != "$DOCKER_KEY_FINGERPRINT" ]]; then
     rm -f "$key"
@@ -531,9 +531,9 @@ compose_is_ours() {
 }
 # Where the node is, in words, for a message.
 where_node() {
-  local s
-  s=$(docker inspect -f '{{.State.Status}}' openledger-node 2>/dev/null || printf 'missing')
-  printf '%s, image %s' "$s" "$(image_now 2>/dev/null || printf '?')"
+  local state
+  state=$(docker inspect -f '{{.State.Status}}' openledger-node 2>/dev/null || printf 'missing')
+  printf '%s, image %s' "$state" "$(image_now 2>/dev/null || printf '?')"
 }
 unfinished_rollback() {
   [[ ! -e "$rolling_mark" ]] \
@@ -1149,7 +1149,7 @@ else
   if [[ -z "$ssh_ports" ]]; then
     ssh_ports=$({
       sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }' || true
-      ss -Htlnp 2>/dev/null | awk '/"sshd"/ { n = split($4, part, ":"); print part[n] }' || true
+      ss -Htlnp 2>/dev/null | awk '/"sshd"/ { field_count = split($4, part, ":"); print part[field_count] }' || true
       systemctl show -p Listen --value ssh.socket 2>/dev/null \
         | sed -n 's/.*:\([0-9][0-9]*\) (Stream).*/\1/p' || true
     } | grep -E '^[0-9]+$' | sort -un | tr '\n' ' ' || true)

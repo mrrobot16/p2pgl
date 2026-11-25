@@ -85,7 +85,7 @@ root=/var/lib/openledger/caddy/data/caddy/pki/authorities/local/root.crt
 op=$(in_vm sudo openledger key)
 api() {  # key query: the answer, from inside the VM through Caddy
   local body
-  body=$(jq -cn --arg q "$2" '{ query: $q }')
+  body=$(jq -cn --arg query "$2" '{ query: $query }')
   in_vm sudo curl -sS --max-time 10 --cacert "$root" --resolve "$domain:443:127.0.0.1" \
     -H 'Content-Type: application/json' -H "X-Api-Key: $1" -d "$body" "https://$domain/ledgers/acme/graphql"
 }
@@ -127,7 +127,7 @@ check "openledger status names it as the last backup" grep -q "last backup: $fil
 check "Ana writes after it" grep -q txid <(api "$ana" "$(txn 2026-01-03 'after the backup')")
 # A command run in the VM while something else holds the lock: refused?
 refused_while_locked() {
-  ! in_vm sudo sh -c "flock /run/openledger.lock sleep 8 & sleep 2; $1; s=\$?; wait; exit \$s"
+  ! in_vm sudo sh -c "flock /run/openledger.lock sleep 8 & sleep 2; $1; status=\$?; wait; exit \$status"
 }
 check "two never run at once: a backup is refused while another holds the lock" \
   refused_while_locked "openledger backup"
@@ -211,7 +211,7 @@ check "Ana writes after the upgrade" grep -q txid <(api "$ana" "$(txn 2026-01-05
 step "14 backups kept, never the one a rollback needs"
 # Fourteen that sort just after the rollback's backup (and before the newer
 # ones), then a backup: the rollback's is now past the fourteen newest.
-in_vm sudo sh -c "for i in \$(seq 10 23); do : > '${before_upgrade%.tar.gz}'x\$i.tar.gz; done"
+in_vm sudo sh -c "for number in \$(seq 10 23); do : > '${before_upgrade%.tar.gz}'x\$number.tar.gz; done"
 check "the nightly unit runs a backup" in_vm sudo systemctl start openledger-backup.service
 count=$(in_vm sudo sh -c 'ls -1 /var/lib/openledger/backups/openledger-*.tar.gz | wc -l')
 check "14 are kept, and the rollback's backup beside them ($count)" test "$count" -eq 15

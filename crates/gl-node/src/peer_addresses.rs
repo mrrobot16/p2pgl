@@ -22,7 +22,7 @@ use tracing::{info, warn};
 
 /// Addresses one peer may list: enough for a few interfaces and both IP
 /// families, few enough that a typo'd paste cannot become a resolver storm.
-pub const MAX_ADDRESSES_PER_PEER: usize = 16;
+pub const MAXIMUM_ADDRESSES_PER_PEER: usize = 16;
 
 /// How often configured addresses are resolved again.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
@@ -182,15 +182,15 @@ pub struct PeerAddresses {
 impl PeerAddresses {
     /// Parse `p2p.peerAddresses`. Config validation has already checked it;
     /// this returns the same messages if called on an unchecked map.
-    pub fn from_config(map: &BTreeMap<String, Vec<String>>) -> Result<Self, String> {
+    pub fn from_configuration(map: &BTreeMap<String, Vec<String>>) -> Result<Self, String> {
         let mut peers = BTreeMap::new();
         for (peer, addresses) in map {
-            let id = peer
+            let identifier = peer
                 .parse::<EndpointId>()
                 .map_err(|_| format!("p2p.peerAddresses: \"{peer}\" is not an EndpointId"))?;
-            if addresses.is_empty() || addresses.len() > MAX_ADDRESSES_PER_PEER {
+            if addresses.is_empty() || addresses.len() > MAXIMUM_ADDRESSES_PER_PEER {
                 return Err(format!(
-                    "p2p.peerAddresses: peer {peer} lists {} addresses; list 1 to {MAX_ADDRESSES_PER_PEER}",
+                    "p2p.peerAddresses: peer {peer} lists {} addresses; list 1 to {MAXIMUM_ADDRESSES_PER_PEER}",
                     addresses.len()
                 ));
             }
@@ -199,9 +199,9 @@ impl PeerAddresses {
                 .map(|address| PeerAddress::parse(address))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| format!("p2p.peerAddresses: peer {peer}: {error}"))?;
-            if peers.insert(id, parsed).is_some() {
+            if peers.insert(identifier, parsed).is_some() {
                 return Err(format!(
-                    "p2p.peerAddresses: peer {id} is listed twice (two spellings of one EndpointId); list it once"
+                    "p2p.peerAddresses: peer {identifier} is listed twice (two spellings of one EndpointId); list it once"
                 ));
             }
         }
@@ -251,7 +251,7 @@ impl PeerAddresses {
         self.peers.is_empty()
     }
 
-    pub fn peer_ids(&self) -> impl Iterator<Item = &EndpointId> {
+    pub fn peer_identifiers(&self) -> impl Iterator<Item = &EndpointId> {
         self.peers.keys()
     }
 
@@ -428,14 +428,14 @@ mod tests {
     async fn a_refresh_replaces_a_peers_addresses_and_survives_an_outage() {
         let peer = iroh::SecretKey::generate().public();
         let map = BTreeMap::from([(peer.to_string(), vec!["ledger.example.com:4433".to_owned()])]);
-        let peers = PeerAddresses::from_config(&map).expect("parses");
+        let peers = PeerAddresses::from_configuration(&map).expect("parses");
         let lookup = MemoryLookup::new();
         let first: SocketAddr = "198.51.100.1:4433".parse().unwrap();
         let moved: SocketAddr = "198.51.100.2:4433".parse().unwrap();
         let addresses = |lookup: &MemoryLookup| -> BTreeSet<TransportAddr> {
             lookup
                 .get_endpoint_info(peer)
-                .map(|info| info.data.addrs().cloned().collect())
+                .map(|information| information.data.addrs().cloned().collect())
                 .unwrap_or_default()
         };
 
@@ -495,7 +495,7 @@ mod tests {
                 "b.example.com:4433".to_owned(),
             ],
         )]);
-        let peers = PeerAddresses::from_config(&two).expect("parses");
+        let peers = PeerAddresses::from_configuration(&two).expect("parses");
         let lookup = MemoryLookup::new();
         let a_socket: SocketAddr = "198.51.100.10:4433".parse().unwrap();
         let b_before: SocketAddr = "198.51.100.20:4433".parse().unwrap();

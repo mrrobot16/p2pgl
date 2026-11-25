@@ -64,17 +64,17 @@ pub enum LedgerCommand {
 /// Parse the arguments after `gl-node ledger`; `read` reads a `--settings`
 /// file.
 pub fn parse(
-    args: &[String],
+    arguments: &[String],
     read: impl Fn(&str) -> Result<String, String>,
 ) -> Result<LedgerCommand, String> {
-    let (command, rest) = args.split_first().ok_or("no ledger command given")?;
+    let (command, rest) = arguments.split_first().ok_or("no ledger command given")?;
     let mut positional = Vec::new();
     let mut settings = None;
     let mut new_mesh = None;
     let mut address = None;
     let mut rest = rest.iter();
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
             "--settings" => {
                 let file = rest.next().ok_or("--settings needs a file")?;
                 if settings.replace(file.clone()).is_some() {
@@ -203,8 +203,8 @@ fn served_at(name: &str) -> String {
 /// What to print for `command`'s answer `data`.
 fn render(command: &LedgerCommand, data: &Value) -> String {
     let text = |value: &Value| value.as_str().unwrap_or("").to_owned();
-    let node_id = |ledger: &Value| match ledger["nodeId"].as_str() {
-        Some(id) => id.to_owned(),
+    let node_identifier = |ledger: &Value| match ledger["nodeId"].as_str() {
+        Some(identifier) => identifier.to_owned(),
         None => "none (it neither signs nor replicates)".to_owned(),
     };
     match command {
@@ -213,7 +213,7 @@ fn render(command: &LedgerCommand, data: &Value) -> String {
             let mut out = format!(
                 "Added ledger {name}, served at {}.\n  node id:  {}\n",
                 served_at(name),
-                node_id(added)
+                node_identifier(added)
             );
             if let Some(port) = added["listenPort"].as_u64() {
                 out.push_str(&format!("  UDP port: {port}\n"));
@@ -281,7 +281,11 @@ fn render(command: &LedgerCommand, data: &Value) -> String {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|id| id.as_str().map(|id| format!("  {id}\n")))
+                .filter_map(|identifier| {
+                    identifier
+                        .as_str()
+                        .map(|identifier| format!("  {identifier}\n"))
+                })
                 .collect();
             format!(
                 "Joined {name}, served at {}.\n  node id:  {}\n  UDP port: {}\n\n\
@@ -291,7 +295,7 @@ fn render(command: &LedgerCommand, data: &Value) -> String {
                  On each: `gl-node ledger accept <reply>` (or `openledger accept`). A server that \
                  has not accepted it takes no records from this one.\n",
                 served_at(&name),
-                node_id(ledger),
+                node_identifier(ledger),
                 ledger["listenPort"]
                     .as_u64()
                     .map_or("-".to_owned(), |port| port.to_string()),
@@ -352,18 +356,18 @@ pub fn execute(
 }
 
 /// `gl-node ledger …`: parse, find the node and its operator key, run, exit.
-pub fn run(args: &[String]) -> ! {
+pub fn run(arguments: &[String]) -> ! {
     let read = |file: &str| {
         std::fs::read_to_string(file).map_err(|error| format!("--settings {file}: {error}"))
     };
-    let command = match parse(args, read).and_then(lines_from_stdin) {
+    let command = match parse(arguments, read).and_then(lines_from_stdin) {
         Ok(command) => command,
         Err(error) => {
             eprintln!("ledger: {error}\n{USAGE}");
             std::process::exit(2);
         }
     };
-    let node = match OperatorTarget::from_config() {
+    let node = match OperatorTarget::from_configuration() {
         Ok(node) => node,
         Err(error) => {
             eprintln!("ledger: {error}");
@@ -386,7 +390,7 @@ pub fn run(args: &[String]) -> ! {
 mod tests {
     use super::{parse, LedgerCommand};
 
-    fn args(text: &str) -> Vec<String> {
+    fn arguments(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
     }
 
@@ -402,7 +406,7 @@ mod tests {
     fn ledger_commands_parse_as_the_usage_says() {
         let read = |file: &str| Ok(format!("contents of {file}"));
         assert_eq!(
-            parse(&args("add acme --settings acme.json"), read),
+            parse(&arguments("add acme --settings acme.json"), read),
             Ok(LedgerCommand::Add {
                 name: "acme".into(),
                 settings: Some("contents of acme.json".into()),
@@ -410,7 +414,7 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&args("add acme"), no_file),
+            parse(&arguments("add acme"), no_file),
             Ok(LedgerCommand::Add {
                 name: "acme".into(),
                 settings: None,
@@ -418,7 +422,7 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&args("invite acme --address a.example"), no_file),
+            parse(&arguments("invite acme --address a.example"), no_file),
             Ok(LedgerCommand::Invite {
                 name: "acme".into(),
                 address: "a.example".into(),
@@ -426,7 +430,7 @@ mod tests {
         );
         assert_eq!(
             parse(
-                &args("join LINE --address b.example --new-mesh 4433-4532"),
+                &arguments("join LINE --address b.example --new-mesh 4433-4532"),
                 no_file
             ),
             Ok(LedgerCommand::Join {
@@ -436,28 +440,28 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&args("accept REPLY"), no_file),
+            parse(&arguments("accept REPLY"), no_file),
             Ok(LedgerCommand::Accept {
                 reply: "REPLY".into()
             })
         );
         assert_eq!(
-            parse(&args("add acme --new-mesh 4433-4532"), no_file),
+            parse(&arguments("add acme --new-mesh 4433-4532"), no_file),
             Ok(LedgerCommand::Add {
                 name: "acme".into(),
                 settings: None,
                 new_mesh: Some("4433-4532".into()),
             })
         );
-        assert_eq!(parse(&args("list"), no_file), Ok(LedgerCommand::List));
+        assert_eq!(parse(&arguments("list"), no_file), Ok(LedgerCommand::List));
         assert_eq!(
-            parse(&args("remove acme"), no_file),
+            parse(&arguments("remove acme"), no_file),
             Ok(LedgerCommand::Remove {
                 name: "acme".into()
             })
         );
         assert_eq!(
-            parse(&args("restart acme"), no_file),
+            parse(&arguments("restart acme"), no_file),
             Ok(LedgerCommand::Restart {
                 name: "acme".into()
             })
@@ -487,7 +491,7 @@ mod tests {
             "list --address b.example",
             "rename acme",
         ] {
-            assert!(parse(&args(refused), no_file).is_err(), "{refused:?}");
+            assert!(parse(&arguments(refused), no_file).is_err(), "{refused:?}");
         }
     }
 
@@ -499,17 +503,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_cli_adds_lists_and_removes_ledgers_through_the_node() {
         let node = crate::ledger_admin::test_node::node().await;
-        let (app, admin) = (node.app.clone(), node.admin.clone());
+        let (application, admin) = (node.application.clone(), node.admin.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind loopback");
         let port = listener.local_addr().expect("address").port();
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        tokio::spawn(async move { axum::serve(listener, application).await });
         let run = |line: &str| {
             let line = line.to_owned();
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let command = parse(&args(&line), no_file).expect("parses");
+                    let command = parse(&arguments(&line), no_file).expect("parses");
                     super::execute(
                         "127.0.0.1",
                         port,

@@ -17,12 +17,12 @@ use super::*;
 /// brings the child back.
 #[test]
 fn m51_history_over_the_legacy_ceiling_is_quarantined_with_everything_that_depends_on_it() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
     let flood = marker_signed(Directive::Open(Open {
         date: make_date(2024, 1, 2),
         account: "Assets:Flood".to_owned(),
-        currencies: (0..=crate::limits::MAX_CURRENCIES_PER_OPEN_LEGACY)
+        currencies: (0..=crate::limits::MAXIMUM_CURRENCIES_PER_OPEN_LEGACY)
             .map(|index| format!("C{index:04}"))
             .collect(),
         metadata: BTreeMap::from([
@@ -32,8 +32,9 @@ fn m51_history_over_the_legacy_ceiling_is_quarantined_with_everything_that_depen
     }));
     let on_flood =
         signed_history_transaction("on the flood account", 1, ("Assets:Flood", "C0001"), "", 11);
-    let on_flood_id = compute_content_id(&on_flood);
-    let child = signed_history_transaction("child", 2, ("Assets:Cash", "USD"), &on_flood_id, 12);
+    let on_flood_identifier = compute_content_identifier(&on_flood);
+    let child =
+        signed_history_transaction("child", 2, ("Assets:Cash", "USD"), &on_flood_identifier, 12);
     let unrelated = signed_history_transaction("unrelated", 3, ("Assets:Cash", "USD"), "", 13);
     append_to_file(
         &path,
@@ -53,16 +54,16 @@ fn m51_history_over_the_legacy_ceiling_is_quarantined_with_everything_that_depen
 
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()));
-    let mut svc = booted.unwrap();
-    svc.set_signer(marker_signer());
-    let held: BTreeSet<&str> = svc.quarantined_ids().into_iter().collect();
+    let mut service = booted.unwrap();
+    service.set_signer(marker_signer());
+    let held: BTreeSet<&str> = service.quarantined_identifiers().into_iter().collect();
     for directive in [&flood, &on_flood, &child] {
         assert!(
-            held.contains(compute_content_id(directive).as_str()),
+            held.contains(compute_content_identifier(directive).as_str()),
             "quarantined: {directive:?}\n{logged}"
         );
     }
-    assert!(transaction_named(&svc, "unrelated").is_some());
+    assert!(transaction_named(&service, "unrelated").is_some());
     // Since T85 (decision (18)) the transaction on the flood account is
     // held by the H-23 rule — a peer's `validate_transaction` against the
     // accounts this node serves — and its child with it; the closure itself
@@ -73,12 +74,12 @@ fn m51_history_over_the_legacy_ceiling_is_quarantined_with_everything_that_depen
     );
 
     // A hand edit makes the live reconcile re-read the whole file.
-    svc.compact().unwrap();
+    service.compact().unwrap();
     append_to_file(&path, &h22_hand_line("hand after the closure", None));
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.new_directives, 1, "only the hand line");
-    assert!(transaction_named(&svc, "on the flood account").is_none());
-    assert!(transaction_named(&svc, "child").is_none());
+    assert!(transaction_named(&service, "on the flood account").is_none());
+    assert!(transaction_named(&service, "child").is_none());
     remove_ledger_and_journal(&path);
 }
 
@@ -100,8 +101,8 @@ fn m56_a_hand_open_frees_exactly_what_it_admits_in_the_same_boot() {
         ("back-dated", "2024-01-05", true),
         ("late", "2024-02-20", false),
     ] {
-        let (svc, path) = setup_with_signed_accounts();
-        drop(svc);
+        let (service, path) = setup_with_signed_accounts();
+        drop(service);
         let on_flood = signed_history_transaction(
             "on the flood account",
             1,
@@ -119,7 +120,7 @@ fn m56_a_hand_open_frees_exactly_what_it_admits_in_the_same_boot() {
         let mut first = t85_boot(&path);
         let served = transaction_named(&first, "on the flood account").is_some();
         let held: Vec<String> = first
-            .quarantined_ids()
+            .quarantined_identifiers()
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -133,7 +134,7 @@ fn m56_a_hand_open_frees_exactly_what_it_admits_in_the_same_boot() {
             "{label}: a fixed point across the restart"
         );
         let held_again: Vec<String> = second
-            .quarantined_ids()
+            .quarantined_identifiers()
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -159,39 +160,46 @@ fn m56_a_hand_open_frees_exactly_what_it_admits_in_the_same_boot() {
 /// child is refused only as `MISSING_PARENT`, which is retried forever.
 #[test]
 fn m56_the_wire_refuses_what_the_closure_holds() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
     let Directive::Transaction(mut flood) =
         signed_history_transaction("over the legacy ceiling", 1, ("Assets:Cash", "USD"), "", 11)
     else {
         unreachable!()
     };
     flood.postings[0].metadata = (0
-        ..=crate::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY)
+        ..=crate::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY)
         .map(|index| (format!("k{index}"), "v".to_owned()))
         .collect();
     let flood = marker_signed(Directive::Transaction(flood));
-    let flood_id = compute_content_id(&flood);
+    let flood_identifier = compute_content_identifier(&flood);
     let child = signed_history_transaction(
         "child of the flood",
         2,
         ("Assets:Cash", "USD"),
-        &flood_id,
+        &flood_identifier,
         12,
     );
-    let child_id = compute_content_id(&child);
+    let child_identifier = compute_content_identifier(&child);
     append_to_file(
         &path,
         &format!("\n{}", full_file_serialize(&[flood, child.clone()], &[])),
     );
-    let mut svc = t85_boot(&path);
-    assert!(svc.quarantined_ids().contains(&child_id.as_str()));
+    let mut service = t85_boot(&path);
+    assert!(service
+        .quarantined_identifiers()
+        .contains(&child_identifier.as_str()));
 
-    let error = svc.stage_remote_directive(child).unwrap_err();
+    let error = service.stage_remote_directive(child).unwrap_err();
     assert_eq!(error.error_code(), "INVALID_INPUT", "{error}");
-    let grandchild =
-        signed_history_transaction("grandchild", 3, ("Assets:Cash", "USD"), &child_id, 13);
-    let error = svc.stage_remote_directive(grandchild).unwrap_err();
+    let grandchild = signed_history_transaction(
+        "grandchild",
+        3,
+        ("Assets:Cash", "USD"),
+        &child_identifier,
+        13,
+    );
+    let error = service.stage_remote_directive(grandchild).unwrap_err();
     assert_eq!(
         error.error_code(),
         "INVALID_INPUT",
@@ -205,7 +213,8 @@ fn m56_the_wire_refuses_what_the_closure_holds() {
         14,
     );
     assert_eq!(
-        svc.stage_remote_directive(control)
+        service
+            .stage_remote_directive(control)
             .unwrap_err()
             .error_code(),
         "MISSING_PARENT"
@@ -227,27 +236,27 @@ fn m56_the_wire_refuses_what_the_closure_holds() {
 /// one.
 #[test]
 fn h24_a_restated_copy_of_a_held_record_is_adopted_on_the_wire() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
     let Directive::Transaction(mut flood) =
         signed_history_transaction("over the legacy ceiling", 1, ("Assets:Cash", "USD"), "", 11)
     else {
         unreachable!()
     };
     flood.postings[0].metadata = (0
-        ..=crate::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY)
+        ..=crate::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY)
         .map(|index| (format!("k{index}"), "v".to_owned()))
         .collect();
     let flood = marker_signed(Directive::Transaction(flood));
-    let flood_id = compute_content_id(&flood);
+    let flood_identifier = compute_content_identifier(&flood);
     let held_copy = signed_history_transaction(
         "child of the flood",
         2,
         ("Assets:Cash", "USD"),
-        &flood_id,
+        &flood_identifier,
         12,
     );
-    let child_id = compute_content_id(&held_copy);
+    let child_identifier = compute_content_identifier(&held_copy);
     append_to_file(
         &path,
         &format!(
@@ -255,14 +264,17 @@ fn h24_a_restated_copy_of_a_held_record_is_adopted_on_the_wire() {
             full_file_serialize(&[flood, held_copy.clone()], &[])
         ),
     );
-    let mut svc = t85_boot(&path);
+    let mut service = t85_boot(&path);
     assert!(
-        svc.quarantined_ids().contains(&child_id.as_str()),
+        service
+            .quarantined_identifiers()
+            .contains(&child_identifier.as_str()),
         "premise"
     );
 
     assert_eq!(
-        svc.stage_remote_directive(held_copy)
+        service
+            .stage_remote_directive(held_copy)
             .unwrap_err()
             .error_code(),
         "INVALID_INPUT",
@@ -271,24 +283,34 @@ fn h24_a_restated_copy_of_a_held_record_is_adopted_on_the_wire() {
     let restated =
         signed_history_transaction("child of the flood", 2, ("Assets:Cash", "USD"), "", 30);
     assert_eq!(
-        compute_content_id(&restated),
-        child_id,
+        compute_content_identifier(&restated),
+        child_identifier,
         "premise: same body"
     );
     assert_eq!(
-        svc.stage_remote_directive(restated).unwrap(),
-        Some(child_id.clone()),
+        service.stage_remote_directive(restated).unwrap(),
+        Some(child_identifier.clone()),
         "a copy naming parents this node serves is adopted"
     );
-    assert!(!svc.refused_history_closure.contains(&child_id));
+    assert!(!service.refused_history_closure.contains(&child_identifier));
     // A path that adopts without pruning the closure — the local API
     // re-entering a held record's body — leaves the id in it; what names
     // the record is still admitted, because the DAG holds a copy.
-    svc.refused_history_closure.insert(child_id.clone());
-    let on_top =
-        signed_history_transaction("written on top", 3, ("Assets:Cash", "USD"), &child_id, 31);
-    let on_top_id = compute_content_id(&on_top);
-    assert_eq!(svc.stage_remote_directive(on_top).unwrap(), Some(on_top_id));
+    service
+        .refused_history_closure
+        .insert(child_identifier.clone());
+    let on_top = signed_history_transaction(
+        "written on top",
+        3,
+        ("Assets:Cash", "USD"),
+        &child_identifier,
+        31,
+    );
+    let on_top_identifier = compute_content_identifier(&on_top);
+    assert_eq!(
+        service.stage_remote_directive(on_top).unwrap(),
+        Some(on_top_identifier)
+    );
     remove_ledger_and_journal(&path);
 }
 
@@ -303,35 +325,37 @@ fn h24_a_restated_copy_of_a_held_record_is_adopted_on_the_wire() {
 /// copy is refused, and the held one written back.
 #[test]
 fn h24_a_pasted_copy_of_a_held_record_naming_served_parents_is_adopted_live() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
     let Directive::Transaction(mut flood) =
         signed_history_transaction("over the legacy ceiling", 1, ("Assets:Cash", "USD"), "", 11)
     else {
         unreachable!()
     };
     flood.postings[0].metadata = (0
-        ..=crate::limits::MAX_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY)
+        ..=crate::limits::MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION_LEGACY)
         .map(|index| (format!("k{index}"), "v".to_owned()))
         .collect();
     let flood = marker_signed(Directive::Transaction(flood));
-    let flood_id = compute_content_id(&flood);
+    let flood_identifier = compute_content_identifier(&flood);
     let held_copy = signed_history_transaction(
         "child of the flood",
         2,
         ("Assets:Cash", "USD"),
-        &flood_id,
+        &flood_identifier,
         12,
     );
-    let child_id = compute_content_id(&held_copy);
+    let child_identifier = compute_content_identifier(&held_copy);
     append_to_file(
         &path,
         &format!("\n{}", full_file_serialize(&[flood, held_copy], &[])),
     );
-    let mut svc = t85_boot(&path);
-    svc.compact().unwrap();
+    let mut service = t85_boot(&path);
+    service.compact().unwrap();
     assert!(
-        svc.quarantined_ids().contains(&child_id.as_str()),
+        service
+            .quarantined_identifiers()
+            .contains(&child_identifier.as_str()),
         "premise"
     );
 
@@ -341,15 +365,20 @@ fn h24_a_pasted_copy_of_a_held_record_naming_served_parents_is_adopted_live() {
         &path,
         &format!("\n{}", full_file_serialize(&[restated], &[])),
     );
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.new_directives, 1, "{result:?}");
-    assert!(svc.contains_directive(&child_id), "adopted live");
-    assert!(!svc.quarantined_ids().contains(&child_id.as_str()));
-    svc.compact().unwrap();
-    drop(svc);
-    let svc = t85_boot(&path);
     assert!(
-        svc.contains_directive(&child_id),
+        service.contains_directive(&child_identifier),
+        "adopted live"
+    );
+    assert!(!service
+        .quarantined_identifiers()
+        .contains(&child_identifier.as_str()));
+    service.compact().unwrap();
+    drop(service);
+    let service = t85_boot(&path);
+    assert!(
+        service.contains_directive(&child_identifier),
         "and served after a restart"
     );
     remove_ledger_and_journal(&path);
@@ -367,30 +396,35 @@ fn h24_a_pasted_copy_of_a_held_record_naming_served_parents_is_adopted_live() {
 /// reconcile's adoption loop and C is served naming a parent nobody holds.
 #[test]
 fn m56_a_pasted_child_of_a_pasted_parent_the_reconcile_refuses_is_held() {
-    let (mut svc, path) = setup_with_signed_accounts();
-    svc.compact().unwrap();
+    let (mut service, path) = setup_with_signed_accounts();
+    service.compact().unwrap();
     let mut parent = signed_history_transaction("pasted parent", 1, ("Assets:Cash", "USD"), "", 21);
     directive_metadata_mut(&mut parent).insert(ENVELOPE_KEY_SIGNATURE.to_owned(), "00".repeat(64));
-    let parent_id = compute_content_id(&parent);
-    let child =
-        signed_history_transaction("pasted child", 2, ("Assets:Cash", "USD"), &parent_id, 22);
+    let parent_identifier = compute_content_identifier(&parent);
+    let child = signed_history_transaction(
+        "pasted child",
+        2,
+        ("Assets:Cash", "USD"),
+        &parent_identifier,
+        22,
+    );
     append_to_file(
         &path,
         &format!("\n{}", full_file_serialize(&[parent, child], &[])),
     );
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert!(
-        transaction_named(&svc, "pasted parent").is_none(),
+        transaction_named(&service, "pasted parent").is_none(),
         "{result:?}"
     );
     assert!(
-        transaction_named(&svc, "pasted child").is_none(),
+        transaction_named(&service, "pasted child").is_none(),
         "a record whose parent was refused is held, not served: {result:?}"
     );
-    for directive in svc.dag().directives() {
-        if let Directive::Transaction(txn) = directive {
-            for parent in txn.parent_ids() {
-                assert!(svc.get_directive(parent).is_some());
+    for directive in service.dag().directives() {
+        if let Directive::Transaction(transaction) = directive {
+            for parent in transaction.parent_identifiers() {
+                assert!(service.get_directive(parent).is_some());
             }
         }
     }
@@ -412,9 +446,9 @@ fn m56_a_pasted_child_of_a_pasted_parent_the_reconcile_refuses_is_held() {
 #[test]
 fn l121_a_hand_open_is_adopted_while_the_nodes_own_edited_open_is_held() {
     let edited_file = || {
-        let (mut svc, path) = setup_with_signed_accounts();
-        svc.compact().unwrap();
-        drop(svc);
+        let (mut service, path) = setup_with_signed_accounts();
+        service.compact().unwrap();
+        drop(service);
         let content = std::fs::read_to_string(&path).unwrap();
         let edited = content.replacen(
             "2024-01-01 open Expenses:Food",
@@ -429,34 +463,38 @@ fn l121_a_hand_open_is_adopted_while_the_nodes_own_edited_open_is_held() {
     // Live: the edited open is held, the hand open is typed under a
     // running node.
     let path = edited_file();
-    let mut svc = t85_boot(&path);
-    assert_eq!(svc.quarantined_count(), 1, "the edited open");
-    assert!(!svc.accounts().is_open("Expenses:Food"));
+    let mut service = t85_boot(&path);
+    assert_eq!(service.quarantined_count(), 1, "the edited open");
+    assert!(!service.accounts().is_open("Expenses:Food"));
     append_to_file(&path, "\n2024-01-01 open Expenses:Food USD\n");
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!(result.new_directives, 1, "{result:?}");
-    assert!(svc.accounts().is_open("Expenses:Food"), "adopted live");
-    svc.compact().unwrap();
-    drop(svc);
-    let svc = t85_boot(&path);
+    assert!(service.accounts().is_open("Expenses:Food"), "adopted live");
+    service.compact().unwrap();
+    drop(service);
+    let service = t85_boot(&path);
     assert!(
-        svc.accounts().is_open("Expenses:Food"),
+        service.accounts().is_open("Expenses:Food"),
         "and after a restart"
     );
-    drop(svc);
+    drop(service);
     remove_ledger_and_journal(&path);
 
     // Boot: the hand open is in the file beside the edited one when the
     // node starts — the stop → edit → start the WARN describes.
     let path = edited_file();
     append_to_file(&path, "\n2024-01-01 open Expenses:Food USD\n");
-    let svc = t85_boot(&path);
+    let service = t85_boot(&path);
     assert!(
-        svc.accounts().is_open("Expenses:Food"),
+        service.accounts().is_open("Expenses:Food"),
         "adopted at boot once the signature pass has held the edited open"
     );
-    assert_eq!(svc.quarantined_count(), 1, "only the edited open is held");
-    drop(svc);
+    assert_eq!(
+        service.quarantined_count(),
+        1,
+        "only the edited open is held"
+    );
+    drop(service);
     remove_ledger_and_journal(&path);
 }
 
@@ -465,9 +503,9 @@ fn l121_a_hand_open_is_adopted_while_the_nodes_own_edited_open_is_held() {
 /// while the local API still refuses it.
 #[test]
 fn m51_history_over_the_authoring_cap_loads_and_the_api_still_refuses_it() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
-    let currencies: Vec<String> = (0..=MAX_CURRENCIES_PER_OPEN)
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
+    let currencies: Vec<String> = (0..=MAXIMUM_CURRENCIES_PER_OPEN)
         .map(|index| format!("C{index:03}"))
         .collect();
     let wide = marker_signed(Directive::Open(Open {
@@ -486,11 +524,11 @@ fn m51_history_over_the_authoring_cap_loads_and_the_api_still_refuses_it() {
             full_file_serialize(std::slice::from_ref(&wide), &[])
         ),
     );
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.set_signer(marker_signer());
-    assert_eq!(svc.quarantined_count(), 0);
-    assert!(svc.contains_directive(&compute_content_id(&wide)));
-    let error = svc
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service.set_signer(marker_signer());
+    assert_eq!(service.quarantined_count(), 0);
+    assert!(service.contains_directive(&compute_content_identifier(&wide)));
+    let error = service
         .open_account("Assets:Other".to_owned(), make_date(2024, 1, 3), currencies)
         .unwrap_err();
     assert_eq!(error.error_code(), "RESOURCE_LIMIT_EXCEEDED", "{error}");
@@ -529,26 +567,32 @@ fn m55_operator_input_is_counted_as_stored_on_both_file_paths() {
     append_to_file(&path, &with_keys("ninety-six", 96));
     append_to_file(&path, &open_with_keys("Assets:NinetyEight", 98));
     append_to_file(&path, &open_with_keys("Assets:NinetySeven", 97));
-    let mut svc = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
-    svc.set_signer(marker_signer());
-    assert_eq!(svc.finalize_operator_input(), 2);
-    assert!(transaction_named(&svc, "ninety-seven").is_none());
-    let adopted = transaction_named(&svc, "ninety-six").unwrap();
-    assert_eq!(adopted.metadata().len(), MAX_METADATA_KEYS_PER_DIRECTIVE);
-    assert!(!svc.accounts().is_open("Assets:NinetyEight"));
-    assert!(svc.accounts().is_open("Assets:NinetySeven"));
-    assert_eq!(svc.quarantined_count(), 2);
+    let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();
+    service.set_signer(marker_signer());
+    assert_eq!(service.finalize_operator_input(), 2);
+    assert!(transaction_named(&service, "ninety-seven").is_none());
+    let adopted = transaction_named(&service, "ninety-six").unwrap();
+    assert_eq!(
+        adopted.metadata().len(),
+        MAXIMUM_METADATA_KEYS_PER_DIRECTIVE
+    );
+    assert!(!service.accounts().is_open("Assets:NinetyEight"));
+    assert!(service.accounts().is_open("Assets:NinetySeven"));
+    assert_eq!(service.quarantined_count(), 2);
     remove_ledger_and_journal(&path);
 
     // Live.
-    let (mut svc, path) = setup_with_signed_accounts();
+    let (mut service, path) = setup_with_signed_accounts();
     append_to_file(&path, &with_keys("ninety-seven", 97));
-    let result = svc.reconcile_file().unwrap();
+    let result = service.reconcile_file().unwrap();
     assert_eq!((result.new_directives, result.rejected), (0, 1));
     append_to_file(&path, &with_keys("ninety-six", 96));
-    assert_eq!(svc.reconcile_file().unwrap().new_directives, 1);
-    let adopted = transaction_named(&svc, "ninety-six").unwrap();
-    assert_eq!(adopted.metadata().len(), MAX_METADATA_KEYS_PER_DIRECTIVE);
+    assert_eq!(service.reconcile_file().unwrap().new_directives, 1);
+    let adopted = transaction_named(&service, "ninety-six").unwrap();
+    assert_eq!(
+        adopted.metadata().len(),
+        MAXIMUM_METADATA_KEYS_PER_DIRECTIVE
+    );
     assert!(
         enforce_resource_limits_for(adopted, ResourceRule::History).is_ok(),
         "what was signed is what a peer admits"
@@ -561,12 +605,12 @@ fn m55_operator_input_is_counted_as_stored_on_both_file_paths() {
 /// Unicode-account wording — and its descendants are quarantined with
 /// it and stay quarantined across a live reconcile.
 ///
-/// Bug-catch: drop `amount_cap_refused_block_ids` from boot and the child
+/// Bug-catch: drop `amount_cap_refused_block_identifiers` from boot and the child
 /// is served with a dangling parent.
 #[test]
 fn m52_an_amount_past_the_cap_in_history_takes_its_descendants_with_it_loudly() {
-    let (svc, path) = setup_with_signed_accounts();
-    drop(svc);
+    let (service, path) = setup_with_signed_accounts();
+    drop(service);
     let posting = |account: &str, number: rust_decimal::Decimal| Posting {
         account: account.to_owned(),
         amount: Some(Amount {
@@ -578,7 +622,7 @@ fn m52_an_amount_past_the_cap_in_history_takes_its_descendants_with_it_loudly() 
         metadata: BTreeMap::new(),
     };
     let over = rust_decimal::Decimal::from_str_exact("50000000000000000000000").unwrap();
-    let x = marker_signed(Directive::Transaction(Transaction {
+    let record_x = marker_signed(Directive::Transaction(Transaction {
         date: make_date(2024, 2, 1),
         flag: Flag::Complete,
         payee: None,
@@ -595,31 +639,32 @@ fn m52_an_amount_past_the_cap_in_history_takes_its_descendants_with_it_loudly() 
             (ENVELOPE_KEY_PARENTS.to_owned(), String::new()),
         ]),
     }));
-    let x_id = compute_content_id(&x);
-    let child = signed_history_transaction("child of X", 2, ("Assets:Cash", "USD"), &x_id, 11);
+    let x_identifier = compute_content_identifier(&record_x);
+    let child =
+        signed_history_transaction("child of X", 2, ("Assets:Cash", "USD"), &x_identifier, 11);
     append_to_file(
         &path,
-        &format!("\n{}", full_file_serialize(&[x, child.clone()], &[])),
+        &format!("\n{}", full_file_serialize(&[record_x, child.clone()], &[])),
     );
 
     let (booted, logged) =
         capture_warnings(|| LedgerService::boot(path.clone(), "test-peer".to_owned()));
-    let mut svc = booted.unwrap();
-    svc.set_signer(marker_signer());
+    let mut service = booted.unwrap();
+    service.set_signer(marker_signer());
     assert!(
-        logged.contains("(M-52, M-50, H-08)") && logged.contains(&x_id),
+        logged.contains("(M-52, M-50, H-08)") && logged.contains(&x_identifier),
         "{logged}"
     );
     assert!(!logged.contains("Unicode account name"), "{logged}");
-    assert!(transaction_named(&svc, "child of X").is_none());
-    assert!(svc
-        .quarantined_ids()
-        .contains(&compute_content_id(&child).as_str()));
+    assert!(transaction_named(&service, "child of X").is_none());
+    assert!(service
+        .quarantined_identifiers()
+        .contains(&compute_content_identifier(&child).as_str()));
 
-    svc.compact().unwrap();
+    service.compact().unwrap();
     append_to_file(&path, &h22_hand_line("hand after M-52", None));
-    assert_eq!(svc.reconcile_file().unwrap().new_directives, 1);
-    assert!(transaction_named(&svc, "child of X").is_none());
+    assert_eq!(service.reconcile_file().unwrap().new_directives, 1);
+    assert!(transaction_named(&service, "child of X").is_none());
     assert!(std::fs::read_to_string(&path)
         .unwrap()
         .contains("X pre-upgrade"));
