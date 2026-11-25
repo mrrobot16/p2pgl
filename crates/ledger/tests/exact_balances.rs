@@ -59,7 +59,7 @@ use ledger::serialize::economic_canonical_serialize;
 use ledger::service::{LedgerService, PostingInput, ServiceError, TransactionInput};
 use ledger::verify::verify_dag;
 use proptest::prelude::*;
-use proptest::test_runner::Config as ProptestConfig;
+use proptest::test_runner::Config as ProptestConfiguration;
 use rust_decimal::Decimal;
 
 // ─── The independent oracle ──────────────────────────────────────────────────
@@ -902,18 +902,18 @@ fn over_cap_amount() -> impl Strategy<Value = Decimal> {
 /// `PROPTEST_CASES` overrides every property's case count (the design asks for
 /// a 100,000-case run before landing and nightly), since an explicit `cases`
 /// here would otherwise shadow the environment.
-fn configuration(cases: u32) -> ProptestConfig {
+fn configuration(cases: u32) -> ProptestConfiguration {
     let cases = std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(cases);
-    ProptestConfig {
+    ProptestConfiguration {
         cases,
         // The rounded-branch property rejects the cases that fit (about half).
         max_global_rejects: cases.saturating_mul(4).max(1024),
         failure_persistence: None,
         max_shrink_iters: 256,
-        ..ProptestConfig::default()
+        ..ProptestConfiguration::default()
     }
 }
 
@@ -1850,7 +1850,7 @@ fn i256_as_big(value: I256) -> Big {
 }
 
 /// `2^bits` in the oracle.
-fn two_pow(bits: usize) -> Big {
+fn two_to_the(bits: usize) -> Big {
     let mut limbs = vec![0u64; bits / 64];
     limbs.push(1u64 << (bits % 64));
     Big::from_base_2_64_limbs(false, &limbs)
@@ -1858,7 +1858,7 @@ fn two_pow(bits: usize) -> Big {
 
 /// Whether `|value| ≤ 2^256 − 1`, the magnitude `I256` holds.
 fn fits_256_bits(value: &Big) -> bool {
-    value.magnitude().compare(&two_pow(256)) == std::cmp::Ordering::Less
+    value.magnitude().compare(&two_to_the(256)) == std::cmp::Ordering::Less
 }
 
 /// A signed `i128` (weighted to its edges and to the `Decimal` mantissa
@@ -1936,11 +1936,11 @@ proptest! {
 
         // ÷ 10^dropped: exactly, and rounded half to even on the magnitude.
         prop_assert_eq!(
-            wide_a.div_pow10_exact(dropped).map(i256_as_big),
+            wide_a.divide_by_power_of_ten_exact(dropped).map(i256_as_big),
             big_x.divide_by_power_of_ten_exactly(dropped)
         );
         prop_assert_eq!(
-            i256_as_big(wide_a.div_pow10_round_half_even(dropped)),
+            i256_as_big(wide_a.divide_by_power_of_ten_round_half_even(dropped)),
             big_x.divide_by_power_of_ten_half_even(dropped)
         );
 
@@ -1951,7 +1951,7 @@ proptest! {
             let half = I256::from_i128(sign).checked_multiply_by_power_of_ten(dropped - 1).expect("fits");
             if let Some(tie) = wide_a.checked_multiply_by_power_of_ten(dropped).and_then(|shifted| shifted.checked_add(half)) {
                 let big_tie = i256_as_big(tie);
-                let rounded = tie.div_pow10_round_half_even(dropped);
+                let rounded = tie.divide_by_power_of_ten_round_half_even(dropped);
                 prop_assert_eq!(i256_as_big(rounded), big_tie.divide_by_power_of_ten_half_even(dropped));
                 let odd = shift_a == 0 && operand_a % 2 != 0;
                 let even_neighbour = if odd {
@@ -2187,10 +2187,10 @@ fn i1_accepts_an_exact_imbalance_below_the_28th_place_because_weights_are_rounde
         metadata: BTreeMap::new(),
     };
     let mut accounts = transfer_accounts();
-    let Directive::Open(ref crypto) = open("Assets:Crypto", BTreeMap::new()) else {
+    let Directive::Open(ref cryptocurrency_open) = open("Assets:Crypto", BTreeMap::new()) else {
         unreachable!("open() builds an Open");
     };
-    accounts.record_open(crypto, "open-crypto");
+    accounts.record_open(cryptocurrency_open, "open-crypto");
     let transaction = |postings: Vec<Posting>| Transaction {
         date: date(2024, 2, 1),
         flag: Flag::Complete,
@@ -2296,16 +2296,16 @@ fn the_partial_posting_limit_is_unreachable_and_the_fold_fits_256_bits() {
         partial = partial.add(&partial);
     }
     assert_eq!(
-        partial.compare(&two_pow(127)),
+        partial.compare(&two_to_the(127)),
         std::cmp::Ordering::Less,
         "a full partial fits an i128"
     );
     let mut fold = Big::zero();
     for _ in 0..29 {
-        fold = fold.add(&two_pow(127).times_power_of_ten(28));
+        fold = fold.add(&two_to_the(127).times_power_of_ten(28));
     }
     assert_eq!(
-        fold.compare(&two_pow(256)),
+        fold.compare(&two_to_the(256)),
         std::cmp::Ordering::Less,
         "29 partials at scale 28 fit an I256"
     );
@@ -3000,6 +3000,7 @@ fn capture_warnings<T>(body: impl FnOnce() -> T) -> (T, String) {
     let buffer = Buffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(buffer.clone())
+        .without_time()
         .with_ansi(false)
         .with_max_level(tracing::Level::WARN)
         .finish();

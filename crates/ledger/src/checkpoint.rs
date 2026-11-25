@@ -827,15 +827,15 @@ mod tests {
     /// - only the asserted currency is compared.
     #[test]
     fn test_batched_assertions_match_per_assertion_evaluation() {
-        let jan1 = make_date(2024, 1, 1);
-        let jan10 = make_date(2024, 1, 10);
-        let jan20 = make_date(2024, 1, 20);
+        let january_1 = make_date(2024, 1, 1);
+        let january_10 = make_date(2024, 1, 10);
+        let january_20 = make_date(2024, 1, 20);
 
         let directives = vec![
             // Two transactions on the same date, plus a later one and a
             // second currency on the same account.
             Directive::Transaction(Transaction {
-                date: jan10,
+                date: january_10,
                 flag: Flag::Complete,
                 payee: None,
                 narration: Some("deposit".to_owned()),
@@ -848,7 +848,7 @@ mod tests {
                 metadata: BTreeMap::new(),
             }),
             Directive::Transaction(Transaction {
-                date: jan10,
+                date: january_10,
                 flag: Flag::Complete,
                 payee: None,
                 narration: Some("same-day second leg".to_owned()),
@@ -863,10 +863,10 @@ mod tests {
                 metadata: BTreeMap::new(),
             }),
             Directive::Transaction(Transaction {
-                date: jan20,
+                date: january_20,
                 flag: Flag::Complete,
                 payee: None,
-                narration: Some("later, must not count on jan10".to_owned()),
+                narration: Some("later, must not count on january_10".to_owned()),
                 tags: vec![],
                 links: vec![],
                 postings: vec![
@@ -877,13 +877,13 @@ mod tests {
             }),
             // Assertions, deliberately out of date order so the batch has to
             // sort them, and including two on the same date.
-            balance_at(jan20, "Assets:Cash", dec!(1525), "USD"),
-            balance_at(jan10, "Assets:Cash", dec!(1025), "USD"), // `<= date`: same-day postings count.
-            balance_at(jan10, "Assets:Cash", dec!(7), "EUR"),    // Same date, other currency.
-            balance_at(jan10, "Assets:Cash", dec!(999), "USD"),  // Same date, wrong: must fail.
-            balance_at(jan1, "Assets:Cash", dec!(0), "USD"),     // Before any posting: 0.
-            balance_at(jan20, "Assets:Unknown", dec!(0), "USD"), // Never posted to: 0.
-            balance_at(jan20, "Assets:Unknown", dec!(1), "USD"), // ... so this fails.
+            balance_at(january_20, "Assets:Cash", dec!(1525), "USD"),
+            balance_at(january_10, "Assets:Cash", dec!(1025), "USD"), // `<= date`: same-day postings count.
+            balance_at(january_10, "Assets:Cash", dec!(7), "EUR"),    // Same date, other currency.
+            balance_at(january_10, "Assets:Cash", dec!(999), "USD"), // Same date, wrong: must fail.
+            balance_at(january_1, "Assets:Cash", dec!(0), "USD"),    // Before any posting: 0.
+            balance_at(january_20, "Assets:Unknown", dec!(0), "USD"), // Never posted to: 0.
+            balance_at(january_20, "Assets:Unknown", dec!(1), "USD"), // ... so this fails.
         ];
 
         let model = ReadModel::build(&directives);
@@ -929,11 +929,11 @@ mod tests {
     /// per-assertion one.
     #[test]
     fn test_batched_assertions_match_after_backdated_incremental_append() {
-        let jan10 = make_date(2024, 1, 10);
-        let jan20 = make_date(2024, 1, 20);
+        let january_10 = make_date(2024, 1, 10);
+        let january_20 = make_date(2024, 1, 20);
 
         let built = vec![Directive::Transaction(Transaction {
-            date: jan20,
+            date: january_20,
             flag: Flag::Complete,
             payee: None,
             narration: Some("booted".to_owned()),
@@ -949,7 +949,7 @@ mod tests {
 
         // Arrives later, dated earlier: appended past the sorted prefix.
         let backdated = Directive::Transaction(Transaction {
-            date: jan10,
+            date: january_10,
             flag: Flag::Complete,
             payee: None,
             narration: Some("backdated".to_owned()),
@@ -964,8 +964,8 @@ mod tests {
         model.index_directive(&backdated);
 
         let assertions = vec![
-            balance_at(jan20, "Assets:Cash", dec!(1500), "USD"),
-            balance_at(jan10, "Assets:Cash", dec!(1000), "USD"),
+            balance_at(january_20, "Assets:Cash", dec!(1500), "USD"),
+            balance_at(january_10, "Assets:Cash", dec!(1000), "USD"),
         ];
 
         let batched = evaluate_all_assertions(&assertions, &model);

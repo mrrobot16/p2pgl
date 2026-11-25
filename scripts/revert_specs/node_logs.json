@@ -495,5 +495,19 @@
         "fields_say_what_ran_whatever_the_client_named_it"
       ]
     ]
+  },
+  "NL-R34-captured-lines-timed": {
+    "file": "crates/gl-node/src/test_support.rs",
+    "old": "        .without_time()\n        .with_env_filter(tracing_subscriber::EnvFilter::new(directives))",
+    "new": "        .with_env_filter(tracing_subscriber::EnvFilter::new(directives))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "captured_lines_carry_no_time"
+      ]
+    ]
   }
 }

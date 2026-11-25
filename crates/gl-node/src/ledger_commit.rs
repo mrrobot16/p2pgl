@@ -714,14 +714,14 @@ fn local_write_record_bytes(
             _ => return None,
         }
     }
-    let content_id = LedgerService::content_identifier(&directive);
-    if service.contains_directive(&content_id) {
+    let content_identifier = LedgerService::content_identifier(&directive);
+    if service.contains_directive(&content_identifier) {
         return None;
     }
     let parents = if is_transaction {
         let parents = service
             .dag()
-            .heads_admissible_as_parents_of(&content_id)
+            .heads_admissible_as_parents_of(&content_identifier)
             .join(",");
         envelope.insert(parents_key.to_owned(), parents.clone());
         parents
@@ -730,7 +730,7 @@ fn local_write_record_bytes(
     };
     if let Some(signature) = signer.and_then(|provider| {
         provider.sign(&SignableMessage {
-            content_identifier: &content_id,
+            content_identifier: &content_identifier,
             is_transaction,
             parents: &parents,
             lamport: &lamport,
@@ -2013,14 +2013,14 @@ mod tests {
         let calibration = directory.path().join("calibration.bean");
         let base = cap - 60_000;
         let canonical = {
-            let mut svc = m74_base(&calibration, base);
+            let mut service = m74_base(&calibration, base);
             let mut file = std::fs::OpenOptions::new()
                 .append(true)
                 .open(&calibration)
                 .unwrap();
             std::io::Write::write_all(&mut file, m74_hand_lines(hand).as_bytes()).unwrap();
-            svc.reconcile_file().unwrap();
-            svc.canonical_bytes() as usize
+            service.reconcile_file().unwrap();
+            service.canonical_bytes() as usize
         };
         let path = directory.path().join("m74.bean");
         let service = m74_base(&path, base + (cap - 60 - canonical));
@@ -2044,8 +2044,9 @@ mod tests {
             true,
             None,
         );
-        let cash = |svc: &LedgerService| {
-            svc.read_model()
+        let cash = |service: &LedgerService| {
+            service
+                .read_model()
                 .account_balance("Assets:Cash", None)
                 .and_then(|entry| entry.balances.get("USD").map(|balance| balance.to_string()))
         };

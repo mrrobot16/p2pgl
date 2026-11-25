@@ -437,7 +437,9 @@ impl ExactAmount {
         }
         for coarser in (0..scale).rev() {
             let dropped = scale - coarser;
-            let rounded = self.mantissa.div_pow10_round_half_even(dropped);
+            let rounded = self
+                .mantissa
+                .divide_by_power_of_ten_round_half_even(dropped);
             if let Some(mantissa) = rounded.to_i128_within(DECIMAL_MANTISSA_MAXIMUM) {
                 return Ok(Reported {
                     value: Decimal::from_i128_with_scale(mantissa, coarser),
@@ -1708,13 +1710,13 @@ mod tests {
     /// that exists but has nothing yet, and an account that never appears.
     #[test]
     fn test_batched_sweep_matches_account_balance_per_query() {
-        let jan10 = make_date(2024, 1, 10);
-        let jan20 = make_date(2024, 1, 20);
-        let jan31 = make_date(2024, 1, 31);
+        let january_10 = make_date(2024, 1, 10);
+        let january_20 = make_date(2024, 1, 20);
+        let january_31 = make_date(2024, 1, 31);
 
         let directives = vec![
             make_transaction(
-                jan10,
+                january_10,
                 "deposit",
                 vec![
                     ("Assets:Cash", dec!(1000), "USD"),
@@ -1722,7 +1724,7 @@ mod tests {
                 ],
             ),
             make_transaction(
-                jan10,
+                january_10,
                 "same day, second currency",
                 vec![
                     ("Assets:Cash", dec!(7), "EUR"),
@@ -1730,7 +1732,7 @@ mod tests {
                 ],
             ),
             make_transaction(
-                jan20,
+                january_20,
                 "later",
                 vec![
                     ("Assets:Cash", dec!(500), "USD"),
@@ -1741,13 +1743,13 @@ mod tests {
         let model = ReadModel::build(&directives);
 
         let queries = [
-            ("Assets:Cash", jan31),
-            ("Assets:Cash", jan10), // `<= date`: jan10's postings count.
-            ("Equity:Opening", jan10),
-            ("Assets:Cash", jan10),    // Same account, same date, repeated.
-            ("Expenses:Rent", jan10),  // Exists later, nothing yet here.
-            ("Assets:Nowhere", jan31), // Never posted to at all.
-            ("Assets:Cash", jan20),
+            ("Assets:Cash", january_31),
+            ("Assets:Cash", january_10), // `<= date`: january_10's postings count.
+            ("Equity:Opening", january_10),
+            ("Assets:Cash", january_10), // Same account, same date, repeated.
+            ("Expenses:Rent", january_10), // Exists later, nothing yet here.
+            ("Assets:Nowhere", january_31), // Never posted to at all.
+            ("Assets:Cash", january_20),
         ];
 
         let batched = model.balances_at_dates(&queries);
@@ -1771,7 +1773,7 @@ mod tests {
         assert_eq!(usd(&batched.entries[3]), dec!(1000));
         assert!(
             batched.entries[4].is_none(),
-            "no postings on or before jan10"
+            "no postings on or before january_10"
         );
         assert!(batched.entries[5].is_none(), "account never appears");
         assert_eq!(usd(&batched.entries[6]), dec!(1500));
@@ -1790,13 +1792,17 @@ mod tests {
     /// on a fixture this size measures the allocator.
     #[test]
     fn test_batched_sweep_cost_is_independent_of_query_count() {
-        let jan10 = make_date(2024, 1, 10);
-        let jan20 = make_date(2024, 1, 20);
+        let january_10 = make_date(2024, 1, 10);
+        let january_20 = make_date(2024, 1, 20);
 
         let mut directives = Vec::new();
         for index in 0..500 {
             directives.push(make_transaction(
-                if index % 2 == 0 { jan10 } else { jan20 },
+                if index % 2 == 0 {
+                    january_10
+                } else {
+                    january_20
+                },
                 &format!("txn {index}"),
                 vec![
                     ("Assets:Cash", dec!(1), "USD"),
@@ -1806,7 +1812,7 @@ mod tests {
         }
         let model = ReadModel::build(&directives);
 
-        let one = [("Assets:Cash", jan20)];
+        let one = [("Assets:Cash", january_20)];
         let many: Vec<(&str, NaiveDate)> = (0..20_000)
             .map(|index| {
                 (
@@ -1815,7 +1821,11 @@ mod tests {
                     } else {
                         "Assets:Planted"
                     },
-                    if index % 7 == 0 { jan10 } else { jan20 },
+                    if index % 7 == 0 {
+                        january_10
+                    } else {
+                        january_20
+                    },
                 )
             })
             .collect();
@@ -1834,12 +1844,12 @@ mod tests {
     /// needed is not done.
     #[test]
     fn test_batched_sweep_stops_at_the_latest_query_date() {
-        let jan10 = make_date(2024, 1, 10);
-        let jan20 = make_date(2024, 1, 20);
+        let january_10 = make_date(2024, 1, 10);
+        let january_20 = make_date(2024, 1, 20);
 
         let directives = vec![
             make_transaction(
-                jan10,
+                january_10,
                 "early",
                 vec![
                     ("Assets:Cash", dec!(1), "USD"),
@@ -1847,7 +1857,7 @@ mod tests {
                 ],
             ),
             make_transaction(
-                jan20,
+                january_20,
                 "late",
                 vec![
                     ("Assets:Cash", dec!(1), "USD"),
@@ -1859,13 +1869,13 @@ mod tests {
 
         assert_eq!(
             model
-                .balances_at_dates(&[("Assets:Cash", jan10)])
+                .balances_at_dates(&[("Assets:Cash", january_10)])
                 .postings_visited,
             2
         );
         assert_eq!(
             model
-                .balances_at_dates(&[("Assets:Cash", jan20)])
+                .balances_at_dates(&[("Assets:Cash", january_20)])
                 .postings_visited,
             4
         );
@@ -1876,11 +1886,11 @@ mod tests {
     /// must re-order before walking, or it silently drops the backdated entry.
     #[test]
     fn test_batched_sweep_handles_out_of_order_transactions() {
-        let jan10 = make_date(2024, 1, 10);
-        let jan20 = make_date(2024, 1, 20);
+        let january_10 = make_date(2024, 1, 10);
+        let january_20 = make_date(2024, 1, 20);
 
         let mut model = ReadModel::build(&[make_transaction(
-            jan20,
+            january_20,
             "booted",
             vec![
                 ("Assets:Cash", dec!(500), "USD"),
@@ -1888,7 +1898,7 @@ mod tests {
             ],
         )]);
         model.index_directive(&make_transaction(
-            jan10,
+            january_10,
             "backdated arrival",
             vec![
                 ("Assets:Cash", dec!(1000), "USD"),
@@ -1896,7 +1906,7 @@ mod tests {
             ],
         ));
 
-        let queries = [("Assets:Cash", jan10), ("Assets:Cash", jan20)];
+        let queries = [("Assets:Cash", january_10), ("Assets:Cash", january_20)];
         let batched = model.balances_at_dates(&queries);
         let one_by_one: Vec<Option<AccountBalanceEntry>> = queries
             .iter()

@@ -17,9 +17,13 @@ every screen is covered.
   creates companies there), committed; a test fails when either differs
   from what the node builds and says how to regenerate them (`cargo xtask
   schema`). The UI generates its client from them.
-- **Who am I.** A `me` query: the caller's name and role, the ledger's name
-  and label, so a UI can sign in and name the company. A label set when an
-  operator adds a ledger.
+- **Who am I.** A `me` query: the caller's role (`OPERATOR` for the node's
+  key), name, user id and key expiry, every root field the key may run on
+  this company, and the company's name and label, so a UI can sign in, show
+  only what the key can do and name the company. The label is a ledger
+  record (`event "openledger-label"`), set at creation or later by an admin,
+  replicated like the access records (maintainer, 2026-11-25). Exact schema
+  below, *Unit 2*.
 - **Generic metadata (decision 13).** `metadata: [{key, value}]` in and out
   on `openAccount`, `TransactionInput`, `PostingInput`, `Account`,
   `Transaction` and `Posting`. gl-node checks the key's form, refuses
@@ -40,9 +44,13 @@ every screen is covered.
   (the books as corrected, without envelope metadata, with `documents/`);
   adding entries from a file, each appended, signed and attributed as
   `appendTransaction`, a failing file adding nothing.
-- **Companies.** Nothing new on the node: the UI creates one with the
-  operator key (`addLedger`, then `grantAccess`) on `/node/graphql`, which
-  the CORS layer already covers.
+- **Companies.** The UI creates one with the operator key (`addLedger`,
+  then `grantAccess`) on `/node/graphql`, which the CORS layer already
+  covers. The installer's proxy forwards only `/graphql`, `/ledgers/*` and
+  `/health`, so on an installed server that needs step 2b: forwarding
+  `/node/graphql` when the operator turns it on (maintainer, 2026-11-25).
+  Until then, and on servers that leave it off, companies are made with
+  `openledger company add`.
 - **Corrections (entry 014).** A reversal plus a replacement entry, so plain
   Beancount sums agree; the replaced entry keeps its `ui-id`, so the UI's
   row is the same row. Void, reverse, delete, edits of metadata or
@@ -73,7 +81,11 @@ checks, README and CHANGELOG (*Added*), the schema file updated. Steps 1–8
 are this entry's; the rest are entries of their own or units after them.
 
 1. **Schema file** and the test that keeps it current.
-2. **`me`** and the ledger label.
+2. **`me`** and the ledger label, and CORS answers a preflight with
+   `Access-Control-Max-Age`.
+   2b. **The node endpoint through the installer's proxy, opt-in**: off on
+   new and upgraded servers until the operator turns it on; OPERATIONS
+   says what typing the operator key into a browser means.
 3. **Account metadata** — fixes the metadata names and formats.
 4. **Entry and posting metadata**, links readable, the size cap.
 5. **Ledger records and dimensions** — fixes `custom` or `event`.
@@ -98,6 +110,95 @@ tests the path from Vercel: one call per area against a real node, over
 HTTPS, with CORS and a key. The UI repo keeps its own plan and a parity
 checklist per area.
 
+## Unit 2: what it adds to the schema
+
+Written before the code, for the UI to read (maintainer, 2026-11-25: the UI
+builds only on what the node has shipped, so it reads this now and builds
+it once unit 2 is committed). Decided 2026-11-25: the label is a ledger
+record; `me` gives the role, with `OPERATOR` for the node's key, and the
+field names the key may run.
+
+A company's endpoint (`docs/api/schema.graphql`):
+
+```graphql
+"""What a key is on this company."""
+enum CallerRole {
+	READ
+	WRITE
+	ADMIN
+	"""The node's own key: everything, on every company of this node."""
+	OPERATOR
+}
+
+"""Who is calling, and what they may do here."""
+type Me {
+	"""The company's name: the one in the URL."""
+	ledger: String!
+	"""The company's display label; none until one is set (show `ledger`)."""
+	label: String
+	role: CallerRole!
+	"""The person's user id; none for the operator key."""
+	userId: String
+	"""The person's name; none for the operator key."""
+	name: String
+	"""The last day the key works; none when it does not expire."""
+	expires: Date
+	"""
+	Every root query and mutation of this endpoint the key may run, by
+	field name, sorted. A field listed can still fail for another reason
+	(Plaid off, a bad argument); one not listed answers `FORBIDDEN`.
+	"""
+	allowedFields: [String!]!
+}
+
+# QueryRoot gains (any key):
+me: Me!
+
+# MutationRoot gains (admin or operator):
+"""
+Set the company's display label: 1–100 characters, no space at either
+end, no control or invisible character (the rule for a person's name).
+Refused with `INVALID_INPUT`. Returns the label.
+"""
+setLabel(label: String!): String!
+```
+
+The node endpoint (`docs/api/node-schema.graphql`):
+
+```graphql
+# LedgerInfo gains:
+"""The company's display label; none until one is set, or when not served."""
+label: String
+
+# addLedger gains an argument: the first label record, written once the
+# company starts (same rule as setLabel; refused before anything is made).
+addLedger(name: String!, settings: String, newMeshPorts: String, label: String): LedgerInfo!
+```
+
+The rest of the unit:
+
+- **The record:** `YYYY-MM-DD event "openledger-label" "Acme Plumbing LLC"`,
+  dated the day it is set, signed and replicated as any entry. The latest
+  wins in the order the access records use (lamport, then content id), so
+  every node of the mesh shows the same label. Any node of the mesh may
+  write one (unlike access records, `auth.adminNodes` does not apply). A
+  line typed into the `.bean` is operator input, as for any record. Unit
+  5's choice between `custom` and `event` for the UI's records is still
+  open; the label follows the access records.
+- **`me` for the operator key:** role `OPERATOR`, no user id, name or
+  expiry, every field. A loopback node with auth off answers the same, less
+  the admin API it refuses there (`NO_ACCESS_LIST`).
+- **`allowedFields`** comes from the rule `AccessControl` enforces
+  (`ADMIN_FIELDS`, `WRITE_QUERY_FIELDS`, the operation type), so the two
+  cannot disagree; a test checks every root field of the schema against it.
+- **CLI:** `gl-node ledger add NAME --label "…"` and `openledger company
+  add NAME --label "…"`.
+- **CORS:** the preflight answer carries `Access-Control-Max-Age: 7200`
+  (two hours, the most Chromium keeps). A browser that cached it still
+  sends the real request, and the request guard still refuses an origin
+  that left the list.
+- **`setLabel`** joins `ADMIN_FIELDS`.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,
@@ -119,7 +220,9 @@ checklist per area.
   gate a public site's calls to private addresses. Server nodes with the
   installer's HTTPS (005) are fine; desk machines need checking.
 - **The operator key in a browser** opens every ledger on the node: the UI
-  asks for it only to create a company and keeps it nowhere.
+  asks for it only to create a company and keeps it nowhere, and an
+  installed server takes it from a browser only once its operator turns
+  the node endpoint on (step 2b).
 - **Parity is large:** about 20 areas. Each area is its own unit with its
   own checklist, so the work stays reviewable.
 

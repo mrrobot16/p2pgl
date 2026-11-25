@@ -222,5 +222,61 @@
         "the_git_guard_decides_every_case"
       ]
     ]
+  },
+  "X-R7-names-bindings-unread": {
+    "file": "xtask/src/names.rs",
+    "old": "        self.check(&node.ident);\n        syn::visit::visit_pat_ident(self, node);",
+    "new": "        syn::visit::visit_pat_ident(self, node);",
+    "runs": [
+      [
+        "-p",
+        "xtask",
+        "--bin",
+        "xtask",
+        "a_binding_with_an_abbreviation_is_found"
+      ]
+    ]
+  },
+  "X-R8-names-camel-case-one-word": {
+    "file": "xtask/src/names.rs",
+    "old": "        if !is_mixed_case {\n            words.push(part.to_owned());",
+    "new": "        if !is_mixed_case || is_mixed_case {\n            words.push(part.to_owned());",
+    "runs": [
+      [
+        "-p",
+        "xtask",
+        "--bin",
+        "xtask",
+        "items_fields_and_parameters_with_an_abbreviation_are_found"
+      ]
+    ]
+  },
+  "X-R9-names-digits-hide-an-abbreviation": {
+    "file": "xtask/src/names.rs",
+    "old": "            if without_digits.len() < lowered.len() {\n                lookup(without_digits)\n            } else {",
+    "new": "            if without_digits.len() > lowered.len() {\n                lookup(without_digits)\n            } else {",
+    "runs": [
+      [
+        "-p",
+        "xtask",
+        "--bin",
+        "xtask",
+        "a_number_after_an_abbreviation_still_counts"
+      ]
+    ]
+  },
+  "X-R10-names-trait-impl-items-checked": {
+    "file": "xtask/src/names.rs",
+    "old": "        self.in_trait_impl = node.trait_.is_some();",
+    "new": "        self.in_trait_impl = false;\n        let _ = &node.trait_;",
+    "runs": [
+      [
+        "-p",
+        "xtask",
+        "--bin",
+        "xtask",
+        "a_trait_impl_keeps_the_trait_names"
+      ]
+    ]
   }
 }

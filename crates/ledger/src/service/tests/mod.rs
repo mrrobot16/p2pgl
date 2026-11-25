@@ -103,6 +103,7 @@ fn capture_logs_at<T>(level: tracing::Level, body: impl FnOnce() -> T) -> (T, St
     let buffer = SharedBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(buffer.clone())
+        .without_time()
         .with_ansi(false)
         .with_max_level(level)
         .finish();

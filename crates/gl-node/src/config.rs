@@ -5231,6 +5231,7 @@ mod tests {
         let buffer = SharedBuffer::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(buffer.clone())
+            .without_time()
             .with_ansi(false)
             .with_max_level(tracing::Level::WARN)
             .finish();

@@ -73,6 +73,8 @@ HTTP, iroh P2P, config), `security` (signing). Design and audit history live in
   crate, and acronyms such as `url` and `json`. A renamed field or argument
   that serde or GraphQL sees keeps its outside name with
   `#[serde(rename = "…")]` or `#[graphql(name = "…")]`.
+  `cargo xtask names` (in the gate) refuses a defined name that holds an
+  abbreviation and says what to write; add a new abbreviation to its list.
 - Hooks rustfmt `.rs` files edited with Edit/Write. Files changed from Bash
   or a script are not formatted: run `cargo fmt --all`.
 

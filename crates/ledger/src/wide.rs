@@ -19,7 +19,7 @@
 use std::cmp::Ordering;
 
 /// `10^19`, the largest power of ten a `u64` holds.
-const TEN_POW_19: u64 = 10_000_000_000_000_000_000;
+const TEN_TO_THE_19: u64 = 10_000_000_000_000_000_000;
 
 /// A signed 256-bit integer (sign and magnitude).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -92,19 +92,19 @@ impl I256 {
     }
 
     /// `self / 10^exponent` when that division leaves no remainder.
-    pub fn div_pow10_exact(self, exponent: u32) -> Option<I256> {
-        let division = divide_by_pow10(&self.limbs, exponent);
+    pub fn divide_by_power_of_ten_exact(self, exponent: u32) -> Option<I256> {
+        let division = divide_by_power_of_ten(&self.limbs, exponent);
         (!division.sticky && division.top_remainder == 0)
             .then(|| I256::with_sign(self.negative, division.quotient))
     }
 
     /// `self / 10^exponent`, rounded half to even on the magnitude (so the
     /// rounding is symmetric in the sign — `rust_decimal`'s own rule).
-    pub fn div_pow10_round_half_even(self, exponent: u32) -> I256 {
+    pub fn divide_by_power_of_ten_round_half_even(self, exponent: u32) -> I256 {
         if exponent == 0 {
             return self;
         }
-        let division = divide_by_pow10(&self.limbs, exponent);
+        let division = divide_by_power_of_ten(&self.limbs, exponent);
         // Half the divisor, in the units of the top remainder chunk.
         let half = 5 * 10u64.pow(division.top_digits - 1);
         let round_up = match division.top_remainder.cmp(&half) {
@@ -236,7 +236,7 @@ struct PowerOfTenDivision {
 /// Divide by `10^exponent` in steps of at most `10^19`, lowest digits first,
 /// so the last step's remainder is the remainder's leading digits and every
 /// earlier one only matters as "non-zero" (the sticky bit).
-fn divide_by_pow10(limbs: &[u64; 4], mut exponent: u32) -> PowerOfTenDivision {
+fn divide_by_power_of_ten(limbs: &[u64; 4], mut exponent: u32) -> PowerOfTenDivision {
     let mut quotient = *limbs;
     let mut sticky = false;
     let mut top_remainder = 0;
@@ -244,7 +244,7 @@ fn divide_by_pow10(limbs: &[u64; 4], mut exponent: u32) -> PowerOfTenDivision {
     while exponent > 0 {
         let step = exponent.min(19);
         let divisor = if step == 19 {
-            TEN_POW_19
+            TEN_TO_THE_19
         } else {
             10u64.pow(step)
         };
@@ -362,16 +362,16 @@ mod tests {
     fn division_by_powers_of_ten() {
         let digits = "12345678901234567890123456789012345678901234567891";
         let value = big(&format!("{digits}0000000000"));
-        assert_eq!(value.div_pow10_exact(10), Some(big(digits)));
-        assert_eq!(value.div_pow10_exact(11), None);
+        assert_eq!(value.divide_by_power_of_ten_exact(10), Some(big(digits)));
+        assert_eq!(value.divide_by_power_of_ten_exact(11), None);
         assert_eq!(
-            value.negated().div_pow10_exact(10),
+            value.negated().divide_by_power_of_ten_exact(10),
             Some(big(digits).negated())
         );
         let exact = big(&format!("-7{}", "0".repeat(40)));
-        assert_eq!(exact.div_pow10_exact(40), Some(big("-7")));
-        assert_eq!(exact.div_pow10_exact(41), None);
-        assert_eq!(big("42").div_pow10_exact(0), Some(big("42")));
+        assert_eq!(exact.divide_by_power_of_ten_exact(40), Some(big("-7")));
+        assert_eq!(exact.divide_by_power_of_ten_exact(41), None);
+        assert_eq!(big("42").divide_by_power_of_ten_exact(0), Some(big("42")));
     }
 
     #[test]
@@ -395,31 +395,46 @@ mod tests {
             ("9", 1, "1"),
         ];
         for (value, dropped, expected) in cases {
-            let rounded = big(value).div_pow10_round_half_even(dropped);
+            let rounded = big(value).divide_by_power_of_ten_round_half_even(dropped);
             assert_eq!(rounded, big(expected), "{value} / 10^{dropped}");
             assert!(!(rounded.is_zero() && rounded.is_negative()));
         }
         // A tie in the TOP chunk decided by a non-zero digit 19+ places below
         // it (the sticky bit across a 10^19 step).
         let tie = format!("2{}", "5".to_owned() + &"0".repeat(27));
-        assert_eq!(big(&tie).div_pow10_round_half_even(28), big("2"));
+        assert_eq!(
+            big(&tie).divide_by_power_of_ten_round_half_even(28),
+            big("2")
+        );
         let above = format!("2{}", "5".to_owned() + &"0".repeat(26) + "1");
-        assert_eq!(big(&above).div_pow10_round_half_even(28), big("3"));
+        assert_eq!(
+            big(&above).divide_by_power_of_ten_round_half_even(28),
+            big("3")
+        );
         let odd_tie = format!("3{}", "5".to_owned() + &"0".repeat(27));
-        assert_eq!(big(&odd_tie).div_pow10_round_half_even(28), big("4"));
+        assert_eq!(
+            big(&odd_tie).divide_by_power_of_ten_round_half_even(28),
+            big("4")
+        );
         // Exactly 19 and 38 digits (whole steps) and 57 (three steps).
         for dropped in [19u32, 38, 57] {
             let half = format!("1{}", "5".to_owned() + &"0".repeat(dropped as usize - 1));
-            assert_eq!(big(&half).div_pow10_round_half_even(dropped), big("2"));
+            assert_eq!(
+                big(&half).divide_by_power_of_ten_round_half_even(dropped),
+                big("2")
+            );
             let below = format!("1{}", "4".to_owned() + &"9".repeat(dropped as usize - 1));
-            assert_eq!(big(&below).div_pow10_round_half_even(dropped), big("1"));
+            assert_eq!(
+                big(&below).divide_by_power_of_ten_round_half_even(dropped),
+                big("1")
+            );
         }
         // The largest magnitude still rounds without overflow.
         let maximum = big(MAXIMUM_256);
         assert_eq!(
-            maximum.div_pow10_round_half_even(1),
+            maximum.divide_by_power_of_ten_round_half_even(1),
             big("11579208923731619542357098500868790785326998466564056403945758400791312963994")
         );
-        assert_eq!(big("7").div_pow10_round_half_even(0), big("7"));
+        assert_eq!(big("7").divide_by_power_of_ten_round_half_even(0), big("7"));
     }
 }

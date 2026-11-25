@@ -1113,7 +1113,7 @@ fn l64_a_recovery_reload_on_a_healthy_ledger_keeps_the_append_path() {
 /// check tolerates the union of the two sets either way.
 #[cfg(unix)]
 #[test]
-fn m46_a_live_file_replacement_and_a_failed_commit_keep_every_acked_record() {
+fn m46_a_live_file_replacement_and_a_failed_commit_keep_every_acknowledged_record() {
     let directory = t67_directory("m46-replace");
     let path = directory.join("ledger.bean");
     let mut service = LedgerService::boot(path.clone(), "test-peer".to_owned()).unwrap();

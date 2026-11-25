@@ -328,7 +328,7 @@ pub(super) async fn change_access(
         signer.as_deref(),
     )
     .map_err(service_error_to_graphql)?;
-    let content_id = service
+    let content_identifier = service
         .record_access_event_staged(today, action, fields, |identifier, parents, lamport| {
             signer.as_ref().and_then(|provider| {
                 provider.sign(&SignableMessage {
@@ -345,7 +345,7 @@ pub(super) async fn change_access(
         .await
         .map_err(service_error_to_graphql)?;
     // L-18: gossip after the lock is dropped, as every mutation does.
-    let to_gossip = service.get_directive(&content_id).cloned();
+    let to_gossip = service.get_directive(&content_identifier).cloned();
     drop(service);
     commit_pending(ledger, pending, permit)
         .await

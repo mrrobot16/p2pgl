@@ -3,6 +3,7 @@
 //! `scripts/revert_check.sh` and `scripts/measure_ledgers.sh`.
 
 mod measure;
+mod names;
 mod revert_check;
 mod schema;
 
@@ -14,6 +15,7 @@ tools:
   revert-check     revert checks: undo a mechanism in a scratch copy and run the
                    tests that must catch it (run with no arguments for details)
   measure-ledgers  measure a gl-node serving many ledgers (--help for details)
+  names            refuse a defined name that holds an abbreviation (012)
   schema           rewrite the published GraphQL schemas in docs/api from the code";
 
 fn main() -> ExitCode {
@@ -23,6 +25,7 @@ fn main() -> ExitCode {
     match tool.as_deref() {
         Some("revert-check") => revert_check::main(&rest),
         Some("measure-ledgers") => measure::main(&rest),
+        Some("names") => names::main(&rest),
         Some("schema") => schema::main(&rest),
         _ => {
             eprintln!("{USAGE}");

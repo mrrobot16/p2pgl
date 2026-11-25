@@ -10336,10 +10336,10 @@ pub(crate) mod tests {
         wait_until_dialable(&endpoint_client).await;
         wait_until_dialable(&endpoint_source).await;
         {
-            let src = source.read().await;
+            let source_guard = source.read().await;
             let entries = opens
                 .iter()
-                .map(|identifier| entry_for(&src, identifier))
+                .map(|identifier| entry_for(&source_guard, identifier))
                 .collect();
             apply_supply_entries(&handler_client, entries, identifier_source).await;
         }

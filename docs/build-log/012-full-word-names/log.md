@@ -1,6 +1,6 @@
 # Log: no single-letter names in the Rust code
 
-Status: units 1–5 ready to commit (`cargo xtask names` not built).
+Status: units 1–5 done (5617759); unit 6, the abbreviation check, ready to commit.
 
 One entry per commit-sized unit, newest last, written when the unit is ready
 to commit. The commit hash is filled in once the maintainer has committed.
@@ -49,7 +49,7 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** abbreviations in `security` and `xtask` were
   spelled out before the maintainer narrowed 012 to single letters; kept
   (intent.md decision 2). The git guard keeps its names (decision 5).
-- **Commit:** —
+- **Commit:** 5617759 (with units 2–5)
 
 ## 2026-11-25 — Units 2–5: `gl-node`, `p2p`, `ledger`, enforcement
 
@@ -150,4 +150,37 @@ later units rename names it introduced uses of.
   paths and one test message changed), the signed bytes in `signing.rs`,
   every serde and tracing outside name, GraphQL attributes, and no edit
   that is not a rename or a pin.
+- **Commit:** 5617759
+
+## 2026-11-25 — Unit 6: `cargo xtask names`, the abbreviation check
+
+- **What changed:** `cargo xtask names` (`xtask/src/names.rs`) parses every
+  `.rs` file under `crates/` and `xtask/` with `syn` (already in the lock;
+  `proc-macro2`'s `span-locations` for line and column) and refuses a name
+  the code defines that holds a listed abbreviation, with the word to write
+  instead. It reads functions, methods, parameters, every binding (`let`,
+  `for`, `match`, `if let`, closures), fields, variants, types, traits,
+  constants, statics and `use … as` aliases, in all code, so code behind a
+  `#[cfg]` this machine does not build is read too. Not read: module and
+  file names, the items of a trait impl (`fn cmp` in `impl Ord`), generic
+  parameters, macro bodies, comments and strings. The list is the rename's,
+  with `amt`, `acked`, `crypto`, `div`, `mul`, `pow`, `jan`, `feb` added.
+- **The gate** runs it after the anchors (`== names`), in `--quick` too.
+- **What it found:** 33 names the rename had left, which the Perl scans and
+  the review missed: locals the region renamer had refused because the new
+  name was in the region as a path or a field (`content_id` beside
+  `LedgerService::content_identifier`, `mesh_id`, `svc`, `txn`, `src`),
+  the `jan10` dates of two test modules, and `pow`/`div` in `wide.rs`
+  (`divide_by_power_of_ten`, `TEN_TO_THE_19`). All renamed; the renamer now
+  lets a path or field of the new name pass. The tests
+  `m46_…_keep_every_acknowledged_record` and `ten_to_the_21_…` were renamed,
+  and the trackers that cite them follow.
+- **Tests and revert checks:** six tests in `names.rs`; X-R7 (bindings not
+  read), X-R8 (CamelCase read as one word), X-R9 (a number hides an
+  abbreviation) and X-R10 (trait-impl items checked) bite, 4 of 4. By hand:
+  a `let txn = 1;` added to `security` fails `cargo xtask names` at its line
+  (`write transaction`); the file was restored.
+- **Gate:** `scripts/gate.sh` — fmt, clippy, anchors, names, guard ok; 1,790
+  passed, 0 failed, 0 ignored (1,782, the seven tests in `names.rs`, and
+  `captured_lines_carry_no_time` from the separate log-capture fix).
 - **Commit:** —

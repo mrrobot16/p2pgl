@@ -74,6 +74,7 @@ fn warning_subscriber() -> (impl tracing::Subscriber + Send + Sync, SharedBuffer
     let buffer = SharedBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(buffer.clone())
+        .without_time()
         .with_ansi(false)
         .with_max_level(tracing::Level::WARN)
         .finish();
@@ -120,6 +121,9 @@ pub(crate) async fn capture_logs<T>(
     let subscriber = tracing_subscriber::fmt()
         .with_writer(buffer.clone())
         .with_ansi(false)
+        // No timestamp: tests look for what must never be logged (an amount
+        // such as `12.34`), and a time such as `15:49:12.344855Z` held it.
+        .without_time()
         .with_env_filter(tracing_subscriber::EnvFilter::new(directives))
         .finish();
     let default = tracing::subscriber::set_default(subscriber);
@@ -152,4 +156,26 @@ static IDLE_DISPATCHERS: LazyLock<[tracing::Dispatch; 2]> = LazyLock::new(|| {
 /// logs with a subscriber of its own calls this first.
 pub(crate) fn keep_two_dispatchers() {
     LazyLock::force(&IDLE_DISPATCHERS);
+}
+
+mod tests {
+    /// A captured line has no timestamp, so a test that checks what must never
+    /// be logged cannot find it in the time instead. An amount such as `12.34`
+    /// sat in a time such as `15:49:12.344855Z`, and the bank inbox's log test
+    /// failed whenever a line was written in that hundredth of a second.
+    ///
+    /// Bug-catch: drop `.without_time()` from `capture_logs` and every line
+    /// starts with an RFC 3339 time instead of its level.
+    #[tokio::test]
+    async fn captured_lines_carry_no_time() {
+        let ((), logged) = super::capture_logs("info", async {
+            tracing::info!("a line");
+        })
+        .await;
+        let line = logged.lines().next().expect("one line was logged");
+        assert!(
+            line.trim_start().starts_with("INFO"),
+            "a captured line begins with its level: {line}"
+        );
+    }
 }

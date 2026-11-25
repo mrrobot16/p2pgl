@@ -173,11 +173,11 @@ fn scratch_ledger(label: &str) -> PathBuf {
 #[test]
 fn m50_fixture_x_signed_by_a_real_key_is_accepted_on_the_wire_and_stages() {
     let key = key();
-    let ten_pow_21 =
+    let ten_to_the_21 =
         Decimal::from_i128_with_scale(i128::try_from(MAXIMUM_AMOUNT_MAGNITUDE).expect("fits"), 0);
-    assert_eq!(ten_pow_21.to_string(), "1000000000000000000000");
+    assert_eq!(ten_to_the_21.to_string(), "1000000000000000000000");
 
-    let record_x = signed_transfer(&key, 2, "X pre-upgrade", ten_pow_21, "", 3);
+    let record_x = signed_transfer(&key, 2, "X pre-upgrade", ten_to_the_21, "", 3);
     assert_eq!(
         compute_content_identifier(&record_x),
         X_IDENTIFIER,
@@ -386,7 +386,7 @@ fn signed_wide_transfer(key: &PeerKeySignatureProvider, count: usize, lamport: u
 /// a `Decimal` at all (29 mantissa digits past 2^96), so it is refused
 /// before any cap by `from_str_exact` — on the wire and at the API alike.
 #[test]
-fn ten_pow_21_at_every_representable_scale_crosses_the_wire_signed() {
+fn ten_to_the_21_at_every_representable_scale_crosses_the_wire_signed() {
     let key = key();
     for scale in 0..=7u32 {
         let spelled = if scale == 0 {
@@ -522,13 +522,13 @@ fn balance_and_price_amounts_above_the_cap_cross_the_wire_signed() {
 #[test]
 fn a_pre_t65_amount_and_pre_t75_history_cross_the_wire_up_to_the_legacy_ceilings() {
     let key = key();
-    let ten_pow_21 =
+    let ten_to_the_21 =
         Decimal::from_i128_with_scale(i128::try_from(MAXIMUM_AMOUNT_MAGNITUDE).expect("fits"), 0);
     through_the_wire(&signed_transfer(
         &key,
         2,
         "X pre-upgrade",
-        ten_pow_21,
+        ten_to_the_21,
         "",
         3,
     ))

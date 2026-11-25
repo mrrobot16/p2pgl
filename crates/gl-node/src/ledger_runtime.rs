@@ -608,7 +608,7 @@ async fn start_ledger(
     // signing-off node produces and expects no signatures, and its history
     // stays unverified, which `verify_own_history` below says out loud.
     if configuration.signing.enabled {
-        let mesh_id = signature_domain.clone();
+        let mesh_identifier = signature_domain.clone();
         shared_ledger.write().await.set_verifier(Arc::new(
             move |content_identifier: &str,
                   is_transaction: bool,
@@ -627,7 +627,7 @@ async fn start_ledger(
                     },
                     signature,
                     author,
-                    &mesh_id,
+                    &mesh_identifier,
                 )
                 .is_ok()
             },

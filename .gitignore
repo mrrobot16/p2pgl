@@ -24,3 +24,5 @@ bank-inbox.json
 .do_not_commit_please_ignore
 # Per-installation mesh configs written by deploy/mesh-init.sh
 deploy/mesh/
+# Companies a local node creates (`ledgersDir`'s default): run data, never committed.
+/data/ledgers/

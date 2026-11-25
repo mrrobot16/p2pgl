@@ -601,7 +601,7 @@ pub(super) async fn append_transaction_input(
             },
         )
         .map_err(service_error_to_graphql)?;
-    let content_id = outcome.transaction_identifier;
+    let content_identifier = outcome.transaction_identifier;
     // M-39: a failed prepare releases the write lock BEFORE its L-13
     // reload runs, so readers are not queued behind a full-ledger rebuild;
     // the permit rides back out for the commit.
@@ -611,13 +611,13 @@ pub(super) async fn append_transaction_input(
 
     // Look up the just-inserted transaction to return it.
     let appended_transaction = service
-        .get_directive(&content_id)
+        .get_directive(&content_identifier)
         .and_then(|directive| {
             if let ledger::model::Directive::Transaction(transaction) = directive {
-                // M-45: `content_id` is this transaction's id; no re-hash.
+                // M-45: `content_identifier` is this transaction's id; no re-hash.
                 Some(transaction_to_graphql(
                     transaction,
-                    content_id.clone(),
+                    content_identifier.clone(),
                     true,
                 ))
             } else {
@@ -648,7 +648,7 @@ pub(super) async fn append_transaction_input(
     let to_gossip = if outcome.already_existed {
         None
     } else {
-        service.get_directive(&content_id).cloned()
+        service.get_directive(&content_identifier).cloned()
     };
     drop(service);
 

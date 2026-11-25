@@ -231,10 +231,14 @@ impl QueryRoot {
             let service = ledger.read().await;
             // The DAG is keyed by content id, so the id that found the
             // directive IS its content id — no need to re-hash it (M-45).
-            if let Some(ledger::model::Directive::Transaction(txn)) =
+            if let Some(ledger::model::Directive::Transaction(transaction)) =
                 service.get_directive(&transaction_identifier.0)
             {
-                return Some(transaction_to_graphql(txn, transaction_identifier.0, true));
+                return Some(transaction_to_graphql(
+                    transaction,
+                    transaction_identifier.0,
+                    true,
+                ));
             }
         }
         None
