@@ -26,7 +26,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "query($at: Date!) { trialBalance(at: $at) { at totalDebit totalCredit exact rows { account debit credit exact } } }",
+  "query": "query($at: Date!) { trialBalance(at: $at) { at exact totalDebits { number currency } totalCredits { number currency } rows { account debits { number currency } credits { number currency } exact } } }",
   "variables": {
     "at": "2026-12-31"
   }

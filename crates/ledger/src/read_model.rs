@@ -56,9 +56,18 @@ pub struct AccountBalanceEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrialBalanceRow {
     pub account: String,
+    /// Every currency of the account added into one figure: positive.
+    /// Kept for the API's deprecated `debit`; `debits` is per currency.
     pub debit: Decimal,
+    /// As `debit`, when the one figure is negative (shown positive).
     pub credit: Decimal,
-    /// Whether `debit` and `credit` equal the exact sums (T76).
+    /// The balance in each currency where it is positive (011 unit 2a). A
+    /// currency whose balance is zero is in neither map.
+    pub debits: CurrencyBalances,
+    /// The balance in each currency where it is negative, shown positive.
+    pub credits: CurrencyBalances,
+    /// Whether every figure on the row — `debit`, `credit`, and each in
+    /// `debits` and `credits` — equals its exact sum (T76).
     pub exact: bool,
 }
 
@@ -69,7 +78,12 @@ pub struct TrialBalanceReport {
     pub rows: Vec<TrialBalanceRow>,
     pub total_debit: Decimal,
     pub total_credit: Decimal,
-    /// Whether every figure in the report — each row and both totals — equals
+    /// The sum of every row's `debits`, per currency (011 unit 2a). Every
+    /// currency posted to is in both totals, `0` where it has none.
+    pub total_debits: CurrencyBalances,
+    /// The sum of every row's `credits`, per currency, as `total_debits`.
+    pub total_credits: CurrencyBalances,
+    /// Whether every figure in the report — each row and every total — equals
     /// its exact sum (T76). Each total is the exact sum of the exact rows,
     /// reported once, so with an inexact figure a total can differ from the
     /// sum of the displayed rows by that rounding.
@@ -697,8 +711,9 @@ impl ReadModel {
 
     /// Trial balance at a given date (FR-2 AC1).
     ///
-    /// Returns every account's debit/credit balance. For multi-currency accounts,
-    /// positive amounts are debits and negative are credits (as Decimal sums).
+    /// Every account's balance as a debit or a credit, per currency (`debits`,
+    /// `credits`, 011 unit 2a), and as one figure adding every currency together
+    /// (`debit`, `credit`: what the deprecated API fields serve).
     pub fn trial_balance(&self, at: NaiveDate) -> TrialBalanceReport {
         self.trial_balance_checked(at).0
     }
@@ -720,11 +735,14 @@ impl ReadModel {
         let mut accounts: Vec<&str> = sums.keys().copied().collect();
         accounts.sort();
 
+        // Per currency (011 unit 2a): every currency posted to is in both
+        // totals, so a total starts at zero for each one.
+        let mut total_debits: BTreeMap<String, ExactAmount> = BTreeMap::new();
+        let mut total_credits: BTreeMap<String, ExactAmount> = BTreeMap::new();
+
         for account in accounts {
-            // Sum all currencies into a single debit/credit per account.
-            // This is a simplification — in practice, debit/credit is per currency,
-            // but the GraphQL type uses a single Decimal. Exact, in currency
-            // order, then reported once (T76).
+            // The deprecated one figure: every currency added together,
+            // exact, in currency order, then reported once (T76).
             let net = sums[account]
                 .values()
                 .fold(ExactAmount::ZERO, |net, sum| net.plus(sum.exact()));
@@ -740,15 +758,58 @@ impl ReadModel {
 
             let debit = debit.figure(&mut out_of_range);
             let credit = credit.figure(&mut out_of_range);
-            let row_exact = debit.exact && credit.exact;
+            let mut row_exact = debit.exact && credit.exact;
+
+            // Each currency on its own: a positive balance is a debit, a
+            // negative one a credit shown positive, a zero neither.
+            let mut debits = CurrencyBalances::new();
+            let mut credits = CurrencyBalances::new();
+            for (currency, sum) in exact_balances(&sums[account]) {
+                total_debits
+                    .entry(currency.clone())
+                    .or_insert(ExactAmount::ZERO);
+                total_credits
+                    .entry(currency.clone())
+                    .or_insert(ExactAmount::ZERO);
+                if sum.is_zero() {
+                    continue;
+                }
+                let (side, total, amount) = if sum.is_negative() {
+                    (&mut credits, &mut total_credits, sum.negated())
+                } else {
+                    (&mut debits, &mut total_debits, sum)
+                };
+                if let Some(running) = total.get_mut(&currency) {
+                    *running = running.plus(amount);
+                }
+                let figure = amount.figure(&mut out_of_range);
+                row_exact &= figure.exact;
+                side.insert(currency, figure.value);
+            }
+
             exact &= row_exact;
             rows.push(TrialBalanceRow {
                 account: account.to_owned(),
                 debit: debit.value,
                 credit: credit.value,
+                debits,
+                credits,
                 exact: row_exact,
             });
         }
+
+        let mut report_totals = |totals: BTreeMap<String, ExactAmount>| -> CurrencyBalances {
+            totals
+                .into_iter()
+                .map(|(currency, total)| {
+                    let figure = total.figure(&mut out_of_range);
+                    exact &= figure.exact;
+                    (currency, figure.value)
+                })
+                .collect()
+        };
+        let total_debits = report_totals(total_debits);
+        let total_credits = report_totals(total_credits);
 
         let total_debit = total_debit.figure(&mut out_of_range);
         let total_credit = total_credit.figure(&mut out_of_range);
@@ -757,6 +818,8 @@ impl ReadModel {
             rows,
             total_debit: total_debit.value,
             total_credit: total_credit.value,
+            total_debits,
+            total_credits,
             exact: exact && total_debit.exact && total_credit.exact,
         };
         (report, out_of_range)
@@ -1361,6 +1424,179 @@ mod tests {
         );
     }
 
+    /// 011 unit 2a: each row gives each currency on its own, a positive
+    /// balance as a debit and a negative one as a credit shown positive, and
+    /// a currency that nets to zero in neither list. Every currency of any
+    /// row is in both totals, `0` where it has none, and with no conversion
+    /// each currency's totals match.
+    ///
+    /// Bug-catch: WU-R25 (credits not negated), WU-R26 (a zero balance listed
+    /// as a debit), WU-R27 (a total only where a row has that side).
+    #[test]
+    fn the_trial_balance_gives_each_currency_on_its_own() {
+        let day = make_date(2024, 1, 2);
+        let directives = vec![
+            make_transaction(
+                day,
+                "sale",
+                vec![
+                    ("Assets:Cash", dec!(10), "USD"),
+                    ("Income:Sales", dec!(-10), "USD"),
+                ],
+            ),
+            make_transaction(
+                day,
+                "trip",
+                vec![
+                    ("Expenses:Travel", dec!(5), "EUR"),
+                    ("Assets:Cash", dec!(-5), "EUR"),
+                ],
+            ),
+            make_transaction(
+                day,
+                "deposit",
+                vec![
+                    ("Assets:Bank", dec!(7), "USD"),
+                    ("Income:Sales", dec!(-7), "USD"),
+                ],
+            ),
+            make_transaction(
+                day,
+                "in",
+                vec![
+                    ("Assets:Clearing", dec!(3), "GBP"),
+                    ("Equity:Opening", dec!(-3), "GBP"),
+                ],
+            ),
+            make_transaction(
+                day,
+                "out",
+                vec![
+                    ("Equity:Opening", dec!(3), "GBP"),
+                    ("Assets:Clearing", dec!(-3), "GBP"),
+                ],
+            ),
+        ];
+        let report = ReadModel::build(&directives).trial_balance(make_date(2024, 12, 31));
+        let balances = |pairs: &[(&str, Decimal)]| -> CurrencyBalances {
+            pairs
+                .iter()
+                .map(|(currency, number)| ((*currency).to_owned(), *number))
+                .collect()
+        };
+        let row = |account: &str| {
+            report
+                .rows
+                .iter()
+                .find(|row| row.account == account)
+                .unwrap_or_else(|| panic!("{account} row"))
+        };
+
+        let cash = row("Assets:Cash");
+        assert_eq!(cash.debits, balances(&[("USD", dec!(10))]));
+        assert_eq!(cash.credits, balances(&[("EUR", dec!(5))]));
+        assert_eq!(cash.debit, dec!(5), "the deprecated figure adds currencies");
+        assert_eq!(row("Expenses:Travel").debits, balances(&[("EUR", dec!(5))]));
+        assert_eq!(row("Income:Sales").credits, balances(&[("USD", dec!(17))]));
+        assert!(row("Income:Sales").debits.is_empty());
+        for zero in ["Assets:Clearing", "Equity:Opening"] {
+            assert!(row(zero).debits.is_empty(), "{zero} has no debit");
+            assert!(row(zero).credits.is_empty(), "{zero} has no credit");
+        }
+
+        let totals = balances(&[("EUR", dec!(5)), ("GBP", dec!(0)), ("USD", dec!(17))]);
+        assert_eq!(report.total_debits, totals);
+        assert_eq!(report.total_credits, totals);
+        assert!(report.exact);
+    }
+
+    /// 011 unit 2a: a per-currency figure rounded once makes its row inexact
+    /// even where the deprecated one figure is exact (`1000 + 10^-28` USD
+    /// beside `-10^-28` EUR adds up to `1000` exactly).
+    ///
+    /// Bug-catch: WU-R28 (a row's `exact` ignoring its per-currency figures).
+    #[test]
+    fn a_rounded_currency_figure_makes_its_row_inexact() {
+        let day = make_date(2024, 1, 2);
+        let dust = dec!(0.0000000000000000000000000001);
+        let directives = vec![
+            make_transaction(
+                day,
+                "pay",
+                vec![
+                    ("Assets:Cash", dec!(1000), "USD"),
+                    ("Income:Salary", dec!(-1000), "USD"),
+                ],
+            ),
+            make_transaction(
+                day,
+                "dust",
+                vec![
+                    ("Assets:Cash", dust, "USD"),
+                    ("Income:Salary", -dust, "USD"),
+                ],
+            ),
+            make_transaction(
+                day,
+                "dust back",
+                vec![
+                    ("Income:Salary", dust, "EUR"),
+                    ("Assets:Cash", -dust, "EUR"),
+                ],
+            ),
+        ];
+        let report = ReadModel::build(&directives).trial_balance(make_date(2024, 12, 31));
+        let cash = report
+            .rows
+            .iter()
+            .find(|row| row.account == "Assets:Cash")
+            .expect("Assets:Cash row");
+        assert_eq!(cash.debit, dec!(1000), "the one figure is 1000 exactly");
+        assert_eq!(cash.credits.get("EUR"), Some(&dust));
+        assert!(!cash.exact, "1000 + 10^-28 USD is rounded");
+    }
+
+    /// 011 unit 2a: a per-currency total rounded once makes the report
+    /// inexact even when every row and the deprecated totals are exact.
+    /// `Assets:B` holds `10^-28` USD and `-10^-28` EUR, so its one figure is
+    /// `0` while its USD debit joins `Assets:A`'s `1000`.
+    ///
+    /// Bug-catch: WU-R29 (the report's `exact` ignoring its per-currency
+    /// totals).
+    #[test]
+    fn a_rounded_currency_total_makes_the_report_inexact() {
+        let day = make_date(2024, 1, 2);
+        let dust = dec!(0.0000000000000000000000000001);
+        let directives = vec![
+            make_transaction(
+                day,
+                "open",
+                vec![
+                    ("Assets:A", dec!(1000), "USD"),
+                    ("Equity:Opening", dec!(-1000), "USD"),
+                ],
+            ),
+            make_transaction(
+                day,
+                "dust",
+                vec![("Assets:B", dust, "USD"), ("Equity:Other", -dust, "USD")],
+            ),
+            make_transaction(
+                day,
+                "dust back",
+                vec![("Equity:Other", dust, "EUR"), ("Assets:B", -dust, "EUR")],
+            ),
+        ];
+        let report = ReadModel::build(&directives).trial_balance(make_date(2024, 12, 31));
+        assert!(
+            report.rows.iter().all(|row| row.exact),
+            "every row is exact"
+        );
+        assert_eq!(report.total_debit, dec!(1000));
+        assert_eq!(report.total_credit, dec!(1000));
+        assert!(!report.exact, "1000 + 10^-28 USD in the totals is rounded");
+    }
+
     #[test]
     fn test_trial_balance_at_date() {
         let directives = sample_directives();
@@ -1953,9 +2189,17 @@ mod tests {
         let mut rendered: Vec<String> = report
             .rows
             .iter()
-            .map(|row| format!("{} {} {}", row.account, row.debit, row.credit))
+            .map(|row| {
+                format!(
+                    "{} {} {} {:?} {:?}",
+                    row.account, row.debit, row.credit, row.debits, row.credits
+                )
+            })
             .collect();
-        rendered.push(format!("{} {}", report.total_debit, report.total_credit));
+        rendered.push(format!(
+            "{} {} {:?} {:?}",
+            report.total_debit, report.total_credit, report.total_debits, report.total_credits
+        ));
         rendered
     }
 

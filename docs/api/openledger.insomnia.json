@@ -140,7 +140,7 @@
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"query TrialBalance($at: Date!) { trialBalance(at: $at) { at totalDebit totalCredit exact rows { account debit credit exact } } }\",\"variables\":{\"at\":\"2026-12-31\"},\"operationName\":\"TrialBalance\"}"
+        "text": "{\"query\":\"query TrialBalance($at: Date!) { trialBalance(at: $at) { at exact totalDebits { number currency } totalCredits { number currency } rows { account debits { number currency } credits { number currency } exact } } }\",\"variables\":{\"at\":\"2026-12-31\"},\"operationName\":\"TrialBalance\"}"
       },
       "headers": [
         {

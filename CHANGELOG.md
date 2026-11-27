@@ -30,6 +30,25 @@ break compatibility.
 - **CORS preflights may be kept two hours** (`Access-Control-Max-Age:
   7200`), so a browser UI sends one preflight per path, not one per
   request.
+- **The trial balance per currency** (011 unit 2a): each row's `debits`
+  and `credits`, and `totalDebits` and `totalCredits`, give each currency
+  on its own, as the balance sheet and income statement already do. Until
+  now an account's currencies were added into one figure, so `10 USD` and
+  `-5 EUR` read as `5`, with no currency. Those figures, `debit`, `credit`,
+  `totalDebit` and `totalCredit`, are still served for clients written
+  against 0.5.0 and are marked deprecated; a later release removes them
+  under *Breaking*. README *Trial Balance*.
+- **The node endpoint through the installer's HTTPS, when you turn it on**
+  (011 unit 2b): `openledger node-endpoint on` forwards
+  `https://DOMAIN/node/graphql` (the operator key only: list, add, remove
+  and restart companies) for a UI that adds companies itself; `--from
+  ADDRESS` (an address or a range, as many as you like) only from those;
+  `off` stops it, and alone it says which. It restarts Caddy, not the node,
+  and puts the old setting back if Caddy does not come up. Off on new and
+  upgraded servers; an upgrade keeps whatever is set. The installer's
+  `--node-endpoint` turns it on at the end of the run; `openledger status`
+  shows it. OPERATIONS *The node endpoint in a browser* says what the
+  operator key in a browser means, and how to give the node a new one.
 
 ## [0.5.0] — 2026-11-24
 

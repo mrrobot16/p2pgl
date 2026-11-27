@@ -94,6 +94,10 @@ Running it again changes nothing that is set up, and it never overwrites
 books, keys, the config or a file you edited (its version goes beside it as
 `FILE.new`). `--binary FILE` installs a binary you already have instead of
 downloading one; `--no-firewall` leaves the firewall to you.
+The node endpoint, `/node/graphql`, is not forwarded until you turn it on:
+`openledger node-endpoint on` (or `--node-endpoint`), for a UI that adds
+companies with the operator key; OPERATIONS, *The node endpoint in a
+browser*, says what that means first.
 Then, as root on the server, `openledger company add acme` adds a company
 in a mesh of its own, `openledger person add acme --name "Ana Ruiz" --role
 write` gives someone a key, `openledger status` checks it all through
@@ -344,18 +348,36 @@ printed place of the exact sum.
 
 #### Trial Balance
 
-Shows debit/credit totals for every account as of a given date.
+Shows every account's balance as a debit or a credit as of a given date,
+each currency on its own.
 
 ```bash
 curl -s -X POST http://127.0.0.1:4000/graphql \
   -H "X-Api-Key: $GL_NODE_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "query": "{ trialBalance(at: \"2024-12-31\") { rows { account debit credit } totalDebit totalCredit } }"
+    "query": "{ trialBalance(at: \"2024-12-31\") { rows { account debits { number currency } credits { number currency } } totalDebits { number currency } totalCredits { number currency } exact } }"
   }'
 ```
 
 **Customize it:** Change `at` to any date (`YYYY-MM-DD`). Only transactions on or before that date are included.
+
+**Reading it:**
+
+- A positive balance in a currency is a debit, a negative one a credit
+  shown positive; a currency whose balance is zero is in neither list.
+- Each total is per currency, and every currency posted to is in both
+  totals, even one that nets to zero on every account (`0` where it has
+  none). Every entry balances in each currency, so the two totals match
+  in a currency no entry converts into or out of (a cost `{}` or a price
+  `@`). With a conversion they differ, and that is not an error. They can
+  also differ by dust past the 28th decimal place: the balance rule adds
+  an entry's amounts as `Decimal`s, which round a sum that needs more than
+  28 digits, so an entry holding `1000` and `0.0000000000000000000000000001`
+  can be admitted that far out of balance.
+- `debit`, `credit`, `totalDebit` and `totalCredit` are deprecated: they add
+  every currency of an account into one figure (`10 USD` and `-5 EUR` read
+  as `5`). They are still served for clients written against 0.5.0.
 
 ---
 
@@ -1810,6 +1832,9 @@ range), either with `label` (the company's first label record, refused with
 `BANKS_CONNECTED` (a ledger holding bank connections: disconnect them first,
 [Bank connections](#bank-connections-plaid)) or `BANKS_UNKNOWN`. One
 change runs at a time, to the end even if the request is cut short.
+Behind the installer's HTTPS proxy it is off until the operator turns it
+on (`openledger node-endpoint on`, optionally `--from` addresses only;
+OPERATIONS, *The node endpoint in a browser*).
 
 ### Editing the `.bean` file by hand
 

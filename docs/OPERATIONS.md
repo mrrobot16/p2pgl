@@ -20,6 +20,11 @@ reference for every config option; this page is the procedure.
    each person a key of their own.
 4. **Add a company and its people** with the `openledger` command, below.
 
+A UI that adds companies itself (`addLedger`) needs the node endpoint, which
+the installer leaves off: `--node-endpoint` turns it on at the end of the
+run, or `openledger node-endpoint on` any time (*The node endpoint in a
+browser*).
+
 **Day to day**, as root on the server (`sudo openledger help`):
 
 | Task | Command |
@@ -35,9 +40,10 @@ reference for every config option; this page is the procedure.
 | Put back a backup | `openledger restore FILE` — the current data moved aside, nothing deleted |
 | Upgrade, roll back | `openledger upgrade --version X.Y.Z` (a backup first), `openledger rollback` — below |
 | The operator key | `openledger key` |
-| Is it all right? | `openledger status` — the services, the node's version, `https://DOMAIN/health` through Caddy, the last backup, the companies; exits non-zero if HTTPS fails or the last backup is two days old |
+| Is it all right? | `openledger status` — the services, the node's version, `https://DOMAIN/health` through Caddy, whether the node endpoint is on, the last backup, the companies; exits non-zero if HTTPS fails or the last backup is two days old |
 | What is it doing? | `openledger logs` — the node's last 200 lines, then exit; `--tail` keeps streaming; `openledger logs acme` keeps acme's lines among them (not `acme-eu`'s), `--http` the request lines (one per request: company, user id, operation, status, time, caller), `--no-strangers` without the ones no key let through; `-n 5000` looks further back, `--since 1h` starts an hour ago; *What to watch*, *Requests* |
 | Which requests are logged | `openledger request-log` says which (and whether the running node was started with it); `openledger request-log key-holders` logs only requests a key let through, `off` none, `on` every one (the default). It restarts the node, and the node's earlier lines go with the old container (`openledger logs` then starts from the restart) |
+| A UI that adds companies | `openledger node-endpoint on` serves the node endpoint, `https://DOMAIN/node/graphql`, to the operator key (off by default); `--from 203.0.113.7` (as many as you like, addresses or ranges) only from those; `off` stops it; alone it says which. It restarts Caddy, not the node. Read *The node endpoint in a browser* first |
 
 Each runs the node's own command (`gl-node ledger`, `gl-node user`) in its
 container, with its key; the node judges every change, as *Adding a company*
@@ -56,7 +62,8 @@ What it leaves on the server:
 | `/etc/systemd/system/openledger-backup.{service,timer}`, `openledger-resume.service` | The nightly backup; at boot, the node a backup or restore had stopped |
 | `/var/lib/openledger/backups` | The backups, root only: the 14 newest |
 | `/opt/openledger/compose.yml` | The two services, `openledger-node` and `openledger-caddy` |
-| `/opt/openledger/caddy/Caddyfile` | HTTPS for the domain, forwarding `/graphql`, `/ledgers/*` and `/health` only; Caddy's admin API off |
+| `/opt/openledger/caddy/Caddyfile` | HTTPS for the domain, forwarding `/graphql`, `/ledgers/*` and `/health` only; Caddy's admin API off; it imports the file below, which adds `/node/graphql` when the node endpoint is on |
+| `/opt/openledger/caddy/node-endpoint.caddy` | Whether `/node/graphql` is forwarded too: `openledger node-endpoint`'s, which the installer writes only when it is missing (off), so upgrades keep it; one edited by hand is kept as `.edited` when the command writes it |
 | `/opt/openledger/.installed/` | Hashes of the files the installer wrote, so a later run can tell its own from your edits |
 | `/opt/openledger/image/` | The node's image: the verified binary on the project's pinned Debian base |
 | `/var/lib/openledger/data` | The node's config, books, keys and companies, owned by the `openledger` system user (no login): **what you back up** |
@@ -544,6 +551,66 @@ expiry dates and key hashes, never a key. Every transaction, `open` and
 `close` a person enters carries their user id (`entered-by`), and the journal
 shows who entered each entry by name. Writes made with the operator key carry
 none, and an entry typed into the `.bean` may not carry one (it is refused).
+
+## The node endpoint in a browser
+
+A company's endpoint, `https://DOMAIN/ledgers/acme/graphql`, takes each
+person's own key. The node endpoint, `https://DOMAIN/node/graphql`, takes the
+operator key only: it lists the companies and adds, removes and restarts them
+(README, *Several ledgers*). The installer leaves it off, so only
+the `openledger` command on the server can do those things. A UI that adds
+companies itself needs it on: `sudo openledger node-endpoint on`.
+
+**What turning it on means.** The operator key is admin of every company on
+the server. Typed into a browser, it is as safe as that browser: the UI's page
+holds it while you use it, and so can anything else that runs in that page,
+such as an extension or a script injected into the page. Whoever gets the key
+has every company's books. So:
+
+- **Keep the key to one browser profile**, with no extensions, used for this
+  only, and sign out of the UI when you are done.
+- **Use a person's own key for one company's work.** `openledger person add
+  acme --name … --role admin` gives an admin key for `acme` alone. The
+  operator key is for adding and removing companies.
+- **Limit it to your address** where you have a fixed one: `openledger
+  node-endpoint on --from 203.0.113.7` (as many `--from` as you need, an
+  address or a range such as `198.51.100.0/24` or `2001:db8::/32`). Anything
+  else gets the same `404` as any other path. `on` again replaces the list;
+  `on` with no `--from` opens it to any address.
+- **Turn it off when no one needs it:** `openledger node-endpoint off`. The
+  companies' endpoints are not affected.
+
+Turning it on or off restarts Caddy (a second or two of HTTPS). The node and
+its companies keep running, and if Caddy does not come up with the new
+setting, the command puts the old one back. An upgrade or another installer
+run keeps the setting. `openledger status` shows it. A rollback to a release
+from before the node endpoint (0.5.0 or earlier) stops serving it, whatever
+the file says, because that release's Caddyfile does not import it; upgrading
+again serves it as set.
+
+**If the operator key may have leaked**, turn the node endpoint off and give
+the node a new key. Put a new one in `/opt/openledger/env`, then recreate the
+node. The key is made and written inside root's shell by its own `printf`, so
+it is never on a command line, where `sudo` would log it and `ps` show it, and
+never in a file anyone else can read:
+
+```bash
+sudo openledger node-endpoint off
+sudo bash -c 'umask 077
+  new=$(od -An -tx1 -N32 /dev/urandom | tr -d " \n")
+  env=/opt/openledger/env
+  while IFS= read -r line; do
+    case "$line" in
+      GL_NODE_API_KEY=*) printf "GL_NODE_API_KEY=%s\n" "$new" ;;
+      *) printf "%s\n" "$line" ;;
+    esac
+  done < "$env" > "$env.new" && mv "$env.new" "$env"'
+sudo docker compose -f /opt/openledger/compose.yml up -d node
+sudo openledger key    # the new key: keep it, as at install
+```
+
+The old key stops working when the node restarts. People's own keys are not
+affected.
 
 ## Adding a company
 

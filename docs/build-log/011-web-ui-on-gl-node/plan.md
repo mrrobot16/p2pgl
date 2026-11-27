@@ -87,6 +87,9 @@ are this entry's; the rest are entries of their own or units after them.
 1. **Schema file** and the test that keeps it current.
 2. **`me`** and the ledger label, and CORS answers a preflight with
    `Access-Control-Max-Age`.
+   2a. **The trial balance per currency** (the UI's api-gaps item 11,
+   2026-11-27): each row's debit and credit, and both totals, by currency,
+   as the balance sheet and income statement already are.
    2b. **The node endpoint through the installer's proxy, opt-in**: off on
    new and upgraded servers until the operator turns it on; OPERATIONS
    says what typing the operator key into a browser means.
@@ -228,6 +231,110 @@ The rest of the unit:
   sends the real request, and the request guard still refuses an origin
   that left the list.
 - **`setLabel`** joins `ADMIN_FIELDS`.
+
+## Unit 2a: what it adds to the schema
+
+Written before the code, for the UI to read. `trialBalance` adds every
+currency of an account into one `debit` or `credit` figure, so `10 USD`
+and `5 EUR` read as `15` with no currency (the UI's api-gaps item 11). The
+new fields give each currency on its own, as `balanceSheet` and
+`incomeStatement` already do. They are added beside the old ones rather
+than replacing them, so one UI works with nodes on 0.5.0 and on the next
+release while they are upgraded one by one. The old four are marked
+deprecated, and are removed later under *Breaking*.
+
+A company's endpoint (`docs/api/schema.graphql`):
+
+```graphql
+# TrialBalanceRow gains:
+"""
+The account's balance in each currency where it is positive (a debit),
+sorted by currency. A currency where the balance is zero is in neither
+list.
+"""
+debits: [Amount!]!
+"""
+The account's balance in each currency where it is negative (a credit),
+as a positive number, sorted by currency.
+"""
+credits: [Amount!]!
+
+# TrialBalance gains:
+"""
+The sum of every row's `debits`, per currency, sorted by currency. Every
+currency posted to is in both totals, even one that nets to zero on every
+account: `0` where it has none.
+"""
+totalDebits: [Amount!]!
+"""The sum of every row's `credits`, per currency, as `totalDebits`."""
+totalCredits: [Amount!]!
+
+# Deprecated, still served: TrialBalanceRow.debit and .credit, and
+# TrialBalance.totalDebit and .totalCredit ("adds every currency into one
+# figure: use debits, credits, totalDebits and totalCredits").
+```
+
+The rest of the unit:
+
+- **`exact`** keeps its meaning, every figure on the row or in the report,
+  so it now covers the new figures as well as the old. Each per-currency
+  total is the exact sum, rounded once if at all.
+- **What matches:** in a currency no entry converts into or out of (no
+  cost `{}` or price `@`), `totalDebits` equals `totalCredits`, but for
+  dust past the 28th decimal place: I1 adds an entry's amounts as
+  `Decimal`s, which round a sum needing more than 28 digits (T76's
+  residual), so an entry holding `1000` and `10^-28` can be admitted that
+  far out of balance (found in review; checked by booting such a `.bean`).
+- **An account that nets to zero** in every currency stays listed, with
+  both lists empty, as it is listed today with `0` and `0`.
+
+## Unit 2b: the node endpoint through the installer's proxy
+
+The node already serves `/node/graphql` to the operator key only (401 for
+any other, as a wrong key anywhere), counts its requests apart, and reads
+the client's address behind Caddy (`trustedProxies`). What keeps a browser
+from it is the installer's Caddyfile, which forwards `/graphql`,
+`/ledgers/*` and `/health` and answers 404 to the rest. So the unit is the
+installer's alone. Decided (maintainer, 2026-11-27): a command turns it on
+and off; any address may reach it, with an optional list.
+
+- **`openledger node-endpoint [on [--from ADDRESS]… | off]`.** Alone, it
+  says which: `off`, `on` (any address), `on, from …`, or `custom` (the
+  file edited by hand). `on` and `off` take the lock the other changes
+  take, write the file, restart Caddy (seconds; the node keeps running),
+  and put the old file back if Caddy does not come up. `on` again replaces
+  the list; `on` with no `--from` opens it to any address.
+- **Where it lives:** `/opt/openledger/caddy/node-endpoint.caddy`, which the
+  Caddyfile imports, inside the site block, before its catch-all `404`.
+  The command owns that file: the installer writes it, off, only when it
+  is missing, so a re-run and an upgrade keep the setting with no new
+  installer option to carry. A file edited by hand is kept beside it
+  (`.edited`) when the command next writes it. Turned on, it holds a
+  matcher for `path /node/graphql` (and `remote_ip …` with a list) and
+  forwards it to the node; others get the same `404` as today.
+- **The installer** takes `--node-endpoint`: at the end of the run it turns
+  the endpoint on if it is off, and leaves an endpoint already on as it is
+  (its list too). Without the option nothing changes, so turning it off is
+  the command's alone.
+- **An address** is an IPv4 or IPv6 address, or a range (`/0`–`/32`,
+  `/0`–`/128`), checked strictly before it goes into the Caddyfile:
+  nothing else reaches the file.
+- **`openledger status`** says which, beside HTTPS.
+- **A Caddyfile edited by hand** (the installer then left its own beside it
+  as `Caddyfile.new`) may lack the import: the command refuses, saying so,
+  rather than writing a file Caddy never reads.
+- **OPERATIONS** gains *The node endpoint in a browser*: the operator key
+  opens every company on the server, so a page or extension that reads it
+  has them all. Use a browser profile kept for it, a person's own admin key
+  for one company's work, `--from` where the address is fixed, `off` when
+  it is not needed, and how to change the key (`GL_NODE_API_KEY` in
+  `/opt/openledger/env`, then recreate the node).
+- **Proof:** the gate runs the command's own functions (the file it writes
+  for each setting, and the address rule) from `install.sh`, and checks
+  the Caddyfile and the installer's first file. `scripts/rehearse_install.sh`
+  gains the end-to-end checks, run on Lima VMs: `404` by default, `401`
+  without the key and an answer with it once on, `404` from an address not
+  listed, `404` again after `off`, and on kept through a second install.
 
 ## Risks
 

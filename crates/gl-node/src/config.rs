@@ -5922,4 +5922,252 @@ mod tests {
         );
         assert!(message.contains("directory"), "{message}");
     }
+
+    // ── 011 unit 2b: the node endpoint through the installer's Caddy ──────────
+
+    /// `install.sh`, as the gate reads it.
+    fn installer_text() -> String {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        std::fs::read_to_string(root.join("deploy/install/install.sh")).expect("install.sh")
+    }
+
+    /// The lines of `text` after the one that is `opener`, up to `EOF`.
+    fn installer_heredoc(text: &str, opener: &str) -> String {
+        let start = text
+            .lines()
+            .position(|line| line.trim() == opener)
+            .unwrap_or_else(|| panic!("install.sh writes no `{opener}`"));
+        text.lines()
+            .skip(start + 1)
+            .take_while(|line| *line != "EOF")
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The `openledger` command's three node-endpoint functions, as written
+    /// in `install.sh`, each from its `name() {` line to its closing `}`.
+    fn node_endpoint_functions() -> String {
+        let text = installer_text();
+        [
+            "node_endpoint_groups",
+            "node_endpoint_address_ok",
+            "node_endpoint_snippet",
+        ]
+        .iter()
+        .map(|name| {
+            let opener = format!("{name}() {{");
+            let start = text
+                .lines()
+                .position(|line| line.starts_with(&opener))
+                .unwrap_or_else(|| panic!("install.sh defines no {name}"));
+            let mut lines: Vec<&str> = text
+                .lines()
+                .skip(start)
+                .take_while(|line| *line != "}")
+                .collect();
+            lines.push("}");
+            lines.join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+    }
+
+    /// Runs `script` in bash after the node-endpoint functions, with
+    /// `arguments` as `$1`…: its status and its output.
+    fn run_node_endpoint(script: &str, arguments: &[&str]) -> (bool, String) {
+        let output = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!("{}\n{script}", node_endpoint_functions()))
+            .arg("bash")
+            .args(arguments)
+            .output()
+            .expect("bash runs");
+        assert!(
+            output.stderr.is_empty(),
+            "bash: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).expect("text"),
+        )
+    }
+
+    /// 011 unit 2b: the node endpoint is off until the operator turns it on.
+    /// The Caddyfile forwards `/graphql`, `/ledgers/*` and `/health` and no
+    /// `/node`, and imports the command's file between the API and the
+    /// catch-all `404`, by the line the command looks for; the file the
+    /// installer first writes is the command's own off file, which routes
+    /// nothing.
+    ///
+    /// Bug-catch: WU-R31 (the Caddyfile forwards `/node/graphql` to anyone),
+    /// WU-R32 (the import left out), WU-R33 (the first file routes it).
+    #[test]
+    fn the_node_endpoint_is_off_until_turned_on() {
+        let text = installer_text();
+        let caddyfile = installer_heredoc(&text, r#"put "$ETC/caddy/Caddyfile" 0644 <<EOF"#);
+        let api = caddyfile
+            .lines()
+            .find(|line| line.trim_start().starts_with("@api path"))
+            .expect("the Caddyfile's @api matcher");
+        assert_eq!(api, "\t@api path /graphql /ledgers/* /health");
+        let import = text
+            .lines()
+            .find_map(|line| line.strip_prefix("node_endpoint_import='"))
+            .and_then(|rest| rest.strip_suffix('\''))
+            .expect("the command's node_endpoint_import line");
+        assert_eq!(import, "\timport /etc/caddy/node-endpoint.caddy");
+        let at = |wanted: &str| {
+            caddyfile
+                .lines()
+                .position(|line| line == wanted)
+                .unwrap_or_else(|| panic!("the Caddyfile has no `{wanted}`: {caddyfile}"))
+        };
+        assert!(at("\thandle @api {") < at(import), "after the API");
+        assert!(at(import) < at("\thandle {"), "before the catch-all 404");
+
+        let first = installer_heredoc(&text, r#"cat > "$node_endpoint_new" <<'EOF'"#);
+        let (_, off) = run_node_endpoint("node_endpoint_snippet off", &[]);
+        assert_eq!(
+            first,
+            off.trim_end(),
+            "the installer writes the command's off file"
+        );
+        assert!(
+            first.lines().all(|line| line.starts_with('#')),
+            "off routes nothing: {first}"
+        );
+    }
+
+    /// 011 unit 2b: `openledger node-endpoint on`, setting, takes the lock
+    /// through a descriptor it was handed when there is one, as the installer
+    /// does: the installer's `--node-endpoint` runs it holding the lock, and
+    /// a lock taken on a new descriptor would be refused by its own parent
+    /// (found in review; the rehearsal runs it).
+    ///
+    /// Bug-catch: WU-R37 (a new descriptor, which the installer's lock
+    /// refuses).
+    #[test]
+    fn the_node_endpoint_command_takes_the_lock_it_was_handed() {
+        let text = installer_text();
+        let inherited =
+            "[[ /proc/self/fd/9 -ef /run/openledger.lock ]] || exec 9>/run/openledger.lock";
+        let installer_lock = text
+            .lines()
+            .position(|line| line == inherited)
+            .expect("the installer takes a lock it was handed");
+        let case = text
+            .lines()
+            .position(|line| line.trim() == "request-log|node-endpoint)")
+            .expect("the command's lock for request-log and node-endpoint");
+        assert!(
+            installer_lock < case,
+            "the installer's own lock comes first"
+        );
+        let lock: Vec<&str> = text
+            .lines()
+            .skip(case)
+            .take_while(|line| !line.trim_start().starts_with("flock "))
+            .map(str::trim)
+            .collect();
+        assert!(
+            lock.contains(&inherited),
+            "node-endpoint takes the lock it was handed: {lock:?}"
+        );
+    }
+
+    /// 011 unit 2b: turned on, the file forwards `/node/graphql` and only
+    /// it to the node; with `--from`, only from those addresses.
+    ///
+    /// Bug-catch: WU-R34 (the address list left out of the matcher).
+    #[test]
+    fn the_node_endpoint_file_routes_its_path_from_the_addresses_given() {
+        let (_, any) = run_node_endpoint("node_endpoint_snippet on", &[]);
+        let (_, listed) = run_node_endpoint(
+            "node_endpoint_snippet on \"$@\"",
+            &["203.0.113.7", "198.51.100.0/24"],
+        );
+        let routes = |file: &str| -> Vec<String> {
+            file.lines()
+                .filter(|line| !line.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        };
+        let matcher_and_handler = |addresses: Option<&str>| -> Vec<String> {
+            let mut lines = vec![
+                "@node_endpoint {".to_owned(),
+                "\tpath /node/graphql".to_owned(),
+            ];
+            lines.extend(addresses.map(|addresses| format!("\tremote_ip {addresses}")));
+            lines.extend(
+                [
+                    "}",
+                    "handle @node_endpoint {",
+                    "\treverse_proxy 127.0.0.1:4000",
+                    "}",
+                ]
+                .map(str::to_owned),
+            );
+            lines
+        };
+        assert_eq!(routes(&any), matcher_and_handler(None));
+        assert_eq!(
+            routes(&listed),
+            matcher_and_handler(Some("203.0.113.7 198.51.100.0/24"))
+        );
+    }
+
+    /// 011 unit 2b: `--from` takes an IPv4 or IPv6 address, or a range of
+    /// either, and nothing else: it goes into the Caddyfile, so a space, a
+    /// `;`, a newline or a brace must never pass.
+    ///
+    /// Bug-catch: WU-R35 (an IPv4 number over 255), WU-R36 (the IPv4 shape
+    /// not anchored at its end).
+    #[test]
+    fn a_node_endpoint_address_is_an_address_or_a_range_and_nothing_else() {
+        let accepted = [
+            "203.0.113.7",
+            "0.0.0.0/0",
+            "198.51.100.0/24",
+            "255.255.255.255/32",
+            "2001:db8::1",
+            "2001:db8::/32",
+            "::1",
+            "::",
+            "fe80::",
+            "1:2:3:4:5:6:7:8",
+            "1:2:3:4:5:6:7::/128",
+        ];
+        let refused = [
+            "",
+            "256.1.1.1",
+            "01.2.3.4",
+            "1.2.3.4/33",
+            "1.2.3.4/",
+            "1.2.3.4/24/1",
+            "1.2.3",
+            "1.2.3.4.5",
+            "1.2.3.4 5.6.7.8",
+            "1.2.3.4;respond",
+            "1.2.3.4}",
+            "1.2.3.4\nrespond 200",
+            "abc",
+            "1:2:3:4:5:6:7:8:9",
+            "1::2::3",
+            ":::",
+            "12345::1",
+            "1:2:3:4:5:6:7:8/129",
+            "2001:db8::/032",
+            "::ffff:1.2.3.4",
+            "fe80::1%eth0",
+        ];
+        let judge =
+            |address: &str| run_node_endpoint("node_endpoint_address_ok \"$1\"", &[address]).0;
+        for address in accepted {
+            assert!(judge(address), "{address:?} is an address or a range");
+        }
+        for address in refused {
+            assert!(!judge(address), "{address:?} must not reach the Caddyfile");
+        }
+    }
 }

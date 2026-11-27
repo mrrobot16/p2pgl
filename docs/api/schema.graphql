@@ -962,10 +962,31 @@ Full trial balance at a point in time.
 type TrialBalance {
 	at: Date!
 	rows: [TrialBalanceRow!]!
-	totalDebit: Decimal!
-	totalCredit: Decimal!
 	"""
-	`true` when every figure — each row and both totals — is exact (T76).
+	Every row's `debit` added up: every currency in one figure.
+	"""
+	totalDebit: Decimal! @deprecated(reason: "adds every currency into one figure: use `totalDebits`")
+	"""
+	Every row's `credit` added up: every currency in one figure.
+	"""
+	totalCredit: Decimal! @deprecated(reason: "adds every currency into one figure: use `totalCredits`")
+	"""
+	The sum of every row's `debits`, per currency, sorted by currency.
+	Every currency posted to is in both totals, even one that nets to zero
+	on every account: `0` where it has none. In a currency no entry
+	converts into or out of (no cost `{}` or price `@`), it equals
+	`totalCredits`, but for dust past the 28th decimal place: the balance
+	rule adds an entry's amounts as `Decimal`s, which round a sum that
+	needs more than 28 digits (T76), so an entry with `1000` and
+	`0.0000000000000000000000000001` in it can be admitted that far out.
+	"""
+	totalDebits: [Amount!]!
+	"""
+	The sum of every row's `credits`, per currency, as `totalDebits`.
+	"""
+	totalCredits: [Amount!]!
+	"""
+	`true` when every figure — each row and every total — is exact (T76).
 	With a rounded figure, a total is the exact sum rounded once, so it
 	can differ from the sum of the displayed rows by that rounding.
 	"""
@@ -977,11 +998,28 @@ A single row in the trial balance report.
 """
 type TrialBalanceRow {
 	account: String!
-	debit: Decimal!
-	credit: Decimal!
 	"""
-	`true` when `debit` and `credit` are exact; `false` when rounded once
-	(T76, see `AccountBalance.exact`).
+	Every currency of the account added into one figure.
+	"""
+	debit: Decimal! @deprecated(reason: "adds every currency into one figure: use `debits`")
+	"""
+	Every currency of the account added into one figure.
+	"""
+	credit: Decimal! @deprecated(reason: "adds every currency into one figure: use `credits`")
+	"""
+	The account's balance in each currency where it is positive (a
+	debit), sorted by currency. A currency where the balance is zero is in
+	neither list.
+	"""
+	debits: [Amount!]!
+	"""
+	The account's balance in each currency where it is negative (a
+	credit), as a positive number, sorted by currency.
+	"""
+	credits: [Amount!]!
+	"""
+	`true` when every figure on the row is exact; `false` when one was
+	rounded once (T76, see `AccountBalance.exact`).
 	"""
 	exact: Boolean!
 }
@@ -1033,6 +1071,10 @@ type VerifyResult {
 	unparsableBlocks: Int!
 }
 
+"""
+Marks an element of a GraphQL schema as no longer supported.
+"""
+directive @deprecated(reason: String = "No longer supported") on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE
 """
 Directs the executor to include this field or fragment only when the `if` argument is true.
 """

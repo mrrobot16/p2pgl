@@ -101,4 +101,109 @@ to commit. The commit hash is filled in once the maintainer has committed.
   clippy, anchors, names, guard). The first run failed `names` on
   `CORS_PREFLIGHT_MAX_AGE` (now `…_MAXIMUM_AGE`). The verifier's run, before
   the review's fixes, passed too.
-- **Commit:** 4060756
+- **Commit:** c5f42ee
+
+## 2026-11-27 — Unit 2a: the trial balance per currency
+
+- **What changed:** `trialBalance` gives each currency on its own: each
+  row's `debits` and `credits` (a positive balance in a currency is a
+  debit, a negative one a credit shown positive, a zero neither), and
+  `totalDebits` and `totalCredits`, where every currency posted to is in
+  both, `0` where it has none (`ReadModel::trial_balance`,
+  `crates/ledger/src/read_model.rs`). Until now an account's currencies
+  were added into one figure (the code called it a simplification), so
+  `10 USD` and `-5 EUR` read as `5`, with no currency: the UI's api-gaps
+  item 11. `exact` keeps its meaning, every figure on the row or in the
+  report, so it now covers the new figures too. The old `debit`, `credit`,
+  `totalDebit` and `totalCredit` are still served, marked deprecated in
+  the schema. README *Trial Balance*; CHANGELOG *Added*; the schema file;
+  `docs/api/curl/reports.md` and the Insomnia collection.
+- **Decisions:** the new fields are added beside the old ones rather than
+  replacing them, so one UI works with nodes on 0.5.0 and on the next
+  release while they are upgraded one by one; the old four go later under
+  *Breaking*. Answered for the UI the same day: the trial balance needs no
+  "totals don't match" notice: the totals differ only with a conversion
+  (cost or price), by design, when rounded (`exact: false`), or by dust
+  past the 28th decimal place that I1, adding rounded `Decimal`s, let in
+  (T76's residual), never by an entry a person got wrong. The first
+  answer said I1 had no tolerance; the review found the dust case, and a
+  correction was written for the UI session.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R25 to
+  WU-R30. 6 of 6 bite.
+- **Review:** one Important: the schema, README and plan said every
+  entry balances exactly per currency, but I1 adds rounded `Decimal`s, so
+  an entry holding `1000` and `10^-28` is admitted `10^-28` out and the
+  totals differ by it with `exact: true` (checked by booting such a
+  `.bean`). The wording now says so, and a correction was written for the UI
+  session.
+  From its nits: "every currency of any row" now reads "every currency
+  posted to" (one that nets to zero everywhere is still listed), and the
+  order-independence check (`render_trial_balance`) compares the
+  per-currency figures too. Left: WU-R30 pins one of the four new served
+  fields (the same test asserts all four), and no two-node test reads
+  them (they come from the same order-free exact sums as the old ones).
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,804 passed, 0 failed, 0 ignored (fmt,
+  clippy, anchors, names, guard), before and after the review's fixes.
+- **Commit:** 0a58dcc
+
+## 2026-11-27 — Unit 2b: the node endpoint through the installer's proxy
+
+- **What changed:** the installer's Caddyfile imports
+  `/opt/openledger/caddy/node-endpoint.caddy` between the API's routes and
+  the catch-all `404`. That file is the new `openledger node-endpoint`
+  command's: off it routes nothing; `on` adds a matcher for `path
+  /node/graphql` (with `remote_ip …` for `--from`) forwarded to the node.
+  The command takes the lock, writes the file, restarts Caddy, waits for
+  `https://DOMAIN/health`, and puts the old file back if Caddy does not come
+  up; alone it says `off`, `on`, `on, from …` or `custom`, and a file
+  edited by hand is kept as `.edited` when it next writes. It refuses when
+  the Caddyfile lacks the import (edited by hand). The installer writes the
+  file, off, only when it is missing, so a re-run and an upgrade keep the
+  setting; `--node-endpoint` turns it on at the end of a run if it is off.
+  `openledger status` shows it; its HTTPS check is now `https_health`,
+  shared with the command. The node is unchanged: it already served
+  `/node/graphql` to the operator key only. OPERATIONS *The node endpoint
+  in a browser* (and its command and file rows), README (the installer and
+  the node endpoint), CHANGELOG *Added*.
+- **Decisions (maintainer, 2026-11-27):** a command turns it on and off
+  (not an installer option alone); any address may reach it, with an
+  optional `--from` list.
+- **The address rule:** `--from` goes into the Caddyfile, so it takes an
+  IPv4 address (four numbers up to 255, no leading zeros) or an IPv6 one in
+  hex (one `::` at most), either with a range, and nothing else: no space,
+  `;`, brace, newline, zone or embedded IPv4.
+- **Proof:** the gate runs the command's three functions from
+  `install.sh` under the Mac's bash 3.2 (`crates/gl-node/src/config.rs`:
+  the file for each setting, the address rule over 32 cases) and checks the
+  Caddyfile and the installer's first file. `scripts/rehearse_install.sh`
+  gains the end-to-end checks on Lima VMs: off by default (`404` even with
+  the key), on (`401` without a key or with a person's, the companies with
+  the operator's), `--from` (`404` from an address not listed, a bad
+  address refused with nothing changed), kept through an installer run and
+  a reboot, off again, the installer's `--node-endpoint`, a run without it
+  leaving it off, and OPERATIONS' new-operator-key steps. Not run here: the
+  rehearsal fetches VM images, Docker and Caddy, which the dev machine's
+  outbound firewall stalls.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R31 to
+  WU-R37, 7 of 7 bite.
+- **Review:** two Important, both fixed. (1) The installer's
+  `--node-endpoint` always failed when the endpoint was off: the installer
+  holds `/run/openledger.lock` for its whole run, and the command opened a
+  new descriptor of it, which that lock refuses. It now takes the lock
+  through a descriptor it was handed, as the installer does (WU-R37; the
+  rehearsal runs it). (2) OPERATIONS' new-operator-key steps put the new
+  key on `sed`'s command line, which `sudo` logs and `ps` shows. The key is
+  now made and written by root's shell's own `printf` under `umask 077`
+  (tried on a copy of the env file: the other lines kept, mode 0600), and
+  the rehearsal runs the same steps and checks the mode. From its nits: a
+  `mktemp` that fails in the installer now says so; a second hand edit no
+  longer overwrites the first one kept (`.edited-<UTC time>`); OPERATIONS
+  says a rollback to 0.5.0 or earlier stops serving the endpoint (that
+  release's Caddyfile has no import), and its status row names the new
+  line. Left: the tests sit in `config.rs`, beside the installer's other
+  tests.
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,808 passed, 0 failed, 0 ignored (fmt,
+  clippy, anchors, names, guard), after the review's fixes; 1,807 before them.
+- **Commit:** —

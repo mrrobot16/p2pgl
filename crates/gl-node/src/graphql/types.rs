@@ -137,10 +137,21 @@ pub struct AccountBalance {
 #[derive(SimpleObject, Debug, Clone)]
 pub struct TrialBalanceRow {
     pub account: String,
+    /// Every currency of the account added into one figure.
+    #[graphql(deprecation = "adds every currency into one figure: use `debits`")]
     pub debit: DecimalScalar,
+    /// Every currency of the account added into one figure.
+    #[graphql(deprecation = "adds every currency into one figure: use `credits`")]
     pub credit: DecimalScalar,
-    /// `true` when `debit` and `credit` are exact; `false` when rounded once
-    /// (T76, see `AccountBalance.exact`).
+    /// The account's balance in each currency where it is positive (a
+    /// debit), sorted by currency. A currency where the balance is zero is in
+    /// neither list.
+    pub debits: Vec<Amount>,
+    /// The account's balance in each currency where it is negative (a
+    /// credit), as a positive number, sorted by currency.
+    pub credits: Vec<Amount>,
+    /// `true` when every figure on the row is exact; `false` when one was
+    /// rounded once (T76, see `AccountBalance.exact`).
     pub exact: bool,
 }
 
@@ -149,9 +160,24 @@ pub struct TrialBalanceRow {
 pub struct TrialBalance {
     pub at: DateScalar,
     pub rows: Vec<TrialBalanceRow>,
+    /// Every row's `debit` added up: every currency in one figure.
+    #[graphql(deprecation = "adds every currency into one figure: use `totalDebits`")]
     pub total_debit: DecimalScalar,
+    /// Every row's `credit` added up: every currency in one figure.
+    #[graphql(deprecation = "adds every currency into one figure: use `totalCredits`")]
     pub total_credit: DecimalScalar,
-    /// `true` when every figure — each row and both totals — is exact (T76).
+    /// The sum of every row's `debits`, per currency, sorted by currency.
+    /// Every currency posted to is in both totals, even one that nets to zero
+    /// on every account: `0` where it has none. In a currency no entry
+    /// converts into or out of (no cost `{}` or price `@`), it equals
+    /// `totalCredits`, but for dust past the 28th decimal place: the balance
+    /// rule adds an entry's amounts as `Decimal`s, which round a sum that
+    /// needs more than 28 digits (T76), so an entry with `1000` and
+    /// `0.0000000000000000000000000001` in it can be admitted that far out.
+    pub total_debits: Vec<Amount>,
+    /// The sum of every row's `credits`, per currency, as `totalDebits`.
+    pub total_credits: Vec<Amount>,
+    /// `true` when every figure — each row and every total — is exact (T76).
     /// With a rounded figure, a total is the exact sum rounded once, so it
     /// can differ from the sum of the displayed rows by that rounding.
     pub exact: bool,

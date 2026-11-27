@@ -17,6 +17,9 @@
 #   --test-tls       certificates from Caddy's own authority, not Let's
 #                    Encrypt: for a rehearsal whose domain does not resolve
 #   --no-firewall    leave the firewall alone (one in front of the server)
+#   --node-endpoint  serve the node endpoint, /node/graphql (the operator key
+#                    only), through HTTPS too: `openledger node-endpoint on` at
+#                    the end of the run, if it is off
 #
 # What it sets up, all under /opt/openledger (settings) and /var/lib/openledger
 # (data):
@@ -76,8 +79,8 @@ same() { say "  $* (unchanged)"; }
 # Downloads: https only, from the start to every redirect.
 fetch() { curl --proto '=https' --tlsv1.2 -fsSL "$@"; }
 
-usage="usage: sudo bash install.sh --domain NAME --email ADDRESS [--version X.Y.Z] [--binary FILE] [--ssh-port PORT] [--test-tls] [--no-firewall]"
-domain="" email="" version="$RELEASE_VERSION" binary="" ssh_port_given="" test_tls="" firewall=1
+usage="usage: sudo bash install.sh --domain NAME --email ADDRESS [--version X.Y.Z] [--binary FILE] [--ssh-port PORT] [--test-tls] [--no-firewall] [--node-endpoint]"
+domain="" email="" version="$RELEASE_VERSION" binary="" ssh_port_given="" test_tls="" firewall=1 node_endpoint=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain|--email|--version|--binary|--ssh-port)
@@ -92,6 +95,7 @@ while [[ $# -gt 0 ]]; do
       shift 2 ;;
     --test-tls) test_tls=1; shift ;;
     --no-firewall) firewall=""; shift ;;
+    --node-endpoint) node_endpoint=1; shift ;;
     -h|--help) say "$usage"; exit 0 ;;
     *) fail "unknown argument $1
 $usage" ;;
@@ -355,6 +359,24 @@ step "HTTPS (Caddy)"
 tls_line=""
 [[ -n "$test_tls" ]] && tls_line=$'\n\ttls internal'
 install -d -m 0700 "$CADDY_DATA" "$CADDY_DATA/data" "$CADDY_DATA/config"
+# 011 unit 2b: the node endpoint's routes, which the Caddyfile imports and
+# `openledger node-endpoint` writes. Off until it is turned on, and written
+# here only when missing, so a re-run or an upgrade keeps the setting. The
+# text is the command's own off file, `node_endpoint_snippet off` (a test
+# holds the two to each other).
+node_endpoint_file="$ETC/caddy/node-endpoint.caddy"
+if [[ ! -e "$node_endpoint_file" ]]; then
+  node_endpoint_new=$(mktemp "$ETC/caddy/.node-endpoint.XXXXXX") \
+    || fail "cannot write $node_endpoint_file"
+  cat > "$node_endpoint_new" <<'EOF'
+# The node endpoint, /node/graphql: off. `openledger node-endpoint on` turns
+# it on (OPERATIONS, The node endpoint in a browser). This file is that
+# command's: it writes it, and keeps one edited by hand beside it.
+EOF
+  chmod 0644 "$node_endpoint_new" && mv "$node_endpoint_new" "$node_endpoint_file" \
+    || fail "cannot write $node_endpoint_file"
+  did "wrote $node_endpoint_file (the node endpoint is off)"
+fi
 put "$ETC/caddy/Caddyfile" 0644 <<EOF
 # Written by the openledger installer. The only public listener: HTTPS for
 # $domain, forwarding the node's API and nothing else to it. The Host header
@@ -371,6 +393,9 @@ $domain {${tls_line}
 	handle @api {
 		reverse_proxy 127.0.0.1:4000
 	}
+	# The node endpoint, /node/graphql, once \`openledger node-endpoint on\`
+	# routes it; off, this file routes nothing.
+	import /etc/caddy/node-endpoint.caddy
 	handle {
 		respond 404
 	}
@@ -465,7 +490,12 @@ usage="usage:
                                      number and s, m, h or d (30m, 2h, 1d)
   openledger request-log [on|off|key-holders]
                                      which requests the node logs: every one (on, the default), a key
-                                     holder's only, or none; restarts the node. Alone: says which"
+                                     holder's only, or none; restarts the node. Alone: says which
+  openledger node-endpoint [on [--from ADDRESS]…|off]
+                                     the node endpoint, https://DOMAIN/node/graphql, for the
+                                     operator key (off by default): on from any address, or only
+                                     from each ADDRESS (203.0.113.7, 198.51.100.0/24, 2001:db8::/32);
+                                     restarts Caddy, not the node. Alone: says which"
 fail() { printf 'openledger: %s\n' "$*" >&2; exit 1; }
 [[ $(id -u) -eq 0 ]] || fail "run it as root (sudo openledger …)"
 [[ -r "$settings" ]] || fail "no $settings: is this server set up by the openledger installer?"
@@ -691,6 +721,113 @@ line_arg() {  # what [given]
   IFS= read -r line || true
   printf '%s' "$line"
 }
+# https://DOMAIN/health as a client sees it, through Caddy.
+https_health() {
+  local tls=()
+  if [[ -n "${TEST_TLS:-}" ]]; then
+    tls=(--cacert /var/lib/openledger/caddy/data/caddy/pki/authorities/local/root.crt
+         --resolve "$DOMAIN:443:127.0.0.1")
+  fi
+  curl -fsS --max-time 10 "${tls[@]}" "https://$DOMAIN/health" 2>&1
+}
+# 011 unit 2b: the node endpoint, /node/graphql, through Caddy. The file the
+# Caddyfile imports, which this command owns: the installer writes it, off,
+# only when it is missing. The three functions below, up to
+# `node_endpoint_snippet`, run in the gate as they are
+# (crates/gl-node/src/config.rs), under the bash a Mac has (3.2): keep them to
+# plain bash.
+node_endpoint_file=/opt/openledger/caddy/node-endpoint.caddy
+node_endpoint_import='	import /etc/caddy/node-endpoint.caddy'
+# The number of TEXT's colon-separated groups, each 1–4 hex digits; fails on
+# anything else (an empty group included). Empty TEXT has none.
+node_endpoint_groups() {  # text
+  local text=$1 count=0 group
+  if [[ -z "$text" ]]; then printf 0; return 0; fi
+  while true; do
+    group=${text%%:*}
+    [[ "$group" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+    count=$((count + 1))
+    [[ "$text" == *:* ]] || break
+    text=${text#*:}
+  done
+  printf '%s' "$count"
+}
+# Whether ADDRESS is what `--from` takes: an IPv4 address (four numbers up to
+# 255, no leading zeros) or an IPv6 one in hex (one `::` at most), or either
+# with a range (/0–/32, /0–/128). It goes into the Caddyfile, so nothing else
+# may pass.
+node_endpoint_address_ok() {  # address
+  local address=$1 bits="" octet head tail in_head in_tail count
+  if [[ "$address" == */* ]]; then
+    bits=${address#*/}
+    address=${address%/*}
+    [[ "$bits" =~ ^(0|[1-9][0-9]{0,2})$ ]] || return 1
+  fi
+  if [[ "$address" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+    for octet in "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"; do
+      [[ "$octet" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
+      (( octet <= 255 )) || return 1
+    done
+    [[ -z "$bits" ]] || (( bits <= 32 ))
+  elif [[ "$address" == *:* && "$address" =~ ^[0-9A-Fa-f:]+$ ]]; then
+    if [[ "$address" == *::* ]]; then
+      head=${address%%::*}
+      tail=${address#*::}
+      # A second `::` leaves an empty group in TAIL, which the count refuses.
+      in_head=$(node_endpoint_groups "$head") || return 1
+      in_tail=$(node_endpoint_groups "$tail") || return 1
+      (( in_head + in_tail <= 7 )) || return 1
+    else
+      count=$(node_endpoint_groups "$address") || return 1
+      (( count == 8 )) || return 1
+    fi
+    [[ -z "$bits" ]] || (( bits <= 128 ))
+  else
+    return 1
+  fi
+}
+# The file for a setting: `off`, or `on` and the addresses (none: any).
+node_endpoint_snippet() {  # off | on [address…]
+  if [[ "$1" == off ]]; then
+    printf '%s\n' \
+      '# The node endpoint, /node/graphql: off. `openledger node-endpoint on` turns' \
+      '# it on (OPERATIONS, The node endpoint in a browser). This file is that' \
+      "# command's: it writes it, and keeps one edited by hand beside it."
+    return 0
+  fi
+  shift
+  if [[ $# -eq 0 ]]; then
+    printf '%s\n' '# The node endpoint, /node/graphql: on, from any address.'
+  else
+    printf '%s\n' '# The node endpoint, /node/graphql: on, from the addresses below only.'
+  fi
+  printf '%s\n' \
+    '# Written by `openledger node-endpoint`; `openledger node-endpoint off`' \
+    '# turns it off. The node answers the operator key only (401 otherwise).' \
+    '@node_endpoint {' \
+    '	path /node/graphql'
+  if [[ $# -gt 0 ]]; then printf '\tremote_ip %s\n' "$*"; fi
+  printf '%s\n' \
+    '}' \
+    'handle @node_endpoint {' \
+    '	reverse_proxy 127.0.0.1:4000' \
+    '}'
+}
+# Which it is, from the file: off, on, "on, from …", or custom (edited by
+# hand). Fails with no file.
+node_endpoint_now() {
+  local text from addresses=()
+  [[ -r "$node_endpoint_file" ]] || return 1
+  text=$(cat "$node_endpoint_file")
+  if [[ "$text" == "$(node_endpoint_snippet off)" ]]; then printf off; return 0; fi
+  from=$(sed -n 's/^	remote_ip //p' "$node_endpoint_file")
+  read -r -a addresses <<< "$from" || true
+  if [[ "$text" == "$(node_endpoint_snippet on ${addresses[@]+"${addresses[@]}"})" ]]; then
+    printf 'on%s' "${from:+, from $from}"
+  else
+    printf custom
+  fi
+}
 [[ $# -ge 1 ]] || { printf '%s\n' "$usage"; exit 2; }
 what=$1
 shift
@@ -703,12 +840,15 @@ case "$what" in
     flock -w 900 9 || fail "the lock stayed held for 15 min: openledger status" ;;
   backup|restore|upgrade|rollback)
     exec 9>/run/openledger.lock
-    flock -n 9 || fail "another backup, restore, upgrade, rollback or request-log is running: wait for it" ;;
-  request-log)
-    # Asking which is set takes no lock; setting one does.
+    flock -n 9 || fail "another backup, restore, upgrade, rollback, request-log or node-endpoint is running: wait for it" ;;
+  request-log|node-endpoint)
+    # Asking which is set takes no lock; setting one does. The installer's
+    # `--node-endpoint` runs this holding the lock already: the descriptor
+    # it hands down is used, as the installer uses one handed to it (a new
+    # one would be refused by the parent's lock).
     if [[ $# -gt 0 ]]; then
-      exec 9>/run/openledger.lock
-      flock -n 9 || fail "another backup, restore, upgrade, rollback or request-log is running: wait for it"
+      [[ /proc/self/fd/9 -ef /run/openledger.lock ]] || exec 9>/run/openledger.lock
+      flock -n 9 || fail "another backup, restore, upgrade, rollback, request-log or node-endpoint is running: wait for it"
     fi ;;
 esac
 case "$what" in
@@ -970,6 +1110,83 @@ $usage" ;;
       || fail "the node did not start with request-log $1 (it is $(where_node)): docker logs openledger-node, then run this again"
     healthy || fail "the node did not become healthy: docker logs openledger-node"
     printf 'The request log is %s.\n' "$1" ;;
+  node-endpoint)
+    # 011 unit 2b: whether Caddy forwards /node/graphql to the node, which
+    # answers the operator key only. The setting is the file the Caddyfile
+    # imports (above); Caddy reads it at start, so it is restarted, and the
+    # file put back as it was if Caddy does not come up with the new one.
+    [[ -r "$node_endpoint_file" ]] || fail "no $node_endpoint_file: run the installer"
+    if [[ $# -eq 0 ]]; then
+      node_endpoint_now
+      printf '\n'
+      exit 0
+    fi
+    caddyfile=/opt/openledger/caddy/Caddyfile
+    grep -qxF "$node_endpoint_import" "$caddyfile" \
+      || fail "$caddyfile does not import $node_endpoint_file: it was edited by hand (the installer's own is beside it as Caddyfile.new); take that one, or add the line '${node_endpoint_import#	}' before its last handle"
+    from=()
+    action=$1
+    case "$1" in
+      off)
+        [[ $# -eq 1 ]] || fail "node-endpoint off takes nothing else"
+        wanted=$(node_endpoint_snippet off) ;;
+      on)
+        shift
+        while [[ $# -gt 0 ]]; do
+          [[ "$1" == --from && $# -ge 2 ]] \
+            || fail "node-endpoint on takes --from ADDRESS, as many as you like, or nothing (any address)"
+          node_endpoint_address_ok "$2" \
+            || fail "--from $2 is not an IPv4 or IPv6 address or range (203.0.113.7, 198.51.100.0/24, 2001:db8::/32)"
+          from+=("$2")
+          shift 2
+        done
+        wanted=$(node_endpoint_snippet on ${from[@]+"${from[@]}"}) ;;
+      *) fail "node-endpoint takes on [--from ADDRESS]…, off, or nothing (it says which)" ;;
+    esac
+    now=$(node_endpoint_now)
+    old=$(cat "$node_endpoint_file")
+    if [[ "$old" == "$wanted" ]]; then
+      printf 'The node endpoint is %s (unchanged).\n' "$now"
+      exit 0
+    fi
+    write_node_endpoint() {  # text
+      local new
+      new=$(mktemp "$node_endpoint_file.XXXXXX") || return 1
+      if printf '%s\n' "$1" > "$new" && chmod 0644 "$new" && mv "$new" "$node_endpoint_file"; then
+        return 0
+      fi
+      rm -f "$new"
+      return 1
+    }
+    caddy_up() {  # Caddy restarted, and https://DOMAIN/health answering through it
+      docker compose -f /opt/openledger/compose.yml restart caddy >/dev/null 2>&1 || return 1
+      for _ in $(seq 30); do
+        [[ "$(https_health)" == '{"status":"ok"}' ]] && return 0
+        sleep 1
+      done
+      return 1
+    }
+    if [[ "$now" == custom ]]; then
+      # An earlier edit kept before is not overwritten: this one gets a time.
+      kept="$node_endpoint_file.edited"
+      [[ ! -e "$kept" ]] || kept="$kept-$(date -u +%Y%m%dT%H%M%SZ)"
+      cp -p "$node_endpoint_file" "$kept" \
+        || fail "cannot keep your edited $node_endpoint_file as $kept: nothing was changed"
+      printf 'Kept your edited %s as %s.\n' "$node_endpoint_file" "$kept"
+    fi
+    write_node_endpoint "$wanted" || fail "cannot write $node_endpoint_file: nothing was changed"
+    if ! caddy_up; then
+      write_node_endpoint "$old" || fail "Caddy did not come up with the new $node_endpoint_file, and the old one could not be put back: docker logs openledger-caddy"
+      caddy_up || fail "Caddy did not come up with the new $node_endpoint_file, nor with the old one put back: docker logs openledger-caddy"
+      fail "Caddy did not come up with the new $node_endpoint_file: it is put back as it was, and HTTPS answers (docker logs openledger-caddy says why)"
+    fi
+    if [[ "$action" == off ]]; then
+      printf 'The node endpoint is off: https://%s/node/graphql is answered 404, as anything but the API.\n' "$DOMAIN"
+    else
+      printf 'The node endpoint is on: https://%s/node/graphql answers the operator key, from %s.\n' \
+        "$DOMAIN" "${from[*]:-any address}"
+      printf 'That key opens every company on this server: OPERATIONS, The node endpoint in a browser.\n'
+    fi ;;
   key)
     key=$(sed -n 's/^GL_NODE_API_KEY=//p' /opt/openledger/env)
     [[ -n "$key" ]] || fail "no GL_NODE_API_KEY in /opt/openledger/env"
@@ -978,17 +1195,14 @@ $usage" ;;
     docker compose -f /opt/openledger/compose.yml ps --format '  {{.Name}}: {{.Status}}'
     printf '  node: %s\n' "$(node --version 2>/dev/null || printf 'NOT RUNNING')"
     running || status=1
-    tls=()
-    if [[ -n "${TEST_TLS:-}" ]]; then
-      tls=(--cacert /var/lib/openledger/caddy/data/caddy/pki/authorities/local/root.crt
-           --resolve "$DOMAIN:443:127.0.0.1")
-    fi
-    if health=$(curl -fsS --max-time 10 "${tls[@]}" "https://$DOMAIN/health" 2>&1); then
+    if health=$(https_health); then
       printf '  https://%s/health: %s\n' "$DOMAIN" "$health"
     else
       printf '  https://%s/health: FAILED (%s)\n' "$DOMAIN" "$health"
       status=1
     fi
+    printf '  node endpoint: %s\n' \
+      "$(node_endpoint_now || printf 'no %s: run the installer' "$node_endpoint_file")"
     printf '  data: %s\n' "$(du -sh /var/lib/openledger/data | cut -f1)"
     if [[ -e "$rolling_mark" ]]; then
       printf '  ROLLBACK NOT FINISHED: the node %s; run openledger rollback again\n' "$(where_node)"
@@ -1240,6 +1454,21 @@ put "$ETC/install.sh" 0700 < "$self"
 # An upgrade this run completes (`openledger upgrade`, or the installer run
 # again by hand after one failed) is finished.
 rm -f "$ETC/previous/pending"
+
+# 011 unit 2b: --node-endpoint turns it on if it is off; an endpoint already
+# on is left as it is (its --from list too), and without the option nothing
+# changes, so only `openledger node-endpoint off` turns it off.
+if [[ -n "$node_endpoint" ]]; then
+  node_endpoint_now=$(/usr/local/sbin/openledger node-endpoint) \
+    || fail "openledger node-endpoint could not say whether the node endpoint is on"
+  if [[ "$node_endpoint_now" == off ]]; then
+    /usr/local/sbin/openledger node-endpoint on >/dev/null \
+      || fail "the node endpoint did not turn on: openledger node-endpoint on says why"
+    did "turned the node endpoint on: https://$domain/node/graphql, the operator key only (OPERATIONS, The node endpoint in a browser)"
+  else
+    same "the node endpoint: $node_endpoint_now"
+  fi
+fi
 
 step "done"
 if [[ $changes -eq 0 ]]; then

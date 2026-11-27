@@ -94,11 +94,15 @@ impl QueryRoot {
                         account: row.account.clone(),
                         debit: DecimalScalar(row.debit),
                         credit: DecimalScalar(row.credit),
+                        debits: amounts_to_graphql(&row.debits),
+                        credits: amounts_to_graphql(&row.credits),
                         exact: row.exact,
                     })
                     .collect(),
                 total_debit: DecimalScalar(report.total_debit),
                 total_credit: DecimalScalar(report.total_credit),
+                total_debits: amounts_to_graphql(&report.total_debits),
+                total_credits: amounts_to_graphql(&report.total_credits),
                 exact: report.exact,
             })
         } else {
@@ -107,6 +111,8 @@ impl QueryRoot {
                 rows: Vec::new(),
                 total_debit: DecimalScalar(Decimal::ZERO),
                 total_credit: DecimalScalar(Decimal::ZERO),
+                total_debits: Vec::new(),
+                total_credits: Vec::new(),
                 exact: true,
             })
         }
@@ -1087,5 +1093,73 @@ mod tests {
             "1000.0000000000000000000000000"
         );
         assert_eq!(assertions["failures"][0]["actualExact"], false);
+    }
+
+    /// 011 unit 2a: `trialBalance` serves each currency on its own beside the
+    /// deprecated one figure, which still answers for UIs built on 0.5.0:
+    /// `10 USD` and `-5 EUR` on one account are a USD debit and a EUR
+    /// credit, not `5`.
+    ///
+    /// Bug-catch: WU-R30 (the per-currency totals not served).
+    #[tokio::test]
+    async fn the_trial_balance_is_served_per_currency() {
+        let directory = tempfile::tempdir().unwrap();
+        let bean_path = directory.path().join("test.bean");
+        std::fs::write(
+            &bean_path,
+            "2024-01-01 open Assets:Cash\n2024-01-01 open Income:Sales\n\
+             2024-01-01 open Expenses:Travel\n\
+             2024-01-02 * \"sale\"\n  Assets:Cash 10.00 USD\n  Income:Sales -10.00 USD\n\
+             2024-01-03 * \"trip\"\n  Expenses:Travel 5.00 EUR\n  Assets:Cash -5.00 EUR\n",
+        )
+        .unwrap();
+        let service =
+            ledger::service::LedgerService::boot(&bean_path, "test-node".to_owned()).unwrap();
+        let ledger: SharedLedger = std::sync::Arc::new(tokio::sync::RwLock::new(service));
+        let schema = crate::graphql::build_schema_with_service(
+            ledger,
+            crate::graphql::broadcast::TransactionBroadcast::new(),
+            p2p::node::PeerRegistry::new(),
+            std::sync::Arc::new(security::signing::DisabledSignatureProvider),
+            true,
+            None,
+        );
+        let response = schema
+            .execute_as_operator(
+                r#"{
+                    trialBalance(at: "2024-12-31") {
+                        rows {
+                            account debit credit
+                            debits { number currency } credits { number currency }
+                        }
+                        totalDebit totalCredit
+                        totalDebits { number currency } totalCredits { number currency }
+                        exact
+                    }
+                }"#,
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let report = &data["trialBalance"];
+        assert_eq!(
+            report["rows"][0],
+            serde_json::json!({
+                "account": "Assets:Cash", "debit": "5.00", "credit": "0",
+                "debits": [{ "number": "10.00", "currency": "USD" }],
+                "credits": [{ "number": "5.00", "currency": "EUR" }],
+            })
+        );
+        let both = serde_json::json!([
+            { "number": "5.00", "currency": "EUR" },
+            { "number": "10.00", "currency": "USD" },
+        ]);
+        assert_eq!(report["totalDebits"], both);
+        assert_eq!(report["totalCredits"], both);
+        assert_eq!(
+            report["totalDebit"], "10.00",
+            "the deprecated total adds currencies: 10 USD − 5 EUR on Cash, 5 EUR on Travel"
+        );
+        assert_eq!(report["exact"], true);
     }
 }

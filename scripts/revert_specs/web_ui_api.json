@@ -353,5 +353,191 @@
         "the_cli_adds_lists_and_removes_ledgers_through_the_node"
       ]
     ]
+  },
+  "WU-R25-trial-credits-not-negated": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "(&mut credits, &mut total_credits, sum.negated())",
+    "new": "(&mut credits, &mut total_credits, sum)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_trial_balance_gives_each_currency_on_its_own"
+      ]
+    ]
+  },
+  "WU-R26-trial-zero-listed-as-debit": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    .or_insert(ExactAmount::ZERO);\n                if sum.is_zero() {",
+    "new": "                    .or_insert(ExactAmount::ZERO);\n                if false && sum.is_zero() {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_trial_balance_gives_each_currency_on_its_own"
+      ]
+    ]
+  },
+  "WU-R27-trial-total-only-where-a-side-is": {
+    "edits": [
+      {
+        "file": "crates/ledger/src/read_model.rs",
+        "old": "                total_debits\n                    .entry(currency.clone())\n                    .or_insert(ExactAmount::ZERO);\n                total_credits\n                    .entry(currency.clone())\n                    .or_insert(ExactAmount::ZERO);\n",
+        "new": ""
+      },
+      {
+        "file": "crates/ledger/src/read_model.rs",
+        "old": "                if let Some(running) = total.get_mut(&currency) {",
+        "new": "                if let Some(running) = Some(total.entry(currency.clone()).or_insert(ExactAmount::ZERO)) {"
+      }
+    ],
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_trial_balance_gives_each_currency_on_its_own"
+      ]
+    ]
+  },
+  "WU-R28-trial-row-exact-ignores-currencies": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                row_exact &= figure.exact;",
+    "new": "                row_exact &= figure.exact || true;",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_rounded_currency_figure_makes_its_row_inexact"
+      ]
+    ]
+  },
+  "WU-R29-trial-report-exact-ignores-currency-totals": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    let figure = total.figure(&mut out_of_range);\n                    exact &= figure.exact;",
+    "new": "                    let figure = total.figure(&mut out_of_range);\n                    exact &= figure.exact || true;",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_rounded_currency_total_makes_the_report_inexact"
+      ]
+    ]
+  },
+  "WU-R30-trial-currency-totals-not-served": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "                total_debits: amounts_to_graphql(&report.total_debits),",
+    "new": "                total_debits: Vec::new(),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_trial_balance_is_served_per_currency"
+      ]
+    ]
+  },
+  "WU-R31-caddy-forwards-node-endpoint-to-anyone": {
+    "file": "deploy/install/install.sh",
+    "old": "\t@api path /graphql /ledgers/* /health\n",
+    "new": "\t@api path /graphql /ledgers/* /health /node/graphql\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_node_endpoint_is_off_until_turned_on"
+      ]
+    ]
+  },
+  "WU-R32-caddyfile-imports-no-node-endpoint": {
+    "file": "deploy/install/install.sh",
+    "old": "\timport /etc/caddy/node-endpoint.caddy\n\thandle {\n",
+    "new": "\thandle {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_node_endpoint_is_off_until_turned_on"
+      ]
+    ]
+  },
+  "WU-R33-installer-first-file-routes-node-endpoint": {
+    "file": "deploy/install/install.sh",
+    "old": "# command's: it writes it, and keeps one edited by hand beside it.\nEOF\n",
+    "new": "# command's: it writes it, and keeps one edited by hand beside it.\nhandle /node/graphql {\n\treverse_proxy 127.0.0.1:4000\n}\nEOF\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_node_endpoint_is_off_until_turned_on"
+      ]
+    ]
+  },
+  "WU-R34-node-endpoint-list-left-out": {
+    "file": "deploy/install/install.sh",
+    "old": "  if [[ $# -gt 0 ]]; then printf '\\tremote_ip %s\\n' \"$*\"; fi\n",
+    "new": "  :\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_node_endpoint_file_routes_its_path_from_the_addresses_given"
+      ]
+    ]
+  },
+  "WU-R35-node-endpoint-octet-over-255": {
+    "file": "deploy/install/install.sh",
+    "old": "      (( octet <= 255 )) || return 1\n",
+    "new": "      :\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_node_endpoint_address_is_an_address_or_a_range_and_nothing_else"
+      ]
+    ]
+  },
+  "WU-R36-node-endpoint-ipv4-unanchored": {
+    "file": "deploy/install/install.sh",
+    "old": "\\.([0-9]{1,3})$ ]]; then\n    for octet in",
+    "new": "\\.([0-9]{1,3}) ]]; then\n    for octet in",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_node_endpoint_address_is_an_address_or_a_range_and_nothing_else"
+      ]
+    ]
+  },
+  "WU-R37-node-endpoint-new-lock-descriptor": {
+    "file": "deploy/install/install.sh",
+    "old": "      [[ /proc/self/fd/9 -ef /run/openledger.lock ]] || exec 9>/run/openledger.lock\n",
+    "new": "      exec 9>/run/openledger.lock\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_node_endpoint_command_takes_the_lock_it_was_handed"
+      ]
+    ]
   }
 }

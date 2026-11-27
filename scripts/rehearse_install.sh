@@ -59,9 +59,11 @@ for template in "${templates[@]}"; do
   limactl start --name="$vm" --tty=false --timeout=20m "template://$template" > "$log" 2>&1 \
     || fail "the VM did not start (see $log)"
   in_vm() { limactl shell "$vm" "$@"; }
-  install_it() {  # [email]
-    in_vm sudo bash "$installer" --domain "$domain" --email "${1:-ops@ledger.test}" \
-      --binary "$binary" --test-tls
+  install_it() {  # [email [option…]]
+    local email=${1:-ops@ledger.test}
+    [[ $# -eq 0 ]] || shift
+    in_vm sudo bash "$installer" --domain "$domain" --email "$email" \
+      --binary "$binary" --test-tls "$@"
   }
 
   install_it >> "$log" 2>&1 || { tail -20 "$log"; fail "the installer failed on $template (see $log)"; }
@@ -241,11 +243,47 @@ for template in "${templates[@]}"; do
   }
   check "request-log on: no RUST_LOG line or variable, it serves, and logs a stranger's /health again" back_on
 
+  # 011 unit 2b: the node endpoint, /node/graphql, through Caddy: off until
+  # openledger node-endpoint turns it on; kept through an installer run and
+  # a reboot (checked below).
+  ledgers='{"query":"{ ledgers { name } }"}'
+  check "the node endpoint is off by default" test "$(in_vm sudo openledger node-endpoint)" = off
+  check "off: /node/graphql is not served, even with the operator key (404)" \
+    test "$(answer /node/graphql "$key" "$ledgers")" = 404
+  in_vm sudo openledger node-endpoint on >/dev/null || fail "openledger node-endpoint on failed"
+  check "on: openledger node-endpoint says so" test "$(in_vm sudo openledger node-endpoint)" = on
+  check "on: without a key, 401" test "$(answer /node/graphql '' "$ledgers")" = 401
+  check "on: a person's key is refused (401)" test "$(answer /node/graphql "$ana" "$ledgers")" = 401
+  check "on: the operator key lists the companies" \
+    grep -q '"name":"acme"' <(body /node/graphql "$key" "$ledgers")
+  check "on: any other path is still 404" test "$(answer /node/other "$key")" = 404
+  in_vm sudo openledger node-endpoint on --from 192.0.2.1 --from 2001:db8::/32 >/dev/null \
+    || fail "openledger node-endpoint on --from failed"
+  check "on --from: it says which" \
+    test "$(in_vm sudo openledger node-endpoint)" = "on, from 192.0.2.1 2001:db8::/32"
+  check "on --from: an address not listed gets 404" \
+    test "$(answer /node/graphql "$key" "$ledgers")" = 404
+  bad_from() {  # refused, and the file as it was
+    local before after
+    before=$(in_vm sudo cat /opt/openledger/caddy/node-endpoint.caddy)
+    if in_vm sudo openledger node-endpoint on --from '192.0.2.1;respond' >/dev/null 2>&1; then return 1; fi
+    after=$(in_vm sudo cat /opt/openledger/caddy/node-endpoint.caddy)
+    [[ "$before" == "$after" ]]
+  }
+  check "on --from: an address that is not one is refused, nothing changed" bad_from
+  in_vm sudo openledger node-endpoint on >/dev/null || fail "openledger node-endpoint on (any address again) failed"
+  check "on again with no --from: any address" \
+    grep -q '"name":"acme"' <(body /node/graphql "$key" "$ledgers")
+  check "openledger status says the node endpoint is on" \
+    grep -q '^  node endpoint: on$' <(in_vm sudo openledger status)
+
   update="$PWD/target/rehearsal/$vm.update.log"
   install_it ops-2@ledger.test > "$update" 2>&1 || { tail -20 "$update"; fail "the run with a new e-mail failed"; }
   check "a run with a new e-mail updates the Caddyfile the installer wrote (no .new) and restarts Caddy" \
     sh -c "grep -q 'updated /opt/openledger/caddy/Caddyfile' '$update' && grep -q 'restarted openledger-caddy' '$update' && ! limactl shell '$vm' test -e /opt/openledger/caddy/Caddyfile.new"
   check "and it serves after it" test "$(body /health)" = '{"status":"ok"}'
+  check "an installer run keeps the node endpoint on" \
+    grep -q '"name":"acme"' <(body /node/graphql "$key" "$ledgers")
 
   limactl stop "$vm" >> "$log" 2>&1 && limactl start "$vm" >> "$log" 2>&1 || fail "the VM did not restart"
   ok_after=""
@@ -255,6 +293,49 @@ for template in "${templates[@]}"; do
   done
   check "after a reboot it serves again" test -n "$ok_after"
   check "and the companies with it: Ana's key works on acme" \
+    grep -q '"ok":true' <(body /ledgers/acme/graphql "$ana" "$verify")
+  check "and the node endpoint, still on" \
+    grep -q '"name":"acme"' <(body /node/graphql "$key" "$ledgers")
+
+  in_vm sudo openledger node-endpoint off >/dev/null || fail "openledger node-endpoint off failed"
+  check "off: it says so, and /node/graphql is 404 again" \
+    sh -c "test \"\$(limactl shell '$vm' sudo openledger node-endpoint)\" = off && test \"\$1\" = 404" _ \
+    "$(answer /node/graphql "$key" "$ledgers")"
+  flagged="$PWD/target/rehearsal/$vm.node-endpoint.log"
+  install_it ops-2@ledger.test --node-endpoint > "$flagged" 2>&1 \
+    || { tail -20 "$flagged"; fail "the run with --node-endpoint failed"; }
+  check "the installer's --node-endpoint turns it on" \
+    sh -c "grep -q 'turned the node endpoint on' '$flagged' && test \"\$1\" = on" _ \
+    "$(in_vm sudo openledger node-endpoint)"
+  check "and it answers the operator key" \
+    grep -q '"name":"acme"' <(body /node/graphql "$key" "$ledgers")
+  in_vm sudo openledger node-endpoint off >/dev/null || fail "openledger node-endpoint off failed"
+  check "a run without --node-endpoint leaves it off" \
+    sh -c "limactl shell '$vm' sudo bash '$installer' --domain '$domain' --email ops-2@ledger.test --binary '$binary' --test-tls >/dev/null 2>&1 && test \"\$(limactl shell '$vm' sudo openledger node-endpoint)\" = off"
+  # OPERATIONS, The node endpoint in a browser: a new operator key, by the
+  # steps it gives.
+  in_vm sudo bash -c 'umask 077
+    new=$(od -An -tx1 -N32 /dev/urandom | tr -d " \n")
+    env=/opt/openledger/env
+    while IFS= read -r line; do
+      case "$line" in
+        GL_NODE_API_KEY=*) printf "GL_NODE_API_KEY=%s\n" "$new" ;;
+        *) printf "%s\n" "$line" ;;
+      esac
+    done < "$env" > "$env.new" && mv "$env.new" "$env"' >/dev/null 2>&1 \
+    && in_vm sudo docker compose -f /opt/openledger/compose.yml up -d node >/dev/null 2>&1 \
+    || fail "the new operator key, as OPERATIONS gives it, failed"
+  new_key=$(in_vm sudo openledger key)
+  rekeyed=""
+  for _ in $(seq 60); do
+    grep -q '"ok":true' <(body /graphql "$new_key" "$verify" 2>/dev/null) && { rekeyed=1; break; }
+    sleep 2
+  done
+  check "a new operator key: it works" test -n "$rekeyed"
+  check "and the old one is refused (401)" test "$(answer /graphql "$key" "$verify")" = 401
+  check "and the key file is still root's only (0600)" \
+    test "$(in_vm sudo stat -c '%a %U' /opt/openledger/env)" = "600 root"
+  check "and people's keys still work: Ana's on acme" \
     grep -q '"ok":true' <(body /ledgers/acme/graphql "$ana" "$verify")
 
   if [[ -z "$keep" ]]; then
