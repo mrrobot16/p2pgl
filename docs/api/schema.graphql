@@ -387,6 +387,19 @@ type BankSyncNote {
 }
 
 """
+What a key is on this company.
+"""
+enum CallerRole {
+	READ
+	WRITE
+	ADMIN
+	"""
+	The node's own key: everything, on every company of this node.
+	"""
+	OPERATOR
+}
+
+"""
 One transaction to book: the account it goes to (the other side of the
 bank's), and the payee and narration when not Plaid's (an empty one
 leaves it out).
@@ -537,6 +550,44 @@ type IncomeStatement {
 	exact: Boolean!
 }
 
+"""
+Who is calling, and what they may do here.
+"""
+type Me {
+	"""
+	The company's name: the one in the URL.
+	"""
+	ledger: String!
+	"""
+	The company's display label; none until one is set (show `ledger`).
+	"""
+	label: String
+	role: CallerRole!
+	"""
+	The person's user id; none for the operator key.
+	"""
+	userId: String
+	"""
+	The person's name; none for the operator key.
+	"""
+	name: String
+	"""
+	The last day the key works, in UTC; none when it does not expire.
+	"""
+	expires: Date
+	"""
+	Every root query and mutation of this endpoint the key may run here,
+	by field name, sorted: left out are those its role forbids and those
+	this node's settings refuse (the bank feed's fields where Plaid is off
+	for this company on this node, the sandbox tools unless Plaid is in
+	sandbox, `updateBankWebhooks` without a `plaid.webhookUrl`, the people
+	fields without an access list and their changes off
+	`auth.adminNodes`). A field listed can still fail on its arguments or
+	on Plaid itself.
+	"""
+	allowedFields: [String!]!
+}
+
 type MutationRoot {
 	"""
 	Append a balanced journal entry (FR-1, enforces I1–I3).
@@ -568,6 +619,14 @@ type MutationRoot {
 	Change a person's name; their role, expiry and key stay. Admin only.
 	"""
 	renameUser(userId: String!, name: String!): Boolean!
+	"""
+	Set the company's display label (011 unit 2): spaces at either end
+	dropped, then 1–100 characters with no control or invisible character
+	(the rule for a person's name), or `INVALID_INPUT`. A record in the
+	books, so every server of the company shows it. Returns the label as
+	kept. Admin only.
+	"""
+	setLabel(label: String!): String!
 	"""
 	A link token for Plaid Link, which the client app opens to connect a
 	bank (007). With `itemId`, one that logs the person in again to that
@@ -775,6 +834,11 @@ type QueryRoot {
 	account, and the weight rations aliased copies of it per request.
 	"""
 	accounts: [Account!]!
+	"""
+	Who is calling and what they may do here, and the company's name and
+	label (011 unit 2): what a UI signs in with. Any key.
+	"""
+	me: Me!
 	"""
 	Everyone who has access to this mesh's API, by user id: name, role and
 	expiry (`docs/build-log/002-users-and-roles`) — never a key or its hash.

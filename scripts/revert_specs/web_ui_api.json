@@ -40,5 +40,318 @@
         "a_difference_is_reported_by_its_first_line"
       ]
     ]
+  },
+  "WU-R4-label-index-skipped": {
+    "file": "crates/ledger/src/dag.rs",
+    "old": "        if crate::label_record::is_label_record(&node.directive) {",
+    "new": "        if false && crate::label_record::is_label_record(&node.directive) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_label_record_is_written_indexed_and_survives_a_restart"
+      ]
+    ]
+  },
+  "WU-R5-label-record-without-nonce": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        if !fields\n            .get(crate::access_record::ACCESS_RECORD_NONCE)",
+    "new": "        if false && !fields\n            .get(crate::access_record::ACCESS_RECORD_NONCE)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_label_record_is_written_indexed_and_survives_a_restart"
+      ]
+    ]
+  },
+  "WU-R6-label-by-arrival": {
+    "file": "crates/gl-node/src/company_label.rs",
+    "old": "        .max_by(|first, second| (first.0, first.1).cmp(&(second.0, second.1)))",
+    "new": "        .last()",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_latest_well_formed_label_is_current_whatever_the_order"
+      ]
+    ]
+  },
+  "WU-R7-label-tie-unbroken": {
+    "file": "crates/gl-node/src/company_label.rs",
+    "old": "(first.0, first.1).cmp(&(second.0, second.1))",
+    "new": "first.0.cmp(&second.0)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_latest_well_formed_label_is_current_whatever_the_order"
+      ]
+    ]
+  },
+  "WU-R8-label-unchecked": {
+    "file": "crates/gl-node/src/company_label.rs",
+    "old": "    if crate::access_list::is_valid_name(label) {",
+    "new": "    if true {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_label_follows_a_persons_name_rule"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_admin_sets_the_label_and_me_shows_it"
+      ]
+    ]
+  },
+  "WU-R9-field-role-own-rule": {
+    "file": "crates/gl-node/src/access_control.rs",
+    "old": "    } else if is_mutation || WRITE_QUERY_FIELDS.contains(&name) {",
+    "new": "    } else if is_mutation {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_root_field_is_listed_by_the_rule_the_role_check_enforces"
+      ]
+    ]
+  },
+  "WU-R10-operator-reported-as-admin": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "        CallerIdentifier::Operator => (CallerRole::Operator, None, None, None),",
+    "new": "        CallerIdentifier::Operator => (CallerRole::Admin, None, None, None),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "me_says_who_is_calling_and_what_they_may_run"
+      ]
+    ]
+  },
+  "WU-R11-bank-feed-listed-without-plaid": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "            || (!settings.bank_feed && BANK_FEED_FIELDS.contains(&name))",
+    "new": "            || false",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "WU-R12-sandbox-listed-off-sandbox": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "            || (!settings.sandbox && SANDBOX_FIELDS.contains(&name))",
+    "new": "            || false",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "WU-R13-people-listed-without-access-list": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "        (!settings.access_list && PEOPLE_FIELDS.contains(&name))",
+    "new": "        false",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "WU-R14-people-changes-listed-off-admin-nodes": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "            || (!settings.admin_node && PEOPLE_CHANGE_FIELDS.contains(&name))",
+    "new": "            || false",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "WU-R15-set-label-not-admin-only": {
+    "file": "crates/gl-node/src/access_control.rs",
+    "old": "    \"setLabel\",\n];",
+    "new": "];",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_admin_sets_the_label_and_me_shows_it"
+      ]
+    ]
+  },
+  "WU-R16-revoked-admin-not-rejudged": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "    if by != \"operator\" {",
+    "new": "    if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_admin_revoked_while_waiting_sets_no_label"
+      ]
+    ]
+  },
+  "WU-R17-add-ledger-label-unwritten": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "                    served.label = self.set_label(name, label).await;",
+    "new": "                    let _ = label;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_label_given_to_add_ledger_is_written_listed_and_kept"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_cli_adds_lists_and_removes_ledgers_through_the_node"
+      ]
+    ]
+  },
+  "WU-R18-add-ledger-label-checked-late": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "            .map(crate::company_label::checked)",
+    "new": "            .map(|label| Ok::<String, String>(label.to_owned()))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_label_given_to_add_ledger_is_written_listed_and_kept"
+      ]
+    ]
+  },
+  "WU-R19-preflight-not-kept": {
+    "file": "crates/gl-node/src/config.rs",
+    "old": "            .max_age(CORS_PREFLIGHT_MAXIMUM_AGE)\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_listed_origins_preflight_may_be_kept_two_hours"
+      ]
+    ]
+  },
+  "WU-R20-ledger-name-not-given": {
+    "file": "crates/gl-node/src/ledger_runtime.rs",
+    "old": "        plaid.clone(),\n        name,\n    );",
+    "new": "        plaid.clone(),\n        crate::config::DEFAULT_LEDGER,\n    );",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_label_given_to_add_ledger_is_written_listed_and_kept"
+      ]
+    ]
+  },
+  "WU-R21-ledgers-list-no-label": {
+    "file": "crates/gl-node/src/ledgers.rs",
+    "old": "                        crate::company_label::current(ledger.read().await.dag().label_records())",
+    "new": "                        { let _ = ledger; None }",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_label_given_to_add_ledger_is_written_listed_and_kept"
+      ]
+    ]
+  },
+  "WU-R22-cli-label-not-sent": {
+    "file": "crates/gl-node/src/ledger_cli.rs",
+    "old": "            if let Some(label) = label {",
+    "new": "            if let Some(label) = label.as_ref().filter(|_| false) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_cli_adds_lists_and_removes_ledgers_through_the_node"
+      ]
+    ]
+  },
+  "WU-R23-webhook-field-listed-without-url": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "            || (!settings.webhook_url && WEBHOOK_FIELDS.contains(&name))",
+    "new": "            || false",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "WU-R24-ledgers-query-without-labels": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "            .labelled_states()",
+    "new": "            .states()",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_label_given_to_add_ledger_is_written_listed_and_kept"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_cli_adds_lists_and_removes_ledgers_through_the_node"
+      ]
+    ]
   }
 }

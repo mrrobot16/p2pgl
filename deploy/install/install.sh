@@ -436,7 +436,9 @@ put /usr/local/sbin/openledger 0755 <<'COMMAND'
 set -euo pipefail
 settings=/opt/openledger/settings
 usage="usage:
-  openledger company add NAME        a company, in a mesh of its own (a free UDP port of the firewall's range)
+  openledger company add NAME [--label TEXT]
+                                     a company, in a mesh of its own (a free UDP port of the firewall's range);
+                                     TEXT, its display label, such as 'Acme Plumbing LLC'
   openledger company list            every company: served or not and why, its port and node id
   openledger company restart NAME    picks up an edited ledger.json
   openledger company remove NAME     stops it; its folder moves to ledgers/.removed/ (nothing deleted)
@@ -715,8 +717,13 @@ case "$what" in
     action=$1
     shift
     case "$action" in
-      add) [[ $# -eq 1 ]] || fail "company add takes one NAME"
-           node ledger add "$1" --new-mesh "$LEDGER_UDP_PORTS" ;;
+      add) if [[ $# -eq 1 ]]; then
+             node ledger add "$1" --new-mesh "$LEDGER_UDP_PORTS"
+           elif [[ $# -eq 3 && $2 == --label ]]; then
+             node ledger add "$1" --new-mesh "$LEDGER_UDP_PORTS" --label "$3"
+           else
+             fail "company add takes one NAME, then --label TEXT if you like"
+           fi ;;
       list) [[ $# -eq 0 ]] || fail "company list takes no arguments"
             node ledger list ;;
       restart|remove) [[ $# -eq 1 ]] || fail "company $action takes one NAME"

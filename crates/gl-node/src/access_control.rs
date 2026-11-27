@@ -70,7 +70,8 @@ impl Caller {
 /// Root fields only an admin may use: managing people and keys
 /// (`crate::graphql::access`), and opening Plaid Link, connecting,
 /// disconnecting and mapping banks and importing their transactions
-/// (`crate::graphql::plaid`). The one place the rule lives.
+/// (`crate::graphql::plaid`), and setting the company's label
+/// (`crate::graphql::me`, 011 unit 2). The one place the rule lives.
 pub const ADMIN_FIELDS: &[&str] = &[
     "grantAccess",
     "revokeAccess",
@@ -88,6 +89,7 @@ pub const ADMIN_FIELDS: &[&str] = &[
     "updateBankWebhooks",
     "fireSandboxWebhook",
     "fetchBankTransactions",
+    "setLabel",
 ];
 
 /// Query root fields that need a write key, not a read one: the bank-feed
@@ -143,6 +145,20 @@ fn forbidden(message: String) -> ServerError {
     let mut error = ServerError::new(message, None);
     error.extensions = Some(extensions);
     error
+}
+
+/// The role one root field needs, by the rule [`required_role`] applies to a
+/// whole request: [`Role::Admin`] for a field in [`ADMIN_FIELDS`],
+/// [`Role::Write`] for a mutation or a field in [`WRITE_QUERY_FIELDS`],
+/// [`Role::Read`] otherwise — what `me` lists a key's fields by (011 unit 2).
+pub fn field_role(name: &str, is_mutation: bool) -> Role {
+    if ADMIN_FIELDS.contains(&name) {
+        Role::Admin
+    } else if is_mutation || WRITE_QUERY_FIELDS.contains(&name) {
+        Role::Write
+    } else {
+        Role::Read
+    }
 }
 
 /// The strictest role anything in `document` needs: [`Role::Write`] for any

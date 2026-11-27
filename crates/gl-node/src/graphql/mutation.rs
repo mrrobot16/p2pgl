@@ -240,6 +240,16 @@ impl MutationRoot {
         Ok(true)
     }
 
+    /// Set the company's display label (011 unit 2): spaces at either end
+    /// dropped, then 1–100 characters with no control or invisible character
+    /// (the rule for a person's name), or `INVALID_INPUT`. A record in the
+    /// books, so every server of the company shows it. Returns the label as
+    /// kept. Admin only.
+    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    async fn set_label(&self, context: &Context<'_>, label: String) -> Result<String> {
+        super::me::set_label(context, label).await
+    }
+
     /// A link token for Plaid Link, which the client app opens to connect a
     /// bank (007). With `itemId`, one that logs the person in again to that
     /// connected bank instead (Plaid's update mode: an expired login,

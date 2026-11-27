@@ -627,7 +627,7 @@ signing node without it refuses to boot, and the refusal names that remedy.
 | `port` | `4000` | HTTP listen port |
 | `watchLedgerFile` | `false` | Poll the `.bean` every 250 ms and fold a hand edit in promptly. It does **not** control whether a hand edit is accepted — nothing does — see [Editing the `.bean` file](#editing-the-bean-file-by-hand) |
 | `graphiql` | `false` | GraphiQL playground; refused outright on a public node (a non-loopback bind, or a proxy in front: `tls.mode: "terminated"` or `trustedProxies` set). The page loads GraphiQL 4.1.2 and React 18.3.1 production builds from `unpkg.com`, each pinned by a Subresource Integrity hash — see below |
-| `cors.allowedOrigins` | `[]` | Browser origin allowlist; `"*"` is rejected |
+| `cors.allowedOrigins` | `[]` | Browser origin allowlist; `"*"` is rejected. A listed origin's preflight answer may be kept for two hours (`Access-Control-Max-Age: 7200`); the list is read at boot, and an origin taken off it is refused from the next start, a cached preflight or not |
 | `allowedHosts` | `[]` | Extra `Host` header values accepted, beyond loopback and the bind address. **Required (non-empty) on a public node** — see below |
 | `trustedProxies` | `[]` | Reverse-proxy IPs whose `X-Forwarded-For` the rate limiter believes — see below |
 | `tls.mode` | `"disabled"` | `"disabled"` (loopback only) or `"terminated"` (TLS at a host/proxy). A non-loopback bind must be `"terminated"`; in-process TLS is not implemented. `"terminated"` makes the node **public** whatever its bind — a proxy on the same host hands a loopback bind the internet — as does any `trustedProxies` entry, so every public-node rule here applies to it |
@@ -1293,6 +1293,53 @@ past expiry), `NO_ACCESS_LIST` (signing or auth is off) or `NOT_AN_ADMIN_NODE` (
 node is outside `auth.adminNodes`). Names, roles, expiry dates and key hashes
 are part of the books: anyone given the `.bean` sees them, never a key.
 
+### Who am I, and the company's label
+
+Any key may ask **`me`**: what a client such as a web UI signs in with.
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/ledgers/acme/graphql \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -d '{"query": "{ me { ledger label role userId name expires allowedFields } }"}'
+```
+
+- `ledger` is the company's name, the one in the URL; `label` its display
+  label, none until one is set.
+- `role` is `READ`, `WRITE` or `ADMIN` for a person's key, and **`OPERATOR`**
+  for the node's own key (and for anything on a loopback node with auth
+  off); `userId`, `name` and `expires` are the person's, none for the
+  operator key. `expires` is the last day the key works, in UTC: the node
+  compares it with today's UTC date, so a key stops at the next 00:00 UTC.
+- `allowedFields` lists, sorted, every query and mutation of this endpoint
+  the key may run **on this node**: the ones its role allows, by the rule the
+  role check enforces, less the ones this node's settings refuse — the people
+  fields without an access list (`NO_ACCESS_LIST`) and their changes on a
+  node outside `auth.adminNodes` (`NOT_AN_ADMIN_NODE`), the bank feed's
+  fields on every node but the one holding the company's bank connections
+  (`PLAID_NOT_ENABLED`), Plaid's sandbox helpers off the sandbox
+  (`PLAID_SANDBOX_ONLY`), and `updateBankWebhooks` without a
+  `plaid.webhookUrl` (`PLAID_NO_WEBHOOK_URL`). A UI can hide whatever is not listed; a field
+  listed can still fail on its arguments or on Plaid itself. No name is both
+  a query and a mutation, so a bare name says which it is.
+
+The role check covers a whole request before anything runs, so a request
+that pairs `me` with a field the key may not run is refused whole: send `me`
+alone at sign-in, and with other fields only those it listed.
+
+**The label** — "Acme Plumbing LLC" for `acme` — is a record in the books,
+`YYYY-MM-DD event "openledger-label" "Acme Plumbing LLC"`, signed and
+replicated like every record, so every server of the company shows the same
+one: the latest in the order the access list folds in (lamport, then content
+id). An admin or the operator key sets it with **`setLabel(label)`**, which
+returns it; spaces at either end are dropped, and a label must then be 1 to
+100 characters with no control or invisible character (a person's name's
+rule), or it is refused with `INVALID_INPUT`. It can also be given when the
+company is created: `addLedger(…, label)`, `gl-node ledger add NAME --label
+"…"` (*Adding and removing ledgers while the node runs*), and on a server set
+up by the installer `openledger company add NAME --label "…"`. Each change is
+a new record, so the books keep every label the company had.
+
 ### Bank connections (Plaid)
 
 A company can connect its bank accounts through [Plaid](https://plaid.com).
@@ -1719,10 +1766,11 @@ the port and the operator key, so run it as the node's user on its machine:
 gl-node ledger add acme --settings acme.json   # acme.json is the ledger.json above
 gl-node ledger add notes                       # no settings: a ledger of its own, no mesh
 gl-node ledger add beta --new-mesh 4433-4532   # a mesh of its own on a free UDP port in that range
+gl-node ledger add gamma --label "Gamma LLC"   # with its display label (*Who am I, and the company's label*)
 gl-node ledger invite beta --address a.example.com           # a one-line invitation for a second server …
 gl-node ledger join LINE --address b.example.com --new-mesh 4433-4532   # … which joins with it there,
 gl-node ledger accept REPLY                                   # … and its reply, accepted here
-gl-node ledger list                            # every ledger: served, or not and why
+gl-node ledger list                            # every ledger: served, or not and why, and its label
 gl-node ledger restart acme                    # picks up an edited ledger.json
 gl-node ledger remove acme                     # stops it; moves its folder aside
 ```
@@ -1751,9 +1799,11 @@ gl-node ledger remove acme                     # stops it; moves its folder asid
 The `default` ledger is the config file's: it changes with the config file
 and a restart of the node. Behind the CLI is the node endpoint,
 **`/node/graphql`** (POST), for the operator key only — any other key, a
-company admin's included, gets `401`: `{ ledgers { name served reason nodeId
-listenPort } }`, `addLedger(name, settings)` or `addLedger(name, newMeshPorts:
-"4433-4532")` (a mesh of its own on a free UDP port of the range),
+company admin's included, gets `401`: `{ ledgers { name label served reason
+nodeId listenPort } }`, `addLedger(name, settings)` or `addLedger(name,
+newMeshPorts: "4433-4532")` (a mesh of its own on a free UDP port of the
+range), either with `label` (the company's first label record, refused with
+`INVALID_INPUT` before anything is made),
 `removeLedger(name) { movedTo }` and
 `restartLedger(name)`, refusing with `INVALID_INPUT`, `LEDGER_EXISTS`,
 `NO_SUCH_LEDGER`, `LEDGER_CONFLICT`, `START_FAILED`, `MOVE_FAILED`,

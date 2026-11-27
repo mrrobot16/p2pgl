@@ -1020,6 +1020,18 @@ pub(crate) struct PlaidService {
 }
 
 impl PlaidService {
+    /// Whether this ledger is on Plaid's sandbox (`plaid.environment`), where
+    /// the sandbox helpers work: what `me` lists them by (011 unit 2).
+    pub(crate) fn is_sandbox(&self) -> bool {
+        self.environment == PlaidEnvironment::Sandbox
+    }
+
+    /// Whether this ledger has a `plaid.webhookUrl`, which `updateBankWebhooks`
+    /// needs (`PLAID_NO_WEBHOOK_URL` without one): what `me` lists it by.
+    pub(crate) fn has_webhook_url(&self) -> bool {
+        self.webhook_url.is_some()
+    }
+
     /// Start the service for ledger `ledger` in `folder`, or say why it cannot
     /// (the ledger is then not served: `plaid.enabled` promised connections it
     /// could not keep).

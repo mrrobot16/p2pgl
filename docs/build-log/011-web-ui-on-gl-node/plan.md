@@ -39,7 +39,11 @@ every screen is covered.
 - **Reports.** Trial balance, balance sheet and income statement exist.
   Added: P&L detail, aging (from `ui-due` and links), by payee; every report
   can group by a metadata key (P&L by project). The existing UI's report
-  builder and dashboard are made from these.
+  builder and dashboard are made from these. The UI adds up section and
+  parent-account totals from one answer when it says `exact: true` (decided
+  2026-11-27). A fiscal year start is a ledger record set by an admin, like
+  the label; with it, `balanceSheet` splits `Equity:Net-Income` into
+  Retained Earnings and this year's Net Income in one answer.
 - **The ledger file.** Full download (the signed journal) and clean download
   (the books as corrected, without envelope metadata, with `documents/`);
   adding entries from a file, each appended, signed and attributed as
@@ -86,11 +90,17 @@ are this entry's; the rest are entries of their own or units after them.
    2b. **The node endpoint through the installer's proxy, opt-in**: off on
    new and upgraded servers until the operator turns it on; OPERATIONS
    says what typing the operator key into a browser means.
+   2c. **Rate limits per key** (maintainer, 2026-11-25): a request with a
+   valid key counts against that key's budget, not its IP address's, so
+   people behind one office address don't share 60 a minute; requests
+   without a valid key stay counted per IP. The limits become settings
+   within fixed bounds.
 3. **Account metadata** — fixes the metadata names and formats.
 4. **Entry and posting metadata**, links readable, the size cap.
 5. **Ledger records and dimensions** — fixes `custom` or `event`.
 6. **`register`**, with metadata filters.
-7. **Reports:** P&L detail, aging, by payee, then grouping by metadata.
+7. **Reports:** the fiscal year start and the Net Income split, P&L detail,
+   aging, by payee, then grouping by metadata.
 8. **The ledger file:** both downloads (`bean-check` decided here), then
    adding entries from a file.
 9. **Entry 014, corrections**, then reconciliation; then the ledger file
@@ -144,9 +154,13 @@ type Me {
 	"""The last day the key works; none when it does not expire."""
 	expires: Date
 	"""
-	Every root query and mutation of this endpoint the key may run, by
-	field name, sorted. A field listed can still fail for another reason
-	(Plaid off, a bad argument); one not listed answers `FORBIDDEN`.
+	Every root query and mutation of this endpoint the key may run here,
+	by field name, sorted: left out are those its role forbids and those
+	this node's settings refuse (the bank feed's fields where Plaid is off
+	for this company on this node, the sandbox tools unless Plaid is in
+	sandbox, `updateBankWebhooks` without a `plaid.webhookUrl`, the people
+	fields without an access list and their changes off `auth.adminNodes`).
+	A field listed can still fail on its arguments or on Plaid itself.
 	"""
 	allowedFields: [String!]!
 }
@@ -156,9 +170,9 @@ me: Me!
 
 # MutationRoot gains (admin or operator):
 """
-Set the company's display label: 1–100 characters, no space at either
-end, no control or invisible character (the rule for a person's name).
-Refused with `INVALID_INPUT`. Returns the label.
+Set the company's display label: spaces at either end dropped, then
+1–100 characters with no control or invisible character (the rule for a
+person's name). Refused with `INVALID_INPUT`. Returns the label as kept.
 """
 setLabel(label: String!): String!
 ```
@@ -185,12 +199,28 @@ The rest of the unit:
   line typed into the `.bean` is operator input, as for any record. Unit
   5's choice between `custom` and `event` for the UI's records is still
   open; the label follows the access records.
+  Each carries `by` (the user id, or `operator`) and a fresh `record`
+  value, as an access record does, so going back to an earlier label is a
+  new record rather than a duplicate of the old one.
 - **`me` for the operator key:** role `OPERATOR`, no user id, name or
   expiry, every field. A loopback node with auth off answers the same, less
   the admin API it refuses there (`NO_ACCESS_LIST`).
 - **`allowedFields`** comes from the rule `AccessControl` enforces
   (`ADMIN_FIELDS`, `WRITE_QUERY_FIELDS`, the operation type), so the two
   cannot disagree; a test checks every root field of the schema against it.
+  It also leaves out what this node's settings refuse (UI review,
+  maintainer 2026-11-25): Plaid is set per company per server, so only the
+  server holding the bank feed lists its fields (`PLAID_NOT_ENABLED`
+  elsewhere), and only a sandbox one lists `connectSandboxBank`,
+  `fireSandboxWebhook` and `resetSandboxLogin` (`PLAID_SANDBOX_ONLY`), and
+  only one with a `plaid.webhookUrl` lists `updateBankWebhooks`
+  (`PLAID_NO_WEBHOOK_URL`; review). A
+  test sends every field left out and expects its refusal. Names are bare:
+  no name is both a query and a mutation (the role lists already rely on
+  that), and a test keeps it so. Subscriptions are not listed (none is
+  served over HTTP).
+- **`expires`** is the last day in UTC: the node compares it with today's
+  UTC date, so a key stops at the next 00:00 UTC.
 - **CLI:** `gl-node ledger add NAME --label "…"` and `openledger company
   add NAME --label "…"`.
 - **CORS:** the preflight answer carries `Access-Control-Max-Age: 7200`

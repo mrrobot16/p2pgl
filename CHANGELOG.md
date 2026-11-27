@@ -14,6 +14,22 @@ break compatibility.
   the node endpoint serves, for clients to generate typed code from. A test
   fails when the code and the files differ; `cargo xtask schema` rewrites
   them. README *The published schema*.
+- **`me`, and a company's display label** (011 unit 2): any key may ask
+  `me` for the company's name and label, its role (`OPERATOR` for the
+  node's own key), the person's id, name and expiry, and `allowedFields`:
+  every query and mutation it may run on this node, its role's less what
+  this node's settings refuse (the bank feed where this node does not hold
+  it, Plaid's sandbox helpers off the sandbox, `updateBankWebhooks` without
+  a webhook URL, the people fields without an access list and their
+  changes off `auth.adminNodes`). The label ("Acme Plumbing LLC" for `acme`) is a record in
+  the books, `event "openledger-label"`, the same on every server of the
+  company; an admin sets it with `setLabel`, or it is given at creation:
+  `addLedger(…, label)`, `gl-node ledger add NAME --label "…"`, `openledger
+  company add NAME --label "…"`. The node endpoint's `ledgers` lists it.
+  README *Who am I, and the company's label*.
+- **CORS preflights may be kept two hours** (`Access-Control-Max-Age:
+  7200`), so a browser UI sends one preflight per path, not one per
+  request.
 
 ## [0.5.0] — 2026-11-24
 

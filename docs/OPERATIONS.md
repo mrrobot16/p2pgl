@@ -24,8 +24,8 @@ reference for every config option; this page is the procedure.
 
 | Task | Command |
 |---|---|
-| Add a company | `openledger company add acme` — a mesh of its own, signing and P2P on, the next free UDP port of the firewall's range; it prints the node id and port |
-| See the companies | `openledger company list` — served or not and why, port, node id |
+| Add a company | `openledger company add acme [--label "Acme Plumbing LLC"]` — a mesh of its own, signing and P2P on, the next free UDP port of the firewall's range; it prints the node id and port. The label is the name a UI shows; an admin can change it later (`setLabel`, README *Who am I, and the company's label*) |
+| See the companies | `openledger company list` — served or not and why, port, node id, label |
 | Pick up an edited `ledger.json` | `openledger company restart acme` |
 | A company leaves | `openledger company remove acme` — its folder moves to `ledgers/.removed/`, nothing deleted |
 | Give someone access | `openledger person add acme --name "Ana Ruiz" --role write [--expires 2026-12-31]` — prints their key once |

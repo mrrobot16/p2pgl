@@ -29,7 +29,7 @@ use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use tracing::{error, info, Instrument};
+use tracing::{error, info, warn, Instrument};
 
 use crate::config::{
     is_valid_ledger_name, ledgers_in_conflict, LedgerConfiguration, DEFAULT_LEDGER, LEDGER_FILE,
@@ -97,6 +97,9 @@ pub(crate) struct LedgerInformation {
     pub node_identifier: Option<String>,
     /// The UDP port its P2P endpoint listens on, when fixed.
     pub listen_port: Option<u16>,
+    /// The company's display label; none until one is set, or when not
+    /// served.
+    pub label: Option<String>,
 }
 
 impl From<LedgerState> for LedgerInformation {
@@ -107,6 +110,7 @@ impl From<LedgerState> for LedgerInformation {
             reason: state.reason,
             node_identifier: state.node_identifier,
             listen_port: state.listen_port,
+            label: state.label,
         }
     }
 }
@@ -284,14 +288,54 @@ impl NodeAdmin {
 
     /// Add ledger `name` with `settings` (a `ledger.json`; `{}` when none) —
     /// or, with `new_mesh`, in a mesh of its own on a free UDP port in that
-    /// range ([`new_mesh_settings`]; 005 step 4).
+    /// range ([`new_mesh_settings`]; 005 step 4). With `label`, the company's
+    /// first label record (011 unit 2), written once it is served — checked
+    /// before anything is made, so a label refused adds no company.
     pub(crate) async fn add(
         &self,
         name: &str,
         settings: Option<&str>,
         new_mesh: Option<&str>,
+        label: Option<&str>,
     ) -> Result<LedgerInformation, Refusal> {
-        self.add_joined(name, settings, new_mesh, None).await
+        let label = label
+            .map(crate::company_label::checked)
+            .transpose()
+            .map_err(|message| Refusal {
+                code: "INVALID_INPUT",
+                message,
+            })?;
+        self.add_joined(name, settings, new_mesh, None, label.as_deref())
+            .await
+    }
+
+    /// Write `label` as served ledger `name`'s label, through its own schema
+    /// as the operator (`setLabel`: signed, committed and gossiped as every
+    /// write is), and return it — or none, with a warning, when it could not
+    /// be written: the company is added either way, and `setLabel` can set it.
+    async fn set_label(&self, name: &str, label: &str) -> Option<String> {
+        let Some(schema) = self.ledgers.schema_of(name).await else {
+            warn!(ledger = %name, "the label was not set: the ledger is not served");
+            return None;
+        };
+        let response = schema
+            .execute(
+                async_graphql::Request::new(
+                    "mutation($label: String!) { setLabel(label: $label) }",
+                )
+                .variables(async_graphql::Variables::from_json(
+                    serde_json::json!({ "label": label }),
+                ))
+                .data(crate::access_control::Caller::operator()),
+            )
+            .await;
+        match response.errors.first() {
+            None => Some(label.to_owned()),
+            Some(error) => {
+                warn!(ledger = %name, error = %error.message, "the label was not set");
+                None
+            }
+        }
     }
 
     /// [`Self::add`], or — with `join`, an invitation, and `new_mesh` the
@@ -303,6 +347,7 @@ impl NodeAdmin {
         settings: Option<&str>,
         new_mesh: Option<&str>,
         join: Option<&MeshLine>,
+        label: Option<&str>,
     ) -> Result<LedgerInformation, Refusal> {
         let _busy = self.busy.lock().await;
         Self::folder_name(name)?;
@@ -419,7 +464,15 @@ impl NodeAdmin {
             Err(error) => return Err(self.set_aside_failed(name, error.to_string())),
         };
         match ledger_runtime::start(name, &configuration, &self.node).await {
-            Ok(running) => self.serve(name, running).await,
+            // The label is written before `busy` is let go, so no restart or
+            // removal of the new ledger comes between (review).
+            Ok(running) => {
+                let mut served = self.serve(name, running).await?;
+                if let Some(label) = label {
+                    served.label = self.set_label(name, label).await;
+                }
+                Ok(served)
+            }
             Err(ledger_runtime::StartFailed) => Err(self.set_aside_failed(
                 name,
                 "it could not start; the node's log says why".to_owned(),
@@ -455,6 +508,8 @@ impl NodeAdmin {
     ) -> Result<LedgerInformation, Refusal> {
         let node_identifier = running.node_identifier.clone();
         let listen_port = crate::ledgers::fixed_listen_port(&running.configuration);
+        let label =
+            crate::company_label::current(running.health.ledger.read().await.dag().label_records());
         if let Err(running) = self
             .ledgers
             .insert_running(name, running, self.node.graphiql)
@@ -473,6 +528,7 @@ impl NodeAdmin {
             reason: None,
             node_identifier,
             listen_port,
+            label,
         })
     }
 
@@ -698,7 +754,13 @@ impl NodeAdmin {
             ));
         }
         let joined = self
-            .add_joined(&invitation.ledger, None, Some(ports), Some(&invitation))
+            .add_joined(
+                &invitation.ledger,
+                None,
+                Some(ports),
+                Some(&invitation),
+                None,
+            )
             .await?;
         let (Some(node_identifier), Some(port)) =
             (joined.node_identifier.clone(), joined.listen_port)
@@ -1013,7 +1075,7 @@ impl NodeQuery {
     async fn ledgers(&self, context: &Context<'_>) -> Vec<LedgerInformation> {
         admin(context)
             .ledgers
-            .states()
+            .labelled_states()
             .await
             .into_iter()
             .map(LedgerInformation::from)
@@ -1028,7 +1090,9 @@ impl NodeMutation {
     /// Add and start ledger `name`, its folder made in `ledgersDir` with
     /// `settings` as its `ledger.json` (none: `{}`, a ledger of its own with
     /// no mesh) — or, with `newMeshPorts` (`FROM-TO`), in a mesh of its own
-    /// on a free UDP port in that range.
+    /// on a free UDP port in that range. `label`: the company's display
+    /// label (011 unit 2), its first label record, by the rule of `setLabel`
+    /// — refused, `INVALID_INPUT`, before anything is made.
     #[graphql(complexity = "CHANGE_COMPLEXITY")]
     async fn add_ledger(
         &self,
@@ -1036,9 +1100,15 @@ impl NodeMutation {
         name: String,
         settings: Option<String>,
         new_mesh_ports: Option<String>,
+        label: Option<String>,
     ) -> async_graphql::Result<LedgerInformation> {
         admin(context)
-            .add(&name, settings.as_deref(), new_mesh_ports.as_deref())
+            .add(
+                &name,
+                settings.as_deref(),
+                new_mesh_ports.as_deref(),
+                label.as_deref(),
+            )
             .await
             .map_err(Refusal::into_error)
     }
@@ -1409,6 +1479,78 @@ mod tests {
             .permissions()
             .mode()
             & 0o777
+    }
+
+    /// 011 unit 2: a label given to `addLedger` is the company's first label
+    /// record — answered, listed by `ledgers`, shown by the company's own
+    /// `me` (which names the company by its path), and kept across a
+    /// restart. A label refused is refused before anything is made: no
+    /// company, no folder.
+    ///
+    /// Bug-catch: take `label` and never write it, and a company created
+    /// with a business name shows none; check it only after the company is
+    /// made, and a refused label leaves a company the UI never saw created.
+    #[tokio::test]
+    async fn a_label_given_to_add_ledger_is_written_listed_and_kept() {
+        const ADD: &str = "mutation($name: String!, $label: String) { addLedger(name: $name, label: $label) { name served label } }";
+        let node = node().await;
+        let added = node_query(
+            &node.application,
+            ADD,
+            json!({ "name": "acme", "label": " Acme Plumbing LLC " }),
+        )
+        .await;
+        assert_eq!(
+            added["data"]["addLedger"],
+            json!({ "name": "acme", "served": true, "label": "Acme Plumbing LLC" }),
+            "{added}"
+        );
+        let (status, me) = post(
+            &node.application,
+            "/ledgers/acme/graphql",
+            Some(OPERATOR),
+            json!({ "query": "{ me { ledger label role } }" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{me}");
+        assert_eq!(
+            me["data"]["me"],
+            json!({ "ledger": "acme", "label": "Acme Plumbing LLC", "role": "OPERATOR" }),
+            "{me}"
+        );
+        let unlabelled = add(&node.application, "beta", None).await;
+        assert!(unlabelled["errors"].is_null(), "{unlabelled}");
+        let listed = node_query(&node.application, "{ ledgers { name label } }", json!({})).await;
+        assert_eq!(
+            listed["data"]["ledgers"],
+            json!([
+                { "name": "acme", "label": "Acme Plumbing LLC" },
+                { "name": "beta", "label": null },
+                { "name": "default", "label": null },
+            ]),
+            "{listed}"
+        );
+        let restarted = node_query(
+            &node.application,
+            "mutation { restartLedger(name: \"acme\") { label } }",
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            restarted["data"]["restartLedger"]["label"], "Acme Plumbing LLC",
+            "{restarted}"
+        );
+
+        let refused = node_query(
+            &node.application,
+            ADD,
+            json!({ "name": "gamma", "label": "Gamma\u{202E}" }),
+        )
+        .await;
+        assert_eq!(code(&refused), Some("INVALID_INPUT"), "{refused}");
+        assert!(!node.ledgers_directory().join("gamma").exists());
+        assert!(!node.ledgers.holds("gamma").await);
+        node.admin.stop_all().await;
     }
 
     /// 003 step 4: a ledger added while the node runs is served at once at

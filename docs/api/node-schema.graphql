@@ -40,6 +40,11 @@ type LedgerInfo {
 	The UDP port its P2P endpoint listens on, when fixed.
 	"""
 	listenPort: Int
+	"""
+	The company's display label; none until one is set, or when not
+	served.
+	"""
+	label: String
 }
 
 type NodeMutation {
@@ -47,9 +52,11 @@ type NodeMutation {
 	Add and start ledger `name`, its folder made in `ledgersDir` with
 	`settings` as its `ledger.json` (none: `{}`, a ledger of its own with
 	no mesh) — or, with `newMeshPorts` (`FROM-TO`), in a mesh of its own
-	on a free UDP port in that range.
+	on a free UDP port in that range. `label`: the company's display
+	label (011 unit 2), its first label record, by the rule of `setLabel`
+	— refused, `INVALID_INPUT`, before anything is made.
 	"""
-	addLedger(name: String!, settings: String, newMeshPorts: String): LedgerInfo!
+	addLedger(name: String!, settings: String, newMeshPorts: String, label: String): LedgerInfo!
 	"""
 	Stop ledger `name` and move its folder to `ledgersDir/.removed/`.
 	"""

@@ -9,6 +9,7 @@ pub mod error;
 pub mod file_watcher;
 pub mod hash;
 pub mod journal;
+pub mod label_record;
 pub mod limits;
 pub mod model;
 pub mod parse;

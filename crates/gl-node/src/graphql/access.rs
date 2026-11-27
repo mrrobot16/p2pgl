@@ -319,9 +319,10 @@ pub(super) async fn change_access(
     // T77 / L-71: see `append_transaction`.
     refuse_if_local_write_cannot_fit(
         &service,
-        LocalWrite::Access {
+        LocalWrite::Event {
             date: today,
-            action,
+            event_type: ledger::access_record::ACCESS_EVENT_TYPE,
+            description: action,
             fields: &fields,
         },
         None,
@@ -429,6 +430,7 @@ pub(crate) mod test_node {
             None,
             access.clone(),
             None,
+            crate::config::DEFAULT_LEDGER,
         );
         let authentication = AuthenticationState {
             enabled: true,
@@ -757,6 +759,7 @@ mod tests {
             None,
             Some(crate::auth::AccessSource::new(ledger.clone(), None)),
             None,
+            crate::config::DEFAULT_LEDGER,
         );
         let lamport = ledger.read().await.lamport_clock();
         let response = schema

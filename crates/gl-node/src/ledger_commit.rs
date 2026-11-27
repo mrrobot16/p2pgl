@@ -500,10 +500,14 @@ pub(crate) enum LocalWrite<'a> {
         date: chrono::NaiveDate,
     },
     /// `grantAccess`, `revokeAccess`, `renameUser`: an access record
-    /// (`docs/build-log/002-users-and-roles`) — its action and own fields.
-    Access {
+    /// (`docs/build-log/002-users-and-roles`), its type
+    /// `ledger::access_record::ACCESS_EVENT_TYPE` and its description the
+    /// action; `setLabel`: a label record (011 unit 2), its description the
+    /// label. Its own fields beside.
+    Event {
         date: chrono::NaiveDate,
-        action: &'a str,
+        event_type: &'a str,
+        description: &'a str,
         fields: &'a Metadata,
     },
 }
@@ -679,15 +683,16 @@ fn local_write_record_bytes(
             };
             (Directive::Close(close), false)
         }
-        LocalWrite::Access {
+        LocalWrite::Event {
             date,
-            action,
+            event_type,
+            description,
             fields,
         } => {
             let event = Event {
                 date,
-                event_type: ledger::access_record::ACCESS_EVENT_TYPE.to_owned(),
-                description: action.to_owned(),
+                event_type: event_type.to_owned(),
+                description: description.to_owned(),
                 metadata: fields.clone(),
             };
             (Directive::Event(event), false)

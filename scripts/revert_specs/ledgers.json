@@ -479,8 +479,8 @@
   },
   "L-R34-an-added-ledger-not-served": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "            Ok(running) => self.serve(name, running).await,\n            Err(ledger_runtime::StartFailed) => Err(self.set_aside_failed(",
-    "new": "            Ok(running) => { stop(name, running).await; Err(refused(\"START_FAILED\", \"not served\")) }\n            Err(ledger_runtime::StartFailed) => Err(self.set_aside_failed(",
+    "old": "            Ok(running) => {\n                let mut served = self.serve(name, running).await?;\n                if let Some(label) = label {\n                    served.label = self.set_label(name, label).await;\n                }\n                Ok(served)\n            }\n            Err(ledger_runtime::StartFailed) => Err(self.set_aside_failed(",
+    "new": "            Ok(running) => { stop(name, running).await; let _ = label; Err(refused(\"START_FAILED\", \"not served\")) }\n            Err(ledger_runtime::StartFailed) => Err(self.set_aside_failed(",
     "runs": [
       [
         "-p",

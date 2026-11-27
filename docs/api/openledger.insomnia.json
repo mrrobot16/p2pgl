@@ -457,6 +457,56 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_me",
+      "_type": "request",
+      "parentId": "fld_people",
+      "name": "Who am I (me)",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query Me { me { ledger label role userId name expires allowedFields } }\",\"variables\":{},\"operationName\":\"Me\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_set_label",
+      "_type": "request",
+      "parentId": "fld_people",
+      "name": "Set the company label (admin)",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation SetLabel($label: String!) { setLabel(label: $label) }\",\"variables\":{\"label\":\"Acme Plumbing LLC\"},\"operationName\":\"SetLabel\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_people",
       "_type": "request",
       "parentId": "fld_people",
@@ -633,7 +683,7 @@
       "url": "{{ _.base_url }}/node/graphql",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"query Ledgers { ledgers { name served reason nodeId listenPort } }\",\"variables\":{},\"operationName\":\"Ledgers\"}"
+        "text": "{\"query\":\"query Ledgers { ledgers { name label served reason nodeId listenPort } }\",\"variables\":{},\"operationName\":\"Ledgers\"}"
       },
       "headers": [
         {
@@ -658,7 +708,7 @@
       "url": "{{ _.base_url }}/node/graphql",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"mutation AddLedger($name: String!, $ports: String) { addLedger(name: $name, newMeshPorts: $ports) { name served reason nodeId listenPort } }\",\"variables\":{\"name\":\"acme\",\"ports\":\"4433-4532\"},\"operationName\":\"AddLedger\"}"
+        "text": "{\"query\":\"mutation AddLedger($name: String!, $ports: String, $label: String) { addLedger(name: $name, newMeshPorts: $ports, label: $label) { name label served reason nodeId listenPort } }\",\"variables\":{\"name\":\"acme\",\"ports\":\"4433-4532\",\"label\":\"Acme Plumbing LLC\"},\"operationName\":\"AddLedger\"}"
       },
       "headers": [
         {

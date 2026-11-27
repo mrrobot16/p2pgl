@@ -12,7 +12,7 @@ curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "{ ledgers { name served reason nodeId listenPort } }",
+  "query": "{ ledgers { name label served reason nodeId listenPort } }",
   "variables": {}
 }
 JSON
@@ -26,10 +26,11 @@ curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "mutation($name: String!, $ports: String) { addLedger(name: $name, newMeshPorts: $ports) { name served reason nodeId listenPort } }",
+  "query": "mutation($name: String!, $ports: String, $label: String) { addLedger(name: $name, newMeshPorts: $ports, label: $label) { name label served reason nodeId listenPort } }",
   "variables": {
     "name": "acme",
-    "ports": "4433-4532"
+    "ports": "4433-4532",
+    "label": "Acme Plumbing LLC"
   }
 }
 JSON

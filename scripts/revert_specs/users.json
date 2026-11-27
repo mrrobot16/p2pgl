@@ -299,8 +299,8 @@
   },
   "U-R18-duplicate-reported-as-written": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "            InsertResult::Duplicate { content_identifier } => {\n                return Err(ServiceError::InvalidInput {\n                    message: format!(\"access record {content_identifier} already exists",
-    "new": "            InsertResult::Duplicate { content_identifier } => {\n                if true { return Ok(content_identifier); }\n                return Err(ServiceError::InvalidInput {\n                    message: format!(\"access record {content_identifier} already exists",
+    "old": "            InsertResult::Duplicate { content_identifier } => {\n                return Err(ServiceError::InvalidInput {\n                    message: format!(\"{what} {content_identifier} already exists",
+    "new": "            InsertResult::Duplicate { content_identifier } => {\n                if true { return Ok(content_identifier); }\n                return Err(ServiceError::InvalidInput {\n                    message: format!(\"{what} {content_identifier} already exists",
     "runs": [
       [
         "-p",

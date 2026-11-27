@@ -795,6 +795,7 @@ pub(super) mod tests {
             None,
             None,
             plaid.clone(),
+            crate::config::DEFAULT_LEDGER,
         );
         Fixture {
             _directory: directory,

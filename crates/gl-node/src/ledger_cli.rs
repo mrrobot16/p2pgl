@@ -10,10 +10,10 @@ use crate::user_cli::{exchange, graphql_errors, OperatorTarget};
 
 /// The usage line for `gl-node ledger`.
 pub const USAGE: &str = "Usage:
-  gl-node ledger add NAME [--settings FILE | --new-mesh FROM-TO]
+  gl-node ledger add NAME [--settings FILE | --new-mesh FROM-TO] [--label TEXT]
       (FILE is the ledger's ledger.json; --new-mesh: a mesh of its own, signing
       and P2P on, on a free UDP port in FROM-TO; neither: a ledger of its own,
-      with no mesh)
+      with no mesh; TEXT: the company's display label, such as \"Acme Plumbing LLC\")
   gl-node ledger list
   gl-node ledger restart NAME
       (picks up an edited ledger.json)
@@ -39,6 +39,8 @@ pub enum LedgerCommand {
         settings: Option<String>,
         /// `--new-mesh FROM-TO`: the node composes the settings.
         new_mesh: Option<String>,
+        /// `--label TEXT`: the company's display label (011 unit 2).
+        label: Option<String>,
     },
     List,
     Remove {
@@ -72,6 +74,7 @@ pub fn parse(
     let mut settings = None;
     let mut new_mesh = None;
     let mut address = None;
+    let mut label = None;
     let mut rest = rest.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
@@ -93,6 +96,12 @@ pub fn parse(
                     return Err("--address given twice".to_owned());
                 }
             }
+            "--label" => {
+                let text = rest.next().ok_or("--label needs a TEXT")?;
+                if label.replace(text.clone()).is_some() {
+                    return Err("--label given twice".to_owned());
+                }
+            }
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             other => positional.push(other.to_owned()),
         }
@@ -105,6 +114,9 @@ pub fn parse(
     }
     if address.is_some() && command != "invite" && command != "join" {
         return Err(format!("--address does not apply to `ledger {command}`"));
+    }
+    if label.is_some() && command != "add" {
+        return Err(format!("--label does not apply to `ledger {command}`"));
     }
     if settings.is_some() && new_mesh.is_some() {
         return Err("give --settings or --new-mesh, not both".to_owned());
@@ -120,6 +132,7 @@ pub fn parse(
             name: one_name(positional)?,
             settings: settings.map(|file| read(&file)).transpose()?,
             new_mesh,
+            label,
         }),
         "list" if positional.is_empty() => Ok(LedgerCommand::List),
         "list" => Err("`ledger list` takes no arguments".to_owned()),
@@ -155,19 +168,35 @@ fn request_body(command: &LedgerCommand) -> Value {
             name,
             settings,
             new_mesh,
-        } => match new_mesh {
-            // `newMeshPorts` only when asked for, so a plain add still works
-            // against a node from before it.
-            Some(ports) => json!({
-                "query": format!("mutation($name: String!, $newMesh: String) {{ addLedger(name: $name, newMeshPorts: $newMesh) {{ {LEDGER} }} }}"),
-                "variables": { "name": name, "newMesh": ports },
-            }),
-            None => json!({
-                "query": format!("mutation($name: String!, $settings: String) {{ addLedger(name: $name, settings: $settings) {{ {LEDGER} }} }}"),
-                "variables": { "name": name, "settings": settings },
-            }),
-        },
-        LedgerCommand::List => json!({ "query": format!("{{ ledgers {{ {LEDGER} }} }}") }),
+            label,
+        } => {
+            // `newMeshPorts` and `label` only when asked for, so a plain add
+            // still works against a node from before them.
+            let (mut parameters, mut arguments, mut variables) = match new_mesh {
+                Some(ports) => (
+                    "$name: String!, $newMesh: String".to_owned(),
+                    "name: $name, newMeshPorts: $newMesh".to_owned(),
+                    json!({ "name": name, "newMesh": ports }),
+                ),
+                None => (
+                    "$name: String!, $settings: String".to_owned(),
+                    "name: $name, settings: $settings".to_owned(),
+                    json!({ "name": name, "settings": settings }),
+                ),
+            };
+            let mut selection = LEDGER.to_owned();
+            if let Some(label) = label {
+                parameters.push_str(", $label: String");
+                arguments.push_str(", label: $label");
+                variables["label"] = json!(label);
+                selection.push_str(" label");
+            }
+            json!({
+                "query": format!("mutation({parameters}) {{ addLedger({arguments}) {{ {selection} }} }}"),
+                "variables": variables,
+            })
+        }
+        LedgerCommand::List => json!({ "query": format!("{{ ledgers {{ {LEDGER} label }} }}") }),
         LedgerCommand::Remove { name } => json!({
             "query": "mutation($name: String!) { removeLedger(name: $name) { name movedTo } }",
             "variables": { "name": name },
@@ -208,7 +237,7 @@ fn render(command: &LedgerCommand, data: &Value) -> String {
         None => "none (it neither signs nor replicates)".to_owned(),
     };
     match command {
-        LedgerCommand::Add { name, .. } => {
+        LedgerCommand::Add { name, label, .. } => {
             let added = &data["addLedger"];
             let mut out = format!(
                 "Added ledger {name}, served at {}.\n  node id:  {}\n",
@@ -217,6 +246,12 @@ fn render(command: &LedgerCommand, data: &Value) -> String {
             );
             if let Some(port) = added["listenPort"].as_u64() {
                 out.push_str(&format!("  UDP port: {port}\n"));
+            }
+            match (label, added["label"].as_str()) {
+                (Some(_), Some(set)) => out.push_str(&format!("  label:    {set}\n")),
+                (Some(_), None) => out
+                    .push_str("  label:    not set (the node logged why); set it with setLabel\n"),
+                (None, _) => {}
             }
             if added["nodeId"].is_string() {
                 out.push_str(
@@ -250,6 +285,9 @@ fn render(command: &LedgerCommand, data: &Value) -> String {
                 ));
                 if !served {
                     out.push_str(&format!("    why: {}\n", text(&ledger["reason"])));
+                }
+                if let Some(label) = ledger["label"].as_str() {
+                    out.push_str(&format!("    label: {label}\n"));
                 }
             }
             out
@@ -411,6 +449,7 @@ mod tests {
                 name: "acme".into(),
                 settings: Some("contents of acme.json".into()),
                 new_mesh: None,
+                label: None,
             })
         );
         assert_eq!(
@@ -419,6 +458,7 @@ mod tests {
                 name: "acme".into(),
                 settings: None,
                 new_mesh: None,
+                label: None,
             })
         );
         assert_eq!(
@@ -451,7 +491,28 @@ mod tests {
                 name: "acme".into(),
                 settings: None,
                 new_mesh: Some("4433-4532".into()),
+                label: None,
             })
+        );
+        let with_label: Vec<String> = [
+            "add",
+            "acme",
+            "--new-mesh",
+            "4433-4532",
+            "--label",
+            "Acme Plumbing LLC",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            parse(&with_label, no_file),
+            Ok(LedgerCommand::Add {
+                name: "acme".into(),
+                settings: None,
+                new_mesh: Some("4433-4532".into()),
+                label: Some("Acme Plumbing LLC".into()),
+            }),
+            "a label of several words, as one argument"
         );
         assert_eq!(parse(&arguments("list"), no_file), Ok(LedgerCommand::List));
         assert_eq!(
@@ -490,6 +551,10 @@ mod tests {
             "accept REPLY --address b.example",
             "list --address b.example",
             "rename acme",
+            "add acme --label",
+            "add acme --label A --label B",
+            "list --label A",
+            "remove acme --label A",
         ] {
             assert!(parse(&arguments(refused), no_file).is_err(), "{refused:?}");
         }
@@ -497,6 +562,7 @@ mod tests {
 
     /// The CLI adds, lists, restarts and removes ledgers through the node
     /// endpoint, and a refusal comes back as the node's message and code.
+    /// A label given to `add` is written and listed (011 unit 2).
     ///
     /// Bug-catch: send the CLI's requests to `/graphql` and every command is
     /// answered by the config file's ledger, which has no `addLedger`.
@@ -549,6 +615,11 @@ mod tests {
         );
         let refused = run("remove acme").await.expect_err("refused");
         assert!(refused.contains("NO_SUCH_LEDGER"), "{refused}");
+        // 011 unit 2: a label given at creation is written, and listed.
+        let labelled = run("add beta --label Beta").await.expect("added");
+        assert!(labelled.contains("  label:    Beta\n"), "{labelled}");
+        let listed = run("list").await.expect("listed");
+        assert!(listed.contains("    label: Beta\n"), "{listed}");
         admin.stop_all().await;
     }
 }

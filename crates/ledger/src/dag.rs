@@ -45,6 +45,10 @@ pub struct LedgerDag {
     /// counter shared by every DAG in the process, so a rebuilt DAG never
     /// repeats a value an earlier one had (`access_generation`).
     access_generation: u64,
+    /// The content ids of label records (`crate::label_record`), in insertion
+    /// order: the few records the company's label is chosen from, without
+    /// scanning the whole DAG.
+    label_identifiers: Vec<String>,
     /// Reverse edges recorded for parents that were not in the DAG yet, keyed by
     /// the missing parent's content ID (L-17).
     ///
@@ -179,6 +183,7 @@ impl LedgerDag {
             insertion_order: Vec::new(),
             access_identifiers: Vec::new(),
             access_generation: 0,
+            label_identifiers: Vec::new(),
             pending_children: HashMap::new(),
             cycle_check_budget: MAXIMUM_CYCLE_CHECK_VISITS,
         }
@@ -255,6 +260,9 @@ impl LedgerDag {
             self.access_identifiers.push(content_identifier.clone());
             self.access_generation =
                 NEXT_ACCESS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if crate::label_record::is_label_record(&node.directive) {
+            self.label_identifiers.push(content_identifier.clone());
         }
         self.nodes.insert(content_identifier.clone(), node);
         self.insertion_order.push(content_identifier.clone());
@@ -569,6 +577,16 @@ impl LedgerDag {
     /// (`crate::access_record`). Cheap: an index, not a scan.
     pub fn access_records(&self) -> impl Iterator<Item = (&str, &Directive)> + '_ {
         self.access_identifiers.iter().filter_map(|identifier| {
+            self.nodes
+                .get(identifier)
+                .map(|node| (identifier.as_str(), &node.directive))
+        })
+    }
+
+    /// Every label record in the DAG with its content id, in insertion order
+    /// (`crate::label_record`). Cheap: an index, not a scan.
+    pub fn label_records(&self) -> impl Iterator<Item = (&str, &Directive)> + '_ {
+        self.label_identifiers.iter().filter_map(|identifier| {
             self.nodes
                 .get(identifier)
                 .map(|node| (identifier.as_str(), &node.directive))

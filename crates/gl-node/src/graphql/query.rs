@@ -298,6 +298,12 @@ impl QueryRoot {
             .collect()
     }
 
+    /// Who is calling and what they may do here, and the company's name and
+    /// label (011 unit 2): what a UI signs in with. Any key.
+    async fn me(&self, context: &Context<'_>) -> async_graphql::Result<super::me::Me> {
+        super::me::me(context).await
+    }
+
     /// Everyone who has access to this mesh's API, by user id: name, role and
     /// expiry (`docs/build-log/002-users-and-roles`) — never a key or its hash.
     /// Admin only.

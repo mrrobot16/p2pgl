@@ -56,6 +56,10 @@ const FORBIDDEN_API_KEYS: &[&str] = &[
 /// like `"hunter2"`, not to dictate a format.
 const MINIMUM_API_KEY_BYTES: usize = 16;
 
+/// How long a browser may keep a CORS preflight answer (011 unit 2): two
+/// hours, the most Chromium keeps one (Firefox keeps up to a day).
+pub const CORS_PREFLIGHT_MAXIMUM_AGE: Duration = Duration::from_secs(7200);
+
 /// Whether `api_key` can be sent, and matched, as an `X-Api-Key` value (L-50).
 fn is_header_safe_api_key(api_key: &str) -> bool {
     HeaderValue::from_str(api_key).is_ok()
@@ -2499,6 +2503,12 @@ impl NodeConfiguration {
     }
 
     /// Restrictive CORS: empty allowlist denies cross-origin browser access (H-1).
+    ///
+    /// A preflight answer may be kept for [`CORS_PREFLIGHT_MAXIMUM_AGE`] (011 unit
+    /// 2), so a UI pays one preflight per path every two hours, not one per
+    /// request. A browser holding one after its origin left the list still
+    /// sends the request, and the request guard refuses it
+    /// (`crate::request_guard`): the list read at boot is what holds.
     pub fn cors_layer(&self) -> CorsLayer {
         if self.cors.allowed_origins.is_empty() {
             return CorsLayer::new();
@@ -2517,6 +2527,7 @@ impl NodeConfiguration {
                 header::ACCEPT,
                 HeaderName::from_static("x-api-key"),
             ])
+            .max_age(CORS_PREFLIGHT_MAXIMUM_AGE)
     }
 
     fn validate_ledger_path(ledger_path: &str) -> Result<(), ConfigurationError> {
@@ -2821,6 +2832,67 @@ mod tests {
         let configuration =
             NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
         assert!(configuration.watch_ledger_file);
+    }
+
+    /// A preflight from a listed origin is answered for the key's header and
+    /// may be kept two hours (011 unit 2), so a UI pays one per path, not one
+    /// per request; an unlisted origin's is not allowed.
+    ///
+    /// Bug-catch: drop `.max_age` and every request a browser UI sends is
+    /// preceded by a preflight, a second request against the rate limit.
+    #[tokio::test]
+    async fn a_listed_origins_preflight_may_be_kept_two_hours() {
+        use tower::ServiceExt;
+        let file = write_temporary_configuration(
+            r#"{ "ledgerPath": "./data/ledger.bean", "cors": { "allowedOrigins": ["http://localhost:3000"] } }"#,
+        );
+        let configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("should load");
+        let application = axum::Router::new()
+            .route(
+                "/ledgers/acme/graphql",
+                axum::routing::post(|| async { "ok" }),
+            )
+            .layer(configuration.cors_layer());
+        let preflight = |origin: &str| {
+            axum::http::Request::builder()
+                .method("OPTIONS")
+                .uri("/ledgers/acme/graphql")
+                .header("origin", origin)
+                .header("access-control-request-method", "POST")
+                .header("access-control-request-headers", "content-type,x-api-key")
+                .body(axum::body::Body::empty())
+                .expect("a request")
+        };
+        let listed = application
+            .clone()
+            .oneshot(preflight("http://localhost:3000"))
+            .await
+            .expect("answered");
+        let header = |name: &str| {
+            listed
+                .headers()
+                .get(name)
+                .map(|value| value.to_str().expect("text").to_owned())
+        };
+        assert_eq!(
+            header("access-control-allow-origin").as_deref(),
+            Some("http://localhost:3000")
+        );
+        assert!(header("access-control-allow-headers")
+            .is_some_and(|headers| headers.to_ascii_lowercase().contains("x-api-key")));
+        assert_eq!(header("access-control-max-age").as_deref(), Some("7200"));
+
+        let unlisted = application
+            .oneshot(preflight("https://elsewhere.example"))
+            .await
+            .expect("answered");
+        // tower-http sends `max-age` here too; without an allowed origin the
+        // preflight fails, and a browser keeps no failed preflight.
+        assert!(unlisted
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none());
     }
 
     #[test]

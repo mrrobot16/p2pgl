@@ -2,6 +2,7 @@ pub mod access;
 pub mod bank_inbox;
 pub mod broadcast;
 pub mod inputs;
+pub mod me;
 pub mod mutation;
 pub mod plaid;
 #[cfg(test)]
@@ -94,6 +95,7 @@ pub fn build_schema_with_service(
         gossip_sender,
         None,
         None,
+        crate::config::DEFAULT_LEDGER,
     )
 }
 
@@ -107,7 +109,7 @@ pub fn build_schema_with_service(
 ///
 /// Introspection is enabled only when GraphiQL is on (loopback playground).
 // One parameter per piece of schema data, as the call sites read best;
-// eight since the Plaid service (007).
+// eight since the Plaid service (007), nine with the ledger's name (011).
 #[allow(clippy::too_many_arguments)]
 pub fn build_schema_with_access(
     ledger: SharedLedger,
@@ -118,9 +120,11 @@ pub fn build_schema_with_access(
     gossip_sender: Option<GossipSender>,
     access: Option<crate::auth::AccessSource>,
     plaid: Option<std::sync::Arc<crate::plaid::PlaidService>>,
+    ledger_name: &str,
 ) -> ApplicationSchema {
     let mut builder = schema_builder(enable_introspection)
         .data(ledger)
+        .data(me::LedgerName(ledger_name.to_owned()))
         .data(broadcast)
         .data(peer_registry)
         .data(signer);

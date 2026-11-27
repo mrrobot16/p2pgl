@@ -889,6 +889,7 @@ async fn start_ledger(
         gossip_sender,
         access.clone(),
         plaid.clone(),
+        name,
     );
     let authentication_state = AuthenticationState {
         enabled: node.authentication_enabled,

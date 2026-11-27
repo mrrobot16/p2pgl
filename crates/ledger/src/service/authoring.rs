@@ -517,6 +517,52 @@ impl LedgerService {
         fields: Metadata,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
+        self.record_node_event_staged(
+            date,
+            crate::access_record::ACCESS_EVENT_TYPE,
+            action,
+            fields,
+            sign,
+            "access record",
+        )
+    }
+
+    /// Record a label record (`crate::label_record`) into **memory only**, as
+    /// [`Self::record_access_event_staged`] records an access record (011
+    /// unit 2): `label` is the event's description, `fields` its own metadata
+    /// — who set it — with a fresh [`crate::access_record::ACCESS_RECORD_NONCE`],
+    /// so setting a label the company had before is a new record, not a
+    /// duplicate of the old one that would leave the newer label current.
+    /// Whether the caller may set it, and whether the label is one a company
+    /// may carry, is the node's decision, made before this is called.
+    pub fn record_label_event_staged(
+        &mut self,
+        date: NaiveDate,
+        label: &str,
+        fields: Metadata,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Result<String, ServiceError> {
+        self.record_node_event_staged(
+            date,
+            crate::label_record::LABEL_EVENT_TYPE,
+            label,
+            fields,
+            sign,
+            "label record",
+        )
+    }
+
+    /// An `event` of `event_type` this node writes for its own records
+    /// (access, label): `what` names it in a refusal.
+    fn record_node_event_staged(
+        &mut self,
+        date: NaiveDate,
+        event_type: &str,
+        description: &str,
+        fields: Metadata,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+        what: &str,
+    ) -> Result<String, ServiceError> {
         // H-04 / L-02: every refusal before the clock moves.
         validate_ledger_date(date)?;
         if !fields
@@ -524,13 +570,13 @@ impl LedgerService {
             .is_some_and(|nonce| crate::access_record::is_access_record_nonce(nonce))
         {
             return Err(ServiceError::InvalidInput {
-                message: "an access record needs a `record` field of 32 random lowercase hex digits, so that it is unique".to_owned(),
+                message: format!("every {what} needs a `record` field of 32 random lowercase hex digits, so that it is unique"),
             });
         }
         let mut directive = Directive::Event(Event {
             date,
-            event_type: crate::access_record::ACCESS_EVENT_TYPE.to_owned(),
-            description: action.to_owned(),
+            event_type: event_type.to_owned(),
+            description: description.to_owned(),
             metadata: fields,
         });
         validate_body_envelope_keys(&directive, &[])?;
@@ -559,7 +605,7 @@ impl LedgerService {
             InsertResult::Inserted { content_identifier } => content_identifier,
             InsertResult::Duplicate { content_identifier } => {
                 return Err(ServiceError::InvalidInput {
-                    message: format!("access record {content_identifier} already exists; a new access record needs a fresh `record` value"),
+                    message: format!("{what} {content_identifier} already exists; a new {what} needs a fresh `record` value"),
                 });
             }
         };

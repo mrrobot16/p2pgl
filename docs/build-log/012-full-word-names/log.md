@@ -1,6 +1,6 @@
 # Log: no single-letter names in the Rust code
 
-Status: units 1–5 done (5617759); unit 6, the abbreviation check, ready to commit.
+Status: done: units 1–5 (5617759), unit 6, the abbreviation check (8e37f3d).
 
 One entry per commit-sized unit, newest last, written when the unit is ready
 to commit. The commit hash is filled in once the maintainer has committed.
@@ -183,4 +183,4 @@ later units rename names it introduced uses of.
 - **Gate:** `scripts/gate.sh` — fmt, clippy, anchors, names, guard ok; 1,790
   passed, 0 failed, 0 ignored (1,782, the seven tests in `names.rs`, and
   `captured_lines_carry_no_time` from the separate log-capture fix).
-- **Commit:** —
+- **Commit:** 8e37f3d

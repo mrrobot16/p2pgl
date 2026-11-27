@@ -52,6 +52,8 @@ enum Served {
         /// ledger built from parts): the node endpoint's checks and list.
         configuration: Option<Box<LedgerConfiguration>>,
         node_identifier: Option<String>,
+        /// Its ledger, for the label the node endpoint lists (011 unit 2).
+        ledger: crate::graphql::SharedLedger,
         /// This ledger's own GraphQL rate limit: a client's budget is per
         /// ledger (003 step 3, the maintainer's choice).
         limiter: RateLimiter,
@@ -79,6 +81,9 @@ pub(crate) struct LedgerState {
     pub node_identifier: Option<String>,
     /// Its P2P endpoint's UDP port, when fixed.
     pub listen_port: Option<u16>,
+    /// Its display label (011 unit 2); none until one is set, or when it is
+    /// not served.
+    pub label: Option<String>,
 }
 
 /// `config`'s fixed P2P port: none with P2P off, or a random port (`0`).
@@ -231,6 +236,7 @@ impl Ledgers {
             slots,
             configuration: Some(Box::new(running.configuration.clone())),
             node_identifier: running.node_identifier.clone(),
+            ledger: running.health.ledger.clone(),
             limiter: self.limiter_for(name),
             running: Mutex::new(Some(Box::new(running))),
         };
@@ -250,6 +256,7 @@ impl Ledgers {
         graphiql: bool,
     ) {
         let slots = self.slots();
+        let health_ledger = health.ledger.clone();
         let served = Served::Running {
             router: ledger_router(
                 schema,
@@ -262,6 +269,7 @@ impl Ledgers {
             slots,
             configuration: None,
             node_identifier: None,
+            ledger: health_ledger,
             limiter: self.limiter_for(name),
             running: Mutex::new(None),
         };
@@ -409,31 +417,67 @@ impl Ledgers {
         self.by_name.read().await.contains_key(name)
     }
 
-    /// Every ledger held, by name: served or refused, and why.
+    /// Every ledger held, by name: served or refused, and why; no labels
+    /// (`label` none), so no ledger's lock is waited on.
     pub(crate) async fn states(&self) -> Vec<LedgerState> {
-        self.by_name
+        self.states_reading_labels(false).await
+    }
+
+    /// [`Self::states`] with each served ledger's label (011 unit 2): what
+    /// the node endpoint's `ledgers` lists. The labels are read after the
+    /// registry's lock is let go, so a ledger busy writing holds up this
+    /// list, not the registry.
+    pub(crate) async fn labelled_states(&self) -> Vec<LedgerState> {
+        self.states_reading_labels(true).await
+    }
+
+    async fn states_reading_labels(&self, read_labels: bool) -> Vec<LedgerState> {
+        let held: Vec<(String, Arc<Served>)> = self
+            .by_name
             .read()
             .await
             .iter()
-            .map(|(name, served)| match &**served {
+            .map(|(name, served)| (name.clone(), Arc::clone(served)))
+            .collect();
+        let mut states = Vec::with_capacity(held.len());
+        for (name, served) in held {
+            states.push(match &*served {
                 Served::Running {
                     node_identifier,
                     configuration,
+                    ledger,
                     ..
                 } => LedgerState {
-                    name: name.clone(),
+                    name,
                     reason: None,
                     node_identifier: node_identifier.clone(),
                     listen_port: configuration.as_deref().and_then(fixed_listen_port),
+                    label: if read_labels {
+                        crate::company_label::current(ledger.read().await.dag().label_records())
+                    } else {
+                        None
+                    },
                 },
                 Served::Failed(reason) => LedgerState {
-                    name: name.clone(),
+                    name,
                     reason: Some(reason.clone()),
                     node_identifier: None,
                     listen_port: None,
+                    label: None,
                 },
-            })
-            .collect()
+            });
+        }
+        states
+    }
+
+    /// Served ledger `name`'s schema, for a change the node endpoint makes
+    /// through it as the operator (`addLedger`'s label, 011 unit 2); none for
+    /// a ledger not served, or built from parts.
+    pub(crate) async fn schema_of(&self, name: &str) -> Option<ApplicationSchema> {
+        match &*self.get(name).await? {
+            Served::Running { running, .. } => Some(running.lock().await.as_ref()?.schema.clone()),
+            Served::Failed(_) => None,
+        }
     }
 
     /// The settings of every served ledger but `except`, the config file's
@@ -725,6 +769,7 @@ pub(crate) mod test_node {
                 None,
                 Some(access.clone()),
                 None,
+                name,
             );
             let authentication = AuthenticationState {
                 enabled: true,

@@ -6,6 +6,7 @@ mod access_record;
 mod authoring;
 mod boot;
 mod commit;
+mod label_record;
 mod lamport;
 mod lifecycle;
 mod quarantine;
