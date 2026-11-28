@@ -34,7 +34,10 @@ use crate::config::{is_valid_ledger_name, LedgerConfiguration, DEFAULT_LEDGER};
 use crate::graphql::{graphiql_handler, graphql_handler, ApplicationSchema};
 use crate::health::{health_handler, HealthState};
 use crate::ledger_runtime::RunningLedger;
-use crate::rate_limit::{peer_of, too_many_requests, RateLimiter, LEDGER_MAXIMUM_BUCKETS};
+use crate::rate_limit::{
+    caller_identity, peer_of, too_many_requests, RateLimiter, LEDGER_MAXIMUM_BUCKETS,
+    OPERATOR_IDENTITY,
+};
 use crate::request_log::RequestNote;
 
 /// A ledger's request slots (003, step 3): GraphQL requests it serves at once.
@@ -507,6 +510,13 @@ impl Ledgers {
         !self.operator.enabled || self.operator.authenticate(headers).await.is_some()
     }
 
+    /// Whether `headers` carry the operator key itself (011 unit 2c): unlike
+    /// [`Self::is_operator`], false on a node with auth off, where every
+    /// caller is the operator and none has a key to be counted by.
+    pub(crate) async fn is_operator_key(&self, headers: &axum::http::HeaderMap) -> bool {
+        self.operator.enabled && self.operator.authenticate(headers).await.is_some()
+    }
+
     async fn get(&self, name: &str) -> Option<Arc<Served>> {
         self.by_name.read().await.get(name).cloned()
     }
@@ -521,7 +531,7 @@ impl Ledgers {
             None
         };
         let operator = self.is_operator(request.headers()).await;
-        // GraphQL's rate limit, per client and ledger — for callers the ledger
+        // GraphQL's rate limit, per caller and ledger — for callers the ledger
         // accepts (its people, the operator), whose requests are charged to
         // the ledger's own table. Everyone else — no key, a wrong key, a name
         // not served — shares one strangers' table per client, so a stranger
@@ -529,21 +539,32 @@ impl Ledgers {
         // the name alone told a spent budget (429) from a fresh one (401) and
         // so which names are served (review). Every request is charged once,
         // before anything but the key checks runs.
+        //
+        // 011 unit 2c: in the ledger's table a caller with a key is charged
+        // by who it is (`http.rateLimit.perKey`), so people behind one
+        // address no longer share a budget; on a node with auth off there is
+        // no key to tell callers apart by, and they stay charged per address
+        // (`perAddress`), as strangers are.
         if !health {
             let accepted = match served.as_deref() {
                 Some(Served::Running {
                     authentication,
                     limiter,
                     ..
-                }) => (operator
-                    || authentication
-                        .authenticate(request.headers())
-                        .await
-                        .is_some())
-                .then_some(limiter),
+                }) => {
+                    if operator {
+                        let identity = self.operator.enabled.then(|| OPERATOR_IDENTITY.to_owned());
+                        Some((limiter, identity))
+                    } else {
+                        authentication
+                            .authenticate(request.headers())
+                            .await
+                            .map(|caller| (limiter, Some(caller_identity(&caller))))
+                    }
+                }
                 _ => None,
             };
-            let limiter = accepted.unwrap_or(&self.strangers);
+            let (limiter, identity) = accepted.unwrap_or((&self.strangers, None));
             // L-158 (T104, 009 unit 0): `name` is the caller's, percent-decoded
             // and not yet checked, and the limiter's warnings (L-37, M-21) are
             // written inside this span: a `%0A` in the name would start a
@@ -553,8 +574,12 @@ impl Ledgers {
             } else {
                 "-"
             };
-            let allowed = tracing::info_span!("ledger", ledger = %logged_name)
-                .in_scope(|| limiter.allow_request(peer_of(&request), request.headers()));
+            let allowed = tracing::info_span!("ledger", ledger = %logged_name).in_scope(|| {
+                match identity.as_deref() {
+                    Some(identity) => limiter.allow_caller(identity),
+                    None => limiter.allow_request(peer_of(&request), request.headers()),
+                }
+            });
             if !allowed {
                 return too_many_requests();
             }
@@ -707,7 +732,19 @@ pub(crate) mod test_node {
         SharedLedger,
         Ledgers,
     ) {
-        build(RateLimiter::graphql(), RateLimiter::graphql())
+        build(RateLimiter::graphql(), RateLimiter::graphql(), true)
+    }
+
+    /// [`node`] with auth off (a loopback node's), where every caller is the
+    /// operator and none has a key (011 unit 2c).
+    pub(crate) fn node_without_authentication() -> (
+        tempfile::TempDir,
+        Router,
+        SharedLedger,
+        SharedLedger,
+        Ledgers,
+    ) {
+        build(RateLimiter::graphql(), RateLimiter::graphql(), false)
     }
 
     /// [`node`] as `main` builds one: the ledgers' limiter and the router's
@@ -721,7 +758,7 @@ pub(crate) mod test_node {
         SharedLedger,
         Ledgers,
     ) {
-        build(limiter.clone(), limiter)
+        build(limiter.clone(), limiter, true)
     }
 
     /// Hold every request slot of ledger `name` (its next keyed request is
@@ -741,6 +778,7 @@ pub(crate) mod test_node {
     fn build(
         ledgers_limiter: RateLimiter,
         limiter: RateLimiter,
+        authentication_enabled: bool,
     ) -> (
         tempfile::TempDir,
         Router,
@@ -749,7 +787,12 @@ pub(crate) mod test_node {
         Ledgers,
     ) {
         let directory = tempfile::tempdir().expect("tempdir");
-        let ledgers = Ledgers::new(true, OPERATOR.to_owned(), 64, ledgers_limiter);
+        let ledgers = Ledgers::new(
+            authentication_enabled,
+            OPERATOR.to_owned(),
+            64,
+            ledgers_limiter,
+        );
         let mut shared = Vec::new();
         for name in ["default", "acme"] {
             let service = ledger::service::LedgerService::boot(
@@ -772,7 +815,7 @@ pub(crate) mod test_node {
                 name,
             );
             let authentication = AuthenticationState {
-                enabled: true,
+                enabled: authentication_enabled,
                 api_key: OPERATOR.to_owned(),
                 access: Some(access),
             };
@@ -1022,8 +1065,11 @@ mod tests {
     async fn the_rate_limit_is_per_client_and_ledger() {
         let (_directory, application, _, _, _) = node();
         let read = "{ verify { ok } }";
+        // 011 unit 2c: the operator key is counted by who it is, at the
+        // per-key budget; strangers by address, at the per-address one.
+        let per_key = crate::rate_limit::GRAPHQL_KEY_RATE_LIMIT;
         let limit = crate::rate_limit::GRAPHQL_RATE_LIMIT;
-        for _ in 0..limit {
+        for _ in 0..per_key {
             let (status, _) = post(&application, "/graphql", Some(OPERATOR), read).await;
             assert_eq!(status, StatusCode::OK);
         }
@@ -1069,6 +1115,126 @@ mod tests {
             StatusCode::OK,
             "the ledger's own callers keep theirs"
         );
+    }
+
+    /// A POST of `query` to `path` from `peer`, with `key`.
+    async fn post_from(
+        application: &Router,
+        path: &str,
+        key: Option<&str>,
+        query: &str,
+        peer: [u8; 4],
+    ) -> StatusCode {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", "127.0.0.1")
+            .header("content-type", "application/json");
+        if let Some(key) = key {
+            request = request.header("x-api-key", key);
+        }
+        let mut request = request
+            .body(Body::from(json!({ "query": query }).to_string()))
+            .expect("request");
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                peer, 40_000,
+            ))));
+        application
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("response")
+            .status()
+    }
+
+    /// 011 unit 2c: a caller the ledger accepts is counted by who it is, at
+    /// the per-key budget, whatever address it uses: Ana and Bea behind one
+    /// office address each get the whole of theirs, and Ana from a second
+    /// address is still Ana. A wrong key from that same address is a
+    /// stranger's, counted per address at the per-address budget, and
+    /// spending it leaves Bea's whole.
+    ///
+    /// Bug-catch: WU-R38 (a known caller charged by address again), WU-R39
+    /// (by identity, at the per-address budget), WU-R40 (a ledger's table
+    /// losing the per-key budget its template has).
+    #[tokio::test]
+    async fn each_key_has_its_own_budget_whatever_address_it_uses() {
+        let (_directory, application, _, _, _) = node();
+        let path = "/ledgers/acme/graphql";
+        let key = |body: Value| {
+            body["data"]["grantAccess"]["key"]
+                .as_str()
+                .expect("key")
+                .to_owned()
+        };
+        let (_, ana) = post(&application, path, Some(OPERATOR), &grant("Ana")).await;
+        let (_, bea) = post(&application, path, Some(OPERATOR), &grant("Bea")).await;
+        let (ana, bea) = (key(ana), key(bea));
+        let read = "{ verify { ok } }";
+        let office = [203, 0, 113, 7];
+        let home = [198, 51, 100, 9];
+
+        for count in 0..crate::rate_limit::GRAPHQL_KEY_RATE_LIMIT {
+            let status = post_from(&application, path, Some(&ana), read, office).await;
+            assert_eq!(status, StatusCode::OK, "Ana's request {count}");
+        }
+        let status = post_from(&application, path, Some(&ana), read, office).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "Ana's budget spent");
+        let status = post_from(&application, path, Some(&ana), read, home).await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "Ana from home is still Ana"
+        );
+        let status = post_from(&application, path, Some(&bea), read, office).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "Bea's own budget, at the same office"
+        );
+
+        for count in 0..crate::rate_limit::GRAPHQL_RATE_LIMIT {
+            let status = post_from(&application, path, Some("not-a-key"), read, office).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "a wrong key, {count}");
+        }
+        let status = post_from(&application, path, Some("not-a-key"), read, office).await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "the office address's stranger budget spent"
+        );
+        let status = post_from(&application, path, Some(&bea), read, office).await;
+        assert_eq!(status, StatusCode::OK, "and Bea's is not touched by it");
+    }
+
+    /// 011 unit 2c: on a node with auth off (loopback only) every caller is
+    /// the operator and none has a key, so callers stay counted per address,
+    /// at the per-address budget, as before: one address spending its budget
+    /// leaves another's whole.
+    ///
+    /// Bug-catch: WU-R41 (auth off counted as one operator key, so every
+    /// caller on the node shares one budget).
+    #[tokio::test]
+    async fn with_authentication_off_callers_stay_counted_per_address() {
+        let (_directory, application, _, _, _) = super::test_node::node_without_authentication();
+        let path = "/ledgers/acme/graphql";
+        let read = "{ verify { ok } }";
+        let first = [127, 0, 0, 1];
+        let second = [127, 0, 0, 2];
+        for count in 0..crate::rate_limit::GRAPHQL_RATE_LIMIT {
+            let status = post_from(&application, path, None, read, first).await;
+            assert_eq!(status, StatusCode::OK, "request {count}");
+        }
+        let status = post_from(&application, path, None, read, first).await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "the first address's budget"
+        );
+        let status = post_from(&application, path, None, read, second).await;
+        assert_eq!(status, StatusCode::OK, "another address's own");
     }
 
     /// 003: a folder ledger's limiter tracks fewer clients than the config

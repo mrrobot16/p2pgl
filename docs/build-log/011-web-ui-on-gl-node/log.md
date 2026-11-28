@@ -145,7 +145,7 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** none.
 - **Gate:** `scripts/gate.sh` — 1,804 passed, 0 failed, 0 ignored (fmt,
   clippy, anchors, names, guard), before and after the review's fixes.
-- **Commit:** 0a58dcc
+- **Commit:** ba329b4 (with unit 2b)
 
 ## 2026-11-27 — Unit 2b: the node endpoint through the installer's proxy
 
@@ -206,4 +206,57 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** none.
 - **Gate:** `scripts/gate.sh` — 1,808 passed, 0 failed, 0 ignored (fmt,
   clippy, anchors, names, guard), after the review's fixes; 1,807 before them.
-- **Commit:** —
+- **Commit:** ba329b4 (with unit 2a)
+
+## 2026-11-28 — Unit 2c: rate limits per key
+
+- **What changed:** the GraphQL limiter's table counts two kinds of client
+  (`rate_limit::Client`): an address, at the limiter's `limit`, and a caller
+  by who it is (`allow_caller`), at its new `caller_limit`. `Ledgers::dispatch`
+  charges a caller the company accepts by identity (`caller_identity`: the
+  user id, or `operator`) in that company's table; strangers stay per
+  address in the strangers' table; with auth off every caller stays per
+  address (`is_operator` is true for everyone there, so the identity is
+  taken only when the node's auth is on). `/node/graphql`'s limit is now
+  `ledger_admin::node_rate_limit`, before `operator_only`: the operator key
+  by identity (`Ledgers::is_operator_key`), anyone else per address. The
+  limits are `http.rateLimit.perKey` (120) and `http.rateLimit.perAddress`
+  (60), each refused at boot outside 10–6,000 (`MINIMUM_RATE_LIMIT`,
+  `MAXIMUM_RATE_LIMIT`); boot builds the limiter with
+  `rate_limit::graphql_limiter`, and `RateLimiter::graphql()` (the
+  defaults) is now for tests only. README configuration rows, OPERATIONS
+  (the rate limit paragraph, and the flood sentence, which now concerns
+  the strangers' table), CHANGELOG *Added*.
+- **Decisions (maintainer, 2026-11-28):** 120 a minute per key per
+  company (asked what is best for performance: the 64-at-once slots and
+  the query cost caps protect capacity, the per-key limit brakes one
+  caller, so the highest number that still stops a runaway quickly);
+  node-wide settings, bounded; the operator key counted like a person.
+  From 2026-11-25: without a valid key, per address.
+- **Choices made here:** a person is counted by user id, not by the key
+  itself, so a replaced key keeps its budget; the M-21 overflow (a full
+  table) keeps the address budget, since a company's callers are its
+  people; auth off stays per address (otherwise every caller of a loopback
+  node would share one budget).
+- **Changed tests:** `the_rate_limit_is_per_client_and_ledger` now spends
+  the operator's per-key budget (120) before its `429`; the strangers' part
+  is unchanged.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R38 to
+  WU-R44; `ledgers.json` L-R31 re-anchored on the new dispatch (the table
+  chosen by the name alone). 8 of 8 bite; L-R31's first re-anchored form did
+  not compile (a `None` with no type left to infer) and now names it.
+- **Review:** nothing Important. From its nits: L-R31 bit, but on the
+  operator's budget rather than the name leak it is for; its revert now
+  keeps known callers as they are and sends only the rejected ones to a
+  served ledger's table, so it fails where a stranger would tell a served
+  name by its `401`. The CHANGELOG says an older binary refuses a config
+  with `http.rateLimit`, and `dispatch`'s comment says per caller. Left: a
+  keyed request copies the user id twice (nothing at these rates); the
+  OPERATIONS flood sentence describes the strangers' table only, not a
+  ledger's on a node with auth off (loopback only). The first gate run
+  failed `names` on `node_without_auth`, the auth-off test's name and
+  `user_id`, now full words.
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,813 passed, 0 failed, 0 ignored (fmt,
+  clippy, anchors, names, guard), before and after the review's fixes.
+- **Commit:** 6a2e0fa

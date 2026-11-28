@@ -539,5 +539,110 @@
         "the_node_endpoint_command_takes_the_lock_it_was_handed"
       ]
     ]
+  },
+  "WU-R38-known-caller-charged-by-address": {
+    "file": "crates/gl-node/src/ledgers.rs",
+    "old": "                    Some(identity) => limiter.allow_caller(identity),\n",
+    "new": "                    Some(_) => limiter.allow_request(peer_of(&request), request.headers()),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_key_has_its_own_budget_whatever_address_it_uses"
+      ]
+    ]
+  },
+  "WU-R39-caller-at-the-address-budget": {
+    "file": "crates/gl-node/src/rate_limit.rs",
+    "old": "        self.charge(Client::Caller(identity.to_owned()), self.caller_limit)\n",
+    "new": "        self.charge(Client::Caller(identity.to_owned()), self.limit)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_key_has_its_own_budget_whatever_address_it_uses"
+      ]
+    ]
+  },
+  "WU-R40-twin-loses-the-per-key-budget": {
+    "file": "crates/gl-node/src/rate_limit.rs",
+    "old": "        self.sibling(self.limit, self.window)\n            .with_caller_limit(self.caller_limit)\n",
+    "new": "        self.sibling(self.limit, self.window)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_key_has_its_own_budget_whatever_address_it_uses"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_settings_give_an_address_and_a_caller_their_own_budgets"
+      ]
+    ]
+  },
+  "WU-R41-auth-off-counted-as-one-operator-key": {
+    "file": "crates/gl-node/src/ledgers.rs",
+    "old": "let identity = self.operator.enabled.then(|| OPERATOR_IDENTITY.to_owned());",
+    "new": "let identity = Some(OPERATOR_IDENTITY.to_owned());",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "with_authentication_off_callers_stay_counted_per_address"
+      ]
+    ]
+  },
+  "WU-R42-node-endpoint-operator-charged-by-address": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "    let allowed = if limit.ledgers.is_operator_key(request.headers()).await {\n",
+    "new": "    let allowed = if false && limit.ledgers.is_operator_key(request.headers()).await {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_node_endpoint_counts_the_operator_key_on_its_own"
+      ]
+    ]
+  },
+  "WU-R43-rate-limit-bounds-unchecked": {
+    "file": "crates/gl-node/src/config.rs",
+    "old": "            if !(MINIMUM_RATE_LIMIT..=MAXIMUM_RATE_LIMIT).contains(&value) {\n",
+    "new": "            if false && !(MINIMUM_RATE_LIMIT..=MAXIMUM_RATE_LIMIT).contains(&value) {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_rate_limits_are_settings_within_bounds"
+      ]
+    ]
+  },
+  "WU-R44-rate-limit-settings-swapped": {
+    "file": "crates/gl-node/src/rate_limit.rs",
+    "old": "    RateLimiter::new(settings.per_address, GRAPHQL_RATE_WINDOW)\n        .with_caller_limit(settings.per_key)\n",
+    "new": "    RateLimiter::new(settings.per_key, GRAPHQL_RATE_WINDOW)\n        .with_caller_limit(settings.per_address)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_settings_give_an_address_and_a_caller_their_own_budgets"
+      ]
+    ]
   }
 }

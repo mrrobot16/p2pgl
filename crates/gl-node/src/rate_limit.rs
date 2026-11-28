@@ -33,8 +33,27 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
-/// Requests admitted per client IP per window (H-2).
+/// Requests admitted per client IP per window (H-2): the default of
+/// `http.rateLimit.perAddress`, for every GraphQL request without a key the
+/// ledger accepts.
 pub const GRAPHQL_RATE_LIMIT: u32 = 60;
+
+/// Requests admitted per caller per window on one ledger (011 unit 2c): the
+/// default of `http.rateLimit.perKey`, for a caller the ledger accepts, by
+/// who it is (a person's user id, or the operator) whatever address it uses.
+pub const GRAPHQL_KEY_RATE_LIMIT: u32 = 120;
+
+/// The operator key's bucket on a ledger (011 unit 2c). A person's is their
+/// user id, `u_` and 16 hex digits, so the two cannot share one.
+pub(crate) const OPERATOR_IDENTITY: &str = "operator";
+
+/// Who `caller` is, as its bucket is named (011 unit 2c).
+pub(crate) fn caller_identity(caller: &crate::access_control::Caller) -> String {
+    match &caller.who {
+        crate::access_control::CallerIdentifier::Operator => OPERATOR_IDENTITY.to_owned(),
+        crate::access_control::CallerIdentifier::User(user_identifier) => user_identifier.clone(),
+    }
+}
 
 /// Sliding window used by the GraphQL limiter.
 pub const GRAPHQL_RATE_WINDOW: Duration = Duration::from_secs(60);
@@ -89,7 +108,11 @@ const CAP_PRUNE_COOLDOWN: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug)]
 pub struct RateLimiter {
     inner: Arc<Mutex<Buckets>>,
+    /// The budget of a client known by its address ([`Self::allow`]).
     limit: u32,
+    /// The budget of a caller known by who it is ([`Self::allow_caller`], 011
+    /// unit 2c): `http.rateLimit.perKey`.
+    caller_limit: u32,
     window: Duration,
     /// Reverse proxies whose `X-Forwarded-For` is believed (M-04a). Empty means
     /// no header is trusted and every client is its TCP peer address.
@@ -116,7 +139,7 @@ pub const LEDGER_MAXIMUM_BUCKETS: usize = 8_192;
 /// The bucket table plus the book-keeping that keeps sweeps amortized (L-24).
 #[derive(Debug)]
 struct Buckets {
-    windows: HashMap<IpAddr, Window>,
+    windows: HashMap<Client, Window>,
     /// When the table was last swept.
     last_prune: Instant,
     /// Size that trips the next sweep. Recomputed after every sweep as
@@ -160,6 +183,14 @@ struct Buckets {
     overflow: Window,
 }
 
+/// Who a bucket counts (011 unit 2c): a client by its address, collapsed to
+/// its [`bucket_key`], or a caller a ledger accepted, by who it is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Client {
+    Address(IpAddr),
+    Caller(String),
+}
+
 #[derive(Debug)]
 struct Window {
     started: Instant,
@@ -167,8 +198,11 @@ struct Window {
 }
 
 impl RateLimiter {
+    /// The defaults (`http.rateLimit` unset), for tests: production builds its
+    /// limiter from the config (`main`).
+    #[cfg(test)]
     pub fn graphql() -> Self {
-        Self::new(GRAPHQL_RATE_LIMIT, GRAPHQL_RATE_WINDOW)
+        Self::new(GRAPHQL_RATE_LIMIT, GRAPHQL_RATE_WINDOW).with_caller_limit(GRAPHQL_KEY_RATE_LIMIT)
     }
 
     pub fn new(limit: u32, window: Duration) -> Self {
@@ -184,6 +218,7 @@ impl RateLimiter {
                 },
             })),
             limit,
+            caller_limit: limit,
             window,
             trusted_proxies: Arc::new(HashSet::new()),
             untrusted_forwarder_warned: Arc::new(AtomicBool::new(false)),
@@ -196,6 +231,14 @@ impl RateLimiter {
     /// is per ledger it uses.
     pub fn twin(&self) -> Self {
         self.sibling(self.limit, self.window)
+            .with_caller_limit(self.caller_limit)
+    }
+
+    /// This limiter, with `caller_limit` requests a window for each caller
+    /// known by who it is (011 unit 2c).
+    pub fn with_caller_limit(mut self, caller_limit: u32) -> Self {
+        self.caller_limit = caller_limit;
+        self
     }
 
     /// This limiter, tracking at most `max_buckets` clients (003).
@@ -337,7 +380,21 @@ impl RateLimiter {
     /// `ip` is collapsed to its bucket key first, so callers may pass a raw
     /// address (M-04b).
     pub fn allow(&self, ip: IpAddr) -> bool {
-        let key = bucket_key(ip);
+        self.charge(Client::Address(bucket_key(ip)), self.limit)
+    }
+
+    /// Returns true if the caller `identity` may proceed (011 unit 2c): a
+    /// caller the ledger accepted, by who it is (a person's user id, or
+    /// `operator`), at `caller_limit` a window whatever address it uses. Its
+    /// bucket is never an address's: the two kinds of key cannot meet.
+    pub fn allow_caller(&self, identity: &str) -> bool {
+        self.charge(Client::Caller(identity.to_owned()), self.caller_limit)
+    }
+
+    /// One request charged to `key`'s bucket, `limit` a window. The shared
+    /// overflow (M-21) keeps the address budget, `self.limit`: a full table
+    /// is a flood of addresses, since a ledger's callers are its people.
+    fn charge(&self, key: Client, limit: u32) -> bool {
         let now = Instant::now();
         let mut buckets = self
             .inner
@@ -361,7 +418,7 @@ impl RateLimiter {
                 window.count = 1;
                 return true;
             }
-            if window.count >= self.limit {
+            if window.count >= limit {
                 return false;
             }
             window.count = window.count.saturating_add(1);
@@ -538,6 +595,18 @@ pub(crate) fn peer_of(request: &Request<Body>) -> IpAddr {
         .get::<ConnectInfo<SocketAddr>>()
         .map(|connect| connect.0.ip())
         .unwrap_or(IpAddr::from([127, 0, 0, 1]))
+}
+
+/// The GraphQL limiter `http.rateLimit` sets (011 unit 2c): `perAddress` a
+/// minute for a client known by its address, `perKey` for a caller a ledger
+/// accepted, `trusted_proxies` deciding what an address is.
+pub(crate) fn graphql_limiter(
+    settings: &crate::config::RateLimitConfiguration,
+    trusted_proxies: HashSet<IpAddr>,
+) -> RateLimiter {
+    RateLimiter::new(settings.per_address, GRAPHQL_RATE_WINDOW)
+        .with_caller_limit(settings.per_key)
+        .with_trusted_proxies(trusted_proxies)
 }
 
 /// The answer past a client's budget.
@@ -1182,5 +1251,37 @@ mod tests {
             .to_bytes();
         let body: serde_json::Value = serde_json::from_slice(&bytes).expect("body should be JSON");
         assert_eq!(body["data"]["__typename"], "QueryRoot");
+    }
+
+    /// 011 unit 2c: the limiter `http.rateLimit` sets holds an address to
+    /// `perAddress` and a caller to `perKey`, each on its own count: a caller
+    /// named like an address is still a caller, and a ledger's twin keeps both
+    /// budgets.
+    ///
+    /// Bug-catch: WU-R44 (the two settings swapped at boot), WU-R40 (a twin
+    /// losing the per-key budget).
+    #[test]
+    fn the_settings_give_an_address_and_a_caller_their_own_budgets() {
+        let settings = crate::config::RateLimitConfiguration {
+            per_key: 15,
+            per_address: 12,
+        };
+        let limiter = graphql_limiter(&settings, HashSet::new()).twin();
+        let address = ip("203.0.113.7");
+        for count in 0..12 {
+            assert!(limiter.allow(address), "address request {count}");
+        }
+        assert!(!limiter.allow(address), "perAddress spent");
+        for count in 0..15 {
+            assert!(
+                limiter.allow_caller("203.0.113.7"),
+                "caller request {count}"
+            );
+        }
+        assert!(!limiter.allow_caller("203.0.113.7"), "perKey spent");
+        assert!(
+            limiter.allow_caller(OPERATOR_IDENTITY),
+            "another caller's own"
+        );
     }
 }

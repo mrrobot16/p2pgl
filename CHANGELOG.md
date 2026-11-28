@@ -49,6 +49,19 @@ break compatibility.
   `--node-endpoint` turns it on at the end of the run; `openledger status`
   shows it. OPERATIONS *The node endpoint in a browser* says what the
   operator key in a browser means, and how to give the node a new one.
+- **Rate limits per key** (011 unit 2c): a caller with a key a company
+  accepts (a person, or the operator key) is counted by who it is, 120
+  GraphQL requests a minute on each company by default, whatever address it
+  comes from. The people of one office no longer share 60 a minute. Requests
+  without such a key stay counted per address, 60 a minute, and so does
+  every caller on a node with auth off. The node endpoint counts the
+  operator key the same way, and charges anyone else per address before its
+  `401`. Both are settings, `http.rateLimit.perKey` and
+  `http.rateLimit.perAddress`, each `10`–`6000`, refused at boot outside
+  that. `/health` and the webhook routes are unchanged. README
+  configuration table; OPERATIONS *The rate limit is per key and ledger*.
+  An older binary refuses a config with `http.rateLimit`: take it out
+  before a rollback.
 
 ## [0.5.0] — 2026-11-24
 

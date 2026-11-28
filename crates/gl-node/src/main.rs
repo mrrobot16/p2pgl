@@ -453,7 +453,8 @@ async fn main() {
             "X-Forwarded-For trusted from configured reverse proxies (rightmost untrusted entry wins)"
         );
     }
-    let rate_limiter = RateLimiter::graphql().with_trusted_proxies(trusted_proxies.clone());
+    let rate_limiter =
+        rate_limit::graphql_limiter(&configuration.http.rate_limit, trusted_proxies.clone());
 
     let served_ledgers = ledgers::Ledgers::new(
         configuration.authentication.enabled,
@@ -820,8 +821,11 @@ pub(crate) fn application_routes(
                 ledger_admin::operator_only,
             ))
             .layer(middleware::from_fn_with_state(
-                limiter.twin(),
-                rate_limit::rate_limit,
+                ledger_admin::NodeLimit {
+                    ledgers: ledgers.clone(),
+                    limiter: limiter.twin(),
+                },
+                ledger_admin::node_rate_limit,
             ))
             .layer(middleware::from_fn_with_state(
                 guard_state.clone(),

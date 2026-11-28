@@ -336,6 +336,46 @@ and off; any address may reach it, with an optional list.
   without the key and an answer with it once on, `404` from an address not
   listed, `404` again after `off`, and on kept through a second install.
 
+## Unit 2c: rate limits per key
+
+Today every GraphQL request counts against its address, 60 a minute per
+company, so the people of one office share 60. Decided (maintainer,
+2026-11-25 and 2026-11-28): a request with a valid key counts against that
+key's own budget; one without stays counted by address; both limits are
+node settings within fixed bounds; the operator key is counted like a
+person's.
+
+- **Two settings,** in the node config: `http.rateLimit.perKey` (default
+  `120`) and `http.rateLimit.perAddress` (default `60`), GraphQL requests
+  a minute; boot refuses either outside `10`–`6000`. One value for every
+  company on the node.
+- **Per key, per company:** a caller the company accepts (a person, by
+  user id, so a replaced key keeps the budget; the operator key, as
+  `operator`) is charged to that company's own table by identity, at
+  `perKey`, whatever address it comes from. People behind one address no
+  longer share a budget. The operator key has a budget on each company, as
+  a person with keys on two companies has one on each.
+- **Per address:** everyone else (no key, a wrong key, a company not
+  served) shares the strangers' table per address, at `perAddress`, as
+  today; a stranger's `429` still comes at the same count whatever company
+  name it tries. A node with auth off (loopback only) has no keys to tell
+  callers apart: its callers stay counted per address, at `perAddress`,
+  in each company's table, as today.
+- **The node endpoint** (`/node/graphql`) charges the operator key by
+  identity at `perKey`, in a table of its own, and anyone else per address
+  at `perAddress`, before the `401`. Today it charges every request by
+  address before the key check.
+- **Not changed:** `/health` (120 a minute per address) and Plaid's webhook
+  routes; the 64 requests at once per company; the query cost limits.
+  Those protect the node's capacity: the per-key limit brakes one caller.
+- **The answer past a budget** stays `429` with `RATE_LIMITED`.
+- **Proof:** tests as a UI's calls: two people behind one address each get
+  `perKey`; one person from two addresses shares one; a wrong key from an
+  address that a person also uses spends the strangers' budget, not the
+  person's; the operator key has a budget per company and on the node
+  endpoint; auth off stays per address; the settings' defaults, bounds and
+  refusals.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

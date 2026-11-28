@@ -437,8 +437,8 @@
   },
   "L-R31-rate-limit-table-chosen-by-name": {
     "file": "crates/gl-node/src/ledgers.rs",
-    "old": "                Some(Served::Running {\n                    authentication,\n                    limiter,\n                    ..\n                }) => (operator\n                    || authentication\n                        .authenticate(request.headers())\n                        .await\n                        .is_some())\n                .then_some(limiter),",
-    "new": "                Some(Served::Running { authentication, limiter, .. }) => {\n                    let _ = authentication;\n                    Some(limiter)\n                }",
+    "old": "                            .map(|caller| (limiter, Some(caller_identity(&caller))))\n",
+    "new": "                            .map(|caller| (limiter, Some(caller_identity(&caller))))\n                            .or(Some((limiter, None)))\n",
     "runs": [
       [
         "-p",

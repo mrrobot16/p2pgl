@@ -1265,6 +1265,40 @@ pub(crate) async fn operator_only(
     }
 }
 
+/// The node endpoint's budget (011 unit 2c): its own table, beside the
+/// ledgers'.
+#[derive(Clone)]
+pub(crate) struct NodeLimit {
+    pub(crate) ledgers: Ledgers,
+    pub(crate) limiter: crate::rate_limit::RateLimiter,
+}
+
+/// `/node/graphql`'s rate limit, before [`operator_only`] (011 unit 2c): the
+/// operator key is charged by who it is (`http.rateLimit.perKey`), whatever
+/// address it comes from; anyone else (no key, a person's key, a wrong one)
+/// per address (`perAddress`), before its `401`. With auth off there is no key
+/// to tell callers apart by, so every caller is charged per address.
+pub(crate) async fn node_rate_limit(
+    State(limit): State<NodeLimit>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let allowed = if limit.ledgers.is_operator_key(request.headers()).await {
+        limit
+            .limiter
+            .allow_caller(crate::rate_limit::OPERATOR_IDENTITY)
+    } else {
+        limit
+            .limiter
+            .allow_request(crate::rate_limit::peer_of(&request), request.headers())
+    };
+    if allowed {
+        next.run(request).await
+    } else {
+        crate::rate_limit::too_many_requests()
+    }
+}
+
 /// A node with the node endpoint, for tests here and in `ledger_cli`.
 #[cfg(test)]
 pub(crate) mod test_node {
@@ -2173,6 +2207,47 @@ mod tests {
         }
         let (status, body) = post(&node.application, "/node/graphql", Some(OPERATOR), list).await;
         assert_eq!(status, StatusCode::OK, "{body}");
+        node.admin.stop_all().await;
+    }
+
+    /// 011 unit 2c: the node endpoint counts the operator key by who it is,
+    /// at the per-key budget, and anyone else per address at the per-address
+    /// one, before the 401: strangers spending their address's budget leave
+    /// the operator's whole at the same address, and the operator's own runs
+    /// out at its own count.
+    ///
+    /// Bug-catch: WU-R42 (the operator key charged by address, so strangers at
+    /// its address spend its budget).
+    #[tokio::test]
+    async fn the_node_endpoint_counts_the_operator_key_on_its_own() {
+        let node = node().await;
+        let list = json!({ "query": "{ ledgers { name } }" });
+        for count in 0..crate::rate_limit::GRAPHQL_RATE_LIMIT {
+            let (status, _) = post(&node.application, "/node/graphql", None, list.clone()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "a stranger, {count}");
+        }
+        let (status, _) = post(&node.application, "/node/graphql", None, list.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "the address's budget"
+        );
+        for count in 0..crate::rate_limit::GRAPHQL_KEY_RATE_LIMIT {
+            let (status, body) = post(
+                &node.application,
+                "/node/graphql",
+                Some(OPERATOR),
+                list.clone(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "the operator, {count}: {body}");
+        }
+        let (status, _) = post(&node.application, "/node/graphql", Some(OPERATOR), list).await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "the operator's own budget"
+        );
         node.admin.stop_all().await;
     }
 

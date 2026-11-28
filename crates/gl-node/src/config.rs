@@ -291,6 +291,49 @@ pub struct HttpConfiguration {
     #[serde(default = "default_maximum_requests_per_ledger")]
     #[serde(rename = "maxRequestsPerLedger")]
     pub maximum_requests_per_ledger: usize,
+
+    /// GraphQL requests a minute per key and per address (011 unit 2c).
+    #[serde(default)]
+    pub rate_limit: RateLimitConfiguration,
+}
+
+/// `http.rateLimit` (011 unit 2c): GraphQL requests a minute. A caller a
+/// ledger accepts (a person, or the operator key) is counted by who it is, at
+/// `perKey`, on each ledger; any other request by its address, at
+/// `perAddress`. Each is refused at boot outside
+/// [`MINIMUM_RATE_LIMIT`]..=[`MAXIMUM_RATE_LIMIT`]: below, a UI cannot open a
+/// screen; above, the limit no longer brakes anything.
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitConfiguration {
+    #[serde(default = "default_rate_limit_per_key")]
+    pub per_key: u32,
+    #[serde(default = "default_rate_limit_per_address")]
+    pub per_address: u32,
+}
+
+impl Default for RateLimitConfiguration {
+    fn default() -> Self {
+        Self {
+            per_key: default_rate_limit_per_key(),
+            per_address: default_rate_limit_per_address(),
+        }
+    }
+}
+
+/// The fewest requests a minute `http.rateLimit` takes (011 unit 2c).
+pub const MINIMUM_RATE_LIMIT: u32 = 10;
+
+/// The most requests a minute `http.rateLimit` takes (011 unit 2c).
+pub const MAXIMUM_RATE_LIMIT: u32 = 6_000;
+
+fn default_rate_limit_per_key() -> u32 {
+    crate::rate_limit::GRAPHQL_KEY_RATE_LIMIT
+}
+
+fn default_rate_limit_per_address() -> u32 {
+    crate::rate_limit::GRAPHQL_RATE_LIMIT
 }
 
 impl Default for HttpConfiguration {
@@ -301,6 +344,7 @@ impl Default for HttpConfiguration {
             maximum_connections: default_maximum_connections(),
             maximum_connections_per_ip: default_maximum_connections_per_ip(),
             maximum_requests_per_ledger: default_maximum_requests_per_ledger(),
+            rate_limit: RateLimitConfiguration::default(),
         }
     }
 }
@@ -2213,6 +2257,22 @@ impl NodeConfiguration {
             )));
         }
 
+        // 011 unit 2c: the GraphQL rate limits, within bounds.
+        for (setting, value) in [
+            ("http.rateLimit.perKey", self.http.rate_limit.per_key),
+            (
+                "http.rateLimit.perAddress",
+                self.http.rate_limit.per_address,
+            ),
+        ] {
+            if !(MINIMUM_RATE_LIMIT..=MAXIMUM_RATE_LIMIT).contains(&value) {
+                return Err(ConfigurationError::Validation(format!(
+                    "{setting} must be between {MINIMUM_RATE_LIMIT} and {MAXIMUM_RATE_LIMIT} \
+                     requests a minute, got {value}"
+                )));
+            }
+        }
+
         // M-04: a trusted proxy entry that does not parse would be silently
         // dropped from the trust set, leaving the operator believing
         // `X-Forwarded-For` is honoured while every client still shares the
@@ -3561,6 +3621,56 @@ mod tests {
             "{}",
             refused[0].1
         );
+    }
+
+    /// 011 unit 2c: `http.rateLimit` defaults to 120 requests a minute per key
+    /// and 60 per address, takes either from 10 to 6,000, and refuses a value
+    /// outside that or a field it does not know at boot.
+    ///
+    /// Bug-catch: WU-R43 (the bounds unchecked: `perKey: 0` locks every
+    /// person out, `perAddress: 4294967295` turns the brake off).
+    #[test]
+    fn the_rate_limits_are_settings_within_bounds() {
+        let load = |http: &str| {
+            let file = write_temporary_configuration(&format!(
+                r#"{{ "ledgerPath": "./data/ledger.bean", "http": {{ {http} }} }}"#
+            ));
+            NodeConfiguration::load_from_path(&file.path().to_path_buf())
+        };
+        let limits = |http: &str| {
+            let configuration = load(http).unwrap_or_else(|error| panic!("{http}: {error}"));
+            (
+                configuration.http.rate_limit.per_key,
+                configuration.http.rate_limit.per_address,
+            )
+        };
+        assert_eq!(limits(""), (120, 60), "the defaults");
+        assert_eq!(limits(r#""rateLimit": {}"#), (120, 60));
+        assert_eq!(
+            limits(r#""rateLimit": { "perKey": 10, "perAddress": 6000 }"#),
+            (10, 6000),
+            "the bounds themselves"
+        );
+        for (http, expected) in [
+            (
+                r#""rateLimit": { "perKey": 9 }"#,
+                "http.rateLimit.perKey must be between 10 and 6000",
+            ),
+            (
+                r#""rateLimit": { "perKey": 0 }"#,
+                "http.rateLimit.perKey must be between",
+            ),
+            (
+                r#""rateLimit": { "perAddress": 6001 }"#,
+                "http.rateLimit.perAddress must be between 10 and 6000",
+            ),
+            (r#""rateLimit": { "perIp": 60 }"#, "unknown field"),
+        ] {
+            let Err(error) = load(http) else {
+                panic!("{http}: refused");
+            };
+            assert!(format!("{error}").contains(expected), "{http}: {error}");
+        }
     }
 
     /// 003: `ledgersDir` is held to the `ledgerPath` rule (no `..`, under the

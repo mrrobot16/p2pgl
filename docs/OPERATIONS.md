@@ -754,15 +754,20 @@ with `scripts/measure_ledgers.sh`.
   that ledger's own callers can fill its slots — a person with a read key
   among them, until the request timeout. Clients should retry; each retry
   still counts against the rate limit below.
-- **The rate limit is per client and ledger** (60 GraphQL requests a minute
-  for each ledger a client uses): an accountant's app working across forty
-  companies has forty budgets. Requests naming a ledger the node does not
-  serve, and any request without a key that ledger accepts, share one
-  strangers' budget per client, so trying made-up names gains nothing.
+- **The rate limit is per key and ledger** (011 unit 2c): a person, or the
+  operator key, gets `http.rateLimit.perKey` GraphQL requests a minute
+  (default 120) on each ledger, whatever address they come from, so the
+  people of one office do not share a budget, and an accountant's app
+  working across forty companies has forty. Requests naming a ledger the
+  node does not serve, and any request without a key that ledger accepts,
+  share one strangers' budget per address (`http.rateLimit.perAddress`,
+  default 60), so trying made-up names gains nothing. On a node with auth
+  off, every caller is counted per address. Both settings take `10` to
+  `6000`; past either the answer is `429 RATE_LIMITED`.
   `/health` keeps one node-wide budget per client (120 a minute). A flood from
-  more than 8,192 addresses at one ledger in a minute leaves that ledger's new
-  clients sharing one budget until it ends (the log says which ledger); its
-  known clients are not affected.
+  more than 65,536 addresses in a minute leaves new strangers sharing one
+  budget until it ends (the log says so); people with keys are counted by
+  who they are, so the flood does not touch their budgets.
 
 ## What to watch
 
