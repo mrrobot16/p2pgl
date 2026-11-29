@@ -39,9 +39,9 @@ pub const MAXIMUM_CURRENCIES_PER_OPEN: usize = 64;
 /// the directive cap restated as a total, so a transaction's postings together
 /// may carry as much metadata as one directive may.
 ///
-/// No honest writer this node ships produces posting metadata at all — the
-/// local API has no field for it — so the cap only ever meets hand-edited files
-/// (at reconcile) and peers.
+/// Since 011 unit 4 the local API writes posting metadata too
+/// (`appendTransaction`'s `PostingInput.metadata`), so the cap meets it,
+/// hand-edited files (at reconcile) and peers.
 pub const MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION: usize =
     MAXIMUM_METADATA_KEYS_PER_DIRECTIVE;
 

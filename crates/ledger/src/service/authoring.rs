@@ -17,6 +17,18 @@ pub struct TransactionInput {
     pub postings: Vec<PostingInput>,
 }
 
+/// An entry's own metadata and its lines', beside a [`TransactionInput`]
+/// (`docs/build-log/011-web-ui-on-gl-node`, unit 4): `entry` for the
+/// transaction, `postings` one per posting in order, or empty for none. Kept
+/// apart from the input so the many callers that write none are unchanged.
+/// Which keys a client may write is the node's rule, checked before; here
+/// the keys are held to the body rules every key is.
+#[derive(Debug, Clone, Default)]
+pub struct EntryMetadata {
+    pub entry: Metadata,
+    pub postings: Vec<Metadata>,
+}
+
 /// A single posting in a transaction input.
 #[derive(Debug, Clone)]
 pub struct PostingInput {
@@ -109,7 +121,36 @@ impl LedgerService {
         entered_by: Option<&str>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<AppendOutcome, ServiceError> {
-        let metadata = entered_by_metadata(entered_by)?;
+        self.append_transaction_staged_with(input, EntryMetadata::default(), entered_by, sign)
+    }
+
+    /// [`Self::append_transaction_staged_by`] with the entry's and its lines'
+    /// own metadata (011 unit 4), part of the body and so of the id.
+    pub fn append_transaction_staged_with(
+        &mut self,
+        input: TransactionInput,
+        own: EntryMetadata,
+        entered_by: Option<&str>,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Result<AppendOutcome, ServiceError> {
+        let mut metadata = entered_by_metadata(entered_by)?;
+        add_own_keys(&mut metadata, own.entry)?;
+        if !own.postings.is_empty() && own.postings.len() != input.postings.len() {
+            return Err(ServiceError::InvalidInput {
+                message: format!(
+                    "{} lines of metadata for {} postings",
+                    own.postings.len(),
+                    input.postings.len()
+                ),
+            });
+        }
+        let mut posting_metadata = Vec::with_capacity(input.postings.len());
+        let mut own_postings = own.postings.into_iter();
+        for _ in &input.postings {
+            let mut line = Metadata::new();
+            add_own_keys(&mut line, own_postings.next().unwrap_or_default())?;
+            posting_metadata.push(line);
+        }
         // H-04: a date the file grammar cannot read back would brick the next
         // boot, so refuse it before anything is built, stamped, or persisted.
         validate_ledger_date(input.date)?;
@@ -128,21 +169,31 @@ impl LedgerService {
             postings: input
                 .postings
                 .into_iter()
-                .map(|posting| Posting {
+                .zip(posting_metadata)
+                .map(|(posting, line)| Posting {
                     account: posting.account,
                     amount: posting.amount,
                     cost: posting.cost,
                     price: posting.price,
-                    metadata: BTreeMap::new(),
+                    metadata: line,
                 })
                 .collect(),
             metadata,
         });
+        // 011 unit 4: the keys of the entry and its lines, as the peer path
+        // holds them: control characters and the metadata-key charset. Only
+        // the metadata here: the other fields keep their own refusals below.
+        if let Directive::Transaction(transaction) = &directive {
+            validate_metadata_strings(&transaction.metadata)?;
+            for posting in &transaction.postings {
+                validate_metadata_strings(&posting.metadata)?;
+            }
+        }
 
         // §3.12: resource limit checks — the same `enforce_resource_limits` the
         // peer-ingest path runs, rather than a second copy of the same five
         // comparisons against the same five constants (L-02).
-        enforce_resource_limits(&directive)?;
+        enforce_resource_limits_as_stamped(&directive, self.stamps_format())?;
         // L-02: and the wire size cap, so this node cannot author a directive
         // every peer is obliged to refuse.
         enforce_economic_bean_limit(&directive)?;
@@ -320,16 +371,7 @@ impl LedgerService {
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
         let mut metadata = entered_by_metadata(entered_by)?;
-        for (key, value) in fields {
-            if key == crate::access_record::ENTERED_BY || key.starts_with("openledger-") {
-                return Err(ServiceError::InvalidInput {
-                    message: format!(
-                        "an account's metadata may not set `{key}`: the node writes it"
-                    ),
-                });
-            }
-            metadata.insert(key, value);
-        }
+        add_own_keys(&mut metadata, fields)?;
         validate_account_name(&account).map_err(|_| ServiceError::InvalidAccountName {
             account: account.clone(),
         })?;
@@ -361,7 +403,7 @@ impl LedgerService {
         // 011 unit 3: the account's own keys, as the peer path holds them:
         // control characters and the metadata-key charset.
         validate_body_strings(&directive)?;
-        enforce_resource_limits(&directive)?;
+        enforce_resource_limits_as_stamped(&directive, self.stamps_format())?;
         // L-02: `currencies` has no cardinality cap and currency codes are 24
         // bytes each, so an `open` is as able to exceed the wire limit as a
         // transaction is.
@@ -478,7 +520,7 @@ impl LedgerService {
             account: account.clone(),
             metadata,
         });
-        enforce_resource_limits(&directive)?;
+        enforce_resource_limits_as_stamped(&directive, self.stamps_format())?;
         // L-02: a `close` is bounded by its account name, which has a charset
         // but no length limit of its own.
         enforce_economic_bean_limit(&directive)?;
@@ -630,7 +672,7 @@ impl LedgerService {
         // L-26 / T41: control characters and the metadata-key charset, as on
         // the peer path — keys are written to the file unquoted.
         validate_body_strings(&directive)?;
-        enforce_resource_limits(&directive)?;
+        enforce_resource_limits_as_stamped(&directive, self.stamps_format())?;
         enforce_economic_bean_limit(&directive)?;
 
         let Directive::Event(event) = &mut directive else {
@@ -947,11 +989,18 @@ impl LedgerService {
         Ok(())
     }
 
+    /// Whether this node's writes carry `openledger-format` (a v2 node): the
+    /// marker [`Self::stamp_identity`] adds, which the size checks count
+    /// before the clock moves (011 unit 4's review).
+    pub(super) fn stamps_format(&self) -> bool {
+        self.emit_format == RecordFormat::V2
+    }
+
     /// Format v2: on a node writing v2 records, stamp the author and
     /// `openledger-format: "2"` — the two envelope values a v2 id is computed
     /// over. Nothing on a v1 node.
     pub(super) fn stamp_identity(&self, metadata: &mut Metadata) {
-        if self.emit_format == RecordFormat::V2 {
+        if self.stamps_format() {
             metadata.insert(
                 ENVELOPE_KEY_AUTHOR.to_owned(),
                 self.author_identifier.clone(),
@@ -981,6 +1030,20 @@ impl LedgerService {
 /// the operator, or [`crate::access_record::ENTERED_BY`] — refused before
 /// anything is stamped if it holds a control character or is blank, since it
 /// is written to the file as a quoted value like any other.
+/// `fields`, a record's own metadata (011 units 3 and 4), added to
+/// `metadata`: never `entered-by` or an envelope key, which the node writes.
+fn add_own_keys(metadata: &mut Metadata, fields: Metadata) -> Result<(), ServiceError> {
+    for (key, value) in fields {
+        if key == crate::access_record::ENTERED_BY || key.starts_with("openledger-") {
+            return Err(ServiceError::InvalidInput {
+                message: format!("a record's own metadata may not set `{key}`: the node writes it"),
+            });
+        }
+        metadata.insert(key, value);
+    }
+    Ok(())
+}
+
 fn entered_by_metadata(entered_by: Option<&str>) -> Result<Metadata, ServiceError> {
     let mut metadata = Metadata::new();
     if let Some(who) = entered_by {

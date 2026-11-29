@@ -306,6 +306,29 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 
 > **Sign convention:** Assets and Expenses are **debit-normal** (positive = increase). Income, Equity, and Liabilities are **credit-normal** (negative = increase). The sum of all postings must always equal zero.
 
+**Metadata on an entry and its lines** (011 unit 4). An entry and each
+posting take `metadata: [{ key value }]`, by the rule account metadata
+follows (*Account metadata*, below): `ui-` keys of at most 100 characters,
+each once, values of at most 1,000 characters, not empty, no control
+character. They are part of the entry's content, so of its txid, and read
+back on `Transaction.metadata` and `Posting.metadata` (every key but the
+node's own, `entered-by` included). An entry never changes once written,
+so its metadata does not either; a later change is a correction.
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "mutation { appendTransaction(input: { date: \"2026-02-01\", payee: \"Home Depot\", narration: \"Tile\", metadata: [{ key: \"ui-id\", value: \"9b1d4e2a-6c3f-4d8e-a1b7-0f5e2c9d3a61\" }, { key: \"ui-type\", value: \"EXPENSE\" }], postings: [{ account: \"Expenses:Materials\", amount: { number: \"812.40\", currency: \"USD\" }, metadata: [{ key: \"ui-product\", value: \"P-104\" }] }, { account: \"Assets:Bank:Checking\" }] }) { txid alreadyExisted } }"
+  }'
+```
+
+Because the metadata is in the txid, a `ui-id` per entry tells two
+look-alike entries apart (one day, one amount, one payee: two entries, not
+one), while a retried request with the same `ui-id` is the same entry and
+answers `alreadyExisted: true`.
+
 ---
 
 #### Close an Account
@@ -450,6 +473,7 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 | `account` | Filter to transactions touching this account | `account: \"Expenses:Food\"` |
 | `from` | Start date (inclusive) | `from: \"2024-01-01\"` |
 | `to` | End date (inclusive) | `to: \"2024-12-31\"` |
+| `link` | Only the entries carrying this link, with or without its `^` (an invoice and its payments share one); with the other filters if given, paged after them | `link: \"inv-1042\"` |
 | `limit` | Max results (default: 100) | `limit: 50` |
 | `offset` | Skip N results (for pagination) | `offset: 20` |
 
@@ -567,6 +591,8 @@ In the `.bean`:
   with no control character;
   not empty at `openAccount`. Anything else is `INVALID_INPUT`, and an
   account never opened is `NO_SUCH_ACCOUNT` (a closed one may change).
+  A record holds at most 100 keys counted with the node's own (up to five),
+  so about 95 client keys; past that, `RESOURCE_LIMIT_EXCEEDED`.
   `updateAccount` takes the write role, as `openAccount` does.
 - **Typed into the `.bean` by hand,** an `open`'s keys (any tool's, not only
   `ui-`) and an account record are operator input and show the same way.

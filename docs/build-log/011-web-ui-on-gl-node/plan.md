@@ -452,6 +452,71 @@ The rest of the unit:
   replicates as every `event` does: the peer path treats only access
   records apart, so the existing convergence tests cover it.
 
+## Unit 4: entry and posting metadata, entries by link
+
+Written before the code, for the UI to read. Decided (maintainer,
+2026-11-29): every entry the UI writes carries a `ui-id` UUID (the UI's, as
+on accounts); `journal` gains `link:`. An entry never changes once written
+(the books only grow): changing its metadata later is a correction (entry
+014), so there is no `updateTransaction`.
+
+A company's endpoint (`docs/api/schema.graphql`):
+
+```graphql
+# TransactionInput gains:
+"""
+The entry's own metadata: `ui-` keys, as on `openAccount` (at most 100
+characters, each once; a value of at most 1,000 characters, not empty, no
+control character). Part of the entry's content, so of its txid.
+"""
+metadata: [MetadataInput!]! = []
+
+# PostingInput gains:
+"""The line's own metadata, by the same rule."""
+metadata: [MetadataInput!]! = []
+
+# Transaction gains:
+"""Every key of the entry but the node's own (`openledger-…`), sorted by key."""
+metadata: [Metadata!]!
+
+# Posting gains:
+"""Every key of the line, sorted by key."""
+metadata: [Metadata!]!
+
+# journal gains an argument:
+"""
+`link`: only the entries carrying this link (written without its `^`),
+with `account`, `from` and `to` if given too; paged after the filter.
+"""
+journal(account: String, from: Date, to: Date, link: String, limit: Int! = 100, offset: Int! = 0): [Transaction!]!
+```
+
+The rest of the unit:
+
+- **What a `ui-id` does:** an entry's content is its id, so two entries
+  that look alike (one day, one amount, one payee) are one entry unless
+  something tells them apart. With a `ui-id` each is its own; a retried
+  request, carrying the same `ui-id`, is still the same entry, and
+  `alreadyExisted` says so.
+- **The keys the UI writes** (its conventions): `ui-id`, `ui-type`,
+  `ui-ref`, `ui-customer` / `ui-vendor`, `ui-due` (`YYYY-MM-DD`),
+  `ui-product` on a line; dimensions (`ui-dim-…`) wait for unit 5.
+- **Limits:** the existing ones (100 keys on an entry, 100 on all its
+  lines together, the size cap), and the account rule for each key and
+  value. The size check before a write counts the metadata (the account
+  unit's review: its `open` arm left it out). The 100 keys on a record are
+  counted as it will be stored, the envelope this node stamps included
+  (this unit's review: 96 to 100 client keys passed and every peer then
+  refused the record), for `openAccount`, `updateAccount` and the label
+  too; so an entry takes at most 95 or 96 client keys, an `open` 96 or 97.
+- **Not changed:** bank imports write entries without metadata, as today.
+- **Proof:** tests as the UI's calls: an entry and its lines with
+  metadata read back through `journal` and `appendTransaction`'s answer;
+  two look-alike entries with different `ui-id`s are two, a retry with
+  the same one is `alreadyExisted`; `journal(link:)` alone and with an
+  account and dates, paged; each refusal; the size check's estimate with
+  metadata; an entry typed into the `.bean` with metadata.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

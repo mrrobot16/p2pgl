@@ -16,6 +16,8 @@ pub struct Posting {
     pub amount: Amount,
     pub cost: Option<Amount>,
     pub price: Option<Amount>,
+    /// Every key of the line, sorted by key (011 unit 4).
+    pub metadata: Vec<MetadataEntry>,
 }
 
 /// A complete journal entry with DAG metadata.
@@ -43,6 +45,9 @@ pub struct Transaction {
     /// with a node's operator key, typed into the `.bean`, or written before
     /// people had keys.
     pub entered_by: Option<String>,
+    /// Every key of the entry but the node's own (`openledger-…`), sorted by
+    /// key (011 unit 4): `entered-by` among them.
+    pub metadata: Vec<MetadataEntry>,
 }
 
 #[ComplexObject]

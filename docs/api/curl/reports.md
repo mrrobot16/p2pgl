@@ -75,11 +75,12 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "query($account: String, $from: Date, $to: Date, $limit: Int!, $offset: Int!) { journal(account: $account, from: $from, to: $to, limit: $limit, offset: $offset) { txid date flag payee narration tags links enteredBy enteredByName postings { account amount { number currency } } } }",
+  "query": "query($account: String, $from: Date, $to: Date, $link: String, $limit: Int!, $offset: Int!) { journal(account: $account, from: $from, to: $to, link: $link, limit: $limit, offset: $offset) { txid date flag payee narration tags links enteredBy enteredByName metadata { key value } postings { account amount { number currency } metadata { key value } } } }",
   "variables": {
     "account": null,
     "from": null,
     "to": null,
+    "link": null,
     "limit": 100,
     "offset": 0
   }

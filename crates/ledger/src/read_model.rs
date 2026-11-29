@@ -979,7 +979,32 @@ impl ReadModel {
         limit: usize,
         offset: usize,
     ) -> Vec<&IndexedTransaction> {
+        self.journal_with_link(account, from, to, None, limit, offset)
+    }
+
+    /// [`Self::journal`], and with `link` only the entries carrying that link
+    /// (011 unit 4: an invoice and its payments share one), paged after
+    /// every filter.
+    pub fn journal_with_link(
+        &self,
+        account: Option<&str>,
+        from: Option<NaiveDate>,
+        to: Option<NaiveDate>,
+        link: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Vec<&IndexedTransaction> {
         let filtered = self.transactions.iter().filter(|indexed| {
+            if let Some(link) = link {
+                if !indexed
+                    .transaction
+                    .links
+                    .iter()
+                    .any(|carried| carried == link)
+                {
+                    return false;
+                }
+            }
             // Date range filter.
             if let Some(from) = from {
                 if indexed.transaction.date < from {

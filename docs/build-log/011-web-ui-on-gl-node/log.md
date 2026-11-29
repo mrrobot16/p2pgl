@@ -259,7 +259,7 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** none.
 - **Gate:** `scripts/gate.sh` — 1,813 passed, 0 failed, 0 ignored (fmt,
   clippy, anchors, names, guard), before and after the review's fixes.
-- **Commit:** 6a2e0fa
+- **Commit:** 62cb5ff
 
 ## 2026-11-28 — Unit 3: account metadata
 
@@ -318,5 +318,62 @@ to commit. The commit hash is filled in once the maintainer has committed.
   apart (`reconcile.rs`), so the existing convergence tests cover it;
   `plan.md` says so.
 - **Gate:** `scripts/gate.sh` — 1,819 passed, 0 failed, 0 ignored (fmt,
+  clippy, anchors, names, guard), after the review's fixes.
+- **Commit:** 420ae5d
+
+## 2026-11-29 — Unit 4: entry and posting metadata, entries by link
+
+- **What changed:** `TransactionInput.metadata` and `PostingInput.metadata`
+  take `ui-` keys by the account rule (`account_metadata::checked`), passed
+  to the ledger as `EntryMetadata` (the entry's keys, one map per posting)
+  through the new `LedgerService::append_transaction_staged_with`; the old
+  `append_transaction_staged_by` and the ~150 places that build a
+  `TransactionInput` are unchanged. The ledger refuses `entered-by` and
+  envelope keys on an entry and a line (`add_own_keys`, now shared with
+  the `open`), metadata for a different number of lines than the entry
+  has, and holds the keys to the body rules. `Transaction.metadata` and
+  `Posting.metadata` show every key but the envelope (`shown_metadata`).
+  `journal(link:)` (`ReadModel::journal_with_link`) filters by link, a
+  leading `^` dropped, paged after every filter. The size check before a
+  write (`LocalWrite::Transaction`) carries the metadata and adds the
+  envelope beside it, as unit 3's review fixed for the `open`. Bank
+  imports pass none. README *Append a Transaction* and the *Journal*
+  table; CHANGELOG *Added*; the schema file; the curl entries and reports
+  docs; the Insomnia collection.
+- **Decisions (maintainer, 2026-11-29):** every entry the UI writes carries
+  a `ui-id` UUID; `journal` gains `link:`.
+- **Choices made here:** no `updateTransaction`: an entry never changes, a
+  later change is a correction (014); metadata kept beside the input
+  rather than in it, so no existing caller changes; the size check counts
+  the metadata from the start; `link` accepts a leading `^`, since that is
+  how a link is written in the `.bean`.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R61 to
+  WU-R67, and WU-R60 re-anchored on `add_own_keys` (it now runs the entry
+  test too); `users.json` U-R54 re-anchored on the new append call. 9 of
+  9 bite. After the review, WU-R68 to WU-R71; 4 of 4 bite.
+- **Review:** one Important, fixed, and it reached unit 3: a write's
+  metadata keys were counted before the node stamps its envelope (author,
+  lamport, signature, a transaction's parents, the v2 marker), so 96 to
+  100 client keys passed, the write was served, every peer refused it for
+  good, and this node's next boot quarantined it with every later write
+  naming it as a parent (M-55's shape, on the API path). Every API writer
+  (entry, `open`, `close`, the node's records) now counts as stored:
+  `enforce_resource_limits_as_stamped`, with the marker when this node
+  stamps one (`stamps_format`); `enforce_resource_limits_as_stored`, the
+  file path's, is unchanged and still does not count the marker (left for
+  its own unit). `a_write_leaves_room_for_the_envelope_it_will_carry`
+  writes an entry, an `open` and an account record at the most keys that
+  fit on v1 and v2, refuses one more, and finds them served after a
+  restart (WU-R68, WU-R69). From its nits: two comments that said the API
+  writes no posting metadata; the empty-value error names any record; the
+  body rules on an entry's keys have a test (WU-R70); the size check's
+  first merge has its check (WU-R71); `journal(link:)` is tested with
+  dates. Left: per-line errors do not say which line; `Posting.metadata`
+  filters envelope keys no line can carry.
+- **Departures from the plan:** no test of an entry typed into the `.bean`
+  with metadata: the parser and the boot path keep a transaction's and a
+  posting's metadata as they always have, and `Transaction.metadata` reads
+  the stored directive, so `journal` shows it with no new code.
+- **Gate:** `scripts/gate.sh` — 1,823 passed, 0 failed, 0 ignored (fmt,
   clippy, anchors, names, guard), after the review's fixes.
 - **Commit:** —

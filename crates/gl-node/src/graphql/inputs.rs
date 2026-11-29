@@ -1,6 +1,7 @@
 use async_graphql::InputObject;
 
 use super::scalars::{DateScalar, DecimalScalar};
+use super::types::MetadataEntryInput;
 
 /// Input for a monetary amount.
 #[derive(InputObject, Debug, Clone)]
@@ -18,6 +19,9 @@ pub struct PostingInput {
     pub amount: Option<AmountInput>,
     pub cost: Option<AmountInput>,
     pub price: Option<AmountInput>,
+    /// The line's own metadata, by the rule an entry's follows (011 unit 4).
+    #[graphql(default)]
+    pub metadata: Vec<MetadataEntryInput>,
 }
 
 /// Input for creating a new journal entry (FR-1).
@@ -35,4 +39,10 @@ pub struct TransactionInput {
     pub links: Vec<String>,
     /// At least 2 postings; exactly one may omit `amount` (I2).
     pub postings: Vec<PostingInput>,
+    /// The entry's own metadata (011 unit 4): `ui-` keys, as on `openAccount`
+    /// (at most 100 characters, each once; a value of at most 1,000
+    /// characters, not empty, no control character). Part of the entry's
+    /// content, so of its txid.
+    #[graphql(default)]
+    pub metadata: Vec<MetadataEntryInput>,
 }

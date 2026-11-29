@@ -15,7 +15,7 @@ use crate::ledger_commit::{
 };
 
 use ledger::model::{Amount, CostSpecification, Flag, PriceSpecification};
-use ledger::service::{PostingInput, ServiceError, TransactionInput};
+use ledger::service::{EntryMetadata, PostingInput, ServiceError, TransactionInput};
 use security::signing::{SignableMessage, SignatureProvider};
 
 /// GraphQL mutation root.
@@ -61,6 +61,18 @@ impl MutationRoot {
             }
         };
 
+        // 011 unit 4: the entry's and its lines' own keys, held to the rule
+        // every client write is.
+        let own = EntryMetadata {
+            entry: super::account::requested(input.metadata, Clearing::Refused)?,
+            postings: input
+                .postings
+                .iter()
+                .map(|posting| {
+                    super::account::requested(posting.metadata.clone(), Clearing::Refused)
+                })
+                .collect::<Result<_>>()?,
+        };
         let domain_input = TransactionInput {
             date: input.date.0,
             flag,
@@ -93,7 +105,7 @@ impl MutationRoot {
                 })
                 .collect(),
         };
-        append_transaction_input(context, ledger, domain_input).await
+        append_transaction_input(context, ledger, domain_input, own).await
     }
 
     /// Open an account (FR-3 AC1), with its first metadata (011 unit 3):
@@ -601,6 +613,7 @@ pub(super) async fn append_transaction_input(
     context: &Context<'_>,
     ledger: &SharedLedger,
     domain_input: TransactionInput,
+    own: EntryMetadata,
 ) -> Result<AppendedTransaction> {
     // T44: single writer from here until the commit is finished.
     let permit = acquire_write_permit(ledger).await;
@@ -611,7 +624,7 @@ pub(super) async fn append_transaction_input(
     // `refuse_if_local_write_cannot_fit`.
     if let Err(error) = refuse_if_local_write_cannot_fit(
         &service,
-        LocalWrite::Transaction(&domain_input),
+        LocalWrite::Transaction(&domain_input, &own),
         entered_by.as_deref(),
         signer.as_deref(),
     ) {
@@ -623,8 +636,9 @@ pub(super) async fn append_transaction_input(
     // It is the only party that can — re-checking here would be a
     // get-then-append race — and the answer rides out on `alreadyExisted`.
     let outcome = service
-        .append_transaction_staged_by(
+        .append_transaction_staged_with(
             domain_input,
+            own,
             entered_by.as_deref(),
             |identifier, parents, lamport| {
                 signer.as_ref().and_then(|provider| {

@@ -93,6 +93,21 @@ pub fn enforce_resource_limits(directive: &Directive) -> Result<(), ServiceError
 /// the envelope the stored record will carry closes that gap without changing
 /// the wire rule.
 pub fn enforce_resource_limits_as_stored(directive: &Directive) -> Result<(), ServiceError> {
+    enforce_resource_limits_as_stamped(directive, false)
+}
+
+/// [`enforce_resource_limits_as_stored`] for this node's own API writes
+/// (011 unit 4's review): the envelope this node stamps, the format marker
+/// too when `stamps_format` (a v2 node), counted before the clock moves. A
+/// client's own metadata keys made a body of up to 100 keys possible on the
+/// API path, and the stamp then took the stored record past the cap: served
+/// here, refused for good by every peer, quarantined at this node's next boot
+/// with every later write naming it as a parent. The file path's rule is
+/// unchanged (it never counted the marker; that is its own question).
+pub fn enforce_resource_limits_as_stamped(
+    directive: &Directive,
+    stamps_format: bool,
+) -> Result<(), ServiceError> {
     let mut stored = directive.clone();
     let is_transaction = matches!(stored, Directive::Transaction(_));
     let metadata = directive_metadata_mut(&mut stored);
@@ -105,6 +120,11 @@ pub fn enforce_resource_limits_as_stored(directive: &Directive) -> Result<(), Se
     }
     if is_transaction {
         metadata.entry(ENVELOPE_KEY_PARENTS.to_owned()).or_default();
+    }
+    if stamps_format {
+        metadata
+            .entry(crate::hash::FORMAT_KEY.to_owned())
+            .or_default();
     }
     enforce_resource_limits_for(&stored, ResourceRule::Authoring)
 }
@@ -209,8 +229,8 @@ pub fn enforce_resource_limits_for(
     }
     // T75 / M-48: posting-level metadata, summed over the postings — see
     // `MAXIMUM_POSTING_METADATA_KEYS_PER_TRANSACTION` for why a sum. Nothing
-    // counted these before; the local API cannot write them, so this meets
-    // only reconciled hand edits and peers.
+    // counted these before; the local API writes them since 011 unit 4, and
+    // reconciled hand edits and peers carry them too.
     let posting_metadata_keys: usize = transaction
         .postings
         .iter()

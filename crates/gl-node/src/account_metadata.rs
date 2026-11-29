@@ -41,7 +41,8 @@ pub struct Requested {
 }
 
 /// Whether a write may clear keys: an `updateAccount` may (an empty value
-/// clears its key), an `openAccount` has nothing to clear.
+/// clears its key), an `openAccount` or `appendTransaction` has nothing to
+/// clear.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Clearing {
     Allowed,
@@ -80,7 +81,7 @@ pub fn checked(requested: Vec<Requested>, clearing: Clearing) -> Result<Metadata
         }
         if value.is_empty() && clearing == Clearing::Refused {
             return Err(format!(
-                "the value of `{key}` is empty: an account being opened has nothing to clear"
+                "the value of `{key}` is empty: a record being written has nothing to clear"
             ));
         }
         if metadata.insert(key.clone(), value).is_some() {

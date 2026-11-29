@@ -183,17 +183,22 @@ impl QueryRoot {
         }
     }
 
-    /// Journal of transactions, optionally filtered (FR-2 AC4).
+    /// Journal of transactions, optionally filtered (FR-2 AC4). `link`: only
+    /// the entries carrying that link, written with or without its `^` (011
+    /// unit 4: an invoice and its payments share one), with `account`, `from`
+    /// and `to` if given too; paged after every filter.
     ///
     /// Weighted by the page it returns, not as one flat scan (M-45); see
     /// [`journal_complexity`].
     #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
+    #[allow(clippy::too_many_arguments)]
     async fn journal(
         &self,
         context: &Context<'_>,
         account: Option<String>,
         from: Option<DateScalar>,
         to: Option<DateScalar>,
+        link: Option<String>,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> Vec<Transaction> {
@@ -203,10 +208,12 @@ impl QueryRoot {
             // charges them only when selected, and this keeps the two in step.
             let with_postings = context.look_ahead().field("postings").exists();
             let service = ledger.read().await;
-            let entries = service.read_model().journal(
+            let entries = service.read_model().journal_with_link(
                 account.as_deref(),
                 from.map(|date| date.0),
                 to.map(|date| date.0),
+                link.as_deref()
+                    .map(|link| link.strip_prefix('^').unwrap_or(link)),
                 clamp_journal_limit(limit),
                 clamp_journal_offset(offset),
             );
@@ -585,7 +592,21 @@ pub fn transaction_to_graphql(
                 }
             })
             .unwrap_or_default(),
+        metadata: shown_metadata(&transaction.metadata),
     }
+}
+
+/// `metadata` as a client reads it (011 units 3 and 4): every key but the
+/// node's own (`openledger-…`), sorted by key.
+pub(super) fn shown_metadata(metadata: &ledger::model::Metadata) -> Vec<MetadataEntry> {
+    metadata
+        .iter()
+        .filter(|(key, _)| !key.starts_with("openledger-"))
+        .map(|(key, value)| MetadataEntry {
+            key: key.clone(),
+            value: value.clone(),
+        })
+        .collect()
 }
 
 /// Convert one domain posting to its GraphQL shape.
@@ -616,6 +637,7 @@ fn posting_to_graphql(posting: &ledger::model::Posting) -> Posting {
                     currency: amount.currency.clone(),
                 },
             }),
+        metadata: shown_metadata(&posting.metadata),
     }
 }
 

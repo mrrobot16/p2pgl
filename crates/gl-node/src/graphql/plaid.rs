@@ -585,7 +585,14 @@ pub(super) async fn synchronize_bank(
                     },
                 ],
             };
-            match super::mutation::append_transaction_input(context, ledger, entry).await {
+            match super::mutation::append_transaction_input(
+                context,
+                ledger,
+                entry,
+                Default::default(),
+            )
+            .await
+            {
                 Ok(appended) if appended.already_existed => synchronize.already_imported += 1,
                 Ok(_) => synchronize.imported += 1,
                 Err(error) => {

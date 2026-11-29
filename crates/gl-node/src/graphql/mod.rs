@@ -2,6 +2,8 @@ pub mod access;
 pub mod account;
 pub mod bank_inbox;
 pub mod broadcast;
+#[cfg(test)]
+mod entry_tests;
 pub mod inputs;
 pub mod me;
 pub mod mutation;

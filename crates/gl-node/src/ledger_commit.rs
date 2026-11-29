@@ -106,8 +106,8 @@
 
 use ledger::model::{Close, Directive, Event, Metadata, Open, Posting, Transaction};
 use ledger::service::{
-    LedgerService, PendingCommit, RecoveryReload, ServiceError, TransactionInput, ENVELOPE_KEYS,
-    MAXIMUM_ECONOMIC_BEAN_LENGTH, MAXIMUM_LEDGER_FILE_BYTES,
+    EntryMetadata, LedgerService, PendingCommit, RecoveryReload, ServiceError, TransactionInput,
+    ENVELOPE_KEYS, MAXIMUM_ECONOMIC_BEAN_LENGTH, MAXIMUM_LEDGER_FILE_BYTES,
 };
 use p2p::anti_entropy::RecordEstimate;
 use security::signing::{SignableMessage, SignatureProvider};
@@ -486,8 +486,9 @@ where
 /// A local write a GraphQL mutation is about to stage (T77 / L-71) — the
 /// input, before any envelope exists.
 pub(crate) enum LocalWrite<'a> {
-    /// `appendTransaction`.
-    Transaction(&'a TransactionInput),
+    /// `appendTransaction`, with the entry's and its lines' own metadata (011
+    /// unit 4).
+    Transaction(&'a TransactionInput, &'a EntryMetadata),
     /// `openAccount`.
     Open {
         account: &'a str,
@@ -634,7 +635,7 @@ fn local_write_record_bytes(
         envelope.insert(ledger::access_record::ENTERED_BY.to_owned(), who.to_owned());
     }
     let (mut directive, is_transaction) = match write {
-        LocalWrite::Transaction(input) => {
+        LocalWrite::Transaction(input, own) => {
             let body = Transaction {
                 date: input.date,
                 flag: input.flag,
@@ -645,15 +646,16 @@ fn local_write_record_bytes(
                 postings: input
                     .postings
                     .iter()
-                    .map(|posting| Posting {
+                    .enumerate()
+                    .map(|(index, posting)| Posting {
                         account: posting.account.clone(),
                         amount: posting.amount.clone(),
                         cost: posting.cost.clone(),
                         price: posting.price.clone(),
-                        metadata: Metadata::new(),
+                        metadata: own.postings.get(index).cloned().unwrap_or_default(),
                     })
                     .collect(),
-                metadata: Metadata::new(),
+                metadata: own.entry.clone(),
             };
             let resolved = service.validate_own_transaction(&body).ok()?;
             (Directive::Transaction(resolved), true)
@@ -714,7 +716,8 @@ fn local_write_record_bytes(
     }
     if v2 || entered_by.is_some() {
         match &mut directive {
-            Directive::Transaction(transaction) => transaction.metadata = envelope.clone(),
+            // 011 unit 4: an entry's own keys stay beside the envelope.
+            Directive::Transaction(transaction) => transaction.metadata.extend(envelope.clone()),
             // 011 unit 3: an `open`'s own keys stay beside the envelope too.
             Directive::Open(open) => open.metadata.extend(envelope.clone()),
             Directive::Close(close) => close.metadata = envelope.clone(),
@@ -748,7 +751,7 @@ fn local_write_record_bytes(
         envelope.insert(signature_key.to_owned(), signature);
     }
     match &mut directive {
-        Directive::Transaction(transaction) => transaction.metadata = envelope,
+        Directive::Transaction(transaction) => transaction.metadata.extend(envelope),
         Directive::Open(open) => open.metadata.extend(envelope),
         Directive::Close(close) => close.metadata = envelope,
         Directive::Event(event) => event.metadata.extend(envelope),
@@ -1804,13 +1807,15 @@ mod tests {
     /// T77 / L-71: the pre-stage estimate is the record the stage produces —
     /// for a transaction naming several heads, an `open`, and a `close`, each
     /// signed by a real Ed25519 key, the first two a person's (`entered-by`),
-    /// the `open` with its own `ui-` keys (011 unit 3) — so the check never
+    /// the `open` and the transaction with their own `ui-` keys (011 units 3
+    /// and 4) — so the check never
     /// refuses a write that would fit, and a write it admits never fails the
     /// projection.
     ///
     /// Bug-catch: estimate without the signature (or without the parents, or
     /// without `entered-by`) and the estimate falls short of the staged record;
-    /// WU-R58 (the `open`'s own keys replaced by the envelope).
+    /// WU-R58 (the `open`'s own keys replaced by the envelope), WU-R66 (an
+    /// entry's, at the last merge; WU-R71, at the first).
     #[test]
     fn l71_the_pre_stage_estimate_is_the_staged_record() {
         let directory = tempfile::tempdir().unwrap();
@@ -1852,15 +1857,22 @@ mod tests {
         let input = lunch_input(300, 3);
         // Step 4: a person's write carries `entered-by`; the estimate counts it.
         let person = Some("u_000000000000000a");
+        // 011 unit 4: and the entry's and a line's own keys.
+        let mut lines = vec![Metadata::new(); input.postings.len()];
+        lines[0].insert("ui-product".to_owned(), "P-104".to_owned());
+        let own = EntryMetadata {
+            entry: Metadata::from([("ui-id".to_owned(), "7c2e5d1a".to_owned())]),
+            postings: lines,
+        };
         let predicted = local_write_record_bytes(
             &service,
-            LocalWrite::Transaction(&input),
+            LocalWrite::Transaction(&input, &own),
             person,
             Some(&signer),
         )
         .expect("predictable");
         let identifier = service
-            .append_transaction_staged_by(input, person, sign(true))
+            .append_transaction_staged_with(input, own, person, sign(true))
             .unwrap()
             .transaction_identifier;
         assert!(
@@ -1881,7 +1893,7 @@ mod tests {
         service.append_transaction(input.clone()).unwrap();
         let predicted = local_write_record_bytes(
             &service,
-            LocalWrite::Transaction(&input),
+            LocalWrite::Transaction(&input, &EntryMetadata::default()),
             person,
             Some(&signer),
         )
@@ -1898,7 +1910,7 @@ mod tests {
         assert_eq!(
             local_write_record_bytes(
                 &service,
-                LocalWrite::Transaction(&input),
+                LocalWrite::Transaction(&input, &EntryMetadata::default()),
                 person,
                 Some(&signer)
             ),

@@ -215,7 +215,7 @@
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"query Journal($account: String, $from: Date, $to: Date, $limit: Int!, $offset: Int!) { journal(account: $account, from: $from, to: $to, limit: $limit, offset: $offset) { txid date flag payee narration tags links enteredBy enteredByName postings { account amount { number currency } } } }\",\"variables\":{\"account\":null,\"from\":null,\"to\":null,\"limit\":100,\"offset\":0},\"operationName\":\"Journal\"}"
+        "text": "{\"query\":\"query Journal($account: String, $from: Date, $to: Date, $link: String, $limit: Int!, $offset: Int!) { journal(account: $account, from: $from, to: $to, link: $link, limit: $limit, offset: $offset) { txid date flag payee narration tags links enteredBy enteredByName metadata { key value } postings { account amount { number currency } metadata { key value } } } }\",\"variables\":{\"account\":null,\"from\":null,\"to\":null,\"link\":null,\"limit\":100,\"offset\":0},\"operationName\":\"Journal\"}"
       },
       "headers": [
         {
@@ -415,7 +415,7 @@
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"mutation AppendTransaction($input: TransactionInput!) { appendTransaction(input: $input) { txid date narration alreadyExisted enteredByName postings { account amount { number currency } } } }\",\"variables\":{\"input\":{\"date\":\"2026-01-15\",\"flag\":\"*\",\"payee\":\"Acme Client\",\"narration\":\"Invoice 1001\",\"tags\":[],\"links\":[],\"postings\":[{\"account\":\"Assets:Bank:Checking\",\"amount\":{\"number\":\"1500.00\",\"currency\":\"USD\"}},{\"account\":\"Income:Sales\",\"amount\":{\"number\":\"-1500.00\",\"currency\":\"USD\"}}]}},\"operationName\":\"AppendTransaction\"}"
+        "text": "{\"query\":\"mutation AppendTransaction($input: TransactionInput!) { appendTransaction(input: $input) { txid date narration alreadyExisted enteredByName metadata { key value } postings { account amount { number currency } metadata { key value } } } }\",\"variables\":{\"input\":{\"date\":\"2026-01-15\",\"flag\":\"*\",\"payee\":\"Acme Client\",\"narration\":\"Invoice 1001\",\"tags\":[],\"links\":[\"inv-1001\"],\"postings\":[{\"account\":\"Assets:Bank:Checking\",\"amount\":{\"number\":\"1500.00\",\"currency\":\"USD\"},\"metadata\":[{\"key\":\"ui-product\",\"value\":\"P-104\"}]},{\"account\":\"Income:Sales\",\"amount\":{\"number\":\"-1500.00\",\"currency\":\"USD\"}}],\"metadata\":[{\"key\":\"ui-id\",\"value\":\"9b1d4e2a-6c3f-4d8e-a1b7-0f5e2c9d3a61\"},{\"key\":\"ui-type\",\"value\":\"INVOICE\"}]}},\"operationName\":\"AppendTransaction\"}"
       },
       "headers": [
         {

@@ -74,6 +74,20 @@ break compatibility.
   what a key means is the client's. `updateAccount` takes the write role;
   an account never opened is `NO_SUCH_ACCOUNT`, a new code. README
   *Account metadata*.
+- **Metadata on entries and lines, and entries by link** (011 unit 4):
+  `appendTransaction`'s input and each posting take `metadata`, by the
+  account rule (`ui-` keys of at most 100 characters, values of at most
+  1,000), part of the entry's content and so of its txid; `Transaction` and
+  `Posting` return it. A `ui-id` per entry tells two look-alike entries
+  apart, and a retry with the same one is `alreadyExisted`. `journal`
+  takes `link`, with or without its `^`: the entries carrying it, paged
+  after the other filters. Bank imports write no metadata, as before.
+  Every write the API makes, `openAccount`, `updateAccount` and `setLabel`
+  included, counts its metadata keys as the record will be stored, with
+  the envelope the node adds (up to five keys), so a record at the cap is
+  refused with `RESOURCE_LIMIT_EXCEEDED` rather than written and then
+  refused by every peer and quarantined at this node's next start.
+  README *Append a Transaction* and *Journal*.
 
 ## [0.5.0] — 2026-11-24
 

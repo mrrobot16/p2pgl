@@ -124,6 +124,11 @@ type AppendedTransaction {
 	"""
 	enteredBy: String
 	"""
+	Every key of the entry but the node's own (`openledger-…`), sorted by
+	key (011 unit 4): `entered-by` among them.
+	"""
+	metadata: [Metadata!]!
+	"""
 	The name of the person in `enteredBy`, as this node's access list
 	knows it — their latest name, kept after their access is revoked. None
 	when no one entered it, or the node keeps no access list or has not
@@ -812,6 +817,10 @@ type Posting {
 	amount: Amount!
 	cost: Amount
 	price: Amount
+	"""
+	Every key of the line, sorted by key (011 unit 4).
+	"""
+	metadata: [Metadata!]!
 }
 
 """
@@ -824,6 +833,10 @@ input PostingInput {
 	amount: AmountInput
 	cost: AmountInput
 	price: AmountInput
+	"""
+	The line's own metadata, by the rule an entry's follows (011 unit 4).
+	"""
+	metadata: [MetadataInput!]! = []
 }
 
 type QueryRoot {
@@ -840,12 +853,15 @@ type QueryRoot {
 	"""
 	incomeStatement(from: Date!, to: Date!): IncomeStatement!
 	"""
-	Journal of transactions, optionally filtered (FR-2 AC4).
+	Journal of transactions, optionally filtered (FR-2 AC4). `link`: only
+	the entries carrying that link, written with or without its `^` (011
+	unit 4: an invoice and its payments share one), with `account`, `from`
+	and `to` if given too; paged after every filter.
 	
 	Weighted by the page it returns, not as one flat scan (M-45); see
 	[`journal_complexity`].
 	"""
-	journal(account: String, from: Date, to: Date, limit: Int! = 100, offset: Int! = 0): [Transaction!]!
+	journal(account: String, from: Date, to: Date, link: String, limit: Int! = 100, offset: Int! = 0): [Transaction!]!
 	"""
 	Look up a single transaction by its content hash.
 	"""
@@ -966,6 +982,11 @@ type Transaction {
 	"""
 	enteredBy: String
 	"""
+	Every key of the entry but the node's own (`openledger-…`), sorted by
+	key (011 unit 4): `entered-by` among them.
+	"""
+	metadata: [Metadata!]!
+	"""
 	The name of the person in `enteredBy`, as this node's access list
 	knows it — their latest name, kept after their access is revoked. None
 	when no one entered it, or the node keeps no access list or has not
@@ -991,6 +1012,13 @@ input TransactionInput {
 	At least 2 postings; exactly one may omit `amount` (I2).
 	"""
 	postings: [PostingInput!]!
+	"""
+	The entry's own metadata (011 unit 4): `ui-` keys, as on `openAccount`
+	(at most 100 characters, each once; a value of at most 1,000
+	characters, not empty, no control character). Part of the entry's
+	content, so of its txid.
+	"""
+	metadata: [MetadataInput!]! = []
 }
 
 """

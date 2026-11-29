@@ -861,14 +861,176 @@
   },
   "WU-R60-open-sets-node-keys": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "            if key == crate::access_record::ENTERED_BY || key.starts_with(\"openledger-\") {\n",
-    "new": "            if false && (key == crate::access_record::ENTERED_BY || key.starts_with(\"openledger-\")) {\n",
+    "old": "        if key == crate::access_record::ENTERED_BY || key.starts_with(\"openledger-\") {\n",
+    "new": "        if false && (key == crate::access_record::ENTERED_BY || key.starts_with(\"openledger-\")) {\n",
     "runs": [
       [
         "-p",
         "ledger",
         "--lib",
         "an_account_record_is_written_indexed_and_survives_a_restart"
+      ],
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_and_its_lines_carry_their_own_metadata"
+      ]
+    ]
+  },
+  "WU-R61-append-drops-entry-metadata": {
+    "file": "crates/gl-node/src/graphql/mutation.rs",
+    "old": "            entry: super::account::requested(input.metadata, Clearing::Refused)?,\n",
+    "new": "            entry: {\n                let _ = input.metadata;\n                ledger::model::Metadata::new()\n            },\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_ui_writes_entries_and_lines_with_their_own_metadata"
+      ]
+    ]
+  },
+  "WU-R62-append-drops-line-metadata": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "                    metadata: line,\n",
+    "new": "                    metadata: {\n                        let _ = line;\n                        BTreeMap::new()\n                    },\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_ui_writes_entries_and_lines_with_their_own_metadata"
+      ],
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_and_its_lines_carry_their_own_metadata"
+      ]
+    ]
+  },
+  "WU-R63-entry-metadata-not-shown": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        metadata: shown_metadata(&transaction.metadata),\n",
+    "new": "        metadata: Vec::new(),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_ui_writes_entries_and_lines_with_their_own_metadata"
+      ]
+    ]
+  },
+  "WU-R64-journal-link-ignored": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    .any(|carried| carried == link)\n",
+    "new": "                    .any(|carried| carried == link || true)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "journal_gives_the_entries_carrying_a_link"
+      ]
+    ]
+  },
+  "WU-R65-journal-link-caret-kept": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "                    .map(|link| link.strip_prefix('^').unwrap_or(link)),\n",
+    "new": "                    .map(|link| link),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "journal_gives_the_entries_carrying_a_link"
+      ]
+    ]
+  },
+  "WU-R66-entry-size-check-drops-its-keys": {
+    "file": "crates/gl-node/src/ledger_commit.rs",
+    "old": "        Directive::Transaction(transaction) => transaction.metadata.extend(envelope),\n",
+    "new": "        Directive::Transaction(transaction) => transaction.metadata = envelope,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "l71_the_pre_stage_estimate_is_the_staged_record"
+      ]
+    ]
+  },
+  "WU-R67-line-metadata-count-unchecked": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        if !own.postings.is_empty() && own.postings.len() != input.postings.len() {\n",
+    "new": "        if false && !own.postings.is_empty() && own.postings.len() != input.postings.len() {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_and_its_lines_carry_their_own_metadata"
+      ]
+    ]
+  },
+  "WU-R68-write-counted-without-envelope": {
+    "file": "crates/ledger/src/service/resource_limits.rs",
+    "old": "    enforce_resource_limits_for(&stored, ResourceRule::Authoring)\n",
+    "new": "    let _ = &stored;\n    enforce_resource_limits_for(directive, ResourceRule::Authoring)\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_write_leaves_room_for_the_envelope_it_will_carry"
+      ]
+    ]
+  },
+  "WU-R69-v2-marker-not-counted": {
+    "file": "crates/ledger/src/service/resource_limits.rs",
+    "old": "    if stamps_format {\n",
+    "new": "    if false && stamps_format {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_write_leaves_room_for_the_envelope_it_will_carry"
+      ]
+    ]
+  },
+  "WU-R70-entry-keys-not-held-to-body-rules": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "            validate_metadata_strings(&transaction.metadata)?;\n            for posting in &transaction.postings {\n                validate_metadata_strings(&posting.metadata)?;\n            }\n",
+    "new": "            let _ = transaction;\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_and_its_lines_carry_their_own_metadata"
+      ]
+    ]
+  },
+  "WU-R71-entry-size-check-first-merge-replaced": {
+    "file": "crates/gl-node/src/ledger_commit.rs",
+    "old": "            Directive::Transaction(transaction) => transaction.metadata.extend(envelope.clone()),\n",
+    "new": "            Directive::Transaction(transaction) => transaction.metadata = envelope.clone(),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "l71_the_pre_stage_estimate_is_the_staged_record"
       ]
     ]
   }

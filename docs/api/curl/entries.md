@@ -77,7 +77,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid date narration alreadyExisted enteredByName postings { account amount { number currency } } } }",
+  "query": "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid date narration alreadyExisted enteredByName metadata { key value } postings { account amount { number currency } metadata { key value } } } }",
   "variables": {
     "input": {
       "date": "2026-01-15",
@@ -85,14 +85,19 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
       "payee": "Acme Client",
       "narration": "Invoice 1001",
       "tags": [],
-      "links": [],
+      "links": ["inv-1001"],
+      "metadata": [
+        { "key": "ui-id", "value": "9b1d4e2a-6c3f-4d8e-a1b7-0f5e2c9d3a61" },
+        { "key": "ui-type", "value": "INVOICE" }
+      ],
       "postings": [
         {
           "account": "Assets:Bank:Checking",
           "amount": {
             "number": "1500.00",
             "currency": "USD"
-          }
+          },
+          "metadata": [{ "key": "ui-product", "value": "P-104" }]
         },
         {
           "account": "Income:Sales",

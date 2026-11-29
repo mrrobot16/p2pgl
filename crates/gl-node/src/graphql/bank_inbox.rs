@@ -659,7 +659,9 @@ async fn classify_one(
             },
         ],
     };
-    match super::mutation::append_transaction_input(context, ledger, entry).await {
+    match super::mutation::append_transaction_input(context, ledger, entry, Default::default())
+        .await
+    {
         Ok(appended) => {
             inbox.note_booked(identifier);
             leave(identifier);
