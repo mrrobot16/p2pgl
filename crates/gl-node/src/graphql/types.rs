@@ -131,6 +131,22 @@ pub struct Account {
     pub metadata: Vec<MetadataEntry>,
 }
 
+/// One of the UI's records (011 unit 5): an `event` whose type starts with
+/// `ui-`.
+#[derive(SimpleObject, Debug, Clone)]
+pub struct LedgerRecord {
+    /// Its content id.
+    #[graphql(name = "id")]
+    pub identifier: String,
+    pub date: DateScalar,
+    #[graphql(name = "type")]
+    pub record_type: String,
+    pub description: String,
+    /// Every key but the node's own (`openledger-…`), sorted: `by` and
+    /// `record` among them.
+    pub metadata: Vec<MetadataEntry>,
+}
+
 /// A metadata entry: a key and its text (011 unit 3).
 #[derive(SimpleObject, Debug, Clone, PartialEq, Eq)]
 #[graphql(name = "Metadata")]

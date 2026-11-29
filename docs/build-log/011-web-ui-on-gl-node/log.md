@@ -376,4 +376,46 @@ to commit. The commit hash is filled in once the maintainer has committed.
   the stored directive, so `journal` shows it with no new code.
 - **Gate:** `scripts/gate.sh` — 1,823 passed, 0 failed, 0 ignored (fmt,
   clippy, anchors, names, guard), after the review's fixes.
+- **Commit:** 345cf8e
+
+## 2026-11-29 — Unit 5: the UI's own records, and dimensions
+
+- **What changed:** `writeRecord(type, description, date, metadata)` writes
+  one of the UI's records, an `event` whose type starts with `ui-`
+  (`ledger::ui_record`, `LedgerService::record_ui_event_staged`, which
+  refuses any other type, so a client can never write an `openledger-`
+  record), with `by` and a fresh `record` value, as the label and account
+  records are written; the type is `ui-` then lowercase letters, digits and
+  `-` (at most 100 characters), the description 1 to 1,000 characters with
+  no control character, the keys by the account rule with an empty value
+  allowed. The DAG indexes them (`ui_records`); `records(type, limit,
+  offset)` lists a type's in lamport then content-id order, paged and
+  weighed like `journal` (whose clamps and weight it shares).
+  `LedgerRecord` in the schema. README *The UI's own records*; CHANGELOG
+  *Added*; the schema file; `docs/api/curl/records.md` (new) and its
+  README row; the Insomnia collection (`req_write_record`, `req_records`).
+- **Decisions (maintainer, 2026-11-29):** the UI's records are `event`s,
+  not `custom` (every node already reads and replicates an `event`, so a
+  mesh upgraded one server at a time keeps working; `custom` stays refused,
+  CT-15); the API is generic, the folding the UI's.
+- **Choices made here:** the dimension conventions in this style (`event
+  "ui-dimension" "project"`, `event "ui-dimension-value" "P-104"` with
+  `ui-dimension`, `ui-dim-<name>` on entries and lines, `event "ui-schema"
+  "1"`) are written into the plan as the UI's, not checked by the node;
+  `writeRecord` takes the write role and an optional date (a
+  reconciliation is dated by its statement); an empty value is allowed in
+  a record, since what it means is the UI's.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R72 to
+  WU-R77. 6 of 6 bite.
+- **Review:** nothing Important. From its nits: the CHANGELOG entry no
+  longer splits unit 4's; README and CHANGELOG say a record holds about
+  93 client keys (100 counted with the envelope, `by` and `record`); README
+  says a peer's late record can shift `records`' offsets, as in `journal`;
+  `records`' doc no longer claims a lamport-0 rule no test pins (boot
+  stamps hand-typed records, so every listed record has a lamport). Left:
+  a per-type index, if the one pass over every `ui-` record ever matters.
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,827 passed, 0 failed, 0 ignored (fmt,
+  clippy, anchors, names, guard); after the review's fixes, which touched
+  docs and one comment only, `scripts/gate.sh --quick` passed.
 - **Commit:** —

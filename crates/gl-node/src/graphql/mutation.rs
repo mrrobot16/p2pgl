@@ -261,6 +261,26 @@ impl MutationRoot {
         Ok(true)
     }
 
+    /// Write one of the UI's records (011 unit 5), dated `date` or today
+    /// (UTC). `type`: `ui-` then lowercase letters, digits and `-`, at most
+    /// 100 characters; `description`: 1 to 1,000 characters, no control
+    /// character; `metadata`: `ui-` keys by the account rule (an empty value
+    /// allowed: the UI decides what it means). The node adds `by` (the user
+    /// id, or `operator`) and a fresh `record` value, so writing the same
+    /// record twice is two records. Refused with `INVALID_INPUT`. Returns the
+    /// record.
+    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    async fn write_record(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "type")] record_type: String,
+        description: String,
+        date: Option<DateScalar>,
+        #[graphql(default)] metadata: Vec<MetadataEntryInput>,
+    ) -> Result<super::types::LedgerRecord> {
+        super::record::write_record(context, record_type, description, date, metadata).await
+    }
+
     /// Change an account's metadata (011 unit 3): only the keys given change,
     /// and an empty value clears a key. Written as an account record, signed
     /// and replicated. Refused with `INVALID_INPUT` for a key that is not

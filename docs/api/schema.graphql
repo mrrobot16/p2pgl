@@ -563,6 +563,25 @@ type IncomeStatement {
 }
 
 """
+One of the UI's records (011 unit 5): an `event` whose type starts with
+`ui-`.
+"""
+type LedgerRecord {
+	"""
+	Its content id.
+	"""
+	id: String!
+	date: Date!
+	type: String!
+	description: String!
+	"""
+	Every key but the node's own (`openledger-…`), sorted: `by` and
+	`record` among them.
+	"""
+	metadata: [Metadata!]!
+}
+
+"""
 Who is calling, and what they may do here.
 """
 type Me {
@@ -650,6 +669,17 @@ type MutationRoot {
 	Change a person's name; their role, expiry and key stay. Admin only.
 	"""
 	renameUser(userId: String!, name: String!): Boolean!
+	"""
+	Write one of the UI's records (011 unit 5), dated `date` or today
+	(UTC). `type`: `ui-` then lowercase letters, digits and `-`, at most
+	100 characters; `description`: 1 to 1,000 characters, no control
+	character; `metadata`: `ui-` keys by the account rule (an empty value
+	allowed: the UI decides what it means). The node adds `by` (the user
+	id, or `operator`) and a fresh `record` value, so writing the same
+	record twice is two records. Refused with `INVALID_INPUT`. Returns the
+	record.
+	"""
+	writeRecord(type: String!, description: String!, date: Date, metadata: [MetadataInput!]! = []): LedgerRecord!
 	"""
 	Change an account's metadata (011 unit 3): only the keys given change,
 	and an empty value clears a key. Written as an account record, signed
@@ -887,6 +917,12 @@ type QueryRoot {
 	account, and the weight rations aliased copies of it per request.
 	"""
 	accounts: [Account!]!
+	"""
+	The UI's records of `type` (011 unit 5), in the order the access and
+	label records fold in (lamport, then content id), paged; weighed like
+	`journal`. Any key.
+	"""
+	records(type: String!, limit: Int! = 100, offset: Int! = 0): [LedgerRecord!]!
 	"""
 	Who is calling and what they may do here, and the company's name and
 	label (011 unit 2): what a UI signs in with. Any key.

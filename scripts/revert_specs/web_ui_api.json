@@ -1033,5 +1033,94 @@
         "l71_the_pre_stage_estimate_is_the_staged_record"
       ]
     ]
+  },
+  "WU-R72-ui-record-index-skipped": {
+    "file": "crates/ledger/src/dag.rs",
+    "old": "        if crate::ui_record::is_ui_record(&node.directive) {\n",
+    "new": "        if false && crate::ui_record::is_ui_record(&node.directive) {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_ui_record_is_written_indexed_and_survives_a_restart"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_ui_writes_its_records_and_lists_them_by_type"
+      ]
+    ]
+  },
+  "WU-R73-record-by-not-the-writer": {
+    "file": "crates/gl-node/src/graphql/record.rs",
+    "old": "        Ok(CallerIdentifier::User(user_identifier)) => user_identifier.clone(),\n",
+    "new": "        Ok(CallerIdentifier::User(_)) => \"operator\".to_owned(),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_ui_writes_its_records_and_lists_them_by_type"
+      ]
+    ]
+  },
+  "WU-R74-record-type-rule-loosened": {
+    "file": "crates/gl-node/src/graphql/record.rs",
+    "old": "                        character.is_ascii_lowercase()\n",
+    "new": "                        true || character.is_ascii_lowercase()\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_record_is_held_to_its_form"
+      ]
+    ]
+  },
+  "WU-R75-record-description-rule-loosened": {
+    "file": "crates/gl-node/src/graphql/record.rs",
+    "old": "    (length == 0 || length > MAXIMUM_DESCRIPTION_CHARS || description.chars().any(char::is_control))\n",
+    "new": "    (length == 0)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_record_is_held_to_its_form"
+      ]
+    ]
+  },
+  "WU-R76-records-in-arrival-order": {
+    "file": "crates/gl-node/src/graphql/record.rs",
+    "old": "    matching.sort_by(|first, second| (first.0, first.1).cmp(&(second.0, second.1)));\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "records_are_listed_in_fold_order_whatever_the_arrival"
+      ]
+    ]
+  },
+  "WU-R77-ledger-lets-a-non-ui-type-through": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        if !event_type.starts_with(crate::ui_record::UI_RECORD_PREFIX) {\n",
+    "new": "        if false && !event_type.starts_with(crate::ui_record::UI_RECORD_PREFIX) {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_ui_record_is_written_indexed_and_survives_a_restart"
+      ]
+    ]
   }
 }

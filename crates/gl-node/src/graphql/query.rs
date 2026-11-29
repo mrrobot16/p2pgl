@@ -320,6 +320,20 @@ impl QueryRoot {
             .collect()
     }
 
+    /// The UI's records of `type` (011 unit 5), in the order the access and
+    /// label records fold in (lamport, then content id), paged; weighed like
+    /// `journal`. Any key.
+    #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
+    async fn records(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "type")] record_type: String,
+        #[graphql(default = 100)] limit: i32,
+        #[graphql(default = 0)] offset: i32,
+    ) -> Vec<super::types::LedgerRecord> {
+        super::record::records(context, record_type, limit, offset).await
+    }
+
     /// Who is calling and what they may do here, and the company's name and
     /// label (011 unit 2): what a UI signs in with. Any key.
     async fn me(&self, context: &Context<'_>) -> async_graphql::Result<super::me::Me> {
@@ -672,18 +686,18 @@ const JOURNAL_ROWS_PER_WEIGHT_UNIT: usize = 100;
 /// A dashboard page (`limit` ≤ a few hundred, any selection) stays at the
 /// floor, so the documented "one of every report in a dashboard call" still
 /// fits; pinned by the tests below against the real schema.
-fn journal_complexity(limit: i32, child_complexity: usize) -> usize {
+pub(super) fn journal_complexity(limit: i32, child_complexity: usize) -> usize {
     let hundreds = (clamp_journal_limit(limit) / JOURNAL_ROWS_PER_WEIGHT_UNIT).max(1);
     HEAVY_RESOLVER_COMPLEXITY.max(hundreds.saturating_mul(child_complexity.saturating_add(1)))
 }
 
 /// Clamp GraphQL `limit` to `[0, MAXIMUM_JOURNAL_LIMIT]` before the `i32 as usize` cast.
-fn clamp_journal_limit(limit: i32) -> usize {
+pub(super) fn clamp_journal_limit(limit: i32) -> usize {
     limit.clamp(0, MAXIMUM_JOURNAL_LIMIT) as usize
 }
 
 /// Clamp GraphQL `offset` to a non-negative `usize`.
-fn clamp_journal_offset(offset: i32) -> usize {
+pub(super) fn clamp_journal_offset(offset: i32) -> usize {
     offset.max(0) as usize
 }
 

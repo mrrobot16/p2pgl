@@ -11,6 +11,7 @@ pub mod plaid;
 #[cfg(test)]
 mod published_schema;
 pub mod query;
+pub mod record;
 pub mod scalars;
 pub mod subscription;
 pub mod types;

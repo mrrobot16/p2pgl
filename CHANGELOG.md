@@ -88,6 +88,17 @@ break compatibility.
   refused with `RESOURCE_LIMIT_EXCEEDED` rather than written and then
   refused by every peer and quarantined at this node's next start.
   README *Append a Transaction* and *Journal*.
+- **The UI's own records** (011 unit 5): `writeRecord(type, description,
+  date, metadata)` writes a Beancount `event` whose type starts with `ui-`
+  (dimension definitions and values, later bank rules and templates),
+  signed and replicated, with the node's `by` and a fresh `record`;
+  `records(type)` lists a type's records in fold order (lamport, then
+  content id), the same on every node, paged like `journal`. gl-node checks
+  the form only (`ui-` and lowercase letters, digits and `-` for the type;
+  a description of 1 to 1,000 characters; `ui-` keys); what a type means is
+  the UI's. `custom` stays refused (CT-15), so a mesh upgraded one server
+  at a time keeps working. A record holds about 93 client keys (100 with
+  the node's own). README *The UI's own records*.
 
 ## [0.5.0] — 2026-11-24
 

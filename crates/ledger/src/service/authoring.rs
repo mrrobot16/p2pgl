@@ -611,6 +611,33 @@ impl LedgerService {
         )
     }
 
+    /// Record one of the UI's records (`crate::ui_record`) into **memory
+    /// only**, as [`Self::record_label_event_staged`] records a label (011
+    /// unit 5): an `event` of `event_type`, which must start with
+    /// [`crate::ui_record::UI_RECORD_PREFIX`], so a client can never write
+    /// one of the node's own (`openledger-…`) records; `fields` its keys and
+    /// who wrote it, with a fresh [`crate::access_record::ACCESS_RECORD_NONCE`].
+    /// What the type means, and whether the caller may write it, is decided
+    /// before this is called.
+    pub fn record_ui_event_staged(
+        &mut self,
+        date: NaiveDate,
+        event_type: &str,
+        description: &str,
+        fields: Metadata,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Result<String, ServiceError> {
+        if !event_type.starts_with(crate::ui_record::UI_RECORD_PREFIX) {
+            return Err(ServiceError::InvalidInput {
+                message: format!(
+                    "a UI record's type must start with `{}`, got `{event_type}`",
+                    crate::ui_record::UI_RECORD_PREFIX
+                ),
+            });
+        }
+        self.record_node_event_staged(date, event_type, description, fields, sign, "record")
+    }
+
     /// Record an account record (`crate::account_record`) into **memory
     /// only**, as [`Self::record_label_event_staged`] records a label (011
     /// unit 3): `account` is the event's description, `fields` the keys it
@@ -642,7 +669,7 @@ impl LedgerService {
     }
 
     /// An `event` of `event_type` this node writes for its own records
-    /// (access, label, account): `what` names it in a refusal.
+    /// (access, label, account, the UI's): `what` names it in a refusal.
     fn record_node_event_staged(
         &mut self,
         date: NaiveDate,

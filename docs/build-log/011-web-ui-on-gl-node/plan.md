@@ -517,6 +517,74 @@ The rest of the unit:
   account and dates, paged; each refusal; the size check's estimate with
   metadata; an entry typed into the `.bean` with metadata.
 
+## Unit 5: the UI's own records, and dimensions
+
+Written before the code, for the UI to read. Decided (maintainer,
+2026-11-29): the UI's records are `event` directives, as the label and
+account records are, so every node already reads, signs and replicates
+them and a mesh upgraded one server at a time keeps working (`custom`
+stays refused, CT-15); the API is generic. gl-node checks a record's form
+and size, never what it means (decision 13): which types there are and
+how each folds is the UI's.
+
+A company's endpoint (`docs/api/schema.graphql`):
+
+```graphql
+"""One of the UI's records: an `event` whose type starts with `ui-`."""
+type LedgerRecord {
+	"""Its content id."""
+	id: String!
+	date: Date!
+	type: String!
+	description: String!
+	"""Every key but the node's own (`openledger-…`), sorted: `by` and `record` among them."""
+	metadata: [Metadata!]!
+}
+
+# QueryRoot gains (any key):
+"""
+The records of `type`, in the order the access and label records fold in
+(lamport, then content id), paged; weighed like `journal`.
+"""
+records(type: String!, limit: Int! = 100, offset: Int! = 0): [LedgerRecord!]!
+
+# MutationRoot gains (write role, like appendTransaction):
+"""
+Write one of the UI's records, dated `date` or today (UTC). `type`: `ui-`
+then lowercase letters, digits and `-`, at most 100 characters;
+`description`: 1 to 1,000 characters, no control character; `metadata`:
+`ui-` keys by the account rule (an empty value allowed: the UI decides
+what it means). The node adds `by` (the user id, or `operator`) and a
+fresh `record` value, so writing the same record twice is two records.
+Refused with `INVALID_INPUT`. Returns the record.
+"""
+writeRecord(type: String!, description: String!, date: Date, metadata: [MetadataInput!]! = []): LedgerRecord!
+```
+
+The rest of the unit:
+
+- **Dimensions, in this style** (the UI's conventions, from
+  `notes/data-placement.md`): a definition is `event "ui-dimension"
+  "project"` with `ui-label` and `ui-level` (`entry` or `line`); a value is
+  `event "ui-dimension-value" "P-104"` with `ui-dimension: "project"` and
+  `ui-label`; an entry or a line carries `ui-dim-project: "P-104"` (unit
+  4's metadata). The UI's `ui-schema` record, `event "ui-schema" "1"`,
+  names its conventions' version. Filtering and grouping by `ui-dim-`
+  keys come with the register (unit 6) and reports (unit 7).
+- **Order and folding:** `records` lists every record of the type in fold
+  order; which one is current, or how several combine, the UI works out,
+  the same on every node.
+- **Limits:** the 100 keys on a record counted as stored (unit 4's fix),
+  the body rules, and the API rule for each key and value.
+- **Typed into the `.bean` by hand,** a `ui-` event is operator input and
+  is listed the same way.
+- **Proof:** tests as the UI's calls: a dimension, its values and the
+  schema record written and listed in order, paged; the same record
+  twice is two; each refusal (an `openledger-` or malformed type, an
+  empty or over-long description, a key that is not `ui-`, a read key);
+  records survive a restart and keep their order whatever the arrival
+  order; one typed into the `.bean`.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

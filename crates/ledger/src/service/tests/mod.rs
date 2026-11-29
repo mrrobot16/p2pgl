@@ -16,6 +16,7 @@ mod reconcile;
 mod recovery;
 mod remote;
 mod resource_limits;
+mod ui_record;
 mod verify;
 
 static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);

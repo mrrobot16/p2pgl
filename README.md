@@ -599,6 +599,61 @@ In the `.bean`:
 
 ---
 
+#### The UI's own records
+
+A UI keeps records of its own in the books (011 unit 5): dimension
+definitions and values now, bank rules or recurring templates later. Each
+is a Beancount `event` whose type starts with `ui-`, signed and replicated
+like any entry, changing no balance. gl-node checks a record's form and
+size; what a type means, and how its records combine, is the UI's.
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "mutation { writeRecord(type: \"ui-dimension-value\", description: \"P-104\", metadata: [{ key: \"ui-dimension\", value: \"project\" }, { key: \"ui-label\", value: \"Kitchen remodel\" }]) { id date type description } }"
+  }'
+
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "{ records(type: \"ui-dimension-value\") { id date description metadata { key value } } }"
+  }'
+```
+
+In the `.bean`:
+
+```beancount
+2026-11-29 event "ui-dimension-value" "P-104"
+  by: "u_3f2a9c0d1e4b5a67"
+  record: "…"
+  ui-dimension: "project"
+  ui-label: "Kitchen remodel"
+```
+
+- **`writeRecord(type, description, date, metadata)`**, write role: `type`
+  is `ui-` then lowercase letters, digits and `-`, at most 100 characters
+  (never one of the node's own, `openledger-…`); `description` 1 to 1,000
+  characters, no control character; `metadata` `ui-` keys by the account
+  rule, an empty value allowed. Dated `date` or today (UTC). The node adds
+  `by` (the user id, or `operator`) and a fresh `record` value, so the same
+  record written twice is two. Anything else is `INVALID_INPUT`. A record
+  holds at most 100 keys counted with the node's own (its envelope, `by`
+  and `record`), so about 93 client keys; past that,
+  `RESOURCE_LIMIT_EXCEEDED`.
+- **`records(type, limit, offset)`**, any key: every record of the type in
+  the order the access and label records fold in (lamport, then content
+  id), the same on every node, paged and weighed like `journal`. A peer's
+  record that arrives late can sort before ones already read, shifting the
+  offsets, as it can in `journal`: to see every record, read from offset 0
+  again, or in one page (`limit` up to 10,000).
+- **Typed into the `.bean` by hand,** a `ui-` event is operator input and
+  is listed the same way. Fava shows these records on its Events page.
+
+---
+
 #### Verify DAG Integrity
 
 Checks that all content hashes and parent links are valid.

@@ -407,6 +407,56 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_write_record",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Write a UI record",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation WriteRecord($type: String!, $description: String!, $metadata: [MetadataInput!]!) { writeRecord(type: $type, description: $description, metadata: $metadata) { id date type description metadata { key value } } }\",\"variables\":{\"type\":\"ui-dimension-value\",\"description\":\"P-104\",\"metadata\":[{\"key\":\"ui-dimension\",\"value\":\"project\"},{\"key\":\"ui-label\",\"value\":\"Kitchen remodel\"}]},\"operationName\":\"WriteRecord\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_records",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "List a type's UI records",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query Records($type: String!, $limit: Int!, $offset: Int!) { records(type: $type, limit: $limit, offset: $offset) { id date type description metadata { key value } } }\",\"variables\":{\"type\":\"ui-dimension-value\",\"limit\":100,\"offset\":0},\"operationName\":\"Records\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_append",
       "_type": "request",
       "parentId": "fld_entries",
