@@ -493,6 +493,8 @@ pub(crate) enum LocalWrite<'a> {
         account: &'a str,
         date: chrono::NaiveDate,
         currencies: &'a [String],
+        /// The account's own metadata (011 unit 3).
+        metadata: &'a Metadata,
     },
     /// `closeAccount`.
     Close {
@@ -660,6 +662,7 @@ fn local_write_record_bytes(
             account,
             date,
             currencies,
+            metadata,
         } => {
             if service.accounts().is_open(account) {
                 return None;
@@ -668,7 +671,7 @@ fn local_write_record_bytes(
                 date,
                 account: account.to_owned(),
                 currencies: currencies.to_vec(),
-                metadata: Metadata::new(),
+                metadata: metadata.clone(),
             };
             (Directive::Open(open), false)
         }
@@ -712,7 +715,8 @@ fn local_write_record_bytes(
     if v2 || entered_by.is_some() {
         match &mut directive {
             Directive::Transaction(transaction) => transaction.metadata = envelope.clone(),
-            Directive::Open(open) => open.metadata = envelope.clone(),
+            // 011 unit 3: an `open`'s own keys stay beside the envelope too.
+            Directive::Open(open) => open.metadata.extend(envelope.clone()),
             Directive::Close(close) => close.metadata = envelope.clone(),
             // An event's own fields stay beside the envelope.
             Directive::Event(event) => event.metadata.extend(envelope.clone()),
@@ -745,7 +749,7 @@ fn local_write_record_bytes(
     }
     match &mut directive {
         Directive::Transaction(transaction) => transaction.metadata = envelope,
-        Directive::Open(open) => open.metadata = envelope,
+        Directive::Open(open) => open.metadata.extend(envelope),
         Directive::Close(close) => close.metadata = envelope,
         Directive::Event(event) => event.metadata.extend(envelope),
         _ => return None,
@@ -1799,12 +1803,14 @@ mod tests {
 
     /// T77 / L-71: the pre-stage estimate is the record the stage produces —
     /// for a transaction naming several heads, an `open`, and a `close`, each
-    /// signed by a real Ed25519 key, the first two a person's (`entered-by`)
-    /// — so the check never refuses a write that would fit, and a write it
-    /// admits never fails the projection.
+    /// signed by a real Ed25519 key, the first two a person's (`entered-by`),
+    /// the `open` with its own `ui-` keys (011 unit 3) — so the check never
+    /// refuses a write that would fit, and a write it admits never fails the
+    /// projection.
     ///
     /// Bug-catch: estimate without the signature (or without the parents, or
-    /// without `entered-by`) and the estimate falls short of the staged record.
+    /// without `entered-by`) and the estimate falls short of the staged record;
+    /// WU-R58 (the `open`'s own keys replaced by the envelope).
     #[test]
     fn l71_the_pre_stage_estimate_is_the_staged_record() {
         let directory = tempfile::tempdir().unwrap();
@@ -1902,12 +1908,15 @@ mod tests {
         service.persist_or_reload().unwrap();
 
         let currencies = vec!["USD".to_owned(), "EUR".to_owned()];
+        // 011 unit 3: the account's own keys are part of the record.
+        let own = Metadata::from([("ui-name".to_owned(), "Checking".to_owned())]);
         let predicted = local_write_record_bytes(
             &service,
             LocalWrite::Open {
                 account: "Assets:Bank",
                 date: day(4),
                 currencies: &currencies,
+                metadata: &own,
             },
             person,
             Some(&signer),
@@ -1918,6 +1927,7 @@ mod tests {
                 "Assets:Bank".into(),
                 day(4),
                 currencies,
+                own,
                 person,
                 sign(false),
             )

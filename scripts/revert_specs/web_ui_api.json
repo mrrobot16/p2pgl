@@ -644,5 +644,232 @@
         "the_settings_give_an_address_and_a_caller_their_own_budgets"
       ]
     ]
+  },
+  "WU-R45-account-index-skipped": {
+    "file": "crates/ledger/src/dag.rs",
+    "old": "        if crate::account_record::is_account_metadata_record(&node.directive) {\n",
+    "new": "        if false && crate::account_record::is_account_metadata_record(&node.directive) {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_account_record_is_written_indexed_and_survives_a_restart"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "metadata_typed_into_the_bean_shows"
+      ]
+    ]
+  },
+  "WU-R46-account-record-for-no-account": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        if !self.accounts.has_open(account) {\n",
+    "new": "        if false && !self.accounts.has_open(account) {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_account_record_is_written_indexed_and_survives_a_restart"
+      ]
+    ]
+  },
+  "WU-R47-open-metadata-unchecked": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        // control characters and the metadata-key charset.\n        validate_body_strings(&directive)?;\n",
+    "new": "        // control characters and the metadata-key charset.\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_account_record_is_written_indexed_and_survives_a_restart"
+      ]
+    ]
+  },
+  "WU-R48-account-metadata-by-arrival": {
+    "file": "crates/gl-node/src/account_metadata.rs",
+    "old": "    ordered.sort_by(|first, second| (first.0, first.1).cmp(&(second.0, second.1)));\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_key_takes_its_latest_value_whatever_the_order"
+      ]
+    ]
+  },
+  "WU-R49-account-record-replaces-every-key": {
+    "file": "crates/gl-node/src/account_metadata.rs",
+    "old": "        let metadata = accounts.entry(account.to_owned()).or_default();\n",
+    "new": "        let metadata = accounts.entry(account.to_owned()).or_default();\n        metadata.clear();\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_key_takes_its_latest_value_whatever_the_order"
+      ]
+    ]
+  },
+  "WU-R50-account-empty-value-kept": {
+    "file": "crates/gl-node/src/account_metadata.rs",
+    "old": "        metadata.retain(|_, value| !value.is_empty());\n",
+    "new": "        metadata.retain(|_, _| true);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_key_takes_its_latest_value_whatever_the_order"
+      ]
+    ]
+  },
+  "WU-R51-account-record-shows-its-own-keys": {
+    "file": "crates/gl-node/src/account_metadata.rs",
+    "old": "                        key.starts_with(CLIENT_KEY_PREFIX)\n",
+    "new": "                        !key.starts_with(ENVELOPE_KEY_PREFIX)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_open_shows_its_keys_and_a_record_only_its_client_keys"
+      ]
+    ]
+  },
+  "WU-R52-account-envelope-shown": {
+    "file": "crates/gl-node/src/account_metadata.rs",
+    "old": "                    !key.starts_with(ENVELOPE_KEY_PREFIX)\n                }),\n",
+    "new": "                    !key.is_empty()\n                }),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_open_shows_its_keys_and_a_record_only_its_client_keys"
+      ]
+    ]
+  },
+  "WU-R53-client-keys-not-held-to-ui": {
+    "file": "crates/gl-node/src/account_metadata.rs",
+    "old": "        if !key.starts_with(CLIENT_KEY_PREFIX) || key.len() == CLIENT_KEY_PREFIX.len() {\n",
+    "new": "        if false && (!key.starts_with(CLIENT_KEY_PREFIX) || key.len() == CLIENT_KEY_PREFIX.len()) {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_client_writes_only_client_keys_of_a_bounded_size"
+      ]
+    ]
+  },
+  "WU-R54-client-value-length-uncapped": {
+    "file": "crates/gl-node/src/account_metadata.rs",
+    "old": "        if value.chars().count() > MAXIMUM_VALUE_CHARS {\n",
+    "new": "        if false && value.chars().count() > MAXIMUM_VALUE_CHARS {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_client_writes_only_client_keys_of_a_bounded_size"
+      ]
+    ]
+  },
+  "WU-R55-open-account-drops-metadata": {
+    "file": "crates/gl-node/src/graphql/mutation.rs",
+    "old": "                metadata,\n                entered_by.as_deref(),\n",
+    "new": "                {\n                    let _ = metadata;\n                    ledger::model::Metadata::new()\n                },\n                entered_by.as_deref(),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_ui_opens_an_account_with_metadata_and_changes_it"
+      ]
+    ]
+  },
+  "WU-R56-accounts-shows-no-metadata": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "                    .remove(&summary.name)\n",
+    "new": "                    .remove(\"\")\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_ui_opens_an_account_with_metadata_and_changes_it"
+      ]
+    ]
+  },
+  "WU-R57-update-account-with-no-key": {
+    "file": "crates/gl-node/src/graphql/account.rs",
+    "old": "    if entries.is_empty() {\n",
+    "new": "    if false && entries.is_empty() {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_ui_opens_an_account_with_metadata_and_changes_it"
+      ]
+    ]
+  },
+  "WU-R58-open-size-check-drops-its-keys": {
+    "file": "crates/gl-node/src/ledger_commit.rs",
+    "old": "        Directive::Open(open) => open.metadata.extend(envelope),\n",
+    "new": "        Directive::Open(open) => open.metadata = envelope,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "l71_the_pre_stage_estimate_is_the_staged_record"
+      ]
+    ]
+  },
+  "WU-R59-client-key-length-uncapped": {
+    "file": "crates/gl-node/src/account_metadata.rs",
+    "old": "        if key.chars().count() > MAXIMUM_KEY_CHARS {\n",
+    "new": "        if false && key.chars().count() > MAXIMUM_KEY_CHARS {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_client_writes_only_client_keys_of_a_bounded_size"
+      ]
+    ]
+  },
+  "WU-R60-open-sets-node-keys": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "            if key == crate::access_record::ENTERED_BY || key.starts_with(\"openledger-\") {\n",
+    "new": "            if false && (key == crate::access_record::ENTERED_BY || key.starts_with(\"openledger-\")) {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_account_record_is_written_indexed_and_survives_a_restart"
+      ]
+    ]
   }
 }

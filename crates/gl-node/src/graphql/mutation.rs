@@ -6,8 +6,9 @@ use super::broadcast::TransactionBroadcast;
 use super::inputs;
 use super::query::transaction_to_graphql;
 use super::scalars::DateScalar;
-use super::types::AppendedTransaction;
+use super::types::{AppendedTransaction, MetadataEntryInput};
 use super::{GossipSender, SharedLedger, HEAVY_RESOLVER_COMPLEXITY};
+use crate::account_metadata::Clearing;
 use crate::ledger_commit::{
     acquire_write_permit, commit_pending, prepare_or_recover, refuse_if_local_write_cannot_fit,
     LocalWrite,
@@ -95,7 +96,10 @@ impl MutationRoot {
         append_transaction_input(context, ledger, domain_input).await
     }
 
-    /// Open an account (FR-3 AC1).
+    /// Open an account (FR-3 AC1), with its first metadata (011 unit 3):
+    /// `ui-` keys of Beancount's key form and at most 100 characters, each
+    /// once, a value of at most 1,000 characters with no control character
+    /// and not empty. Refused with `INVALID_INPUT` otherwise.
     // Each mutation costs a durable write and an fsync, so alias batching must
     // be budget-limited like the heavy read resolvers (M-1/M-03). T44 made that
     // write O(directive) on a large ledger rather than a whole-file rewrite, but
@@ -107,7 +111,9 @@ impl MutationRoot {
         name: String,
         date: DateScalar,
         currencies: Option<Vec<String>>,
+        metadata: Option<Vec<MetadataEntryInput>>,
     ) -> Result<bool> {
+        let metadata = super::account::requested(metadata.unwrap_or_default(), Clearing::Refused)?;
         let ledger = context.data::<SharedLedger>().map_err(|_| {
             async_graphql::Error::new("Ledger service not initialized")
                 .extend_with(|_, extension| extension.set("code", "INTERNAL"))
@@ -125,6 +131,7 @@ impl MutationRoot {
                 account: &name,
                 date: date.0,
                 currencies: &currencies,
+                metadata: &metadata,
             },
             entered_by.as_deref(),
             signer.as_deref(),
@@ -138,6 +145,7 @@ impl MutationRoot {
                 name,
                 date.0,
                 currencies,
+                metadata,
                 entered_by.as_deref(),
                 |identifier, parents, lamport| {
                     signer.as_ref().and_then(|provider| {
@@ -163,7 +171,8 @@ impl MutationRoot {
         // `already_existed` signal to suppress a duplicate re-gossip with.
         // `open_account_signing` returns a bare `String`, and its DAG-duplicate
         // arm is reachable — reopening an account after it was closed, with an
-        // identical date and currency list, by the same person (step 4:
+        // identical date, currency list and metadata (011 unit 3: the
+        // account's own keys are in the id), by the same person (step 4:
         // `entered-by` is in the id; another person's reopen is a new record),
         // hashes to the id the first `open` already has (the content hash
         // strips the envelope, M-10), so the guard
@@ -238,6 +247,24 @@ impl MutationRoot {
         )
         .await?;
         Ok(true)
+    }
+
+    /// Change an account's metadata (011 unit 3): only the keys given change,
+    /// and an empty value clears a key. Written as an account record, signed
+    /// and replicated. Refused with `INVALID_INPUT` for a key that is not
+    /// `ui-` and Beancount's key form, one over 100 characters, a key given
+    /// twice, no key at all, or a value over 1,000 characters or with a
+    /// control character;
+    /// `NO_SUCH_ACCOUNT` for an account never opened. A closed account may
+    /// change.
+    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    async fn update_account(
+        &self,
+        context: &Context<'_>,
+        name: String,
+        metadata: Vec<MetadataEntryInput>,
+    ) -> Result<bool> {
+        super::account::update_account(context, name, metadata).await
     }
 
     /// Set the company's display label (011 unit 2): spaces at either end

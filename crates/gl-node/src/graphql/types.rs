@@ -119,6 +119,27 @@ pub struct Account {
     /// currency. An earlier transaction is judged by the `open`s dated on or
     /// before it.
     pub currencies: Vec<String>,
+    /// The account's metadata, sorted by key (011 unit 3): every key of its
+    /// `open`s but the node's own (`openledger-…`), overlaid by its account
+    /// records (`updateAccount`), each key's latest value winning; a key
+    /// whose latest value is empty is left out.
+    pub metadata: Vec<MetadataEntry>,
+}
+
+/// A metadata entry: a key and its text (011 unit 3).
+#[derive(SimpleObject, Debug, Clone, PartialEq, Eq)]
+#[graphql(name = "Metadata")]
+pub struct MetadataEntry {
+    pub key: String,
+    pub value: String,
+}
+
+/// A metadata entry to write: a `ui-` key and its text (011 unit 3).
+#[derive(async_graphql::InputObject, Debug, Clone)]
+#[graphql(name = "MetadataInput")]
+pub struct MetadataEntryInput {
+    pub key: String,
+    pub value: String,
 }
 
 /// An account and its balances (one per currency).

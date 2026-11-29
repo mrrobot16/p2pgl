@@ -23,6 +23,9 @@ pub enum ServiceError {
     },
     /// Account is not currently open (for close).
     AccountNotOpen { account: String },
+    /// The account was never opened (011 unit 3: an account record names
+    /// one).
+    NoSuchAccount { account: String },
     /// §3.12: a resource limit was exceeded.
     ResourceLimitExceeded { message: String },
     /// Account name violates §2.3.
@@ -113,6 +116,9 @@ impl std::fmt::Display for ServiceError {
             }
             ServiceError::AccountNotOpen { account } => {
                 write!(formatter, "Account {account} is not open")
+            }
+            ServiceError::NoSuchAccount { account } => {
+                write!(formatter, "Account {account} was never opened")
             }
             ServiceError::ResourceLimitExceeded { message } => {
                 write!(formatter, "Resource limit exceeded: {message}")
@@ -222,6 +228,7 @@ impl ServiceError {
             ServiceError::AccountAlreadyOpen { .. } => "ACCOUNT_ALREADY_OPEN",
             ServiceError::AccountHasLaterTransactions { .. } => "ACCOUNT_HAS_LATER_TRANSACTIONS",
             ServiceError::AccountNotOpen { .. } => "ACCOUNT_NOT_OPEN",
+            ServiceError::NoSuchAccount { .. } => "NO_SUCH_ACCOUNT",
             ServiceError::ResourceLimitExceeded { .. } => "RESOURCE_LIMIT_EXCEEDED",
             ServiceError::InvalidAccountName { .. } => "INVALID_ACCOUNT_NAME",
             ServiceError::InvalidCurrency { .. } => "INVALID_CURRENCY",

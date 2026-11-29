@@ -376,6 +376,82 @@ person's.
   endpoint; auth off stays per address; the settings' defaults, bounds and
   refusals.
 
+## Unit 3: account metadata
+
+Written before the code, for the UI to read. Decided (maintainer,
+2026-11-28): an account carries a `ui-id` UUID beside its name (the UI keys
+on it); a later change is a record, the latest winning; a client writes
+`ui-` keys only. Decision 13 stands: gl-node stores and returns `ui-` keys
+and checks their form and size, never what they mean, `ui-id` included.
+
+A company's endpoint (`docs/api/schema.graphql`):
+
+```graphql
+"""A metadata entry: a key and its text."""
+type Metadata {
+	key: String!
+	value: String!
+}
+
+"""A metadata entry to write: a `ui-` key and its text."""
+input MetadataInput {
+	key: String!
+	value: String!
+}
+
+# Account gains:
+"""
+The account's metadata, sorted by key: every key of its `open`s but the
+node's own (`openledger-…`), overlaid by its account records
+(`updateAccount`), each key's latest value winning; a key whose latest
+value is empty is left out.
+"""
+metadata: [Metadata!]!
+
+# openAccount gains an argument:
+openAccount(name: String!, date: Date!, currencies: [String!], metadata: [MetadataInput!]): Boolean!
+
+# MutationRoot gains (write role, like openAccount):
+"""
+Change an account's metadata: only the keys given change, and an empty
+value clears a key. Written as an account record, signed and replicated.
+Refused with `INVALID_INPUT` for a key that is not `ui-` and Beancount's
+key form, a key given twice, no key at all, or a value with a control
+character; `NO_SUCH_ACCOUNT` for an account never opened. A closed
+account may change.
+"""
+updateAccount(name: String!, metadata: [MetadataInput!]!): Boolean!
+```
+
+The rest of the unit:
+
+- **The record:** `YYYY-MM-DD event "openledger-account" "Assets:Bank"`,
+  dated the day it is written, with the `ui-` keys it changes, `by` (the
+  user id, or `operator`) and a fresh `record` value, as the label
+  record does. A line typed into the `.bean` is operator input.
+- **The order:** an account's `open`s and its records form one sequence,
+  in the order the label and access records use (lamport, then content
+  id); for each key the latest value wins, so two people changing
+  different keys at once both keep their change. An `open` with no
+  lamport (typed by hand before it was adopted) comes first. From an
+  account record only `ui-` keys count; its `by` and `record` are its own.
+- **The keys the UI writes** (its conventions, not gl-node's): `ui-id` (a
+  UUID, written by the UI at `openAccount` and never changed), `ui-name`,
+  `ui-code`, `ui-category` (one of the 13), `ui-subtype`. Every value is
+  text, written quoted in the `.bean`; dates as `YYYY-MM-DD`, numbers as
+  plain decimals. A `ui-schema` record naming the conventions' version
+  waits for unit 5, with the record style for the UI's own records.
+- **Limits:** the existing ones, 100 keys on a directive and the body
+  string rules; and, new here, a key written through the API is at most
+  100 characters and a value at most 1,000, so a write key cannot put megabytes into a record every
+  node keeps forever.
+- **Proof:** tests as the UI's calls: open with metadata and read it back;
+  change a key, clear a key, two records changing different keys;
+  the order across a restart and in the other arrival order; each
+  refusal; a hand-typed `open`'s keys and record. An account record
+  replicates as every `event` does: the peer path treats only access
+  records apart, so the existing convergence tests cover it.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

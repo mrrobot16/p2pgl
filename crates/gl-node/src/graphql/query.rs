@@ -4,8 +4,8 @@ use rust_decimal::Decimal;
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 use super::types::{
     Account, AccountBalance, Amount, BalanceAssertionFailure, BalanceAssertionReport, BalanceSheet,
-    HealthStatus, IncomeStatement, Peer, Posting, Transaction, TrialBalance, TrialBalanceRow,
-    VerifyResult,
+    HealthStatus, IncomeStatement, MetadataEntry, Peer, Posting, Transaction, TrialBalance,
+    TrialBalanceRow, VerifyResult,
 };
 use super::SharedLedger;
 
@@ -291,11 +291,20 @@ impl QueryRoot {
             return Vec::new();
         };
         let service = ledger.read().await;
+        // 011 unit 3: every account's metadata, folded once for the list.
+        let mut metadata =
+            crate::account_metadata::current(service.dag().account_metadata_records());
         service
             .accounts()
             .summaries()
             .into_iter()
             .map(|summary| Account {
+                metadata: metadata
+                    .remove(&summary.name)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(key, value)| MetadataEntry { key, value })
+                    .collect(),
                 name: summary.name,
                 opened_on: DateScalar(summary.opened_on),
                 closed_on: summary.closed_on.map(DateScalar),

@@ -326,8 +326,8 @@
   },
   "U-R20-access-strings-unchecked": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "        validate_body_strings(&directive)?;",
-    "new": "        let _ = &directive;",
+    "old": "        // the peer path — keys are written to the file unquoted.\n        validate_body_strings(&directive)?;",
+    "new": "        // the peer path — keys are written to the file unquoted.\n        let _ = &directive;",
     "runs": [
       [
         "-p",

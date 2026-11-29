@@ -244,6 +244,7 @@ fn a_persons_write_carries_entered_by_in_its_identifier() {
             "Assets:Bank".to_owned(),
             make_date(2024, 1, 2),
             vec![],
+            Metadata::new(),
             Some("u_000000000000000a"),
             |_, _, _| None,
         )

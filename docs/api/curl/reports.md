@@ -12,7 +12,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "{ accounts { name openedOn closedOn currencies } }",
+  "query": "{ accounts { name openedOn closedOn currencies metadata { key value } } }",
   "variables": {}
 }
 JSON

@@ -49,6 +49,10 @@ pub struct LedgerDag {
     /// order: the few records the company's label is chosen from, without
     /// scanning the whole DAG.
     label_identifiers: Vec<String>,
+    /// The content ids of `open`s and account records
+    /// (`crate::account_record`), in insertion order: what every account's
+    /// metadata is folded from, without scanning the whole DAG (011 unit 3).
+    account_metadata_identifiers: Vec<String>,
     /// Reverse edges recorded for parents that were not in the DAG yet, keyed by
     /// the missing parent's content ID (L-17).
     ///
@@ -184,6 +188,7 @@ impl LedgerDag {
             access_identifiers: Vec::new(),
             access_generation: 0,
             label_identifiers: Vec::new(),
+            account_metadata_identifiers: Vec::new(),
             pending_children: HashMap::new(),
             cycle_check_budget: MAXIMUM_CYCLE_CHECK_VISITS,
         }
@@ -263,6 +268,10 @@ impl LedgerDag {
         }
         if crate::label_record::is_label_record(&node.directive) {
             self.label_identifiers.push(content_identifier.clone());
+        }
+        if crate::account_record::is_account_metadata_record(&node.directive) {
+            self.account_metadata_identifiers
+                .push(content_identifier.clone());
         }
         self.nodes.insert(content_identifier.clone(), node);
         self.insertion_order.push(content_identifier.clone());
@@ -591,6 +600,19 @@ impl LedgerDag {
                 .get(identifier)
                 .map(|node| (identifier.as_str(), &node.directive))
         })
+    }
+
+    /// Every `open` and account record in the DAG with its content id, in
+    /// insertion order (`crate::account_record`, 011 unit 3). Cheap: an index,
+    /// not a scan.
+    pub fn account_metadata_records(&self) -> impl Iterator<Item = (&str, &Directive)> + '_ {
+        self.account_metadata_identifiers
+            .iter()
+            .filter_map(|identifier| {
+                self.nodes
+                    .get(identifier)
+                    .map(|node| (identifier.as_str(), &node.directive))
+            })
     }
 
     /// Every content ID in the G-Set, in no particular order, without

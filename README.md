@@ -499,7 +499,7 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   -H "X-Api-Key: $GL_NODE_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "query": "{ accounts { name openedOn closedOn currencies } }"
+    "query": "{ accounts { name openedOn closedOn currencies metadata { key value } } }"
   }'
 ```
 
@@ -509,11 +509,67 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 | `openedOn` | The date of its earliest `open`. |
 | `closedOn` | The date of its `close` while its last `open` or `close` by date is a `close`; `null` while open. A posting dated after that `close` (a peer's, or one in the file) makes it inert for this node's writes, and it still shows here. |
 | `currencies` | What a transaction dated on or after the account's latest `open` may use: the union over every `open` of it. Empty means any currency. An earlier transaction is judged by the `open`s dated on or before it, and one dated before a future-dated `close` or `open` by the state on its own date. |
+| `metadata` | The account's metadata, `[{ key value }]` sorted by key: every key of its `open`s but the node's own (`openledger-…`), overlaid by its account records (`updateAccount`, below), each key's latest value winning. |
 
 An account whose only `open` is quarantined is not listed, and neither is a
 `close` with no `open`. The query weighs as much as the other reports, so one
 request holds at most eight copies of it, and `verify` plus the four reports
 already fill a request.
+
+---
+
+#### Account metadata
+
+An account carries `ui-` metadata for a UI: its display name, code, category,
+a UUID (011 unit 3). gl-node stores and returns these keys and checks only
+their form and size; what a key means is the UI's. They go on the `open`,
+and a later change is an account record, signed and replicated like any
+entry, carrying only the keys it changes:
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "mutation { openAccount(name: \"Assets:Bank:Checking\", date: \"2026-01-01\", metadata: [{ key: \"ui-name\", value: \"Checking\" }, { key: \"ui-category\", value: \"BANK\" }]) }"
+  }'
+
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "mutation { updateAccount(name: \"Assets:Bank:Checking\", metadata: [{ key: \"ui-name\", value: \"Main\" }, { key: \"ui-category\", value: \"\" }]) }"
+  }'
+```
+
+In the `.bean`:
+
+```beancount
+2026-01-01 open Assets:Bank:Checking
+  ui-category: "BANK"
+  ui-name: "Checking"
+
+2026-11-28 event "openledger-account" "Assets:Bank:Checking"
+  by: "u_3f2a9c0d1e4b5a67"
+  record: "…"
+  ui-category: ""
+  ui-name: "Main"
+```
+
+- **Each key's latest value wins.** An account's `open`s and its records
+  are read in one order, the one access records use (lamport, then
+  content id), so two people changing different keys at once both keep
+  their change, and every node shows the same values. An empty value
+  clears a key. `accounts` shows the result; the account's name stays its
+  id in the books.
+- **What a client may write:** `ui-` keys of Beancount's key form, each
+  once and at most 100 characters, a value of at most 1,000 characters
+  with no control character;
+  not empty at `openAccount`. Anything else is `INVALID_INPUT`, and an
+  account never opened is `NO_SUCH_ACCOUNT` (a closed one may change).
+  `updateAccount` takes the write role, as `openAccount` does.
+- **Typed into the `.bean` by hand,** an `open`'s keys (any tool's, not only
+  `ui-`) and an account record are operator input and show the same way.
 
 ---
 

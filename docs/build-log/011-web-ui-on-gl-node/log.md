@@ -260,3 +260,63 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Gate:** `scripts/gate.sh` — 1,813 passed, 0 failed, 0 ignored (fmt,
   clippy, anchors, names, guard), before and after the review's fixes.
 - **Commit:** 6a2e0fa
+
+## 2026-11-28 — Unit 3: account metadata
+
+- **What changed:** `openAccount(…, metadata: [MetadataInput!])` writes the
+  account's own keys on its `open` (`LedgerService::open_account_staged_by`
+  takes them, refuses `entered-by` and `openledger-` keys, and now holds an
+  `open`'s metadata to the body rules, as the peer path does).
+  `updateAccount(name, metadata)` writes an account record, `event
+  "openledger-account" "<account>"` (`ledger::account_record`,
+  `record_account_event_staged`, written like the label record, with `by`
+  and a fresh `record`), refused with the new `NO_SUCH_ACCOUNT` for an
+  account never opened. The DAG indexes `open`s and account records
+  (`account_metadata_records`); `crate::account_metadata` folds them, one
+  sequence in lamport then content-id order, each key's latest value
+  winning, an empty value clearing it; from an `open` every key but the
+  envelope, from a record only `ui-` keys. `Account.metadata` on
+  `accounts`. A client writes `ui-` keys of Beancount's form, each once, a
+  value of at most 1,000 characters (new) with no control character, not
+  empty at open. README *Account metadata* and the `accounts` table;
+  CHANGELOG *Added*; the schema file; `docs/api/curl/entries.md` and
+  `reports.md`; the Insomnia collection (`req_update_account`).
+- **Decisions (maintainer, 2026-11-28):** an account carries a `ui-id` UUID
+  beside its name; a later change is a record, the latest winning; a
+  client writes `ui-` keys only.
+- **Choices made here:** each record carries only the keys it changes and
+  the latest value wins key by key, so concurrent edits of different keys
+  both stand (a whole-set replacement would drop one); an `open` without a
+  lamport (typed by hand, before adoption) comes first; reads show every
+  non-envelope key of an `open` (`entered-by` and another tool's keys too)
+  but only `ui-` keys of a record; `updateAccount` takes the write role, as
+  `openAccount` does, and does not re-judge the caller under the lock
+  (only admin-only writes do); `ui-id` is the UI's, never interpreted.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R45 to
+  WU-R57; `users.json` U-R20 re-anchored (its `validate_body_strings` call
+  is now one of two). 13 of 13 bite, and U-R20 still does.
+  After the review, WU-R58 to WU-R60 (below); 3 of 3 bite.
+- **Review:** one Important, fixed: the size check before a write
+  (`local_write_record_bytes`, T77 / L-71) replaced an `open`'s metadata
+  with the envelope, so it sized and named the record without the
+  client's keys; it now adds the envelope beside them, as for an event, and
+  `l71_the_pre_stage_estimate_is_the_staged_record` opens with a `ui-` key
+  (WU-R58). From its nits: a key is at most 100 characters (one huge key
+  went round the value limit; WU-R59); `updateAccount` refuses with
+  `FORBIDDEN` when no caller is known and `INTERNAL` when the ledger is
+  missing, as `setLabel` does; the ledger's refusal of `entered-by` and
+  envelope keys on an `open` has its check (WU-R60); a README heading
+  lost a stray `)`; the duplicate-reopen comment says the `open`'s keys
+  are in its id. Left: `openledger-lamport` named in the fold, as in the
+  access and label folds; the curl and Insomnia `$currencies: String`,
+  from before this unit. The first gate run failed on a copy of the
+  stage-refusal rule in `crates/p2p/tests/convergence.rs`, which needed
+  `NoSuchAccount`, and on clippy's `type_complexity` in the fold (now
+  `Ordered`).
+- **Departures from the plan:** no two-node test: an account record is an
+  ordinary `event` on the peer path, which treats only access records
+  apart (`reconcile.rs`), so the existing convergence tests cover it;
+  `plan.md` says so.
+- **Gate:** `scripts/gate.sh` — 1,819 passed, 0 failed, 0 ignored (fmt,
+  clippy, anchors, names, guard), after the review's fixes.
+- **Commit:** —

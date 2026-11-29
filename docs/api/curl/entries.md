@@ -12,11 +12,41 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "mutation($name: String!, $date: Date!, $currencies: String) { openAccount(name: $name, date: $date, currencies: $currencies) }",
+  "query": "mutation($name: String!, $date: Date!, $currencies: String, $metadata: [MetadataInput!]) { openAccount(name: $name, date: $date, currencies: $currencies, metadata: $metadata) }",
   "variables": {
     "name": "Assets:Bank:Checking",
     "date": "2026-01-01",
-    "currencies": "USD"
+    "currencies": "USD",
+    "metadata": [
+      { "key": "ui-id", "value": "7c2e5d1a-0b3f-4c1e-9a77-2f6d0c4b8e10" },
+      { "key": "ui-name", "value": "Checking" },
+      { "key": "ui-category", "value": "BANK" }
+    ]
+  }
+}
+JSON
+```
+
+`metadata` is optional: `ui-` keys of at most 100 characters, each once,
+values of at most 1,000 characters, none empty (README *Account metadata*).
+
+## Change an account's metadata
+
+Only the keys given change; an empty value clears a key.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($name: String!, $metadata: [MetadataInput!]!) { updateAccount(name: $name, metadata: $metadata) }",
+  "variables": {
+    "name": "Assets:Bank:Checking",
+    "metadata": [
+      { "key": "ui-name", "value": "Main" },
+      { "key": "ui-category", "value": "" }
+    ]
   }
 }
 JSON

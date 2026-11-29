@@ -302,20 +302,34 @@ impl LedgerService {
         currencies: Vec<String>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
-        self.open_account_staged_by(account, date, currencies, None, sign)
+        self.open_account_staged_by(account, date, currencies, Metadata::new(), None, sign)
     }
 
     /// [`Self::open_account_staged`] for a write a person made; see
-    /// [`Self::append_transaction_staged_by`].
+    /// [`Self::append_transaction_staged_by`]. `fields` is the account's own
+    /// metadata (011 unit 3): which keys a client may write is the node's
+    /// rule, checked before this is called; here they are held to the body
+    /// rules every key is.
     pub fn open_account_staged_by(
         &mut self,
         account: String,
         date: NaiveDate,
         currencies: Vec<String>,
+        fields: Metadata,
         entered_by: Option<&str>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
-        let metadata = entered_by_metadata(entered_by)?;
+        let mut metadata = entered_by_metadata(entered_by)?;
+        for (key, value) in fields {
+            if key == crate::access_record::ENTERED_BY || key.starts_with("openledger-") {
+                return Err(ServiceError::InvalidInput {
+                    message: format!(
+                        "an account's metadata may not set `{key}`: the node writes it"
+                    ),
+                });
+            }
+            metadata.insert(key, value);
+        }
         validate_account_name(&account).map_err(|_| ServiceError::InvalidAccountName {
             account: account.clone(),
         })?;
@@ -344,6 +358,9 @@ impl LedgerService {
             currencies,
             metadata,
         });
+        // 011 unit 3: the account's own keys, as the peer path holds them:
+        // control characters and the metadata-key charset.
+        validate_body_strings(&directive)?;
         enforce_resource_limits(&directive)?;
         // L-02: `currencies` has no cardinality cap and currency codes are 24
         // bytes each, so an `open` is as able to exceed the wire limit as a
@@ -552,8 +569,38 @@ impl LedgerService {
         )
     }
 
+    /// Record an account record (`crate::account_record`) into **memory
+    /// only**, as [`Self::record_label_event_staged`] records a label (011
+    /// unit 3): `account` is the event's description, `fields` the keys it
+    /// changes and who changed them, with a fresh
+    /// [`crate::access_record::ACCESS_RECORD_NONCE`]. Refused with
+    /// [`ServiceError::NoSuchAccount`] for an account never opened; a closed
+    /// one may change. Which keys a client may write, and whether the caller
+    /// may, is the node's decision, made before this is called.
+    pub fn record_account_event_staged(
+        &mut self,
+        date: NaiveDate,
+        account: &str,
+        fields: Metadata,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Result<String, ServiceError> {
+        if !self.accounts.has_open(account) {
+            return Err(ServiceError::NoSuchAccount {
+                account: account.to_owned(),
+            });
+        }
+        self.record_node_event_staged(
+            date,
+            crate::account_record::ACCOUNT_EVENT_TYPE,
+            account,
+            fields,
+            sign,
+            "account record",
+        )
+    }
+
     /// An `event` of `event_type` this node writes for its own records
-    /// (access, label): `what` names it in a refusal.
+    /// (access, label, account): `what` names it in a refusal.
     fn record_node_event_staged(
         &mut self,
         date: NaiveDate,

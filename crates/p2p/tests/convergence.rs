@@ -301,6 +301,7 @@ fn stage_refusal_is_permanent(error: &ServiceError) -> bool {
         | ServiceError::BodyEnvelopeKey { .. } => true,
         ServiceError::AccountNotOpen { .. }
         | ServiceError::AccountAlreadyOpen { .. }
+        | ServiceError::NoSuchAccount { .. }
         | ServiceError::Dag(_)
         | ServiceError::LamportCeiling { .. }
         | ServiceError::LamportAdvance { .. }

@@ -1,5 +1,6 @@
 mod access_control;
 mod access_list;
+mod account_metadata;
 mod anti_entropy_alpn;
 mod auth;
 mod bank_inbox;

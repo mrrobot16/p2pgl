@@ -62,6 +62,18 @@ break compatibility.
   configuration table; OPERATIONS *The rate limit is per key and ledger*.
   An older binary refuses a config with `http.rateLimit`: take it out
   before a rollback.
+- **Account metadata** (011 unit 3): `openAccount(…, metadata)` writes `ui-`
+  keys on the `open` (a UI's display name, code, category, a UUID), and
+  `updateAccount(name, metadata)` changes them as an account record,
+  `event "openledger-account"`, signed and replicated: only the keys given
+  change, an empty value clears one, and each key's latest value wins on
+  every node. `accounts` returns `metadata`, every key of the `open`s but
+  the node's own. gl-node checks only a key's form (`ui-`, Beancount's key
+  rules, 100 characters) and a value's size (1,000 characters, no
+  control character);
+  what a key means is the client's. `updateAccount` takes the write role;
+  an account never opened is `NO_SUCH_ACCOUNT`, a new code. README
+  *Account metadata*.
 
 ## [0.5.0] — 2026-11-24
 
