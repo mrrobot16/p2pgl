@@ -9,7 +9,7 @@ shell escaping; edit the values under `variables`. The answers go through
 
 | File | What |
 |---|---|
-| [reports.md](reports.md) | Accounts, trial balance, balance sheet, income statement, journal, a transaction, an account's balance, `verify`, health |
+| [reports.md](reports.md) | Accounts, trial balance, balance sheet, income statement, journal, register, a transaction, an account's balance, `verify`, health |
 | [entries.md](entries.md) | Open and close accounts, append transactions |
 | [records.md](records.md) | The UI's own records: write one, list a type's |
 | [people.md](people.md) | Who am I (`me`), the company label, and the access list: grant, change, rename, revoke |

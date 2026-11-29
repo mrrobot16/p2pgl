@@ -99,6 +99,14 @@ break compatibility.
   the UI's. `custom` stays refused (CT-15), so a mesh upgraded one server
   at a time keeps working. A record holds about 93 client keys (100 with
   the node's own). README *The UI's own records*.
+- **The register** (011 unit 6): `register(account, from, to, where,
+  oldestFirst, limit, offset)` lists one account's lines, newest first by
+  default, each with the account's balance just after it per currency,
+  from its first entry whatever the filters; the order is the one every
+  node shares (date, lamport, txid, the line's place), sorted per call so
+  a late arrival takes its place. `where` keeps the rows carrying every
+  `{ key, value }`, a line's own key overriding the entry's; a row's `id`
+  is `<ui-id or txid>:<line>`. README *Register*.
 
 ## [0.5.0] — 2026-11-24
 

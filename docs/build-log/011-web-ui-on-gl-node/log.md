@@ -418,4 +418,51 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Gate:** `scripts/gate.sh` — 1,827 passed, 0 failed, 0 ignored (fmt,
   clippy, anchors, names, guard); after the review's fixes, which touched
   docs and one comment only, `scripts/gate.sh --quick` passed.
+- **Commit:** 1fe29c7
+
+## 2026-11-29 — Unit 6: the register
+
+- **What changed:** `register(account, from, to, where, oldestFirst, limit,
+  offset)` lists one account's lines (`RegisterRow`), each with the
+  account's balance just after it. `ReadModel::try_register_lines` takes the
+  account's entries from its posting index, sorts them in the order every
+  node shares (date, lamport, txid) since a live node appends late
+  arrivals, and folds an exact balance per currency, reported once per row
+  (T76; refused if out of range). gl-node (`graphql/register.rs`) filters
+  by date and `where` (`MetadataMatch`; a line's own key decides, else the
+  entry's; never an `openledger-` key), orders newest first unless
+  `oldestFirst`, pages with the journal's clamps and weight, and builds the
+  row: `id` `<ui-id or txid>:<line>`, the amount, the balance and `exact`,
+  the other accounts, and the entry's and line's metadata. README
+  *Register*; CHANGELOG *Added*; the schema file; `docs/api/curl/reports.md`
+  and its README row; the Insomnia collection (`req_register`).
+- **Decisions (maintainer, 2026-11-29):** newest first by default; a filter
+  only hides rows, each keeping the account's real balance.
+- **Choices made here:** the balance is folded from the account's first
+  entry whatever `from` asks for, so a page never shows a balance that
+  starts at 0; a line's own metadata overrides the entry's for the filter,
+  so a line's dimension can differ from its entry's; the row id uses
+  `ui-id` (unit 4's decision) and the line's place, which is stable since
+  the body is hashed.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R78 to
+  WU-R82. 5 of 5 bite. After the review, WU-R81 re-anchored on the shared
+  sort and WU-R83 added; 2 of 2 bite.
+- **Review:** two Important, fixed. (1) A row's balance could be spelled
+  differently from `account(name:)`'s: the fold added amounts one by one
+  (`ExactAmount::plus`), whose scale depends on the order, so `100`, then
+  `19.99` and `-19.99` ended at `100.00` where the account reads `100`. The
+  register now folds the per-scale `ExactSum` every report folds; a ledger
+  test (`the_register_spells_its_balances_as_the_account_does`, which also
+  covers the account twice in one entry) pins it (WU-R83). (2) The new curl
+  example had `-d 2523 2523` for `-d @-` (a Perl substitution read `@-` as
+  its match offsets). From its nits: boot and `register` share one sort
+  (`display_order`), so they cannot drift; a row id is documented as unique
+  while no two entries share a `ui-id`; a comment says why a line without
+  an amount never reaches a row. Left: every call builds a balance for every
+  line of the account, even for a one-row page (weighed like `journal`).
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,830 passed, 0 failed, 0 ignored, after the
+  review's fixes; it failed `names` on a test variable (`txids`, now
+  `transaction_identifiers`), after which `scripts/gate.sh --quick` (fmt,
+  clippy, anchors, names, guard) and the register tests passed.
 - **Commit:** —

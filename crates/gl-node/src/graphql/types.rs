@@ -131,6 +131,45 @@ pub struct Account {
     pub metadata: Vec<MetadataEntry>,
 }
 
+/// A metadata key and the value a register row must carry (011 unit 6).
+#[derive(async_graphql::InputObject, Debug, Clone)]
+pub struct MetadataMatch {
+    pub key: String,
+    pub value: String,
+}
+
+/// One line of the account, with the account's balance just after it (011
+/// unit 6).
+#[derive(SimpleObject, Debug, Clone)]
+pub struct RegisterRow {
+    /// `<entry>:<line>`: the entry's `ui-id` (or its txid when it has none),
+    /// then the line's place in the entry, from 0. The same on every node and
+    /// after a restart; unique while no two entries share a `ui-id` (the UI
+    /// writes one per entry; a correction, entry 014, may reuse it).
+    #[graphql(name = "id")]
+    pub identifier: String,
+    #[graphql(name = "txid")]
+    pub transaction_identifier: TransactionIdentifier,
+    pub date: DateScalar,
+    pub flag: String,
+    pub payee: Option<String>,
+    pub narration: Option<String>,
+    /// This line's amount.
+    pub amount: Amount,
+    /// The account's balance just after this row, per currency, sorted: every
+    /// line of the account up to and including this one, from its first
+    /// entry, whatever `from`, `where` or the order.
+    pub balance: Vec<Amount>,
+    /// `true` when every figure in `balance` is exact (T76).
+    pub exact: bool,
+    /// The entry's other accounts, sorted, each once (the split column).
+    pub other_accounts: Vec<String>,
+    /// The entry's metadata, as on `Transaction`.
+    pub entry_metadata: Vec<MetadataEntry>,
+    /// This line's metadata, as on `Posting`.
+    pub line_metadata: Vec<MetadataEntry>,
+}
+
 /// One of the UI's records (011 unit 5): an `event` whose type starts with
 /// `ui-`.
 #[derive(SimpleObject, Debug, Clone)]

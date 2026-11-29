@@ -12,6 +12,7 @@ pub mod plaid;
 mod published_schema;
 pub mod query;
 pub mod record;
+pub mod register;
 pub mod scalars;
 pub mod subscription;
 pub mod types;

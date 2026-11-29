@@ -585,6 +585,84 @@ The rest of the unit:
   records survive a restart and keep their order whatever the arrival
   order; one typed into the `.bean`.
 
+## Unit 6: the register
+
+Written before the code, for the UI to read. Decided (maintainer,
+2026-11-29): rows newest first by default; a metadata filter only hides
+rows, each keeping the account's real balance.
+
+A company's endpoint (`docs/api/schema.graphql`):
+
+```graphql
+"""A metadata key and the value a row must carry."""
+input MetadataMatch {
+	key: String!
+	value: String!
+}
+
+"""One line of the account, with the account's balance just after it."""
+type RegisterRow {
+	"""
+	`<entry>:<line>`: the entry's `ui-id` (or its txid when it has none),
+	then the line's place in the entry, from 0. The same on every node and
+	after a restart; unique while no two entries share a `ui-id`.
+	"""
+	id: String!
+	txid: TxId!
+	date: Date!
+	flag: String!
+	payee: String
+	narration: String
+	"""This line's amount."""
+	amount: Amount!
+	"""
+	The account's balance just after this row, per currency, sorted: every
+	line of the account up to and including this one, from its first entry,
+	whatever `from`, `where` or the order.
+	"""
+	balance: [Amount!]!
+	"""`true` when every figure in `balance` is exact (T76)."""
+	exact: Boolean!
+	"""The entry's other accounts, sorted, each once (the split column)."""
+	otherAccounts: [String!]!
+	"""The entry's metadata, as on `Transaction`."""
+	entryMetadata: [Metadata!]!
+	"""This line's metadata, as on `Posting`."""
+	lineMetadata: [Metadata!]!
+}
+
+# QueryRoot gains (any key):
+"""
+One account's lines in the order every node shares (date, then lamport,
+then txid, then the line's place), newest first unless `oldestFirst`, from
+`from` to `to` if given, keeping only the rows matching every `where`
+(a line's own key decides; without it, the entry's), paged after the
+filters. Weighed like `journal`.
+"""
+register(account: String!, from: Date, to: Date, where: [MetadataMatch!]! = [], oldestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): [RegisterRow!]!
+```
+
+The rest of the unit:
+
+- **One order on every node:** a node indexes entries in that order at
+  boot but appends the ones that arrive while it runs, so `register` sorts
+  the account's entries itself; the balance is folded in that order, so a
+  row's balance is the same on every node holding the same entries.
+- **The balance** is the account's, per currency, exact until a figure
+  needs rounding (T76), as `account(name:)` reports it; an account that
+  holds no line yet lists nothing.
+- **A line of the account twice in one entry** is two rows, with their own
+  places.
+- **`where`** matches metadata the client can read (not the node's own
+  `openledger-` keys): a line's own value for a key wins over the entry's,
+  so `ui-dim-project` set on a line overrides the entry's.
+- **Proof:** tests as the UI's calls: the newest page first and the
+  balance on each row; `oldestFirst`; `from` and `to` keeping the balance
+  from the start; a dimension filter, entry-level and line-level, keeping
+  the real balance; paging; the row id from `ui-id` and from txid; a
+  late-arriving earlier entry sorted into place; two currencies; an
+  account that does not exist.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

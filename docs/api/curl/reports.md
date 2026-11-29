@@ -88,6 +88,28 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Register (one account's lines, newest first)
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($account: String!, $from: Date, $to: Date, $where: [MetadataMatch!]!, $oldestFirst: Boolean!, $limit: Int!, $offset: Int!) { register(account: $account, from: $from, to: $to, where: $where, oldestFirst: $oldestFirst, limit: $limit, offset: $offset) { id txid date payee narration amount { number currency } balance { number currency } exact otherAccounts entryMetadata { key value } lineMetadata { key value } } }",
+  "variables": {
+    "account": "Assets:Bank:Checking",
+    "from": null,
+    "to": null,
+    "where": [],
+    "oldestFirst": false,
+    "limit": 100,
+    "offset": 0
+  }
+}
+JSON
+```
+
 ## Transaction by txid (paste one from the journal)
 
 ```bash

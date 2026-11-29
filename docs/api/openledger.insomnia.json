@@ -232,6 +232,31 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_register",
+      "_type": "request",
+      "parentId": "fld_reports",
+      "name": "Register (one account, newest first)",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query Register($account: String!, $from: Date, $to: Date, $where: [MetadataMatch!]!, $oldestFirst: Boolean!, $limit: Int!, $offset: Int!) { register(account: $account, from: $from, to: $to, where: $where, oldestFirst: $oldestFirst, limit: $limit, offset: $offset) { id txid date payee narration amount { number currency } balance { number currency } exact otherAccounts entryMetadata { key value } lineMetadata { key value } } }\",\"variables\":{\"account\":\"Assets:Bank:Checking\",\"from\":null,\"to\":null,\"where\":[],\"oldestFirst\":false,\"limit\":100,\"offset\":0},\"operationName\":\"Register\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_transaction",
       "_type": "request",
       "parentId": "fld_reports",

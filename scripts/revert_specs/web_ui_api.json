@@ -1122,5 +1122,102 @@
         "a_ui_record_is_written_indexed_and_survives_a_restart"
       ]
     ]
+  },
+  "WU-R78-register-oldest-first-by-default": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "    Ok(if oldest_first {\n",
+    "new": "    Ok(if !oldest_first {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_register_shows_each_line_with_the_accounts_balance"
+      ]
+    ]
+  },
+  "WU-R79-register-entry-key-overrides-line": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        posting\n            .metadata\n            .get(&wanted.key)\n            .or_else(|| line.transaction.metadata.get(&wanted.key))\n",
+    "new": "        line.transaction\n            .metadata\n            .get(&wanted.key)\n            .or_else(|| posting.metadata.get(&wanted.key))\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_register_shows_each_line_with_the_accounts_balance"
+      ]
+    ]
+  },
+  "WU-R80-register-row-id-ignores-ui-id": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        .get(\"ui-id\")\n",
+    "new": "        .get(\"ui-none\")\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_register_shows_each_line_with_the_accounts_balance"
+      ]
+    ]
+  },
+  "WU-R81-register-in-arrival-order": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        entries.sort_by(|first, second| display_order(first, second));\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_register_sorts_late_arrivals_and_keeps_each_currency"
+      ]
+    ]
+  },
+  "WU-R82-register-filter-matches-node-keys": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        if wanted.key.starts_with(ENVELOPE_KEY_PREFIX) {\n",
+    "new": "        if false && wanted.key.starts_with(ENVELOPE_KEY_PREFIX) {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_register_sorts_late_arrivals_and_keeps_each_currency"
+      ]
+    ]
+  },
+  "WU-R83-register-folded-one-amount-at-a-time": {
+    "edits": [
+      {
+        "file": "crates/ledger/src/read_model.rs",
+        "old": "        let mut running: BTreeMap<String, ExactSum> = BTreeMap::new();\n",
+        "new": "        let mut running: BTreeMap<String, ExactAmount> = BTreeMap::new();\n"
+      },
+      {
+        "file": "crates/ledger/src/read_model.rs",
+        "old": "                running\n                    .entry(amount.currency.clone())\n                    .or_default()\n                    .add(amount.number);\n",
+        "new": "                let total = running\n                    .entry(amount.currency.clone())\n                    .or_insert(ExactAmount::ZERO);\n                *total = total.plus(ExactAmount::from_decimal(amount.number));\n"
+      },
+      {
+        "file": "crates/ledger/src/read_model.rs",
+        "old": "                        let figure = total.exact().figure(&mut out_of_range);\n",
+        "new": "                        let figure = total.figure(&mut out_of_range);\n"
+      }
+    ],
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_register_spells_its_balances_as_the_account_does"
+      ]
+    ]
   }
 }

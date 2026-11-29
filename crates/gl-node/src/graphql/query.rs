@@ -320,6 +320,39 @@ impl QueryRoot {
             .collect()
     }
 
+    /// One account's lines (011 unit 6) in the order every node shares (date,
+    /// then lamport, then txid, then the line's place), newest first unless
+    /// `oldestFirst`, from `from` to `to` if given, keeping only the rows
+    /// matching every `where` (a line's own key decides; without it, the
+    /// entry's), paged after the filters. Each row carries the account's
+    /// balance just after it, from its first entry, whatever the filters.
+    /// Weighed like `journal`. Any key.
+    #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
+    #[allow(clippy::too_many_arguments)]
+    async fn register(
+        &self,
+        context: &Context<'_>,
+        account: String,
+        from: Option<DateScalar>,
+        to: Option<DateScalar>,
+        #[graphql(name = "where", default)] matches: Vec<super::types::MetadataMatch>,
+        #[graphql(default)] oldest_first: bool,
+        #[graphql(default = 100)] limit: i32,
+        #[graphql(default = 0)] offset: i32,
+    ) -> async_graphql::Result<Vec<super::types::RegisterRow>> {
+        super::register::register(
+            context,
+            account,
+            from,
+            to,
+            matches,
+            oldest_first,
+            limit,
+            offset,
+        )
+        .await
+    }
+
     /// The UI's records of `type` (011 unit 5), in the order the access and
     /// label records fold in (lamport, then content id), paged; weighed like
     /// `journal`. Any key.
@@ -487,7 +520,7 @@ impl QueryRoot {
 /// (T76). Unreachable while every summed amount is inside the amount cap —
 /// every total then fits at scale 0 — so it is logged loudly and surfaced as
 /// a generic internal error rather than a client-facing code.
-fn out_of_range_error(
+pub(super) fn out_of_range_error(
     resolver: &'static str,
     error: ledger::read_model::OutOfRange,
 ) -> async_graphql::Error {
@@ -501,7 +534,7 @@ fn out_of_range_error(
 }
 
 /// A currency → figure map as GraphQL amounts.
-fn amounts_to_graphql(balances: &ledger::read_model::CurrencyBalances) -> Vec<Amount> {
+pub(super) fn amounts_to_graphql(balances: &ledger::read_model::CurrencyBalances) -> Vec<Amount> {
     balances
         .iter()
         .map(|(currency, amount)| Amount {

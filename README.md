@@ -479,6 +479,40 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 
 ---
 
+#### Register
+
+One account's lines, each with the account's balance just after it (011
+unit 6): what a bank or card register shows.
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "{ register(account: \"Assets:Bank:Checking\", where: [{ key: \"ui-dim-project\", value: \"P-104\" }], limit: 50) { id date payee narration amount { number currency } balance { number currency } otherAccounts } }"
+  }'
+```
+
+- **Order:** the one every node shares (date, then lamport, then txid,
+  then the line's place in its entry), **newest first**; `oldestFirst:
+  true` turns it around. A node sorts the account's entries for each call,
+  so an earlier entry that reaches it late takes its place.
+- **`balance`** is the account's, per currency, just after the row: every
+  line of the account up to it, from the first entry, whatever `from`,
+  `to`, `where` or the order. `exact` says whether every figure is (T76).
+- **`where`**: rows carrying every `{ key, value }` given. A line's own
+  value for a key decides; a line without the key takes the entry's, so a
+  `ui-dim-project` on a line overrides the entry's. The node's own
+  `openledger-` keys never match. Filters hide rows; they never change a
+  balance.
+- **`id`**: `<ui-id or txid>:<line>`, the same on every node and after a
+  restart. It is unique while no two entries share a `ui-id`: the UI
+  writes one per entry, and a correction (entry 014) may reuse one. A line of the account twice in one entry is two rows.
+- `from`, `to`, `limit` and `offset` as for `journal`, paged after the
+  filters, and weighed like it.
+
+---
+
 #### Look Up a Single Transaction
 
 ```bash

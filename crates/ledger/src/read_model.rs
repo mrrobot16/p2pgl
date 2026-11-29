@@ -143,6 +143,43 @@ pub struct IndexedTransaction {
     pub transaction: Transaction,
 }
 
+/// The order every node shows transactions in: date, then lamport (none
+/// first), then txid, which is unique, so no two transactions tie. Boot sorts
+/// the journal by it and `register` sorts an account's entries by it (011 unit
+/// 6), so the two never disagree.
+fn display_order(first: &IndexedTransaction, second: &IndexedTransaction) -> std::cmp::Ordering {
+    first
+        .transaction
+        .date
+        .cmp(&second.transaction.date)
+        .then_with(|| {
+            first
+                .transaction
+                .lamport_clock()
+                .cmp(&second.transaction.lamport_clock())
+        })
+        .then_with(|| {
+            first
+                .transaction_identifier
+                .cmp(&second.transaction_identifier)
+        })
+}
+
+/// One line of an account in its register (011 unit 6): the entry, the
+/// line's place in it, and the account's balance just after it.
+#[derive(Debug, Clone)]
+pub struct RegisterLine<'a> {
+    pub transaction_identifier: &'a str,
+    pub transaction: &'a Transaction,
+    /// The line's place among the entry's postings, from 0.
+    pub posting_index: usize,
+    /// The account's balance just after this line, per currency, as
+    /// reported (T76).
+    pub balance: CurrencyBalances,
+    /// Whether every figure in `balance` equals its exact sum.
+    pub exact: bool,
+}
+
 // ─── Exact accumulation (H-17, T76) ──────────────────────────────────────────
 
 /// The largest mantissa magnitude a `Decimal` carries, `2^96 − 1`.
@@ -585,23 +622,7 @@ impl ReadModel {
         }
 
         // Sort transactions by display order (date, lamport, txid).
-        model.transactions.sort_by(|first, second| {
-            first
-                .transaction
-                .date
-                .cmp(&second.transaction.date)
-                .then_with(|| {
-                    first
-                        .transaction
-                        .lamport_clock()
-                        .cmp(&second.transaction.lamport_clock())
-                })
-                .then_with(|| {
-                    first
-                        .transaction_identifier
-                        .cmp(&second.transaction_identifier)
-                })
-        });
+        model.transactions.sort_by(display_order);
 
         // Rebuild txid_index after sorting.
         model.transaction_identifier_index.clear();
@@ -1047,6 +1068,70 @@ impl ReadModel {
         at: Option<NaiveDate>,
     ) -> Option<AccountBalanceEntry> {
         self.account_balance_checked(account, at).0
+    }
+
+    /// Every line of `account`, oldest first, with the account's balance just
+    /// after it (011 unit 6, `register`): the account's entries in the order
+    /// every node shares — date, then lamport, then txid — however they
+    /// reached this node (a live node appends late arrivals), and each entry's
+    /// lines of the account in their place. The balance is folded exactly,
+    /// per currency, and reported once per row (T76); refused with
+    /// [`OutOfRange`] if any figure is.
+    pub fn try_register_lines(&self, account: &str) -> Result<Vec<RegisterLine<'_>>, OutOfRange> {
+        let Some(identifiers) = self.account_postings.get(account) else {
+            return Ok(Vec::new());
+        };
+        let mut seen = HashSet::new();
+        let mut entries: Vec<&IndexedTransaction> = identifiers
+            .iter()
+            .filter(|identifier| seen.insert(identifier.as_str()))
+            .filter_map(|identifier| self.transaction(identifier))
+            .collect();
+        entries.sort_by(|first, second| display_order(first, second));
+        // The same per-scale sum every report folds (T76), so a row's figure is
+        // spelled as `account(name:)` spells it: adding amounts one by one
+        // would print a cancelled finer scale (`100 + 19.99 - 19.99` as
+        // `100.00`, where the sum reads `100`; review).
+        let mut running: BTreeMap<String, ExactSum> = BTreeMap::new();
+        let mut out_of_range = false;
+        let mut lines = Vec::new();
+        for entry in entries {
+            for (posting_index, posting) in entry.transaction.postings.iter().enumerate() {
+                if posting.account != account {
+                    continue;
+                }
+                // I2 resolves an elided amount before an entry is indexed, so
+                // every line here has one; skipped, as the balances skip it.
+                let Some(amount) = &posting.amount else {
+                    continue;
+                };
+                running
+                    .entry(amount.currency.clone())
+                    .or_default()
+                    .add(amount.number);
+                let mut exact = true;
+                let balance = running
+                    .iter()
+                    .map(|(currency, total)| {
+                        let figure = total.exact().figure(&mut out_of_range);
+                        exact &= figure.exact;
+                        (currency.clone(), figure.value)
+                    })
+                    .collect();
+                lines.push(RegisterLine {
+                    transaction_identifier: &entry.transaction_identifier,
+                    transaction: &entry.transaction,
+                    posting_index,
+                    balance,
+                    exact,
+                });
+            }
+        }
+        if out_of_range {
+            Err(OutOfRange)
+        } else {
+            Ok(lines)
+        }
     }
 
     /// [`Self::account_balance`], refusing an out-of-range figure.
@@ -1620,6 +1705,57 @@ mod tests {
         assert_eq!(report.total_debit, dec!(1000));
         assert_eq!(report.total_credit, dec!(1000));
         assert!(!report.exact, "1000 + 10^-28 USD in the totals is rounded");
+    }
+
+    /// 011 unit 6: the register's balances are spelled as the account's own
+    /// balance is: `100` then `19.99` and `-19.99` (one entry, the account on
+    /// two of its lines) ends at `100`, as `account_balance` reports it, not
+    /// `100.00`. Each of the two lines is its own row, with its place.
+    ///
+    /// Bug-catch: WU-R83 (the balance folded one amount at a time, so a
+    /// cancelled finer scale stays in its spelling).
+    #[test]
+    fn the_register_spells_its_balances_as_the_account_does() {
+        let day = make_date(2024, 1, 2);
+        let directives = vec![
+            make_transaction(
+                day,
+                "open",
+                vec![
+                    ("Assets:Bank", dec!(100), "USD"),
+                    ("Equity:Opening", dec!(-100), "USD"),
+                ],
+            ),
+            make_transaction(
+                day,
+                "in and out",
+                vec![
+                    ("Assets:Bank", dec!(19.99), "USD"),
+                    ("Assets:Bank", dec!(-19.99), "USD"),
+                ],
+            ),
+        ];
+        let model = ReadModel::build(&directives);
+        let lines = model.try_register_lines("Assets:Bank").expect("in range");
+        let spelled: Vec<String> = lines
+            .iter()
+            .map(|line| line.balance.get("USD").expect("USD").to_string())
+            .collect();
+        let places: Vec<usize> = lines.iter().map(|line| line.posting_index).collect();
+        let account = model
+            .account_balance("Assets:Bank", None)
+            .expect("a balance");
+        assert_eq!(
+            spelled.last().map(String::as_str),
+            Some(account.balances["USD"].to_string().as_str()),
+            "the last row is the account's balance, spelled alike"
+        );
+        assert_eq!(spelled, ["100", "119.99", "100"]);
+        assert_eq!(
+            places,
+            [0, 0, 1],
+            "both lines of the second entry, in place"
+        );
     }
 
     #[test]
