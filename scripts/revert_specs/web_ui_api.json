@@ -202,8 +202,8 @@
   },
   "WU-R15-set-label-not-admin-only": {
     "file": "crates/gl-node/src/access_control.rs",
-    "old": "    \"setLabel\",\n];",
-    "new": "];",
+    "old": "    \"setLabel\",\n",
+    "new": "",
     "runs": [
       [
         "-p",
@@ -1217,6 +1217,410 @@
         "ledger",
         "--lib",
         "the_register_spells_its_balances_as_the_account_does"
+      ]
+    ]
+  },
+  "WU-R84-fiscal-start-takes-february-29": {
+    "file": "crates/gl-node/src/fiscal_year.rs",
+    "old": "    NaiveDate::from_ymd_opt(2025, month, day).map(|_| (month, day))\n",
+    "new": "    NaiveDate::from_ymd_opt(2024, month, day).map(|_| (month, day))\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_is_a_day_every_year_has_and_begins_the_year_on_or_before"
+      ]
+    ]
+  },
+  "WU-R85-fiscal-year-begun-after-at": {
+    "file": "crates/gl-node/src/fiscal_year.rs",
+    "old": "    if this_year <= at {\n",
+    "new": "    if true || this_year <= at {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_is_a_day_every_year_has_and_begins_the_year_on_or_before"
+      ]
+    ]
+  },
+  "WU-R86-fiscal-start-last-to-arrive": {
+    "file": "crates/gl-node/src/fiscal_year.rs",
+    "old": "        .max_by(|first, second| (first.0, first.1).cmp(&(second.0, second.1)))\n",
+    "new": "        .last()\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_latest_well_formed_start_is_current_whatever_the_order"
+      ]
+    ]
+  },
+  "WU-R87-balance-sheet-ignores-fiscal-start": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "                .try_balance_sheet_from(at.0, year_start)\n",
+    "new": "                .try_balance_sheet_from(at.0, year_start.and(None))\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_admins_fiscal_year_start_splits_the_net_income"
+      ]
+    ]
+  },
+  "WU-R88-fiscal-first-day-in-retained-earnings": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                        self.closed_earnings(|date| date < start),\n",
+    "new": "                        self.closed_earnings(|date| date <= start),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_admins_fiscal_year_start_splits_the_net_income"
+      ]
+    ]
+  },
+  "WU-R89-me-without-fiscal-start": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "        fiscal_year_start,\n",
+    "new": "        fiscal_year_start: fiscal_year_start.and(None),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_admins_fiscal_year_start_splits_the_net_income"
+      ]
+    ]
+  },
+  "WU-R90-fiscal-start-not-admin-only": {
+    "file": "crates/gl-node/src/access_control.rs",
+    "old": "    \"setFiscalYearStart\",\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "only_an_admin_sets_a_real_fiscal_year_start"
+      ]
+    ]
+  },
+  "WU-R91-fiscal-start-after-at-taken": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        in_range(self.balance_sheet_checked(at, year_start.filter(|start| *start <= at)))\n",
+    "new": "        in_range(self.balance_sheet_checked(at, year_start))\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_fiscal_year_start_splits_the_net_income_line"
+      ]
+    ]
+  },
+  "WU-R92-closing-line-beside-real-account": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "    match equity.iter().position(|entry| entry.account == line) {\n",
+    "new": "    match equity.iter().position(|entry| entry.account == line).and(None::<usize>) {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_closing_line_merges_into_a_real_account_of_its_name"
+      ]
+    ]
+  },
+  "WU-R93-fiscal-start-sign-as-digit": {
+    "file": "crates/gl-node/src/fiscal_year.rs",
+    "old": "    let two_digits = |part: &str| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit());\n",
+    "new": "    let two_digits = |part: &str| part.len() == 2;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_is_a_day_every_year_has_and_begins_the_year_on_or_before"
+      ]
+    ]
+  },
+  "WU-R94-installer-land-renames-before-sync": {
+    "file": "deploy/install/install.sh",
+    "old": "  chmod \"$3\" \"$1\" && sync \"$1\" && mv -f \"$1\" \"$2\" && sync \"$(dirname \"$2\")\"\n}\n\nusage=",
+    "new": "  chmod \"$3\" \"$1\" && mv -f \"$1\" \"$2\" && sync \"$(dirname \"$2\")\"\n}\n\nusage=",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_file_is_landed_synced_before_its_rename_and_its_folder_after"
+      ]
+    ]
+  },
+  "WU-R95-command-land-leaves-rename-unsynced": {
+    "file": "deploy/install/install.sh",
+    "old": "  chmod \"$3\" \"$1\" && sync \"$1\" && mv -f \"$1\" \"$2\" && sync \"$(dirname \"$2\")\"\n}\n[[ $(id -u)",
+    "new": "  chmod \"$3\" \"$1\" && sync \"$1\" && mv -f \"$1\" \"$2\"\n}\n[[ $(id -u)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_file_is_landed_synced_before_its_rename_and_its_folder_after"
+      ]
+    ]
+  },
+  "WU-R96-put-updates-in-place": {
+    "file": "deploy/install/install.sh",
+    "old": "    land \"$tmp\" \"$file\" \"$mode\" || { rm -f \"$tmp\"; fail \"cannot write $file\"; }\n    did \"updated $file\"\n",
+    "new": "    install -m \"$mode\" \"$tmp\" \"$file\"\n    did \"updated $file\"\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_file_the_services_start_from_is_landed"
+      ]
+    ]
+  },
+  "WU-R97-put-temporary-file-in-tmp": {
+    "file": "deploy/install/install.sh",
+    "old": "  tmp=$(mktemp \"$(dirname \"$file\")/.$(basename \"$file\").XXXXXX\") || fail \"cannot write beside $file\"\n",
+    "new": "  tmp=$(mktemp)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_file_the_services_start_from_is_landed"
+      ]
+    ]
+  },
+  "WU-R98-request-log-env-moved-unsynced": {
+    "file": "deploy/install/install.sh",
+    "old": "      land \"$new\" \"$env\" 0600 || { rm -f \"$new\"; fail \"cannot write $env\"; }\n",
+    "new": "      chmod 0600 \"$new\" && mv \"$new\" \"$env\" || { rm -f \"$new\"; fail \"cannot write $env\"; }\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_file_the_services_start_from_is_landed"
+      ]
+    ]
+  },
+  "WU-R99-backup-named-before-on-disk": {
+    "file": "deploy/install/install.sh",
+    "old": "  land \"$file.partial\" \"$file\" 0600 || fail \"could not name the backup $file\"\n",
+    "new": "  mv \"$file.partial\" \"$file\" || fail \"could not name the backup $file\"\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_file_the_services_start_from_is_landed"
+      ]
+    ]
+  },
+  "WU-R100-restore-books-unsynced-at-mark": {
+    "file": "deploy/install/install.sh",
+    "old": "  sync\n  # The books are whole: from here a boot may start the node on them.\n",
+    "new": "  # The books are whole: from here a boot may start the node on them.\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_file_the_services_start_from_is_landed"
+      ]
+    ]
+  },
+  "WU-R101-operator-key-written-in-place": {
+    "file": "deploy/install/install.sh",
+    "old": "> \"$env_new\" && land \"$env_new\" \"$env_file\" 0600 \\\n    || { rm -f \"$env_new\"; fail \"cannot write $env_file\"; }\n",
+    "new": "> \"$env_file\"\n  chmod 0600 \"$env_file\"\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_file_the_services_start_from_is_landed"
+      ]
+    ]
+  },
+  "WU-R102-restore-mark-written-in-place": {
+    "file": "deploy/install/install.sh",
+    "old": "> \"$mark_new\" && land \"$mark_new\" \"$restoring_mark\" 0644 \\\n",
+    "new": "> \"$restoring_mark\" \\\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_file_the_services_start_from_is_landed"
+      ]
+    ]
+  },
+  "WU-R103-secrets-written-in-place": {
+    "file": "deploy/install/install.sh",
+    "old": "  land \"$secrets_new\" \"$secrets_file\" 0600 || { rm -f \"$secrets_new\"; fail \"could not write $secrets_file\"; }\n",
+    "new": "  mv \"$secrets_new\" \"$secrets_file\"\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_file_the_services_start_from_is_landed"
+      ]
+    ]
+  },
+  "WU-R104-installer-node-endpoint-moved-unsynced": {
+    "file": "deploy/install/install.sh",
+    "old": "  land \"$node_endpoint_new\" \"$node_endpoint_file\" 0644 \\\n",
+    "new": "  chmod 0644 \"$node_endpoint_new\" && mv \"$node_endpoint_new\" \"$node_endpoint_file\" \\\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_file_the_services_start_from_is_landed"
+      ]
+    ]
+  },
+  "WU-R105-rollback-record-unsynced": {
+    "file": "deploy/install/install.sh",
+    "old": "      sync \"$previous.new\"/* \"$previous.new\" || fail \"could not write $previous.new: nothing was changed\"\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_file_the_services_start_from_is_landed"
+      ]
+    ]
+  },
+  "WU-R106-put-new-branch-overwrites-edit": {
+    "file": "deploy/install/install.sh",
+    "old": "    land \"$tmp\" \"$file.new\" \"$mode\" || { rm -f \"$tmp\"; fail \"cannot write $file.new\"; }\n",
+    "new": "    land \"$tmp\" \"$file\" \"$mode\" || { rm -f \"$tmp\"; fail \"cannot write $file.new\"; }\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "put_writes_updates_and_keeps_an_edited_file_as_before"
+      ]
+    ]
+  },
+  "WU-R107-put-record-left-behind": {
+    "file": "deploy/install/install.sh",
+    "old": "    land \"$tmp\" \"$record\" 0600 || { rm -f \"$tmp\"; fail \"cannot write $record\"; }\n",
+    "new": "    rm -f \"$tmp\"\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "put_writes_updates_and_keeps_an_edited_file_as_before"
+      ]
+    ]
+  },
+  "WU-R108-me-lists-fire-without-webhook-url": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "pub(crate) const WEBHOOK_FIELDS: &[&str] = &[\"updateBankWebhooks\", \"fireSandboxWebhook\"];\n",
+    "new": "pub(crate) const WEBHOOK_FIELDS: &[&str] = &[\"updateBankWebhooks\"];\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "WU-R109-sandbox-fire-without-webhook-url": {
+    "file": "crates/gl-node/src/plaid.rs",
+    "old": "        if self.webhook_url.is_none() {\n            return Err(PlaidError::NoWebhookUrl);\n        }\n        check_identifier(\"webhook_code\", webhook_code)?;\n",
+    "new": "        check_identifier(\"webhook_code\", webhook_code)?;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_sandbox_webhook_can_be_fired"
+      ]
+    ]
+  },
+  "WU-R110-fire-checks-url-before-sandbox": {
+    "file": "crates/gl-node/src/plaid.rs",
+    "old": "        if self.environment != PlaidEnvironment::Sandbox {\n            return Err(PlaidError::SandboxOnly);\n        }\n        // 0.6.0 (the UI's api-gaps item 16): without one, the bank has no\n",
+    "new": "        if self.webhook_url.is_none() {\n            return Err(PlaidError::NoWebhookUrl);\n        }\n        if self.environment != PlaidEnvironment::Sandbox {\n            return Err(PlaidError::SandboxOnly);\n        }\n        // 0.6.0 (the UI's api-gaps item 16): without one, the bank has no\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_sandbox_webhook_can_be_fired"
+      ]
+    ]
+  },
+  "WU-R111-sandbox-connect-sends-no-webhook": {
+    "file": "crates/gl-node/src/plaid.rs",
+    "old": "            request[\"options\"] = json!({ \"webhook\": url });\n",
+    "new": "            let _ = url;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_sandbox_bank_is_given_the_webhook_address"
       ]
     ]
   }

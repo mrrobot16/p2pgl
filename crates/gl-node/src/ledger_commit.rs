@@ -506,7 +506,8 @@ pub(crate) enum LocalWrite<'a> {
     /// (`docs/build-log/002-users-and-roles`), its type
     /// `ledger::access_record::ACCESS_EVENT_TYPE` and its description the
     /// action; `setLabel`: a label record (011 unit 2), its description the
-    /// label. Its own fields beside.
+    /// label; `setFiscalYearStart` (unit 7a), `updateAccount` (unit 3) and
+    /// `writeRecord` (unit 5) likewise. Its own fields beside.
     Event {
         date: chrono::NaiveDate,
         event_type: &'a str,

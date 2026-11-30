@@ -7,6 +7,44 @@ break compatibility.
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-11-29
+
+The API a web UI builds on. The schema is published for clients to generate
+code from; `me` says who a key is and what it may run; a company has a
+display label and a fiscal year start. Accounts, entries and their lines
+carry a UI's own metadata, and a UI keeps records of its own (dimensions,
+later rules and templates) in the books, all signed and replicated, with the
+node checking only their form and size. New reads: an account's register
+with running balances, entries by link, the trial balance per currency, and
+the balance sheet's Net Income split at the fiscal year. Rate limits count a
+key on its own rather than its office's address, and the installer can serve
+the node endpoint for a UI that adds companies.
+
+**Status: pilot,** as 0.5.0. Every change is additive for clients: the
+trial balance's one-figure fields are deprecated, not removed. What a 0.5.0
+client asks answers as before, with two exceptions: `balanceSheet`'s equity
+for a company that sets a fiscal year start or keeps a real
+`Equity:Net-Income` account (its computed line now joins that account's
+row), and when a `429` comes (a key has its own budget). Run it beside your
+existing books before relying on it.
+
+**Upgrading from 0.5.0:** `docs/OPERATIONS.md`, *Upgrading* and *To 0.6.0*.
+With the installer, `openledger upgrade --version 0.6.0` (the installer adds
+`openledger node-endpoint`, off).
+
+**Known limits.**
+
+- The 0.5.0 limits stand (below).
+- **A record typed into the `.bean` by hand on a v2 node** is counted against
+  the 100-key cap one key short (the format marker): one with exactly 96 body
+  keys can be adopted and then refused by peers. API writes are counted in
+  full.
+- **The fiscal year start, like the label,** counts from any node of the
+  mesh, not only `auth.adminNodes`.
+- **The register and the balance sheet with a fiscal year start** read every
+  line of the account, or every transaction three times, per call, whatever
+  the page.
+
 ### Added
 
 - **The GraphQL schema is published** (011 unit 1): `docs/api/schema.graphql`
@@ -107,6 +145,44 @@ break compatibility.
   a late arrival takes its place. `where` keeps the rows carrying every
   `{ key, value }`, a line's own key overriding the entry's; a row's `id`
   is `<ui-id or txid>:<line>`. README *Register*.
+- **The fiscal year start, and Net Income split in two** (011 unit 7a):
+  `setFiscalYearStart(start: "MM-DD")` (admin) writes `event
+  "openledger-fiscal-year"`, the latest winning, and `me` returns
+  `fiscalYearStart`. Once one is set, `balanceSheet` shows
+  `Equity:Retained-Earnings` (every year before the fiscal year containing
+  `at`) and `Equity:Net-Income` (that year up to `at`) in place of the one
+  all-years `Equity:Net-Income`: what that line holds changes for a
+  company that sets a start. With none set it stays as it was. A real
+  account named `Equity:Retained-Earnings` or `Equity:Net-Income` now takes
+  its computed line into its own row, start or none, rather than appearing
+  twice. README *Balance Sheet*.
+
+### Fixed
+
+- **A power cut no longer leaves an installer's file empty.** The
+  installer wrote its files (the Caddyfile, `compose.yml`, `settings`, the
+  operator key's `env`, `secrets.env`, the node endpoint's file) in place
+  and never synced them; `openledger request-log` and `node-endpoint`
+  renamed theirs unsynced. A power cut seconds after one could bring the
+  server back with an empty file: the install rehearsal's VM came back
+  with an empty Caddyfile, and Caddy did not start, so nothing served.
+  Each is now written beside the file, synced to the disk and renamed over
+  it, so a power cut leaves the old file or the new one. A backup is on
+  the disk before it is named, an upgrade's rollback record before the
+  upgrade starts, and a restore's books and its mark before the node is
+  started on them. Present since the installer (0.3.0); nothing to do on
+  upgrade. A rollback to 0.5.0 runs 0.5.0's installer, which writes as
+  before.
+- **`fireSandboxWebhook` needs `plaid.webhookUrl`** (the UI's api-gaps item
+  16): without one, the bank has no webhook and Plaid refused the fire
+  (`SANDBOX_WEBHOOK_INVALID`), yet `me` listed it. Now `me` leaves it out,
+  as it does `updateBankWebhooks`, and it is refused with
+  `PLAID_NO_WEBHOOK_URL`, nothing sent.
+- **A sandbox bank is given the webhook address** (item 17):
+  `connectSandboxBank` sent Plaid no `plaid.webhookUrl`, so the bank had
+  none until `updateBankWebhooks`; it now gets it as it is made, as a bank
+  connected through Link does. A bank connected before the URL was set
+  still needs `updateBankWebhooks` once.
 
 ## [0.5.0] — 2026-11-24
 

@@ -50,7 +50,7 @@ umask 077
 
 # The release this script installs by default; scripts/release.sh checks it
 # is the version being released.
-RELEASE_VERSION="0.5.0"
+RELEASE_VERSION="0.6.0"
 REPO_URL="https://github.com/accounting-app/p2pgl"
 # The project image's runtime base (Dockerfile, `AS runtime`) — release.sh
 # checks they are the same — and Caddy, both pinned by digest (L-10).
@@ -78,6 +78,15 @@ did() { changes=$((changes + 1)); say "  $*"; }
 same() { say "  $* (unchanged)"; }
 # Downloads: https only, from the start to every redirect.
 fetch() { curl --proto '=https' --tlsv1.2 -fsSL "$@"; }
+# A file the services read at start, put in place whole: written beside it,
+# synced to the disk, renamed over it, its folder synced. A power cut then
+# leaves the old file or the new one, never an empty one (found by the
+# install rehearsal: its VM, stopped seconds after an installer run, came
+# back with an empty Caddyfile, and Caddy did not start). The `openledger`
+# command has the same function.
+land() {  # temporary file (in the file's folder), file, mode
+  chmod "$3" "$1" && sync "$1" && mv -f "$1" "$2" && sync "$(dirname "$2")"
+}
 
 usage="usage: sudo bash install.sh --domain NAME --email ADDRESS [--version X.Y.Z] [--binary FILE] [--ssh-port PORT] [--test-tls] [--no-firewall] [--node-endpoint]"
 domain="" email="" version="$RELEASE_VERSION" binary="" ssh_port_given="" test_tls="" firewall=1 node_endpoint=""
@@ -291,8 +300,10 @@ else
   # 32 random bytes, hex: the kernel's generator, no tool beyond coreutils.
   new_key=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
   [[ "$new_key" =~ ^[0-9a-f]{64}$ ]] || fail "could not generate a key"
-  printf '# The node operator key (root only). Never commit or share this file.\nGL_NODE_API_KEY=%s\n' "$new_key" > "$env_file"
-  chmod 0600 "$env_file"
+  # mktemp's file is 0600 from the start: the key is never readable by others.
+  env_new=$(mktemp "$ETC/.env.XXXXXX") || fail "cannot write beside $env_file"
+  printf '# The node operator key (root only). Never commit or share this file.\nGL_NODE_API_KEY=%s\n' "$new_key" > "$env_new" && land "$env_new" "$env_file" 0600 \
+    || { rm -f "$env_new"; fail "cannot write $env_file"; }
   did "operator key generated into $env_file (root only)"
 fi
 # The key the companies' bank tokens are encrypted under, and the Plaid
@@ -306,7 +317,8 @@ else
   rm -f "$secrets_file"
   secrets_key=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
   [[ "$secrets_key" =~ ^[0-9a-f]{64}$ ]] || fail "could not generate a key"
-  (umask 077 && cat > "$secrets_file" <<EOF
+  secrets_new=$(mktemp "$ETC/.secrets.env.XXXXXX") || fail "cannot write beside $secrets_file"
+  cat > "$secrets_new" <<EOF || { rm -f "$secrets_new"; fail "could not write $secrets_file"; }
 # Secrets the node reads (root only). Never commit or share this file, and keep
 # a copy off this server: backups leave it out, and without it a restore on
 # another server has to connect every bank again (OPERATIONS, Bank connections).
@@ -318,8 +330,7 @@ GL_NODE_SECRETS_KEY=$secrets_key
 #GL_NODE_PLAID_CLIENT_ID=
 #GL_NODE_PLAID_SECRET=
 EOF
-  ) || fail "could not write $secrets_file"
-  chmod 0600 "$secrets_file"
+  land "$secrets_new" "$secrets_file" 0600 || { rm -f "$secrets_new"; fail "could not write $secrets_file"; }
   did "secret-store key generated into $secrets_file (root only, not backed up)"
 fi
 
@@ -327,32 +338,35 @@ fi
 # A file is the installer's while it still has the content the installer last
 # wrote (its hash is kept in $ETC/.installed): then a new version replaces it.
 # Once someone edits it, it is theirs: it is kept, and the installer's version
-# is written beside it as FILE.new.
+# is written beside it as FILE.new. Either is put in place by land (above).
 put_changed=""
 put() {  # file mode, content on stdin
-  local file=$1 mode=$2 tmp record
+  local file=$1 mode=$2 tmp record wanted
   record="$ETC/.installed/$(basename "$file").sha256"
-  tmp=$(mktemp)
-  cat > "$tmp"
+  tmp=$(mktemp "$(dirname "$file")/.$(basename "$file").XXXXXX") || fail "cannot write beside $file"
+  cat > "$tmp" || { rm -f "$tmp"; fail "cannot write beside $file"; }
+  wanted=$(sha256sum < "$tmp" | cut -d' ' -f1)
   put_changed=""
   if [[ ! -e "$file" ]]; then
-    install -m "$mode" "$tmp" "$file"
+    land "$tmp" "$file" "$mode" || { rm -f "$tmp"; fail "cannot write $file"; }
     did "wrote $file"
     put_changed=1
   elif cmp -s "$tmp" "$file"; then
     same "$file"
   elif [[ -s "$record" && "$(sha256sum < "$file" | cut -d' ' -f1)" == "$(cat "$record")" ]]; then
-    install -m "$mode" "$tmp" "$file"
+    land "$tmp" "$file" "$mode" || { rm -f "$tmp"; fail "cannot write $file"; }
     did "updated $file"
     put_changed=1
   else
-    install -m "$mode" "$tmp" "$file.new"
+    land "$tmp" "$file.new" "$mode" || { rm -f "$tmp"; fail "cannot write $file.new"; }
     did "kept your edited $file; the installer's version is $file.new"
   fi
-  if cmp -s "$tmp" "$file"; then
-    sha256sum < "$file" | cut -d' ' -f1 > "$record"
-  fi
   rm -f "$tmp"
+  if [[ "$(sha256sum < "$file" | cut -d' ' -f1)" == "$wanted" && "$(cat "$record" 2>/dev/null)" != "$wanted" ]]; then
+    tmp=$(mktemp "$record.XXXXXX") || fail "cannot write beside $record"
+    printf '%s\n' "$wanted" > "$tmp"
+    land "$tmp" "$record" 0600 || { rm -f "$tmp"; fail "cannot write $record"; }
+  fi
 }
 
 step "HTTPS (Caddy)"
@@ -373,8 +387,8 @@ if [[ ! -e "$node_endpoint_file" ]]; then
 # it on (OPERATIONS, The node endpoint in a browser). This file is that
 # command's: it writes it, and keeps one edited by hand beside it.
 EOF
-  chmod 0644 "$node_endpoint_new" && mv "$node_endpoint_new" "$node_endpoint_file" \
-    || fail "cannot write $node_endpoint_file"
+  land "$node_endpoint_new" "$node_endpoint_file" 0644 \
+    || { rm -f "$node_endpoint_new"; fail "cannot write $node_endpoint_file"; }
   did "wrote $node_endpoint_file (the node endpoint is off)"
 fi
 put "$ETC/caddy/Caddyfile" 0644 <<EOF
@@ -497,6 +511,11 @@ usage="usage:
                                      from each ADDRESS (203.0.113.7, 198.51.100.0/24, 2001:db8::/32);
                                      restarts Caddy, not the node. Alone: says which"
 fail() { printf 'openledger: %s\n' "$*" >&2; exit 1; }
+# The installer's own: a file put in place whole, never left empty by a
+# power cut (written beside it, synced, renamed over it, its folder synced).
+land() {  # temporary file (in the file's folder), file, mode
+  chmod "$3" "$1" && sync "$1" && mv -f "$1" "$2" && sync "$(dirname "$2")"
+}
 [[ $(id -u) -eq 0 ]] || fail "run it as root (sudo openledger …)"
 [[ -r "$settings" ]] || fail "no $settings: is this server set up by the openledger installer?"
 # shellcheck disable=SC1090
@@ -603,7 +622,8 @@ backup_now() {
   (umask 077 && tar -czf "$file.partial" --exclude='*.lock' \
      -C /var/lib/openledger data -C /opt/openledger settings env) \
     || { rm -f "$file.partial"; fail "the backup did not complete${was_running:+ (the node is started again)}"; }
-  mv "$file.partial" "$file" || fail "could not name the backup $file"
+  # On the disk before it is named: a backup that is listed is whole.
+  land "$file.partial" "$file" 0600 || fail "could not name the backup $file"
   if [[ -n "$was_running" ]]; then
     docker start openledger-node >/dev/null || fail "the node did not start again: docker start openledger-node"
     rm -f "$stopped_mark"
@@ -660,7 +680,11 @@ restore_from() {
     # fails from here on stays unfinished.
     books_touched=1
   fi
-  printf '%s\n%s\n' "${prior:-$aside}" "$file" > "$restoring_mark" || fail "cannot write $restoring_mark"
+  # Its names are read back (a restore cut short, and boot): on the disk before
+  # the node stops, never an empty mark.
+  mark_new=$(mktemp "$restoring_mark.XXXXXX") || fail "cannot write beside $restoring_mark"
+  printf '%s\n%s\n' "${prior:-$aside}" "$file" > "$mark_new" && land "$mark_new" "$restoring_mark" 0644 \
+    || { rm -f "$mark_new"; fail "cannot write $restoring_mark"; }
   if ! docker stop -t 60 openledger-node >/dev/null; then
     [[ -n "$prior" ]] || rm -f "$restoring_mark"
     fail "the node did not stop"
@@ -684,6 +708,8 @@ restore_from() {
   fi
   chown -R "$(id -u openledger):$(id -g openledger)" /var/lib/openledger/data
   chmod 0700 /var/lib/openledger/data
+  # On the disk before the mark goes: a power cut from here on finds them whole.
+  sync
   # The books are whole: from here a boot may start the node on them.
   [[ -z "$start" ]] || : > "$stopped_mark" || fail "cannot write $stopped_mark"
   rm -f "$restoring_mark"
@@ -981,7 +1007,10 @@ $usage" ;;
       # Sourced by rollback: quoted for the shell.
       printf 'BACKUP=%q\nVERSION=%q\nIMAGE=%q\n' "$backup" "$before" "$image" > "$previous.new/info"
       : > "$previous.new/pending"
-      rm -rf "$previous" && mv "$previous.new" "$previous"
+      # On the disk before the upgrade starts: what a rollback reads.
+      sync "$previous.new"/* "$previous.new" || fail "could not write $previous.new: nothing was changed"
+      rm -rf "$previous" && mv "$previous.new" "$previous" && sync "$(dirname "$previous")" \
+        || fail "could not put $previous in place: the upgrade did not start"
     fi
     if [[ -n "$version" ]]; then args+=(--version "$version"); else args+=(--binary "$binary"); fi
     bash "$installer" "${args[@]}" \
@@ -1102,7 +1131,7 @@ $usage" ;;
       new=$(mktemp "$env.XXXXXX") || fail "cannot write beside $env"
       grep -v '^RUST_LOG=' "$env" > "$new" || [[ $? -eq 1 ]] || { rm -f "$new"; fail "cannot read $env"; }
       [[ -z "$line" ]] || printf 'RUST_LOG=%s\n' "$line" >> "$new"
-      chmod 0600 "$new" && mv "$new" "$env" || { rm -f "$new"; fail "cannot write $env"; }
+      land "$new" "$env" 0600 || { rm -f "$new"; fail "cannot write $env"; }
     fi
     # Always: the file may already say it while the node does not run with
     # it (a restart that failed before). Compose changes nothing if both agree.
@@ -1152,7 +1181,7 @@ $usage" ;;
     write_node_endpoint() {  # text
       local new
       new=$(mktemp "$node_endpoint_file.XXXXXX") || return 1
-      if printf '%s\n' "$1" > "$new" && chmod 0644 "$new" && mv "$new" "$node_endpoint_file"; then
+      if printf '%s\n' "$1" > "$new" && land "$new" "$node_endpoint_file" 0644; then
         return 0
       fi
       rm -f "$new"

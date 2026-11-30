@@ -465,4 +465,156 @@ to commit. The commit hash is filled in once the maintainer has committed.
   review's fixes; it failed `names` on a test variable (`txids`, now
   `transaction_identifiers`), after which `scripts/gate.sh --quick` (fmt,
   clippy, anchors, names, guard) and the register tests passed.
-- **Commit:** —
+- **Commit:** 4962d99
+
+## 2026-11-29 — Unit 7a: the fiscal year start, and the Net Income split
+
+- **What changed:** `setFiscalYearStart(start)` (admin) writes `event
+  "openledger-fiscal-year" "MM-DD"` (`ledger::fiscal_year_record`, indexed by
+  the DAG, `record_fiscal_year_event_staged`), with `by` and a fresh
+  `record`; it shares `setLabel`'s write path, now `write_admin_record`
+  (the caller judged again under the lock). `crate::fiscal_year` checks a
+  start (`MM-DD`, a day every year has: `02-29` refused), picks the
+  current one (the latest well-formed, lamport then content id), and finds
+  the first day of the fiscal year containing a date. `me` returns
+  `fiscalYearStart`. `balanceSheet` reads the start and calls
+  `ReadModel::try_balance_sheet_from(at, year_start)`: with one,
+  `Equity:Retained-Earnings` (income less expenses before that day) and
+  `Equity:Net-Income` (from that day to `at`), each its own exact sum and
+  only when not zero; with none, the one all-years line as before.
+  `setFiscalYearStart` joins `ADMIN_FIELDS`. README *Balance Sheet*;
+  CHANGELOG *Added*; the schema file; `docs/api/curl/people.md` and its
+  README row; the Insomnia collection (`req_set_fiscal_year`, `req_me`).
+- **Decisions (maintainer, 2026-11-29):** the start is a node record an
+  admin sets, like the label; with one set, the balance sheet shows two
+  lines in `equity`.
+- **Choices made here:** each line is the exact sum of its own period, not
+  one subtracted from the other, so each is spelled as a report spells its
+  sum (unit 6's review); a start after `at` is ignored in the ledger (gl-node
+  never passes one); there is no clearing a start once set (`01-01` splits
+  by calendar year); `setLabel` and `setFiscalYearStart` share one write
+  path rather than two copies.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R84 to
+  WU-R91; WU-R15 re-anchored (its line was followed by the list's end).
+  10 of 10 bite, WU-R15 and WU-R16 among them on the shared write path.
+  After the review, WU-R92 and WU-R93; 2 of 2 bite.
+- **Review:** one Important, fixed by the maintainer's choice (one merged
+  row): a real `Equity:Retained-Earnings` account (a company from
+  QuickBooks keeps one) and the computed line appeared in `equity` under
+  one name, two rows a UI keyed by name collapses, misstating equity; a
+  real `Equity:Net-Income` had the same gap before this unit. Now
+  `add_closing_line` adds a computed line into the real account's row,
+  exactly, with a start or without, and
+  `a_closing_line_merges_into_a_real_account_of_its_name` checks each name
+  is one row and the sheet balances (WU-R92). From its nits: a start is two
+  ASCII digits each (`+7-01` was taken; WU-R93); the schema text on
+  `balanceSheet` and `equity` describes the computed lines; three doc
+  comments brought up to date; README says a real account takes its line,
+  and that changing the start changes how past dates split. Left: a
+  balance sheet with a start makes three passes over the transactions
+  where one would do; fiscal year records, like labels, are not limited to
+  `auth.adminNodes` (the label's decision), though this one moves figures
+  between lines.
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,835 passed before the review's fixes,
+  and passed again on the final state (its count is in `target/gate/`).
+- **Commit:** c4f7b5e, one commit with the 0.6.0 release preparation and
+  the power-cut fix below (5a568f7 and dcd669c, recorded before, were
+  amended into it)
+
+## 2026-11-30 — 0.6.0: the installer's files survive a power cut
+
+- **What changed:** the install rehearsal (`scripts/rehearse_install.sh`,
+  before the 0.6.0 tag) failed at *after a reboot it serves again*: Caddy
+  restarted with `adapting config using caddyfile: EOF`, and
+  `/opt/openledger/caddy/Caddyfile` was 0 bytes. The run with a new e-mail
+  had just rewritten it, and `limactl stop` cut the VM's power rather than
+  shutting it down (ext4 recovered its journal on the next boot): the
+  installer's `put` wrote with `install` and never synced. Present since
+  0.3.0. Now `land` (temporary file, file, mode) — a temporary file in the
+  file's own folder, synced, renamed over the file, the folder synced — puts
+  every file the node and Caddy read at start in place: `put`'s writes and
+  its hash record, the operator key's `env`, `secrets.env`, the node
+  endpoint's file (installer and command), and `openledger request-log`'s
+  `env`. The `openledger` command carries its own copy of `land`. A backup
+  is landed before it is named, an upgrade's rollback record (`previous/`)
+  synced before the upgrade starts, a restore's mark landed before the node
+  stops, and its books synced before the mark goes. CHANGELOG 0.6.0 *Fixed*.
+- **Decisions (maintainer, 2026-11-30):** fixed in 0.6.0, before its tag,
+  rather than released as is or hidden by a clean reboot in the rehearsal.
+- **Choices made here:** the rehearsal keeps its hard stop: it is the power
+  cut a server can meet. Left as they were: the node's image files (the
+  image is built from them at once), the empty marks (stopped, rolling
+  back, restored: only whether they exist counts), and `gl-node init`'s
+  config (the node syncs it and its folder itself).
+- **Tests:** `a_file_is_landed_synced_before_its_rename_and_its_folder_after`
+  runs both copies of `land` in bash with a `sync` that records what it was
+  given and what the file held; `every_file_the_services_start_from_is_landed`
+  checks each write goes through it and none of the old forms is left;
+  `put_writes_updates_and_keeps_an_edited_file_as_before` runs `put` through
+  wrote, unchanged, updated and kept-as-`.new`, its record root-only, no
+  temporary file left.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R94 to
+  WU-R101; 8 of 8 bite. After the review, WU-R96 and WU-R101 re-anchored,
+  and WU-R102 to WU-R107; 14 of 14 bite.
+- **Review:** one Important, fixed: the restore mark (`.restore-in-progress`)
+  was written in place, and its names are read back: a power cut during a
+  restore could leave it empty, and the next restore would take the
+  half-unpacked books for the original and lose track of the folder holding
+  them. It is now landed before the node stops (WU-R102). From its nits: a
+  failed sync of the rollback record now says so; hash records stay 0600,
+  as they were under the installer's umask; a temporary file is removed
+  when its write fails; `put` gets a test of its own (WU-R106, WU-R107)
+  and the other landed writes revert checks (WU-R103 to WU-R105); the
+  CHANGELOG says a rollback to 0.5.0 runs 0.5.0's installer, which writes
+  as before.
+- **Departures from the plan:** a fix found by the release rehearsal, not a
+  planned unit.
+- **Gate:** `scripts/gate.sh` — 1,839 passed, 0 failed, 0 ignored, on the
+  final state.
+- **Rehearsal:** `scripts/rehearse_install.sh` passed on ubuntu-24.04 and
+  debian-12, *after a reboot it serves again* among its checks (the VM
+  stopped hard, as before).
+- **Commit:** c4f7b5e, with unit 7a and the release preparation.
+
+## 2026-11-30 — 0.6.0: sandbox webhooks (the UI's api-gaps items 16 and 17)
+
+- **What changed:** `fireSandboxWebhook` joins `WEBHOOK_FIELDS`: without a
+  `plaid.webhookUrl`, `me` leaves it out and `fire_sandbox_webhook` refuses
+  it, `PLAID_NO_WEBHOOK_URL`, after its sandbox check and before any call
+  (Plaid refused it, `SANDBOX_WEBHOOK_INVALID`, as the bank had no
+  webhook). `connect_sandbox` sends `options.webhook` to
+  `/sandbox/public_token/create` when the ledger has a URL, so a sandbox
+  bank gets it as it is made, as a Link bank does from its link token
+  (the UI found a sandbox bank connected after the URL was set had none).
+  README *me* and the sandbox passage; CHANGELOG 0.6.0 *Fixed*; the schema's
+  descriptions.
+- **Decisions (maintainer, 2026-11-30):** both in 0.6.0, before its tag.
+  Item 12 ruled: several periods from one read, a unit after 0.6.0
+  (plan.md).
+- **Choices made here:** on production the fire is still
+  `PLAID_SANDBOX_ONLY` (that check first); with no URL the sandbox connect
+  sends no `options` at all, as before.
+  The `me` test now judges the sandbox without a URL by what the node
+  does: every bank-feed request runs, and a field is left out exactly when
+  it is refused `PLAID_NO_WEBHOOK_URL` (judged by `WEBHOOK_FIELDS` itself,
+  dropping a field from that list went unnoticed).
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R108 to
+  WU-R111; 4 of 4 bite (WU-R108 bit only once the test stopped reading
+  the list it checks).
+  After the review, WU-R110 also runs `a_sandbox_webhook_can_be_fired`.
+  PL-R93 (the fire reaching production) re-anchored: its lines moved; the
+  test now fires on production with a URL as well as without, so with the
+  URL check passed only the sandbox check stands, and PL-R93 still bites
+  for its own reason. 5 of 5 bite.
+- **Review:** nothing Important. From its nits: the commit hashes
+  corrected (5a568f7 was amended into c4f7b5e with the power-cut fix, so
+  unit 7a, the release preparation and that fix are one commit); README and
+  CHANGELOG say a sandbox bank connected before the URL was set still
+  needs `updateBankWebhooks` once; WU-R110 runs the plaid.rs test too; the
+  `me` test's check against `WEBHOOK_FIELDS` itself is dropped (the loop by
+  behaviour covers it); item 12's ruling has its own heading in plan.md.
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,840 passed, 0 failed, 0 ignored, on the
+  final state.
+- **Commit:** pending.

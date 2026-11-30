@@ -270,6 +270,10 @@ pub struct BalanceSheet {
     pub at: DateScalar,
     pub assets: Vec<AccountBalance>,
     pub liabilities: Vec<AccountBalance>,
+    /// Every equity account, then the computed `Equity:Retained-Earnings`
+    /// (with a fiscal year start) and `Equity:Net-Income` lines, each only
+    /// when not zero; a real account of either name takes its line into its
+    /// own row (011 unit 7a).
     pub equity: Vec<AccountBalance>,
     /// `true` when every figure in the report is exact (T76).
     pub exact: bool,

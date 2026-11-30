@@ -6280,4 +6280,256 @@ mod tests {
             assert!(!judge(address), "{address:?} must not reach the Caddyfile");
         }
     }
+
+    // ── 0.6.0: the installer's files survive a power cut ─────────────────────
+
+    /// Each `land() {` function in `install.sh`, from that line to its
+    /// closing `}`: the installer's, then the `openledger` command's.
+    fn land_functions() -> Vec<String> {
+        let text = installer_text();
+        let lines: Vec<&str> = text.lines().collect();
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.starts_with("land() {"))
+            .map(|(start, _)| {
+                let mut function: Vec<&str> = lines[start..]
+                    .iter()
+                    .copied()
+                    .take_while(|line| *line != "}")
+                    .collect();
+                function.push("}");
+                function.join("\n")
+            })
+            .collect()
+    }
+
+    /// 0.6.0 (found by the install rehearsal: its VM, stopped seconds after
+    /// an installer run, came back with an empty Caddyfile and Caddy did not
+    /// start): `land` syncs the new file to the disk before it renames it
+    /// over the old one, and the folder after, so a power cut leaves the
+    /// old file or the new one. The installer's and the command's copies
+    /// both. `sync` here records what it was given and what the file held
+    /// at that moment.
+    ///
+    /// Bug-catch: WU-R94 (the installer's land renames a file not yet on the
+    /// disk), WU-R95 (the command's land leaves the rename unsynced).
+    #[test]
+    fn a_file_is_landed_synced_before_its_rename_and_its_folder_after() {
+        use std::os::unix::fs::PermissionsExt;
+        let functions = land_functions();
+        assert_eq!(functions.len(), 2, "the installer's and the command's");
+        for function in functions {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let target = directory.path().join("Caddyfile");
+            let staged = directory.path().join(".Caddyfile.staged");
+            std::fs::write(&target, "old\n").expect("write");
+            std::fs::write(&staged, "new\n").expect("write");
+            let output = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!(
+                    "{function}\n\
+                     sync() {{ printf '%s holding %s\\n' \"$1\" \"$(cat \"$TARGET\")\" >> \"$LOG\"; }}\n\
+                     land \"$STAGED\" \"$TARGET\" 0644"
+                ))
+                .env("TARGET", &target)
+                .env("STAGED", &staged)
+                .env("LOG", directory.path().join("log"))
+                .output()
+                .expect("bash runs");
+            assert!(
+                output.status.success(),
+                "land: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let log = std::fs::read_to_string(directory.path().join("log")).expect("sync ran");
+            assert_eq!(
+                log,
+                format!(
+                    "{} holding old\n{} holding new\n",
+                    staged.display(),
+                    directory.path().display()
+                ),
+                "the new file synced while the old one is in place, then the folder: {function}"
+            );
+            assert_eq!(std::fs::read_to_string(&target).expect("read"), "new\n");
+            assert!(!staged.exists(), "renamed, not copied");
+            let mode = std::fs::metadata(&target)
+                .expect("stat")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o644, "the mode given");
+        }
+    }
+
+    /// 0.6.0: every file the node and Caddy read at start, and the backups,
+    /// rollback and restore a power cut may need, is put in place by `land`
+    /// (or synced before it counts), from a temporary file in its own
+    /// folder, so the rename is one step on one disk; none is written in
+    /// place or moved unsynced, as before.
+    ///
+    /// Bug-catch: WU-R96 (put updates a file in place), WU-R97 (put's
+    /// temporary file in /tmp), WU-R98 (request-log's env moved unsynced),
+    /// WU-R99 (a backup named before it is on the disk), WU-R100 (a restore's
+    /// books unsynced when its mark goes), WU-R101 (the operator key written
+    /// in place), WU-R102 (the restore mark written in place), WU-R103
+    /// (secrets.env written in place), WU-R104 (the installer's node
+    /// endpoint file moved unsynced), WU-R105 (the upgrade's rollback record
+    /// unsynced).
+    #[test]
+    fn every_file_the_services_start_from_is_landed() {
+        let text = installer_text();
+        for landed in [
+            "  tmp=$(mktemp \"$(dirname \"$file\")/.$(basename \"$file\").XXXXXX\") || fail \"cannot write beside $file\"\n",
+            "    land \"$tmp\" \"$file\" \"$mode\" || { rm -f \"$tmp\"; fail \"cannot write $file\"; }\n",
+            "    land \"$tmp\" \"$file.new\" \"$mode\" || { rm -f \"$tmp\"; fail \"cannot write $file.new\"; }\n",
+            "    land \"$tmp\" \"$record\" 0600 || { rm -f \"$tmp\"; fail \"cannot write $record\"; }\n",
+            "> \"$env_new\" && land \"$env_new\" \"$env_file\" 0600 \\\n",
+            "  land \"$secrets_new\" \"$secrets_file\" 0600 || { rm -f \"$secrets_new\"; fail \"could not write $secrets_file\"; }\n",
+            "  land \"$node_endpoint_new\" \"$node_endpoint_file\" 0644 \\\n",
+            "      land \"$new\" \"$env\" 0600 || { rm -f \"$new\"; fail \"cannot write $env\"; }\n",
+            "      if printf '%s\\n' \"$1\" > \"$new\" && land \"$new\" \"$node_endpoint_file\" 0644; then\n",
+            "  land \"$file.partial\" \"$file\" 0600 || fail \"could not name the backup $file\"\n",
+            "> \"$mark_new\" && land \"$mark_new\" \"$restoring_mark\" 0644 \\\n",
+            "      sync \"$previous.new\"/* \"$previous.new\" || fail \"could not write $previous.new: nothing was changed\"\n",
+            "      rm -rf \"$previous\" && mv \"$previous.new\" \"$previous\" && sync \"$(dirname \"$previous\")\" \\\n",
+            "  sync\n  # The books are whole: from here a boot may start the node on them.\n",
+        ] {
+            assert!(text.contains(landed), "install.sh lacks `{landed}`");
+        }
+        for unsynced in [
+            "install -m \"$mode\"",
+            "tmp=$(mktemp)",
+            "mv \"$new\"",
+            "mv \"$node_endpoint_new\"",
+            "mv \"$file.partial\"",
+            "> \"$env_file\"",
+            "> \"$secrets_file\"",
+            "> \"$restoring_mark\"",
+        ] {
+            assert!(
+                text.lines().all(|line| !line.contains(unsynced)),
+                "install.sh still writes `{unsynced}`"
+            );
+        }
+    }
+
+    /// The installer's `put() {` function, from that line to its closing
+    /// `}`.
+    fn put_function() -> String {
+        let text = installer_text();
+        let lines: Vec<&str> = text.lines().collect();
+        let start = lines
+            .iter()
+            .position(|line| line.starts_with("put() {"))
+            .expect("install.sh defines put");
+        let mut function: Vec<&str> = lines[start..]
+            .iter()
+            .copied()
+            .take_while(|line| *line != "}")
+            .collect();
+        function.push("}");
+        function.join("\n")
+    }
+
+    /// 0.6.0: `put`, now landing its files, still says and does what it did:
+    /// a new file is written, the same content changes nothing (a second
+    /// installer run is "Nothing to change"), a file still the installer's
+    /// is updated, an edited one is kept with the installer's version beside
+    /// it as `.new`, and the hash record follows only the installer's own
+    /// content, root-only as before. No temporary file is left in the folder.
+    ///
+    /// Bug-catch: WU-R106 (the `.new` branch writes over the edited file),
+    /// WU-R107 (the record left behind on an update).
+    #[test]
+    fn put_writes_updates_and_keeps_an_edited_file_as_before() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().expect("temp dir");
+        let script = format!(
+            "set -euo pipefail\n\
+             did() {{ printf 'did %s\\n' \"$*\"; }}\n\
+             same() {{ printf 'same %s\\n' \"$*\"; }}\n\
+             fail() {{ printf 'fail %s\\n' \"$*\"; exit 1; }}\n\
+             sync() {{ :; }}\n\
+             {land}\n\
+             {put}\n\
+             mkdir -p \"$ETC/.installed\"\n\
+             file=\"$ETC/Caddyfile\"\n\
+             printf 'one\\n' | put \"$file\" 0644\n\
+             printf 'one\\n' | put \"$file\" 0644\n\
+             printf 'two\\n' | put \"$file\" 0644\n\
+             printf 'edited\\n' > \"$file\"\n\
+             printf 'three\\n' | put \"$file\" 0644\n",
+            land = land_functions().remove(0),
+            put = put_function(),
+        );
+        let output = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(script)
+            .env("ETC", directory.path())
+            .output()
+            .expect("bash runs");
+        assert!(
+            output.status.success(),
+            "put: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let file = directory.path().join("Caddyfile");
+        let shown = file.display();
+        assert_eq!(
+            String::from_utf8(output.stdout).expect("text"),
+            format!(
+                "did wrote {shown}\nsame {shown}\ndid updated {shown}\n\
+                 did kept your edited {shown}; the installer's version is {shown}.new\n"
+            )
+        );
+        let read = |name: &str| std::fs::read_to_string(directory.path().join(name)).expect(name);
+        assert_eq!(read("Caddyfile"), "edited\n", "an edited file is kept");
+        assert_eq!(
+            read("Caddyfile.new"),
+            "three\n",
+            "the installer's beside it"
+        );
+        assert_eq!(
+            read(".installed/Caddyfile.sha256"),
+            "27dd8ed44a83ff94d557f9fd0412ed5a8cbca69ea04922d88c01184a07300a5a\n",
+            "the record is the installer's last own content, `two`"
+        );
+        let mode = |name: &str| {
+            std::fs::metadata(directory.path().join(name))
+                .expect(name)
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode("Caddyfile.new"), 0o644);
+        assert_eq!(
+            mode(".installed/Caddyfile.sha256"),
+            0o600,
+            "root only, as before"
+        );
+        let mut left: Vec<String> = std::fs::read_dir(directory.path())
+            .expect("list")
+            .chain(std::fs::read_dir(directory.path().join(".installed")).expect("list"))
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                ".installed",
+                "Caddyfile",
+                "Caddyfile.new",
+                "Caddyfile.sha256"
+            ],
+            "no temporary file left"
+        );
+    }
 }

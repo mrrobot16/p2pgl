@@ -608,8 +608,8 @@
   },
   "PL-R93-fire-webhook-on-production": {
     "file": "crates/gl-node/src/plaid.rs",
-    "old": "            return Err(PlaidError::SandboxOnly);\n        }\n        check_identifier(\"webhook_code\", webhook_code)?;",
-    "new": "        }\n        check_identifier(\"webhook_code\", webhook_code)?;",
+    "old": "            return Err(PlaidError::SandboxOnly);\n        }\n        // 0.6.0 (the UI's api-gaps item 16): without one, the bank has no",
+    "new": "        }\n        // 0.6.0 (the UI's api-gaps item 16): without one, the bank has no",
     "runs": [["-p", "gl-node", "--bin", "gl-node", "a_sandbox_webhook_can_be_fired"]]
   },
   "PL-R94-key-of-another-id-taken": {

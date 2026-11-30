@@ -56,6 +56,9 @@ pub struct LedgerDag {
     /// The content ids of the UI's records (`crate::ui_record`), in
     /// insertion order (011 unit 5).
     ui_record_identifiers: Vec<String>,
+    /// The content ids of fiscal year records
+    /// (`crate::fiscal_year_record`), in insertion order (011 unit 7a).
+    fiscal_year_identifiers: Vec<String>,
     /// Reverse edges recorded for parents that were not in the DAG yet, keyed by
     /// the missing parent's content ID (L-17).
     ///
@@ -193,6 +196,7 @@ impl LedgerDag {
             label_identifiers: Vec::new(),
             account_metadata_identifiers: Vec::new(),
             ui_record_identifiers: Vec::new(),
+            fiscal_year_identifiers: Vec::new(),
             pending_children: HashMap::new(),
             cycle_check_budget: MAXIMUM_CYCLE_CHECK_VISITS,
         }
@@ -279,6 +283,10 @@ impl LedgerDag {
         }
         if crate::ui_record::is_ui_record(&node.directive) {
             self.ui_record_identifiers.push(content_identifier.clone());
+        }
+        if crate::fiscal_year_record::is_fiscal_year_record(&node.directive) {
+            self.fiscal_year_identifiers
+                .push(content_identifier.clone());
         }
         self.nodes.insert(content_identifier.clone(), node);
         self.insertion_order.push(content_identifier.clone());
@@ -607,6 +615,19 @@ impl LedgerDag {
                 .get(identifier)
                 .map(|node| (identifier.as_str(), &node.directive))
         })
+    }
+
+    /// Every fiscal year record in the DAG with its content id, in insertion
+    /// order (`crate::fiscal_year_record`, 011 unit 7a). Cheap: an index, not
+    /// a scan.
+    pub fn fiscal_year_records(&self) -> impl Iterator<Item = (&str, &Directive)> + '_ {
+        self.fiscal_year_identifiers
+            .iter()
+            .filter_map(|identifier| {
+                self.nodes
+                    .get(identifier)
+                    .map(|node| (identifier.as_str(), &node.directive))
+            })
     }
 
     /// Every one of the UI's records in the DAG with its content id, in

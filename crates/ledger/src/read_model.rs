@@ -553,6 +553,34 @@ fn balance_entry(
     }
 }
 
+/// Add a closing line (`Equity:Net-Income`, `Equity:Retained-Earnings`) the
+/// balance sheet computes to `equity`, when not zero (011 unit 7a). A real
+/// account of the same name in the books (a company that came from QuickBooks
+/// keeps one) takes the computed amount into its own row, exactly, so each
+/// name is one row and the sheet still balances; otherwise the line is its
+/// own row.
+fn add_closing_line(
+    equity: &mut Vec<AccountBalanceEntry>,
+    line: &str,
+    earnings: BTreeMap<String, ExactAmount>,
+    out_of_range: &mut bool,
+) {
+    if earnings.values().all(ExactAmount::is_zero) {
+        return;
+    }
+    match equity.iter().position(|entry| entry.account == line) {
+        Some(index) => {
+            let mut combined = equity[index].exact_sums.clone();
+            for (currency, amount) in earnings {
+                let total = combined.entry(currency).or_insert(ExactAmount::ZERO);
+                *total = total.plus(amount);
+            }
+            equity[index] = balance_entry(line, combined, out_of_range);
+        }
+        None => equity.push(balance_entry(line, earnings, out_of_range)),
+    }
+}
+
 /// A report, or [`OutOfRange`] if any figure in it was.
 fn in_range<T>((report, out_of_range): (T, bool)) -> Result<T, OutOfRange> {
     if out_of_range {
@@ -850,15 +878,59 @@ impl ReadModel {
     ///
     /// Includes the Net-Income closing entry into Equity.
     pub fn balance_sheet(&self, at: NaiveDate) -> BalanceSheetReport {
-        self.balance_sheet_checked(at).0
+        self.balance_sheet_checked(at, None).0
     }
 
     /// [`Self::balance_sheet`], refusing a report with an out-of-range figure.
     pub fn try_balance_sheet(&self, at: NaiveDate) -> Result<BalanceSheetReport, OutOfRange> {
-        in_range(self.balance_sheet_checked(at))
+        in_range(self.balance_sheet_checked(at, None))
     }
 
-    fn balance_sheet_checked(&self, at: NaiveDate) -> (BalanceSheetReport, bool) {
+    /// [`Self::try_balance_sheet`] for a company whose fiscal year containing
+    /// `at` began on `year_start` (011 unit 7a): income less expenses dated
+    /// before it is `Equity:Retained-Earnings`, and from it to `at`
+    /// `Equity:Net-Income`, each only when not zero and each the exact sum of
+    /// its own period (T76), so the two add up to the all-years line. With
+    /// `year_start` none, or after `at`, the one all-years line as before.
+    pub fn try_balance_sheet_from(
+        &self,
+        at: NaiveDate,
+        year_start: Option<NaiveDate>,
+    ) -> Result<BalanceSheetReport, OutOfRange> {
+        in_range(self.balance_sheet_checked(at, year_start.filter(|start| *start <= at)))
+    }
+
+    /// Income less expenses over the dates `include` keeps, per currency, in
+    /// the equity sign, exactly: what a closing line carries. The books hold
+    /// income negative and expenses positive, so their plain sum is already
+    /// in that sign.
+    fn closed_earnings(
+        &self,
+        include: impl Fn(NaiveDate) -> bool,
+    ) -> BTreeMap<String, ExactAmount> {
+        let sums = self.sums_where(None, include);
+        // In account order, as the balance sheet folds: an exact sum's
+        // spelling can depend on the order of its additions (T76).
+        let mut accounts: Vec<&str> = sums.keys().copied().collect();
+        accounts.sort();
+        let mut earnings: BTreeMap<String, ExactAmount> = BTreeMap::new();
+        for account in accounts {
+            if !matches!(account_root(account), "Income" | "Expenses") {
+                continue;
+            }
+            for (currency, amount) in exact_balances(&sums[account]) {
+                let running = earnings.entry(currency).or_insert(ExactAmount::ZERO);
+                *running = running.plus(amount);
+            }
+        }
+        earnings
+    }
+
+    fn balance_sheet_checked(
+        &self,
+        at: NaiveDate,
+        year_start: Option<NaiveDate>,
+    ) -> (BalanceSheetReport, bool) {
         let sums = self.sums_where(None, |date| date <= at);
         let mut out_of_range = false;
 
@@ -892,17 +964,37 @@ impl ReadModel {
             }
         }
 
-        // §3.7.1: Add net_income as Equity:Net-Income (negated to credit/equity sign).
-        if net_income.values().any(|amount| !amount.is_zero()) {
-            let equity_sums = net_income
-                .into_iter()
-                .map(|(currency, amount)| (currency, amount.negated()))
-                .collect();
-            equity.push(balance_entry(
-                "Equity:Net-Income",
-                equity_sums,
-                &mut out_of_range,
-            ));
+        match year_start {
+            // §3.7.1: Add net_income as Equity:Net-Income (negated to credit/equity sign).
+            None => {
+                let equity_sums = net_income
+                    .into_iter()
+                    .map(|(currency, amount)| (currency, amount.negated()))
+                    .collect();
+                add_closing_line(
+                    &mut equity,
+                    "Equity:Net-Income",
+                    equity_sums,
+                    &mut out_of_range,
+                );
+            }
+            // 011 unit 7a: the fiscal year start splits it, each period its
+            // own exact sum. Income is negative and expenses positive in the
+            // books, so the sum of both is already in the equity sign.
+            Some(start) => {
+                for (line, earnings) in [
+                    (
+                        "Equity:Retained-Earnings",
+                        self.closed_earnings(|date| date < start),
+                    ),
+                    (
+                        "Equity:Net-Income",
+                        self.closed_earnings(|date| start <= date && date <= at),
+                    ),
+                ] {
+                    add_closing_line(&mut equity, line, earnings, &mut out_of_range);
+                }
+            }
         }
 
         let exact = assets
@@ -1705,6 +1797,140 @@ mod tests {
         assert_eq!(report.total_debit, dec!(1000));
         assert_eq!(report.total_credit, dec!(1000));
         assert!(!report.exact, "1000 + 10^-28 USD in the totals is rounded");
+    }
+
+    /// 011 unit 7a: a fiscal year start splits `Equity:Net-Income` into the
+    /// years before it and the year since, each its own exact sum, adding up
+    /// to the one line; a start after `at` (no year of it has begun) leaves
+    /// the one line, as no start does.
+    ///
+    /// Bug-catch: WU-R91 (a start after `at` taken, so everything is Retained
+    /// Earnings and the year's Net Income is gone).
+    #[test]
+    fn a_fiscal_year_start_splits_the_net_income_line() {
+        let directives = vec![
+            make_transaction(
+                make_date(2025, 3, 1),
+                "sale",
+                vec![
+                    ("Assets:Bank", dec!(1000), "USD"),
+                    ("Income:Sales", dec!(-1000), "USD"),
+                ],
+            ),
+            make_transaction(
+                make_date(2025, 9, 1),
+                "rent",
+                vec![
+                    ("Expenses:Rent", dec!(250), "USD"),
+                    ("Assets:Bank", dec!(-250), "USD"),
+                ],
+            ),
+        ];
+        let model = ReadModel::build(&directives);
+        let at = make_date(2026, 1, 31);
+        let equity = |year_start: Option<NaiveDate>| -> Vec<(String, String)> {
+            model
+                .try_balance_sheet_from(at, year_start)
+                .expect("in range")
+                .equity
+                .iter()
+                .map(|entry| (entry.account.clone(), entry.balances["USD"].to_string()))
+                .collect()
+        };
+        let one = vec![("Equity:Net-Income".to_owned(), "-750".to_owned())];
+        assert_eq!(equity(None), one);
+        assert_eq!(
+            equity(Some(make_date(2025, 7, 1))),
+            [
+                ("Equity:Retained-Earnings".to_owned(), "-1000".to_owned()),
+                ("Equity:Net-Income".to_owned(), "250".to_owned()),
+            ]
+        );
+        assert_eq!(
+            equity(Some(make_date(2026, 7, 1))),
+            one,
+            "a start after `at`"
+        );
+    }
+
+    /// 011 unit 7a's review: a company that keeps real `Equity:Retained-Earnings`
+    /// and `Equity:Net-Income` accounts (one that came from QuickBooks does)
+    /// sees each name once: the computed amount is added into the real
+    /// account's row, with a start and without, and the sheet still balances.
+    ///
+    /// Bug-catch: WU-R92 (a computed line beside a real account of the same
+    /// name, two rows a UI keyed by name collapses).
+    #[test]
+    fn a_closing_line_merges_into_a_real_account_of_its_name() {
+        let directives = vec![
+            make_transaction(
+                make_date(2025, 1, 1),
+                "brought over",
+                vec![
+                    ("Assets:Bank", dec!(5000), "USD"),
+                    ("Equity:Retained-Earnings", dec!(-4000), "USD"),
+                    ("Equity:Net-Income", dec!(-1000), "USD"),
+                ],
+            ),
+            make_transaction(
+                make_date(2025, 3, 1),
+                "sale",
+                vec![
+                    ("Assets:Bank", dec!(800), "USD"),
+                    ("Income:Sales", dec!(-800), "USD"),
+                ],
+            ),
+            make_transaction(
+                make_date(2025, 9, 1),
+                "sale",
+                vec![
+                    ("Assets:Bank", dec!(200), "USD"),
+                    ("Income:Sales", dec!(-200), "USD"),
+                ],
+            ),
+        ];
+        let model = ReadModel::build(&directives);
+        let at = make_date(2026, 1, 31);
+        let sheet = |year_start: Option<NaiveDate>| {
+            let report = model
+                .try_balance_sheet_from(at, year_start)
+                .expect("in range");
+            let equity: Vec<(String, String)> = report
+                .equity
+                .iter()
+                .map(|entry| (entry.account.clone(), entry.balances["USD"].to_string()))
+                .collect();
+            let total: Decimal = report
+                .assets
+                .iter()
+                .chain(&report.liabilities)
+                .chain(&report.equity)
+                .map(|entry| entry.balances["USD"])
+                .sum();
+            (equity, total)
+        };
+        assert_eq!(
+            sheet(None),
+            (
+                vec![
+                    ("Equity:Net-Income".to_owned(), "-2000".to_owned()),
+                    ("Equity:Retained-Earnings".to_owned(), "-4000".to_owned()),
+                ],
+                Decimal::ZERO
+            ),
+            "no start: the all-years line merged into the real Net-Income"
+        );
+        assert_eq!(
+            sheet(Some(make_date(2025, 7, 1))),
+            (
+                vec![
+                    ("Equity:Net-Income".to_owned(), "-1200".to_owned()),
+                    ("Equity:Retained-Earnings".to_owned(), "-4800".to_owned()),
+                ],
+                Decimal::ZERO
+            ),
+            "with a start: each line merged into its real account"
+        );
     }
 
     /// 011 unit 6: the register's balances are spelled as the account's own

@@ -8,6 +8,7 @@ mod company_label;
 mod config;
 mod connection_limiter;
 mod fetch_coordinator;
+mod fiscal_year;
 mod graphql;
 mod health;
 mod http_server;

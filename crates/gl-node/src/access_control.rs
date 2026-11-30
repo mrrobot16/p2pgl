@@ -71,7 +71,8 @@ impl Caller {
 /// (`crate::graphql::access`), and opening Plaid Link, connecting,
 /// disconnecting and mapping banks and importing their transactions
 /// (`crate::graphql::plaid`), and setting the company's label
-/// (`crate::graphql::me`, 011 unit 2). The one place the rule lives.
+/// (`crate::graphql::me`, 011 unit 2), and the fiscal year start (011 unit
+/// 7a). The one place the rule lives.
 pub const ADMIN_FIELDS: &[&str] = &[
     "grantAccess",
     "revokeAccess",
@@ -90,6 +91,7 @@ pub const ADMIN_FIELDS: &[&str] = &[
     "fireSandboxWebhook",
     "fetchBankTransactions",
     "setLabel",
+    "setFiscalYearStart",
 ];
 
 /// Query root fields that need a write key, not a read one: the bank-feed

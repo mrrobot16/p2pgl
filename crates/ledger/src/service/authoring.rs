@@ -611,6 +611,29 @@ impl LedgerService {
         )
     }
 
+    /// Record a fiscal year record (`crate::fiscal_year_record`) into **memory
+    /// only**, as [`Self::record_label_event_staged`] records a label (011
+    /// unit 7a): `start`, `MM-DD`, is the event's description, `fields` who
+    /// set it, with a fresh [`crate::access_record::ACCESS_RECORD_NONCE`].
+    /// Whether the caller may set it, and whether the start is one a company
+    /// may have, is the node's decision, made before this is called.
+    pub fn record_fiscal_year_event_staged(
+        &mut self,
+        date: NaiveDate,
+        start: &str,
+        fields: Metadata,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Result<String, ServiceError> {
+        self.record_node_event_staged(
+            date,
+            crate::fiscal_year_record::FISCAL_YEAR_EVENT_TYPE,
+            start,
+            fields,
+            sign,
+            "fiscal year record",
+        )
+    }
+
     /// Record one of the UI's records (`crate::ui_record`) into **memory
     /// only**, as [`Self::record_label_event_staged`] records a label (011
     /// unit 5): an `event` of `event_type`, which must start with

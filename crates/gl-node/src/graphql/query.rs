@@ -118,7 +118,12 @@ impl QueryRoot {
         }
     }
 
-    /// Balance sheet at a given date (FR-2 AC2).
+    /// Balance sheet at a given date (FR-2 AC2). Income less expenses is in
+    /// `equity` as computed lines: one `Equity:Net-Income` for every year up
+    /// to `at`; or, once an admin has set a fiscal year start (011 unit 7a),
+    /// `Equity:Retained-Earnings` for the years before the fiscal year
+    /// containing `at` and `Equity:Net-Income` for that year up to `at`. A real
+    /// account of either name takes its line into its own row.
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn balance_sheet(
         &self,
@@ -127,9 +132,13 @@ impl QueryRoot {
     ) -> async_graphql::Result<BalanceSheet> {
         if let Ok(ledger) = context.data::<SharedLedger>() {
             let service = ledger.read().await;
+            // 011 unit 7a: with a fiscal year start set, its year containing
+            // `at` splits Retained Earnings from this year's Net Income.
+            let year_start = crate::fiscal_year::current(service.dag().fiscal_year_records())
+                .and_then(|start| crate::fiscal_year::year_start(&start, at.0));
             let report = service
                 .read_model()
-                .try_balance_sheet(at.0)
+                .try_balance_sheet_from(at.0, year_start)
                 .map_err(|error| out_of_range_error("balanceSheet", error))?;
             Ok(BalanceSheet {
                 at,

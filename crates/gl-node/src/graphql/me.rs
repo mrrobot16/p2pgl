@@ -1,6 +1,6 @@
-//! Who is calling, and the company's label
-//! (`docs/build-log/011-web-ui-on-gl-node`, unit 2): the `me` query a UI signs
-//! in with, and `setLabel`.
+//! Who is calling, the company's label and its fiscal year start
+//! (`docs/build-log/011-web-ui-on-gl-node`, units 2 and 7a): the `me` query a
+//! UI signs in with, `setLabel` and `setFiscalYearStart`.
 //!
 //! `me` names the company, says what the caller's key is — a person's role,
 //! or the node's operator key — and lists every root field the key may run
@@ -8,7 +8,7 @@
 //! rule the role check enforces) less the ones this node's settings refuse
 //! (the people fields without an access list and their changes off
 //! `auth.adminNodes`, the bank feed's where this node does not hold it, the
-//! sandbox tools off the sandbox, `updateBankWebhooks` without a webhook URL).
+//! sandbox tools off the sandbox, the webhook tools without a webhook URL).
 //! A UI hides what is not listed, so the list must never offer what the node
 //! then refuses. The role rule covers a field added later by itself; the
 //! settings' lists below do not: a field a setting refuses joins its list
@@ -54,6 +54,9 @@ pub struct Me {
     pub ledger: String,
     /// The company's display label; none until one is set (show `ledger`).
     pub label: Option<String>,
+    /// The company's fiscal year start, `MM-DD`; none until an admin sets
+    /// one (011 unit 7a).
+    pub fiscal_year_start: Option<String>,
     pub role: CallerRole,
     /// The person's user id; none for the operator key.
     #[graphql(name = "userId")]
@@ -66,7 +69,8 @@ pub struct Me {
     /// by field name, sorted: left out are those its role forbids and those
     /// this node's settings refuse (the bank feed's fields where Plaid is off
     /// for this company on this node, the sandbox tools unless Plaid is in
-    /// sandbox, `updateBankWebhooks` without a `plaid.webhookUrl`, the people
+    /// sandbox, `updateBankWebhooks` and `fireSandboxWebhook` without a
+    /// `plaid.webhookUrl`, the people
     /// fields without an access list and their changes off
     /// `auth.adminNodes`). A field listed can still fail on its arguments or
     /// on Plaid itself.
@@ -160,7 +164,7 @@ pub(crate) const SANDBOX_FIELDS: &[&str] = &[
 
 /// The bank-feed fields that need a `plaid.webhookUrl`: refused,
 /// `PLAID_NO_WEBHOOK_URL`, without one.
-pub(crate) const WEBHOOK_FIELDS: &[&str] = &["updateBankWebhooks"];
+pub(crate) const WEBHOOK_FIELDS: &[&str] = &["updateBankWebhooks", "fireSandboxWebhook"];
 
 /// What this node's settings refuse, whatever the key.
 #[derive(Debug, Clone, Copy)]
@@ -214,10 +218,11 @@ pub(super) async fn me(context: &Context<'_>) -> Result<Me> {
             "no authenticated caller for this request".to_owned(),
         )
     })?;
-    let (label, author) = {
+    let (label, fiscal_year_start, author) = {
         let service = ledger_of(context)?.read().await;
         (
             crate::company_label::current(service.dag().label_records()),
+            crate::fiscal_year::current(service.dag().fiscal_year_records()),
             service.author_identifier().to_owned(),
         )
     };
@@ -258,6 +263,7 @@ pub(super) async fn me(context: &Context<'_>) -> Result<Me> {
             |name| name.0.clone(),
         ),
         label,
+        fiscal_year_start,
         role,
         user_identifier,
         name,
@@ -274,6 +280,42 @@ pub(super) async fn me(context: &Context<'_>) -> Result<Me> {
 pub(super) async fn set_label(context: &Context<'_>, label: String) -> Result<String> {
     let label = crate::company_label::checked(&label)
         .map_err(|message| service_error_to_graphql(ServiceError::InvalidInput { message }))?;
+    write_admin_record(context, AdminRecord::Label, label).await
+}
+
+/// `setFiscalYearStart` (011 unit 7a): the company's fiscal year start, as
+/// `setLabel` sets the label. Admin only.
+pub(super) async fn set_fiscal_year_start(context: &Context<'_>, start: String) -> Result<String> {
+    let start = crate::fiscal_year::checked(&start)
+        .map_err(|message| service_error_to_graphql(ServiceError::InvalidInput { message }))?;
+    write_admin_record(context, AdminRecord::FiscalYear, start).await
+}
+
+/// One of the node's records an admin sets (011 units 2 and 7a).
+#[derive(Clone, Copy)]
+enum AdminRecord {
+    Label,
+    FiscalYear,
+}
+
+impl AdminRecord {
+    fn event_type(self) -> &'static str {
+        match self {
+            AdminRecord::Label => ledger::label_record::LABEL_EVENT_TYPE,
+            AdminRecord::FiscalYear => ledger::fiscal_year_record::FISCAL_YEAR_EVENT_TYPE,
+        }
+    }
+}
+
+/// The write path `setLabel` and `setFiscalYearStart` share: `description`,
+/// already checked, as a record of `kind`, dated today, by the caller, judged
+/// again under the lock (a person must still be an admin then), with a fresh
+/// `record` value. Returns `description`.
+async fn write_admin_record(
+    context: &Context<'_>,
+    kind: AdminRecord,
+    description: String,
+) -> Result<String> {
     let ledger = ledger_of(context)?;
     let by = match context.data::<Caller>().map(|caller| &caller.who) {
         Ok(CallerIdentifier::Operator) => "operator".to_owned(),
@@ -324,26 +366,31 @@ pub(super) async fn set_label(context: &Context<'_>, label: String) -> Result<St
         &service,
         LocalWrite::Event {
             date: today,
-            event_type: ledger::label_record::LABEL_EVENT_TYPE,
-            description: &label,
+            event_type: kind.event_type(),
+            description: &description,
             fields: &fields,
         },
         None,
         signer.as_deref(),
     )
     .map_err(service_error_to_graphql)?;
-    let content_identifier = service
-        .record_label_event_staged(today, &label, fields, |identifier, parents, lamport| {
-            signer.as_ref().and_then(|provider| {
-                provider.sign(&SignableMessage {
-                    content_identifier: identifier,
-                    is_transaction: false,
-                    parents,
-                    lamport,
-                })
+    let sign = |identifier: &str, parents: &str, lamport: &str| {
+        signer.as_ref().and_then(|provider| {
+            provider.sign(&SignableMessage {
+                content_identifier: identifier,
+                is_transaction: false,
+                parents,
+                lamport,
             })
         })
-        .map_err(service_error_to_graphql)?;
+    };
+    let content_identifier = match kind {
+        AdminRecord::Label => service.record_label_event_staged(today, &description, fields, sign),
+        AdminRecord::FiscalYear => {
+            service.record_fiscal_year_event_staged(today, &description, fields, sign)
+        }
+    }
+    .map_err(service_error_to_graphql)?;
     // M-39: see `append_transaction`.
     let (service, pending, permit) = prepare_or_recover(ledger, service, false, permit)
         .await
@@ -355,7 +402,7 @@ pub(super) async fn set_label(context: &Context<'_>, label: String) -> Result<St
         .await
         .map_err(service_error_to_graphql)?;
     gossip_after_unlock(context, to_gossip).await;
-    Ok(label)
+    Ok(description)
 }
 
 #[cfg(test)]
@@ -552,14 +599,16 @@ mod tests {
     /// `auth.adminNodes` the people changes (`NOT_AN_ADMIN_NODE`), without
     /// Plaid every bank-feed field (`PLAID_NOT_ENABLED`), on Plaid's
     /// production the sandbox helpers (`PLAID_SANDBOX_ONLY`), without a
-    /// `plaid.webhookUrl` `updateBankWebhooks` (`PLAID_NO_WEBHOOK_URL`) — and
+    /// `plaid.webhookUrl` `updateBankWebhooks` and `fireSandboxWebhook`
+    /// (`PLAID_NO_WEBHOOK_URL`, nothing sent; 0.6.0, the UI's item 16) — and
     /// with Plaid in sandbox and a webhook URL every one of them is listed.
     ///
     /// Bug-catch: drop a field from `BANK_FEED_FIELDS` and a UI shows a
     /// Banks action on a server that cannot run it; leave the sandbox helpers
     /// listed off the sandbox and a production UI offers test-bank buttons;
-    /// list `updateBankWebhooks` without a webhook URL and the UI offers a
-    /// button that can only fail.
+    /// list `updateBankWebhooks` or `fireSandboxWebhook` without a webhook URL
+    /// and the UI offers a button that can only fail (WU-R108, WU-R109);
+    /// WU-R110 (on production, the fire said no URL rather than sandbox only).
     #[tokio::test]
     async fn a_field_left_out_for_a_setting_is_one_the_node_refuses() {
         use crate::graphql::plaid::tests::{fixture_with, run};
@@ -694,23 +743,25 @@ mod tests {
         }
 
         // No `plaid.webhookUrl` (the mock's default): `updateBankWebhooks`
-        // is left out, and refused.
+        // and `fireSandboxWebhook` (0.6.0, the UI's api-gaps item 16) are
+        // left out, and refused with nothing sent to Plaid.
         let sandbox = fixture_with(Some(crate::plaid::tests::enabled())).await;
         let fields = me_of(run(&sandbox.schema, Role::Admin, "{ me { allowedFields } }").await);
-        for field in BANK_FEED_FIELDS {
+        // By what the node does, not by `WEBHOOK_FIELDS`, the list `me`
+        // reads (checked against itself, dropping a field from it went
+        // unnoticed): a field listed is not refused for want of a URL, one
+        // left out is.
+        for (field, request) in bank_feed {
+            let body = run(&sandbox.schema, Role::Admin, request).await;
             assert_eq!(
-                fields.contains(*field),
-                !WEBHOOK_FIELDS.contains(field),
-                "sandbox without a webhook URL: {field}"
+                code(&body) == Some("PLAID_NO_WEBHOOK_URL"),
+                !fields.contains(field),
+                "sandbox without a webhook URL, {field}: {body}"
             );
         }
-        let body = run(
-            &sandbox.schema,
-            Role::Admin,
-            "mutation { updateBankWebhooks }",
-        )
-        .await;
-        assert_eq!(code(&body), Some("PLAID_NO_WEBHOOK_URL"), "{body}");
+        for path in ["/item/webhook/update", "/sandbox/item/fire_webhook"] {
+            assert!(sandbox.mock.body_of(path).is_none(), "{path} sent");
+        }
 
         let with_webhooks = fixture_with(Some(crate::config::PlaidConfiguration {
             webhook_url: Some("https://node.example/ledgers/acme/plaid/webhook".to_owned()),

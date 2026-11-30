@@ -663,6 +663,97 @@ The rest of the unit:
   late-arriving earlier entry sorted into place; two currencies; an
   account that does not exist.
 
+## Unit 7a: the fiscal year start, and the Net Income split
+
+Written before the code, for the UI to read (its api-gaps item 10).
+Decided (maintainer, 2026-11-29): the fiscal year start is a node record
+set by an admin, like the label; once one is set, `balanceSheet` shows two
+lines in `equity`.
+
+A company's endpoint (`docs/api/schema.graphql`):
+
+```graphql
+# Me gains:
+"""The company's fiscal year start, `MM-DD`; none until an admin sets one."""
+fiscalYearStart: String
+
+# MutationRoot gains (admin or operator):
+"""
+Set the company's fiscal year start: `MM-DD`, a real day of every year
+(`02-29` refused). A record in the books, so every server of the company
+splits its balance sheet alike. Refused with `INVALID_INPUT`. Returns the
+start as kept.
+"""
+setFiscalYearStart(start: String!): String!
+
+# BalanceSheet: no new field. With a start set, `equity` holds
+# `Equity:Retained-Earnings` (income less expenses dated before the fiscal
+# year containing `at`) and `Equity:Net-Income` (from that year's first day
+# to `at`), each only when not zero; with none set, `Equity:Net-Income`
+# holds every year, as today.
+```
+
+The rest of the unit:
+
+- **The record:** `YYYY-MM-DD event "openledger-fiscal-year" "07-01"`,
+  with `by` and a fresh `record`, as the label is written; the latest by
+  lamport then content id wins, a malformed one passed over. An admin
+  sets it, checked again under the lock as `setLabel` does; the two share
+  that write path. There is no way back to "no start": setting `01-01`
+  splits by calendar year.
+- **The fiscal year containing `at`** begins on the latest date with that
+  month and day on or before `at`: with `07-01`, `at` 2026-03-31 is in the
+  year that began 2025-07-01.
+- **Exact:** the split is the exact sums of the two periods (T76), so
+  Retained Earnings plus this year's Net Income is the old all-years line.
+- **Not changed:** `incomeStatement`, `trialBalance`, and `balanceSheet` with
+  no start set.
+- **Proof:** tests as the UI's calls: no start, one line as today; an
+  admin sets `07-01`, the two lines at a date in the year and on its first
+  day; `me` shows it; a writer is refused, `02-29` and malformed starts are
+  refused; the latest of two records wins whatever the arrival order; the
+  two lines add up to the old line.
+
+## 0.6.0: sandbox webhooks (the UI's api-gaps items 16 and 17)
+
+Written before the code. Decided (maintainer, 2026-11-30): both go into
+0.6.0, before its tag.
+
+No new field. What changes (`docs/api/schema.graphql`, descriptions only):
+
+```graphql
+# MutationRoot, fireSandboxWebhook: "Needs plaid.webhookUrl" is added; without
+# one it is refused, PLAID_NO_WEBHOOK_URL, nothing sent, and `me` leaves it
+# out, as updateBankWebhooks already is.
+fireSandboxWebhook(itemId: String!, webhookCode: String! = "SYNC_UPDATES_AVAILABLE"): Boolean!
+
+# MutationRoot, connectSandboxBank: with plaid.webhookUrl set, the bank gets
+# it at once, as a bank connected through Link does from its link token.
+connectSandboxBank(institutionId: String! = "ins_109508"): ConnectedBank!
+```
+
+- **Item 16:** without a URL, Plaid refuses the fire (`SANDBOX_WEBHOOK_INVALID`),
+  so `me` offered a button that could only fail. `fireSandboxWebhook` joins
+  `WEBHOOK_FIELDS`; the service refuses it after its sandbox check (on
+  production it is still `PLAID_SANDBOX_ONLY`), before any call.
+- **Item 17:** `/sandbox/public_token/create` takes `options.webhook`; the
+  node sent none, so a sandbox bank had no webhook until
+  `updateBankWebhooks`. It sends the ledger's URL when there is one, nothing
+  when there is none.
+- **Proof:** `me` without a URL leaves both webhook fields out, and both are
+  refused; with one, both listed; the fire without a URL sends nothing; the
+  sandbox connect's request carries the URL with one and no `options`
+  without.
+
+## Ruled, a unit after 0.6.0: several periods from one read (item 12)
+
+Ruled (maintainer, 2026-11-30), on the UI's question of 2026-11-28: the
+node will serve several periods from one read, `incomeStatement(periods:)`
+and `balanceSheet(dates:)`, every column from one snapshot, so a write
+between requests cannot make the columns disagree. The UI subtracts
+figures from one response with a decimal library, never JavaScript
+numbers. Its schema is written here before its code, as for every unit.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

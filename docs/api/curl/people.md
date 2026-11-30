@@ -14,7 +14,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "{ me { ledger label role userId name expires allowedFields } }",
+  "query": "{ me { ledger label fiscalYearStart role userId name expires allowedFields } }",
   "variables": {}
 }
 JSON
@@ -31,6 +31,25 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   "query": "mutation($label: String!) { setLabel(label: $label) }",
   "variables": {
     "label": "Acme Plumbing LLC"
+  }
+}
+JSON
+```
+
+## Set the fiscal year start (admin)
+
+`MM-DD`, a day every year has. The balance sheet then splits Retained
+Earnings from this year's Net Income (README *Balance Sheet*).
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($start: String!) { setFiscalYearStart(start: $start) }",
+  "variables": {
+    "start": "07-01"
   }
 }
 JSON

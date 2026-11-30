@@ -403,6 +403,39 @@ Roll back every node of the mesh, as you upgraded every node.
 Every release rehearses this upgrade and rollback from the previous release's
 binary, on one machine (`docs/RELEASE.md`).
 
+### To 0.6.0, the release a web UI builds on (from 0.5.0)
+
+- **An installed server:** `openledger upgrade --version 0.6.0`. Its
+  installer adds `openledger node-endpoint` and the file it writes,
+  `/opt/openledger/caddy/node-endpoint.caddy`, **off**: the node endpoint
+  stays unreachable from outside until you turn it on (*The node endpoint
+  in a browser*). The Caddyfile gains the line that imports it, so Caddy
+  restarts once, for a second or two. A Caddyfile you edited is kept, and
+  the installer's goes beside it as `Caddyfile.new`; take it, or add the
+  `import` line yourself, before turning the endpoint on.
+- **Rate limits count keys, not addresses:** a person or the operator key
+  gets 120 GraphQL requests a minute on each company; requests without a
+  valid key stay at 60 a minute per address. Change either with
+  `http.rateLimit.perKey` and `http.rateLimit.perAddress` (10 to 6,000), or
+  leave the config as it is: nothing else is needed.
+- **Records are written as before, and new kinds join them:** labels,
+  account metadata, the UI's own records and the fiscal year start are all
+  `event`s, which 0.5.0 reads, signs and replicates like any other; entries
+  may carry metadata, which 0.5.0 keeps. So a mesh can be upgraded one node
+  at a time: a 0.5.0 node keeps every record and only lacks the new
+  queries.
+- **The balance sheet** shows a computed `Equity:Net-Income` in a real
+  account of that name's row, if the books have one, instead of beside it;
+  and splits it at the fiscal year once an admin sets a start.
+- **Rolling back:**
+  - Take `http.rateLimit` out of the config first: 0.5.0 refuses a key it
+    does not know.
+  - 0.5.0's Caddyfile does not import the node endpoint's file, so the
+    endpoint stops being served whatever the file says.
+  - The records 0.6.0 wrote stay in the books. 0.5.0 replicates them but
+    neither shows the label, account metadata or fiscal year start nor
+    lists the UI's records; upgrading again shows them as they were.
+
 ### To 0.5.0, the release with node logs (from 0.4.0)
 
 - **An installed server:** `openledger upgrade --version 0.5.0`. It runs

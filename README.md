@@ -47,7 +47,7 @@ You'll see:
 ```
 INFO  loading configuration path=gl-node.config.json
 INFO  generated a new API key; clients send the file's contents as the X-Api-Key header (H-01) path=./data/api.key
-INFO  gl-node starting address=127.0.0.1:4000 version=0.5.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
+INFO  gl-node starting address=127.0.0.1:4000 version=0.6.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
 ```
 
 Every `/graphql` request needs that key in an `X-Api-Key` header — see [Using Auth](#using-auth). The first boot writes it to `./data/api.key` (readable by your account only); later boots read it back.
@@ -146,7 +146,7 @@ Response (a loopback node with no proxy in front, or any node with a valid `X-Ap
   "status": "ok",
   "heads": 0,
   "peers": 0,
-  "version": "0.5.0"
+  "version": "0.6.0"
 }
 ```
 
@@ -416,6 +416,36 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
     "query": "{ balanceSheet(at: \"2024-12-31\") { assets { account balances { number currency } } liabilities { account balances { number currency } } equity { account balances { number currency } } } }"
   }'
 ```
+
+**Net income in equity.** Income less expenses is not booked to an equity
+account until someone closes the year, so `equity` carries it as a line the
+node adds. A real account of the same name (a company that came from
+QuickBooks keeps an `Equity:Retained-Earnings`) takes the line into its own
+row, so each name is one row and the sheet still balances:
+
+- **With no fiscal year start set,** one `Equity:Net-Income` for every year
+  up to `at`.
+- **Once an admin sets one** (011 unit 7a), `Equity:Retained-Earnings`
+  holds every year before the fiscal year containing `at`, and
+  `Equity:Net-Income` that year from its first day to `at`, each only when
+  not zero. Each is the exact sum of its own period, so the two add up to
+  the one line. With `07-01`, `at` 2026-03-31 is in the year that began
+  2025-07-01.
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{ "query": "mutation { setFiscalYearStart(start: \"07-01\") }" }'
+```
+
+`setFiscalYearStart` takes `MM-DD`, a day every year has (`02-29` is
+refused with `INVALID_INPUT`), and is admin only. It is a record in the
+books, `event "openledger-fiscal-year" "07-01"`, the latest winning, so every
+server of the company splits alike; `me { fiscalYearStart }` reads it. There
+is no way back to none: `01-01` splits by calendar year. Every balance sheet
+uses the start current now, whatever its date, so changing it changes how
+past dates split too.
 
 ---
 
@@ -1513,8 +1543,8 @@ curl -s -X POST http://127.0.0.1:4000/ledgers/acme/graphql \
   node outside `auth.adminNodes` (`NOT_AN_ADMIN_NODE`), the bank feed's
   fields on every node but the one holding the company's bank connections
   (`PLAID_NOT_ENABLED`), Plaid's sandbox helpers off the sandbox
-  (`PLAID_SANDBOX_ONLY`), and `updateBankWebhooks` without a
-  `plaid.webhookUrl` (`PLAID_NO_WEBHOOK_URL`). A UI can hide whatever is not listed; a field
+  (`PLAID_SANDBOX_ONLY`), and `updateBankWebhooks` and `fireSandboxWebhook`
+  without a `plaid.webhookUrl` (`PLAID_NO_WEBHOOK_URL`). A UI can hide whatever is not listed; a field
   listed can still fail on its arguments or on Plaid itself. No name is both
   a query and a mutation, so a bare name says which it is.
 
@@ -1813,14 +1843,19 @@ mutation { resetSandboxLogin(itemId: "…") }
 `connectSandboxBank(institutionId)` connects one of Plaid's test banks
 (default `ins_109508`, First Platypus Bank) through Plaid's
 `/sandbox/public_token/create` and the usual connect, so the token is kept as
-for a real bank. A new sandbox bank may take a minute before its transactions
+for a real bank; with `plaid.webhookUrl` set, the bank is given it as it is
+made, as a bank connected through Link is. A new sandbox bank may take a minute before its transactions
 are ready: a sync before then imports nothing; sync again. `resetSandboxLogin(itemId)` makes the bank
 need a new login, so the next sync shows `ITEM_LOGIN_REQUIRED` and
 `createPlaidLinkToken(itemId)` can be shown. Both are refused with
 `PLAID_SANDBOX_ONLY`, nothing sent, unless `plaid.environment` is `sandbox`.
 With `plaid.webhookUrl` set, `fireSandboxWebhook(itemId)` has the sandbox send
 the bank a `SYNC_UPDATES_AVAILABLE` webhook, which fetches it on its own
-([Webhooks](#webhooks)).
+([Webhooks](#webhooks)); without one it is refused, `PLAID_NO_WEBHOOK_URL`,
+nothing sent (the bank would have no webhook for Plaid to fire). A bank
+connected before the URL was set, or before 0.6.0, has none either: run
+`updateBankWebhooks` once, or Plaid refuses the fire
+(`SANDBOX_WEBHOOK_INVALID`).
 
 To run one on your own machine, put the three secrets in `.env` at the
 repository's root (one `NAME=value` a line: `GL_NODE_PLAID_CLIENT_ID`,
@@ -1842,7 +1877,7 @@ waiting to be asked. Set it to this node's public address of the ledger's
 route — `https://ledger.example.com/ledgers/acme/plaid/webhook` (the
 installer's Caddy already forwards `/ledgers/*`; the config file's own ledger
 is `/plaid/webhook`, which it does not) — on the one node that holds the
-company's banks, and restart the ledger. New link tokens carry it; run
+company's banks, and restart the ledger. New link tokens and new sandbox banks carry it; run
 `mutation { updateBankWebhooks }` (admin) once to give it to banks connected
 before (`PLAID_NO_WEBHOOK_URL` while it is unset). A node behind a home router
 cannot be reached by Plaid, so webhooks are for servers.

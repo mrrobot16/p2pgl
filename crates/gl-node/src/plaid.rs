@@ -1876,6 +1876,7 @@ impl PlaidService {
 
     /// Connect one of Plaid's sandbox test banks without Link (step 6c, for
     /// demo users): `/sandbox/public_token/create`, then the usual connect.
+    /// With a `plaid.webhookUrl`, the bank is given it as it is made.
     /// Sandbox only: refused, with nothing sent, on any other environment.
     pub(crate) async fn connect_sandbox(
         self: &Arc<Self>,
@@ -1888,15 +1889,18 @@ impl PlaidService {
         if *self.closed.read().await {
             return Err(PlaidError::Closing);
         }
+        let mut request = json!({
+            "institution_id": institution_identifier,
+            "initial_products": ["transactions"],
+        });
+        // 0.6.0 (the UI's api-gaps item 17): the bank gets `plaid.webhookUrl`
+        // at once, as one connected through Link does from its link token.
+        if let Some(url) = &self.webhook_url {
+            request["options"] = json!({ "webhook": url });
+        }
         let created: SandboxPublicToken = self
             .client
-            .call(
-                "/sandbox/public_token/create",
-                json!({
-                    "institution_id": institution_identifier,
-                    "initial_products": ["transactions"],
-                }),
-            )
+            .call("/sandbox/public_token/create", request)
             .await?;
         self.connect(created.public_token).await
     }
@@ -1962,7 +1966,8 @@ impl PlaidService {
 
     /// Have Plaid's sandbox send bank `item_id` a webhook
     /// (`/sandbox/item/fire_webhook`), `SYNC_UPDATES_AVAILABLE` by default: to
-    /// show a webhook-started sync. Sandbox only.
+    /// show a webhook-started sync. Sandbox only, and with a `plaid.webhookUrl`
+    /// (refused, nothing sent, without one).
     pub(crate) async fn fire_sandbox_webhook(
         &self,
         item_identifier: &str,
@@ -1970,6 +1975,11 @@ impl PlaidService {
     ) -> Result<(), PlaidError> {
         if self.environment != PlaidEnvironment::Sandbox {
             return Err(PlaidError::SandboxOnly);
+        }
+        // 0.6.0 (the UI's api-gaps item 16): without one, the bank has no
+        // webhook and Plaid refuses the fire (`SANDBOX_WEBHOOK_INVALID`).
+        if self.webhook_url.is_none() {
+            return Err(PlaidError::NoWebhookUrl);
         }
         check_identifier("webhook_code", webhook_code)?;
         let access_token = self.token_for_update(item_identifier).await?;
@@ -3671,6 +3681,10 @@ pub(crate) mod tests {
         let create = mock.body_of("/sandbox/public_token/create").unwrap();
         assert_eq!(create["institution_id"], "ins_109508");
         assert_eq!(create["initial_products"], json!(["transactions"]));
+        assert!(
+            create.get("options").is_none(),
+            "no webhook to give: {create}"
+        );
         assert_eq!(
             mock.body_of("/item/public_token/exchange").unwrap()["public_token"],
             "public-sandbox-from-the-sandbox"
@@ -3816,10 +3830,39 @@ pub(crate) mod tests {
         assert_eq!(update["access_token"], ACCESS_TOKEN);
     }
 
-    /// The sandbox can be asked to send a webhook; never elsewhere.
+    /// 0.6.0 (the UI's api-gaps item 17): with `plaid.webhookUrl`, a sandbox
+    /// bank is given it as it is made, as a bank connected through Link is
+    /// by its link token, so a webhook can be fired at it with no
+    /// `updateBankWebhooks` first.
+    ///
+    /// Bug-catch: WU-R111 (the sandbox connect sends no webhook).
+    #[tokio::test]
+    async fn a_sandbox_bank_is_given_the_webhook_address() {
+        let directory = tempfile::tempdir().unwrap();
+        let mock = MockPlaid::default();
+        let url = "https://ledger.example.com/ledgers/acme/plaid/webhook";
+        let with_url = PlaidConfiguration {
+            webhook_url: Some(url.to_owned()),
+            ..enabled()
+        };
+        let plaid = service_in(&mock, directory.path(), &environment(), with_url).await;
+        plaid.connect_sandbox("ins_109508").await.unwrap();
+        let create = mock.body_of("/sandbox/public_token/create").unwrap();
+        assert_eq!(create["options"], json!({ "webhook": url }));
+        assert!(
+            mock.body_of("/item/webhook/update").is_none(),
+            "no update needed"
+        );
+    }
+
+    /// The sandbox can be asked to send a webhook; never elsewhere, and
+    /// never without a `plaid.webhookUrl` (0.6.0, the UI's api-gaps item 16:
+    /// the bank has no webhook, and Plaid refuses the fire with
+    /// `SANDBOX_WEBHOOK_INVALID`), with nothing sent.
     ///
     /// Bug-catch: a demo helper reaching production asks the real Plaid to
-    /// fire webhooks at a customer's bank.
+    /// fire webhooks at a customer's bank; WU-R109 (fired without a URL), WU-R110
+    /// (on production, no URL said before sandbox only).
     #[tokio::test]
     async fn a_sandbox_webhook_can_be_fired() {
         let directory = tempfile::tempdir().unwrap();
@@ -3827,6 +3870,21 @@ pub(crate) mod tests {
         let plaid_environment = environment();
         let plaid = service(&mock, directory.path(), &plaid_environment).await;
         plaid.connect(connect_token()).await.unwrap();
+        let calls = mock.paths().len();
+        let error = plaid
+            .fire_sandbox_webhook(ITEM_IDENTIFIER, "SYNC_UPDATES_AVAILABLE")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, PlaidError::NoWebhookUrl), "{error}");
+        assert_eq!(mock.paths().len(), calls, "nothing sent without a URL");
+        plaid.close().await;
+        drop(plaid);
+
+        let with_url = PlaidConfiguration {
+            webhook_url: Some("https://ledger.example.com/ledgers/acme/plaid/webhook".to_owned()),
+            ..enabled()
+        };
+        let mut plaid = service_in(&mock, directory.path(), &plaid_environment, with_url).await;
         plaid
             .fire_sandbox_webhook(ITEM_IDENTIFIER, "SYNC_UPDATES_AVAILABLE")
             .await
@@ -3835,20 +3893,28 @@ pub(crate) mod tests {
         assert_eq!(fired["webhook_code"], "SYNC_UPDATES_AVAILABLE");
         assert_eq!(fired["access_token"], ACCESS_TOKEN);
 
-        let production = PlaidConfiguration {
-            environment: PlaidEnvironment::Production,
-            ..enabled()
-        };
-        let calls = mock.paths().len();
-        plaid.close().await;
-        drop(plaid);
-        let plaid = service_in(&mock, directory.path(), &plaid_environment, production).await;
-        let error = plaid
-            .fire_sandbox_webhook(ITEM_IDENTIFIER, "SYNC_UPDATES_AVAILABLE")
-            .await
-            .unwrap_err();
-        assert!(matches!(error, PlaidError::SandboxOnly), "{error}");
-        assert_eq!(mock.paths().len(), calls);
+        // On production, sandbox only whether or not a URL is set: with one,
+        // nothing but the sandbox check stands before the call.
+        for webhook_url in [
+            None,
+            Some("https://ledger.example.com/ledgers/acme/plaid/webhook".to_owned()),
+        ] {
+            let production = PlaidConfiguration {
+                environment: PlaidEnvironment::Production,
+                webhook_url,
+                ..enabled()
+            };
+            let calls = mock.paths().len();
+            plaid.close().await;
+            drop(plaid);
+            plaid = service_in(&mock, directory.path(), &plaid_environment, production).await;
+            let error = plaid
+                .fire_sandbox_webhook(ITEM_IDENTIFIER, "SYNC_UPDATES_AVAILABLE")
+                .await
+                .unwrap_err();
+            assert!(matches!(error, PlaidError::SandboxOnly), "{error}");
+            assert_eq!(mock.paths().len(), calls);
+        }
     }
 
     /// One webhook sync of a bank queued at a time; the next may queue once

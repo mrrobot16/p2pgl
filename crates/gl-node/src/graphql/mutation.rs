@@ -261,6 +261,16 @@ impl MutationRoot {
         Ok(true)
     }
 
+    /// Set the company's fiscal year start (011 unit 7a): `MM-DD`, a day every
+    /// year has (`02-29` refused), spaces at either end dropped. A record in
+    /// the books, so every server of the company splits its balance sheet
+    /// alike; there is no way back to none (`01-01` splits by calendar year).
+    /// Refused with `INVALID_INPUT`. Returns the start as kept. Admin only.
+    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    async fn set_fiscal_year_start(&self, context: &Context<'_>, start: String) -> Result<String> {
+        super::me::set_fiscal_year_start(context, start).await
+    }
+
     /// Write one of the UI's records (011 unit 5), dated `date` or today
     /// (UTC). `type`: `ui-` then lowercase letters, digits and `-`, at most
     /// 100 characters; `description`: 1 to 1,000 characters, no control
@@ -397,8 +407,9 @@ impl MutationRoot {
 
     /// Connect one of Plaid's sandbox test banks without Link, for demos
     /// (007 step 6c); `ins_109508` is Plaid's "First Platypus Bank". Refused
-    /// (`PLAID_SANDBOX_ONLY`) unless `plaid.environment` is `sandbox`. Admin
-    /// only.
+    /// (`PLAID_SANDBOX_ONLY`) unless `plaid.environment` is `sandbox`. With a
+    /// `plaid.webhookUrl`, the bank is given it as it is made, as a bank
+    /// connected through Link is. Admin only.
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn connect_sandbox_bank(
         &self,
@@ -419,7 +430,8 @@ impl MutationRoot {
 
     /// Have Plaid's sandbox send a bank a webhook (007 step 6d), by default
     /// `SYNC_UPDATES_AVAILABLE`, which has the node fetch it (`plaid.webhookImport`).
-    /// Sandbox only. Admin only.
+    /// Sandbox only. Needs `plaid.webhookUrl` (refused, `PLAID_NO_WEBHOOK_URL`,
+    /// without one: the bank would have no webhook). Admin only.
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn fire_sandbox_webhook(
         &self,
