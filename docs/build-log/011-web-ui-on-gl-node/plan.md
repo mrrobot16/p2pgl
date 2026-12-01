@@ -793,6 +793,59 @@ Caddyfile has no `encode`); the UI's default Transactions range on the
   under 1 KiB, gets plain JSON as today; `/health` is never compressed;
   `Vary` is set. A revert check takes the layer off.
 
+## Unit 13: the journal newest first, and pages with their total (item 13)
+
+Written before the code, for the UI to read (its api-gaps item 13).
+Decided (maintainer, 2026-11-30): the total comes in page types answered
+from one read of the books, so it always matches the page beside it; and
+`journal` lists in the order every node shares, both ways.
+
+A company's endpoint (`docs/api/schema.graphql`):
+
+```graphql
+# QueryRoot: journal gains newestFirst; its order is the shared one.
+journal(account: String, from: Date, to: Date, link: String,
+        newestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): [Transaction!]!
+
+"""`journal`'s page and the number of entries its filters match, from one read."""
+journalPage(account: String, from: Date, to: Date, link: String,
+            newestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): JournalPage!
+
+"""`register`'s page and the number of rows its filters match, from one read."""
+registerPage(account: String!, from: Date, to: Date, where: [MetadataMatch!]! = [],
+             oldestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): RegisterPage!
+
+type JournalPage {
+  entries: [Transaction!]!
+  """Entries matching the filters, before `limit` and `offset`."""
+  total: Int!
+}
+
+type RegisterPage {
+  rows: [RegisterRow!]!
+  """Rows matching the filters, before `limit` and `offset`."""
+  total: Int!
+}
+```
+
+- **The order:** date, then lamport, then txid (`display_order`, which boot
+  and `register` use). Today `journal` lists boot's order then arrival's,
+  so an entry received out of date order lists last until a restart, and
+  two nodes can disagree. The read model remembers whether its entries
+  are still in that order (a live entry dated before the last one breaks
+  it); while they are, nothing is sorted, otherwise the matching entries
+  are, per request.
+- **The total** counts what the filters keep before `limit` and `offset`,
+  in the same pass over the same read as the page. `journal` and
+  `register` stay as they are (the order fix aside); the page types are
+  new fields beside them.
+- **Weight:** as `journal` (M-45), by the page asked for.
+- **Proof:** tests as the UI's calls: an entry appended dated before the
+  others lists in its place, oldest first and newest first, the one the
+  other's reverse; `journalPage` and `registerPage` give the page and the
+  total of the filters (account, dates, link, `where`) whatever the page;
+  a page past the end is empty with the total still right.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

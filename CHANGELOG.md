@@ -14,8 +14,23 @@ break compatibility.
   level 4, to a client that asks (`Accept-Encoding`), on `/graphql`,
   `/ledgers/<name>/graphql` and `/node/graphql`; smaller answers,
   `/health`, and clients asking for neither stay plain. A long journal is
-  about 7 times smaller on the wire with gzip, 8 with brotli. README *Compressed
-  answers*.
+  about 7 times smaller on the wire with gzip, 8 with brotli. README
+  *Compressed answers*.
+- **The journal newest first, and pages with their total** (011 unit 13,
+  the UI's api-gaps item 13): `journal(newestFirst: true)`, and
+  `journalPage(…)` and `registerPage(…)`, with the same arguments as
+  `journal` and `register`, answering `{ entries total }` and `{ rows
+  total }`: the page and how many the filters match before `limit` and
+  `offset`, from one read of the books, so the count always matches the
+  page. README *Journal* and *Register*.
+
+### Fixed
+
+- **`journal` lists in the order every node shares** (011 unit 13): date,
+  then lamport, then txid, as `register` already did. It listed boot's
+  order then arrival's, so an entry a node received dated before others
+  listed last until a restart, and two nodes could list the same entries
+  differently.
 
 ## [0.6.0] — 2026-11-29
 

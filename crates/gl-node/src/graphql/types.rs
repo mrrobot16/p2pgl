@@ -170,6 +170,24 @@ pub struct RegisterRow {
     pub line_metadata: Vec<MetadataEntry>,
 }
 
+/// A page of `journal` and how many entries its filters match (011 unit
+/// 13), from one read of the books, so the two always agree.
+#[derive(SimpleObject, Debug, Clone)]
+pub struct JournalPage {
+    pub entries: Vec<Transaction>,
+    /// Entries matching the filters, before `limit` and `offset`.
+    pub total: i32,
+}
+
+/// A page of `register` and how many rows its filters match (011 unit 13),
+/// from one read of the books, so the two always agree.
+#[derive(SimpleObject, Debug, Clone)]
+pub struct RegisterPage {
+    pub rows: Vec<RegisterRow>,
+    /// Rows matching the filters, before `limit` and `offset`.
+    pub total: i32,
+}
+
 /// One of the UI's records (011 unit 5): an `event` whose type starts with
 /// `ui-`.
 #[derive(SimpleObject, Debug, Clone)]

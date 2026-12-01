@@ -668,4 +668,56 @@ to commit. The commit hash is filled in once the maintainer has committed.
   hold; the times include starting each tool.
 - **Gate:** `scripts/gate.sh` — 1,842 passed, 0 failed, 0 ignored, on the
   final state.
+- **Commit:** 9b6a6b3
+
+## 2026-11-30 — Unit 13: the journal newest first, and pages with their total (item 13)
+
+- **What changed:** `ReadModel::journal_page(filter, newest_first, limit,
+  offset)` gives the matching entries in `display_order` (date, lamport,
+  txid), newest first if asked, paged, with `total`, the count before the
+  paging, from one pass; `JournalFilter` holds `account`, `from`, `to`,
+  `link`, and `journal_with_link` is built on it. The read model notes
+  when a live entry lands out of that order (`out_of_display_order`, reset
+  by `build`) and only then sorts the matching entries. GraphQL: `journal`
+  gains `newestFirst`; `journalPage` and `registerPage` answer
+  `JournalPage { entries total }` and `RegisterPage { rows total }`, each
+  from one read, weighed like `journal`. README *Journal* and *Register*;
+  CHANGELOG *Unreleased* (*Added*, and *Fixed* for the order); the schema
+  file.
+- **Decisions (maintainer, 2026-11-30):** the total in page types from one
+  read; `journal` in the shared order both ways (it listed boot's order
+  then arrival's, so a backdated entry received live listed last until a
+  restart, and nodes could disagree).
+- **Choices made here:** `journal` and `register` stay as they were (the
+  order fix aside); the page types are fields beside them, so no client
+  breaks. A total is an `Int`, saturating at its largest.
+- **Tests:** `the_journal_lists_in_the_shared_order_with_its_total`
+  (ledger: a late, backdated entry in its place; newest first the exact
+  reverse; the total of a filter past the page);
+  `journal_page_lists_newest_first_with_its_total` and
+  `the_register_page_carries_the_filters_total` (as the UI calls them).
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R115 to
+  WU-R121; WU-R64, WU-R65 and WU-R78 re-anchored on the lines this unit
+  moved. 10 of 10 bite. After the review, WU-R115 to WU-R118 re-anchored on
+  `journal_page`'s new body, and WU-R122 to WU-R127 added; 13 of 13 bite.
+- **Review:** one Important, fixed: `reindex_directive` (boot's
+  `finalize_operator_input`, which gives hand-typed lines their real
+  lamport after `build` sorted them by a placeholder one) changed a stored
+  copy's lamport without noting the order it may break, so two hand-typed
+  entries of one date could list in `journal` against `register` until a
+  restart, the symptom this unit says is gone. It now checks the copy
+  against its neighbours (WU-R122;
+  `the_journal_follows_the_lamport_within_a_date`, which also has a
+  same-date live arrival with a lower lamport, WU-R127). From its nits:
+  `journal_page` stays lazy while the entries are in order (the page off
+  the vector, the total a count; only out of order are the matches
+  collected and sorted), with its in-order total tested (WU-R118);
+  `journalPage`, `registerPage` and `register` have their weight pinned
+  (`the_page_types_weigh_as_the_journal`, WU-R123, WU-R124); the
+  `journalPage` test asks for postings (WU-R125); the flag's doc says what
+  sets it. Left: once set, the flag stays until the next `build`, so every
+  later call sorts its matches (nearly sorted, so close to linear).
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,847 passed, 0 failed, 0 ignored, on the
+  final state.
 - **Commit:** pending.

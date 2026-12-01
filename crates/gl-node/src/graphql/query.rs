@@ -195,7 +195,9 @@ impl QueryRoot {
     /// Journal of transactions, optionally filtered (FR-2 AC4). `link`: only
     /// the entries carrying that link, written with or without its `^` (011
     /// unit 4: an invoice and its payments share one), with `account`, `from`
-    /// and `to` if given too; paged after every filter.
+    /// and `to` if given too; paged after every filter. In the order every
+    /// node shares (date, then lamport, then txid), oldest first unless
+    /// `newestFirst` (011 unit 13).
     ///
     /// Weighted by the page it returns, not as one flat scan (M-45); see
     /// [`journal_complexity`].
@@ -208,39 +210,54 @@ impl QueryRoot {
         from: Option<DateScalar>,
         to: Option<DateScalar>,
         link: Option<String>,
+        #[graphql(default)] newest_first: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> Vec<Transaction> {
-        if let Ok(ledger) = context.data::<SharedLedger>() {
-            // M-45: postings are the bulk of a row (up to 1,000 each), so they
-            // are materialized only when the query selects them. The weight
-            // charges them only when selected, and this keeps the two in step.
-            let with_postings = context.look_ahead().field("postings").exists();
-            let service = ledger.read().await;
-            let entries = service.read_model().journal_with_link(
-                account.as_deref(),
-                from.map(|date| date.0),
-                to.map(|date| date.0),
-                link.as_deref()
-                    .map(|link| link.strip_prefix('^').unwrap_or(link)),
-                clamp_journal_limit(limit),
-                clamp_journal_offset(offset),
-            );
-            // M-45: the read model already holds each row's content id; the
-            // old path cloned the whole transaction and re-hashed it per row.
-            entries
-                .into_iter()
-                .map(|entry| {
-                    transaction_to_graphql(
-                        &entry.transaction,
-                        entry.transaction_identifier.clone(),
-                        with_postings,
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        }
+        let filter = JournalArguments {
+            account,
+            from,
+            to,
+            link,
+        };
+        // M-45: postings are the bulk of a row (up to 1,000 each), so they
+        // are materialized only when the query selects them. The weight
+        // charges them only when selected, and this keeps the two in step.
+        let with_postings = context.look_ahead().field("postings").exists();
+        journal_page(context, &filter, newest_first, limit, offset, with_postings)
+            .await
+            .entries
+    }
+
+    /// `journal`'s page and how many entries its filters match before
+    /// `limit` and `offset` (011 unit 13), from one read of the books, so the
+    /// total always matches the page. Weighed like `journal`. Any key.
+    #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
+    #[allow(clippy::too_many_arguments)]
+    async fn journal_page(
+        &self,
+        context: &Context<'_>,
+        account: Option<String>,
+        from: Option<DateScalar>,
+        to: Option<DateScalar>,
+        link: Option<String>,
+        #[graphql(default)] newest_first: bool,
+        #[graphql(default = 100)] limit: i32,
+        #[graphql(default = 0)] offset: i32,
+    ) -> super::types::JournalPage {
+        let filter = JournalArguments {
+            account,
+            from,
+            to,
+            link,
+        };
+        // M-45, as `journal`: postings only when selected.
+        let with_postings = context
+            .look_ahead()
+            .field("entries")
+            .field("postings")
+            .exists();
+        journal_page(context, &filter, newest_first, limit, offset, with_postings).await
     }
 
     /// Look up a single transaction by its content hash.
@@ -350,6 +367,35 @@ impl QueryRoot {
         #[graphql(default = 0)] offset: i32,
     ) -> async_graphql::Result<Vec<super::types::RegisterRow>> {
         super::register::register(
+            context,
+            account,
+            from,
+            to,
+            matches,
+            oldest_first,
+            limit,
+            offset,
+        )
+        .await
+    }
+
+    /// `register`'s page and how many rows its filters match before `limit`
+    /// and `offset` (011 unit 13), from one read of the books, so the total
+    /// always matches the page. Weighed like `journal`. Any key.
+    #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
+    #[allow(clippy::too_many_arguments)]
+    async fn register_page(
+        &self,
+        context: &Context<'_>,
+        account: String,
+        from: Option<DateScalar>,
+        to: Option<DateScalar>,
+        #[graphql(name = "where", default)] matches: Vec<super::types::MetadataMatch>,
+        #[graphql(default)] oldest_first: bool,
+        #[graphql(default = 100)] limit: i32,
+        #[graphql(default = 0)] offset: i32,
+    ) -> async_graphql::Result<super::types::RegisterPage> {
+        super::register::register_page(
             context,
             account,
             from,
@@ -733,6 +779,64 @@ pub(super) fn journal_complexity(limit: i32, child_complexity: usize) -> usize {
     HEAVY_RESOLVER_COMPLEXITY.max(hundreds.saturating_mul(child_complexity.saturating_add(1)))
 }
 
+/// `journal`'s filters as the GraphQL arguments give them (011 unit 13).
+struct JournalArguments {
+    account: Option<String>,
+    from: Option<DateScalar>,
+    to: Option<DateScalar>,
+    link: Option<String>,
+}
+
+/// The page of the journal `filter` keeps and how many entries it matches,
+/// from one read of the books (011 unit 13): `journal` and `journalPage`.
+/// `link` is taken with or without its `^`.
+async fn journal_page(
+    context: &Context<'_>,
+    filter: &JournalArguments,
+    newest_first: bool,
+    limit: i32,
+    offset: i32,
+    with_postings: bool,
+) -> super::types::JournalPage {
+    let Ok(ledger) = context.data::<SharedLedger>() else {
+        return super::types::JournalPage {
+            entries: Vec::new(),
+            total: 0,
+        };
+    };
+    let service = ledger.read().await;
+    let page = service.read_model().journal_page(
+        &ledger::read_model::JournalFilter {
+            account: filter.account.as_deref(),
+            from: filter.from.as_ref().map(|date| date.0),
+            to: filter.to.as_ref().map(|date| date.0),
+            link: filter
+                .link
+                .as_deref()
+                .map(|link| link.strip_prefix('^').unwrap_or(link)),
+        },
+        newest_first,
+        clamp_journal_limit(limit),
+        clamp_journal_offset(offset),
+    );
+    // M-45: the read model already holds each row's content id; the old
+    // path cloned the whole transaction and re-hashed it per row.
+    super::types::JournalPage {
+        entries: page
+            .entries
+            .into_iter()
+            .map(|entry| {
+                transaction_to_graphql(
+                    &entry.transaction,
+                    entry.transaction_identifier.clone(),
+                    with_postings,
+                )
+            })
+            .collect(),
+        total: i32::try_from(page.total).unwrap_or(i32::MAX),
+    }
+}
+
 /// Clamp GraphQL `limit` to `[0, MAXIMUM_JOURNAL_LIMIT]` before the `i32 as usize` cast.
 pub(super) fn clamp_journal_limit(limit: i32) -> usize {
     limit.clamp(0, MAXIMUM_JOURNAL_LIMIT) as usize
@@ -987,6 +1091,43 @@ mod tests {
     /// are admitted.
     #[tokio::test]
     async fn accounts_is_rationed_like_the_other_reports() {
+        accounts_like_reports().await;
+    }
+
+    /// 011 unit 13 (found in review): `journalPage` and `registerPage`
+    /// weigh as `journal` does — eight aliased full pages with postings are
+    /// refused (M-45), and even a page of nothing but its `total`, which is
+    /// one whole scan, is rationed like a report; `register` likewise
+    /// (unit 6 left its weight unpinned).
+    ///
+    /// Bug-catch: WU-R123 (`journalPage` unweighed), WU-R124 (`registerPage`
+    /// unweighed).
+    #[tokio::test]
+    async fn the_page_types_weigh_as_the_journal() {
+        let full = format!("journalPage(limit: 10000) {{ entries {{ {POSTINGS_SELECTION} }} }}");
+        let refused = aliased(8, &full).await;
+        assert!(
+            refused_on_complexity(&refused),
+            "eight aliased full journal pages with postings: {refused:?}"
+        );
+        let per_request = GRAPHQL_MAXIMUM_COMPLEXITY / HEAVY_RESOLVER_COMPLEXITY;
+        for field in [
+            "journalPage { total }",
+            r#"registerPage(account: "Assets:Bank") { total }"#,
+            r#"register(account: "Assets:Bank") { id }"#,
+        ] {
+            let admitted = aliased(per_request, field).await;
+            assert!(admitted.is_empty(), "{per_request} × {field}: {admitted:?}");
+            let refused = aliased(per_request + 1, field).await;
+            assert!(
+                refused_on_complexity(&refused),
+                "{} × {field} must be refused on complexity, got: {refused:?}",
+                per_request + 1
+            );
+        }
+    }
+
+    async fn accounts_like_reports() {
         let per_request = GRAPHQL_MAXIMUM_COMPLEXITY / HEAVY_RESOLVER_COMPLEXITY;
         let admitted = aliased(per_request, "accounts { name }").await;
         assert!(admitted.is_empty(), "{per_request}: {admitted:?}");

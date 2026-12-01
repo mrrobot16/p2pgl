@@ -514,8 +514,24 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 | `from` | Start date (inclusive) | `from: \"2024-01-01\"` |
 | `to` | End date (inclusive) | `to: \"2024-12-31\"` |
 | `link` | Only the entries carrying this link, with or without its `^` (an invoice and its payments share one); with the other filters if given, paged after them | `link: \"inv-1042\"` |
+| `newestFirst` | Newest first (default: oldest first). Either way the order every node shares: date, then lamport, then txid, so an entry that reaches a node late takes its place | `newestFirst: true` |
 | `limit` | Max results (default: 100) | `limit: 50` |
 | `offset` | Skip N results (for pagination) | `offset: 20` |
+
+`journalPage(…)` takes the same arguments and answers `{ entries total }`:
+the page, and how many entries the filters match before `limit` and
+`offset`, from one read of the books, so the count always matches the page
+(*1 - 100 of N*). `registerPage(…)` does the same for `register`, as
+`{ rows total }`.
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "{ journalPage(newestFirst: true, limit: 100) { total entries { txid date narration } } }"
+  }'
+```
 
 ---
 
@@ -550,6 +566,8 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   writes one per entry, and a correction (entry 014) may reuse one. A line of the account twice in one entry is two rows.
 - `from`, `to`, `limit` and `offset` as for `journal`, paged after the
   filters, and weighed like it.
+- **`registerPage`**: the page and the number of rows the filters match,
+  `{ rows total }`, from one read (see `journalPage`).
 
 ---
 

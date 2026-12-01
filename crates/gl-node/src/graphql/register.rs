@@ -12,7 +12,7 @@ use super::query::{
     shown_metadata,
 };
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
-use super::types::{Amount, MetadataMatch, RegisterRow};
+use super::types::{Amount, MetadataMatch, RegisterPage, RegisterRow};
 use super::SharedLedger;
 
 /// The node's own (envelope) keys, which a filter never matches.
@@ -91,31 +91,66 @@ pub(super) async fn register(
     limit: i32,
     offset: i32,
 ) -> Result<Vec<RegisterRow>> {
+    Ok(register_page(
+        context,
+        account,
+        from,
+        to,
+        matches,
+        oldest_first,
+        limit,
+        offset,
+    )
+    .await?
+    .rows)
+}
+
+/// `register`'s page and how many rows its filters match (011 unit 13),
+/// from one read of the books.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn register_page(
+    context: &Context<'_>,
+    account: String,
+    from: Option<DateScalar>,
+    to: Option<DateScalar>,
+    matches: Vec<MetadataMatch>,
+    oldest_first: bool,
+    limit: i32,
+    offset: i32,
+) -> Result<RegisterPage> {
     let Ok(ledger) = context.data::<SharedLedger>() else {
-        return Ok(Vec::new());
+        return Ok(RegisterPage {
+            rows: Vec::new(),
+            total: 0,
+        });
     };
     let service = ledger.read().await;
     let lines = service
         .read_model()
         .try_register_lines(&account)
         .map_err(|error| out_of_range_error("register", error))?;
-    let kept = lines.iter().filter(|line| {
-        let date = line.transaction.date;
-        from.as_ref().is_none_or(|from| date >= from.0)
-            && to.as_ref().is_none_or(|to| date <= to.0)
-            && carries(line, &matches)
-    });
-    let page = |rows: Box<dyn Iterator<Item = &RegisterLine<'_>> + '_>| -> Vec<RegisterRow> {
+    let kept: Vec<&RegisterLine<'_>> = lines
+        .iter()
+        .filter(|line| {
+            let date = line.transaction.date;
+            from.as_ref().is_none_or(|from| date >= from.0)
+                && to.as_ref().is_none_or(|to| date <= to.0)
+                && carries(line, &matches)
+        })
+        .collect();
+    let total = i32::try_from(kept.len()).unwrap_or(i32::MAX);
+    let page = |rows: Box<dyn Iterator<Item = &&RegisterLine<'_>> + '_>| -> Vec<RegisterRow> {
         rows.skip(clamp_journal_offset(offset))
             .take(clamp_journal_limit(limit))
             .map(|line| row(&account, line))
             .collect()
     };
-    Ok(if oldest_first {
-        page(Box::new(kept))
+    let rows = if oldest_first {
+        page(Box::new(kept.iter()))
     } else {
-        page(Box::new(kept.rev()))
-    })
+        page(Box::new(kept.iter().rev()))
+    };
+    Ok(RegisterPage { rows, total })
 }
 
 #[cfg(test)]
@@ -396,5 +431,73 @@ mod tests {
         assert!(rows(&node, json!({ "account": "Assets:Nowhere" }))
             .await
             .is_empty());
+    }
+
+    /// 011 unit 13 (the UI's api-gaps item 13): `registerPage` gives the
+    /// register's page and how many rows its filters match — dates, a
+    /// dimension, both orders — whatever the page, past its end too, with
+    /// the rows `register` gives for the same arguments.
+    ///
+    /// Bug-catch: WU-R121 (the total counted after the paging).
+    #[tokio::test]
+    async fn the_register_page_carries_the_filters_total() {
+        const PAGE: &str = "query($account: String!, $from: Date, $where: [MetadataMatch!]!, \
+            $oldestFirst: Boolean!, $limit: Int!, $offset: Int!) { registerPage(account: \
+            $account, from: $from, where: $where, oldestFirst: $oldestFirst, limit: $limit, \
+            offset: $offset) { total rows { narration balance { number } } } }";
+        let node = node(true, None);
+        books(&node).await;
+        let page = |variables: Value| {
+            let node = &node;
+            async move {
+                let mut variables = variables;
+                let defaults = json!({ "account": "Assets:Bank", "where": [],
+                    "oldestFirst": false, "limit": 100, "offset": 0 });
+                for (key, value) in defaults.as_object().expect("defaults") {
+                    variables
+                        .as_object_mut()
+                        .expect("variables")
+                        .entry(key.clone())
+                        .or_insert(value.clone());
+                }
+                let body = send(node, PAGE, variables).await;
+                let page = body["data"]["registerPage"].clone();
+                assert!(page["rows"].is_array(), "registerPage: {body}");
+                page
+            }
+        };
+        let page_narrations = |page: &Value| -> Vec<String> {
+            page["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .map(|row| row["narration"].as_str().expect("narration").to_owned())
+                .collect()
+        };
+
+        let first = page(json!({ "limit": 2 })).await;
+        assert_eq!(page_narrations(&first), ["Second sale", "Grout"]);
+        assert_eq!(first["total"], 4, "every row, not the page's two");
+        let oldest = page(json!({ "oldestFirst": true, "limit": 1, "offset": 1 })).await;
+        assert_eq!(page_narrations(&oldest), ["Tile"]);
+        assert_eq!(oldest["total"], 4);
+        let since = page(json!({ "from": "2026-01-10", "limit": 1 })).await;
+        assert_eq!(since["total"], 3, "Tile, Grout and the second sale");
+        let project = page(
+            json!({ "where": [{ "key": "ui-dim-project", "value": "P-104" }],
+            "offset": 5 }),
+        )
+        .await;
+        assert_eq!(
+            page_narrations(&project),
+            Vec::<String>::new(),
+            "past the end"
+        );
+        assert_eq!(project["total"], 1, "the filter's one row");
+        assert_eq!(
+            page_narrations(&page(json!({})).await),
+            narrations(&rows(&node, json!({})).await),
+            "the rows register gives"
+        );
     }
 }

@@ -211,3 +211,102 @@ async fn journal_gives_the_entries_carrying_a_link() {
             .is_empty()
     );
 }
+
+/// 011 unit 13 (the UI's api-gaps item 13), as the Transactions list calls
+/// it: `journalPage` lists in the order every node shares — an entry
+/// appended dated before the others lists in its place — oldest first, or
+/// newest first as the exact reverse, and `total` is how many entries the
+/// filters match whatever the page, past its end too; `journal` lists as
+/// its page does.
+///
+/// Bug-catch: WU-R119 (`newestFirst` dropped on its way to the read model),
+/// WU-R120 (the page's total counted after the paging),
+/// WU-R125 (the postings look-ahead missing `entries`, serving none).
+#[tokio::test]
+async fn journal_page_lists_newest_first_with_its_total() {
+    const PAGE: &str = "query($link: String, $newestFirst: Boolean!, $limit: Int!, \
+        $offset: Int!) { journalPage(link: $link, newestFirst: $newestFirst, \
+        limit: $limit, offset: $offset) { total entries { narration date postings { account } } } }";
+    let node = node(true, None);
+    open(&node, &["Assets:Bank", "Income:Sales"]).await;
+    for (narration, date, links) in [
+        ("March sale", "2026-03-01", vec!["inv-9"]),
+        ("April sale", "2026-04-01", vec!["inv-9"]),
+        ("January sale, entered late", "2026-01-15", vec!["inv-9"]),
+        ("Unlinked February sale", "2026-02-01", vec![]),
+    ] {
+        let mut input = entry(narration, "Income:Sales", &links, &[], &[]);
+        input["date"] = json!(date);
+        let body = send(&node, APPEND, json!({ "input": input })).await;
+        assert!(body["errors"].is_null(), "{body}");
+    }
+    let page = |link: Option<&'static str>, newest_first: bool, limit: i32, offset: i32| {
+        let node = &node;
+        async move {
+            let body = send(
+                node,
+                PAGE,
+                json!({ "link": link, "newestFirst": newest_first, "limit": limit,
+                    "offset": offset }),
+            )
+            .await;
+            let page = &body["data"]["journalPage"];
+            // Postings come with each entry when asked for (M-45's look-ahead
+            // through `entries`).
+            for entry in page["entries"].as_array().into_iter().flatten() {
+                assert_eq!(
+                    entry["postings"].as_array().map(Vec::len),
+                    Some(2),
+                    "postings selected: {entry}"
+                );
+            }
+            let narrations: Vec<String> = page["entries"]
+                .as_array()
+                .unwrap_or_else(|| panic!("journalPage: {body}"))
+                .iter()
+                .map(|row| row["narration"].as_str().expect("narration").to_owned())
+                .collect();
+            (narrations, page["total"].as_i64().expect("total"))
+        }
+    };
+    let oldest = [
+        "January sale, entered late",
+        "Unlinked February sale",
+        "March sale",
+        "April sale",
+    ];
+    assert_eq!(
+        page(None, false, 100, 0).await,
+        (oldest.map(str::to_owned).to_vec(), 4)
+    );
+    let mut newest = oldest.map(str::to_owned).to_vec();
+    newest.reverse();
+    assert_eq!(
+        page(None, true, 100, 0).await,
+        (newest, 4),
+        "the exact reverse"
+    );
+    assert_eq!(
+        page(Some("inv-9"), true, 2, 0).await,
+        (vec!["April sale".to_owned(), "March sale".to_owned()], 3),
+        "the link's three, the newest two on the page"
+    );
+    assert_eq!(
+        page(Some("inv-9"), true, 2, 2).await,
+        (vec!["January sale, entered late".to_owned()], 3)
+    );
+    assert_eq!(
+        page(Some("inv-9"), true, 2, 10).await,
+        (Vec::new(), 3),
+        "past the end"
+    );
+    assert_eq!(
+        journal(&node, json!({ "limit": 100, "offset": 0 }))
+            .await
+            .iter()
+            .map(|row| row["narration"].as_str().expect("narration").to_owned())
+            .collect::<Vec<_>>(),
+        oldest,
+        "journal lists as its page does"
+    );
+}

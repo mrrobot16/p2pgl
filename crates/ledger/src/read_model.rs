@@ -600,8 +600,16 @@ pub struct ReadModel {
     /// construction (see [`ExactSum`]), so it always equals a fresh fold of
     /// the whole set in any order (H-17).
     account_balances: HashMap<String, ExactBalances>,
-    /// Transactions indexed by txid, sorted by (date, lamport, txid).
+    /// Transactions indexed by txid: sorted by (date, lamport, txid) at
+    /// [`Self::build`], then each live one appended in arrival order.
     transactions: Vec<IndexedTransaction>,
+    /// Whether the vector may have left [`display_order`] (011 unit 13): a live
+    /// transaction appended before the last one (an earlier date, or the same
+    /// date with a lower lamport or txid), or a stored copy whose lamport
+    /// [`Self::reindex_directive`] changed past a neighbour's. Then
+    /// [`Self::journal_page`] sorts what it lists; while not, the vector is in
+    /// that order already. Cleared only by [`Self::build`].
+    out_of_display_order: bool,
     /// Transaction lookup by txid.
     transaction_identifier_index: HashMap<String, usize>,
     /// Postings index: `account → [txid]`.
@@ -631,6 +639,7 @@ impl ReadModel {
             account_balances: HashMap::new(),
             transactions: Vec::new(),
             transaction_identifier_index: HashMap::new(),
+            out_of_display_order: false,
             account_postings: HashMap::new(),
             posting_dates: HashMap::new(),
             over_cap_postings: 0,
@@ -651,6 +660,7 @@ impl ReadModel {
 
         // Sort transactions by display order (date, lamport, txid).
         model.transactions.sort_by(display_order);
+        model.out_of_display_order = false;
 
         // Rebuild txid_index after sorting.
         model.transaction_identifier_index.clear();
@@ -707,14 +717,23 @@ impl ReadModel {
                     .insert(transaction.date);
             }
 
-            // Store the transaction.
+            // Store the transaction, noting when it lands out of the shared
+            // order (011 unit 13).
+            let indexed = IndexedTransaction {
+                transaction_identifier: transaction_identifier.clone(),
+                transaction: transaction.clone(),
+            };
+            if self
+                .transactions
+                .last()
+                .is_some_and(|last| display_order(last, &indexed).is_gt())
+            {
+                self.out_of_display_order = true;
+            }
             let index = self.transactions.len();
             self.transaction_identifier_index
                 .insert(transaction_identifier.clone(), index);
-            self.transactions.push(IndexedTransaction {
-                transaction_identifier,
-                transaction: transaction.clone(),
-            });
+            self.transactions.push(indexed);
         }
     }
 
@@ -744,6 +763,20 @@ impl ReadModel {
                     "reindex_directive is for an envelope change; the body is the txid"
                 );
                 self.transactions[index].transaction = transaction.clone();
+                // 011 unit 13: the envelope holds the lamport, which the
+                // shared order sorts on — boot sorts hand-typed lines by a
+                // placeholder one, then finalizes them here — so the copy
+                // may now stand out of order with a neighbour.
+                let here = &self.transactions[index];
+                let before = index
+                    .checked_sub(1)
+                    .and_then(|previous| self.transactions.get(previous));
+                let after = self.transactions.get(index + 1);
+                if before.is_some_and(|before| display_order(before, here).is_gt())
+                    || after.is_some_and(|after| display_order(here, after).is_gt())
+                {
+                    self.out_of_display_order = true;
+                }
             }
             None => self.index_directive(directive),
         }
@@ -1107,45 +1140,108 @@ impl ReadModel {
         limit: usize,
         offset: usize,
     ) -> Vec<&IndexedTransaction> {
-        let filtered = self.transactions.iter().filter(|indexed| {
-            if let Some(link) = link {
-                if !indexed
-                    .transaction
-                    .links
-                    .iter()
-                    .any(|carried| carried == link)
-                {
-                    return false;
-                }
-            }
-            // Date range filter.
-            if let Some(from) = from {
-                if indexed.transaction.date < from {
-                    return false;
-                }
-            }
-            if let Some(to) = to {
-                if indexed.transaction.date > to {
-                    return false;
-                }
-            }
-            // Account filter.
-            if let Some(account) = account {
-                if !indexed
-                    .transaction
+        self.journal_page(
+            &JournalFilter {
+                account,
+                from,
+                to,
+                link,
+            },
+            false,
+            limit,
+            offset,
+        )
+        .entries
+    }
+
+    /// The journal's entries matching `filter` (011 unit 13), in the order
+    /// every node shares ([`display_order`]: date, then lamport, then txid),
+    /// newest first if `newest_first`, paged after the filters, with how many
+    /// the filters match before the paging: the page and its total from one
+    /// pass over one state of the books.
+    pub fn journal_page(
+        &self,
+        filter: &JournalFilter<'_>,
+        newest_first: bool,
+        limit: usize,
+        offset: usize,
+    ) -> JournalPage<'_> {
+        let matching = || {
+            self.transactions
+                .iter()
+                .filter(|indexed| filter.keeps(indexed))
+        };
+        // In order already (the usual case): the page straight off the
+        // vector, nothing collected but the page, and the total a count.
+        // Otherwise the matching entries are sorted first.
+        let (entries, total) = if self.out_of_display_order {
+            let mut sorted: Vec<&IndexedTransaction> = matching().collect();
+            sorted.sort_by(|first, second| display_order(first, second));
+            let total = sorted.len();
+            (
+                page_of(sorted.into_iter(), newest_first, offset, limit),
+                total,
+            )
+        } else {
+            (
+                page_of(matching(), newest_first, offset, limit),
+                matching().count(),
+            )
+        };
+        JournalPage { entries, total }
+    }
+}
+
+/// `limit` entries after `offset`, from the newest end if `newest_first`.
+fn page_of<'a>(
+    entries: impl DoubleEndedIterator<Item = &'a IndexedTransaction>,
+    newest_first: bool,
+    offset: usize,
+    limit: usize,
+) -> Vec<&'a IndexedTransaction> {
+    if newest_first {
+        entries.rev().skip(offset).take(limit).collect()
+    } else {
+        entries.skip(offset).take(limit).collect()
+    }
+}
+
+/// What [`ReadModel::journal_page`] keeps (011 unit 13): with `link`, the
+/// entries carrying it; with `from` and `to`, those dated between them,
+/// inclusive; with `account`, those with a line on it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JournalFilter<'a> {
+    pub account: Option<&'a str>,
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    pub link: Option<&'a str>,
+}
+
+/// A page of the journal and how many entries its filter matches before
+/// the paging (011 unit 13).
+#[derive(Debug, Clone)]
+pub struct JournalPage<'a> {
+    pub entries: Vec<&'a IndexedTransaction>,
+    pub total: usize,
+}
+
+impl JournalFilter<'_> {
+    fn keeps(&self, indexed: &IndexedTransaction) -> bool {
+        let transaction = &indexed.transaction;
+        self.link
+            .is_none_or(|link| transaction.links.iter().any(|carried| carried == link))
+            && self.from.is_none_or(|from| transaction.date >= from)
+            && self.to.is_none_or(|to| transaction.date <= to)
+            && self.account.is_none_or(|account| {
+                transaction
                     .postings
                     .iter()
                     .any(|posting| posting.account == account)
-                {
-                    return false;
-                }
-            }
-            true
-        });
-
-        filtered.skip(offset).take(limit).collect()
+            })
     }
+}
 
+impl ReadModel {
     /// Look up a single transaction by txid.
     pub fn transaction(&self, transaction_identifier: &str) -> Option<&IndexedTransaction> {
         self.transaction_identifier_index
@@ -2544,6 +2640,146 @@ mod tests {
         assert_eq!(
             batched.entries[1].as_ref().unwrap().balances.get("USD"),
             Some(&dec!(1500))
+        );
+    }
+
+    /// 011 unit 13: the journal lists in the order every node shares (date,
+    /// then lamport, then txid) however its entries arrived — an entry dated
+    /// before the others, received live, lists in its place, not last —
+    /// oldest first or, with `newest_first`, its exact reverse; and with
+    /// its page, how many entries the filters match, whatever the page.
+    ///
+    /// Bug-catch: WU-R115 (a live entry out of date order never noticed),
+    /// WU-R116 (the noticed entries never sorted), WU-R117 (`newest_first`
+    /// ignored), WU-R126 (the total counted after the paging, entries sorted).
+    #[test]
+    fn the_journal_lists_in_the_shared_order_with_its_total() {
+        let cash = |day: u32, narration: &str| {
+            make_transaction(
+                make_date(2024, 1, day),
+                narration,
+                vec![
+                    ("Assets:Cash", dec!(10), "USD"),
+                    ("Equity:Opening", dec!(-10), "USD"),
+                ],
+            )
+        };
+        let mut model = ReadModel::build(&[cash(25, "25th"), cash(20, "20th")]);
+        model.index_directive(&cash(10, "10th, arrived late"));
+        model.index_directive(&make_transaction(
+            make_date(2024, 1, 30),
+            "30th, food",
+            vec![
+                ("Expenses:Food", dec!(5), "USD"),
+                ("Assets:Bank", dec!(-5), "USD"),
+            ],
+        ));
+        let narrations = |page: &JournalPage<'_>| -> Vec<String> {
+            page.entries
+                .iter()
+                .map(|entry| entry.transaction.narration.clone().unwrap_or_default())
+                .collect()
+        };
+        let every = JournalFilter::default();
+        let oldest = model.journal_page(&every, false, 100, 0);
+        assert_eq!(
+            narrations(&oldest),
+            ["10th, arrived late", "20th", "25th", "30th, food"]
+        );
+        assert_eq!(oldest.total, 4);
+        let newest = model.journal_page(&every, true, 100, 0);
+        let mut reversed = narrations(&oldest);
+        reversed.reverse();
+        assert_eq!(narrations(&newest), reversed, "the exact reverse");
+        assert_eq!(
+            model
+                .journal(None, None, None, 100, 0)
+                .iter()
+                .map(|entry| entry.transaction.narration.clone().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            narrations(&oldest),
+            "journal lists as its page does"
+        );
+
+        let cash_only = JournalFilter {
+            account: Some("Assets:Cash"),
+            ..JournalFilter::default()
+        };
+        let page = model.journal_page(&cash_only, true, 2, 1);
+        assert_eq!(narrations(&page), ["20th", "10th, arrived late"]);
+        assert_eq!(page.total, 3, "the filter's count, not the page's");
+        let past_the_end = model.journal_page(&cash_only, true, 2, 10);
+        assert!(past_the_end.entries.is_empty());
+        assert_eq!(past_the_end.total, 3);
+    }
+
+    /// 011 unit 13 (found in review): the shared order sorts on the lamport
+    /// too, within a date. A live entry of the same date with a lower lamport
+    /// takes its place; and when boot's placeholder lamports of hand-typed
+    /// lines are finalized ([`ReadModel::reindex_directive`]) in an order
+    /// that turns two entries around, the journal follows — as `register`,
+    /// which sorts on every call, always did — without a restart.
+    ///
+    /// Bug-catch: WU-R122 (a finalized lamport never noticed), WU-R118 (the
+    /// total counted after the paging, entries in order), WU-R127 (a
+    /// same-date arrival judged by its date alone).
+    #[test]
+    fn the_journal_follows_the_lamport_within_a_date() {
+        let stamped = |narration: &str, lamport: u64| {
+            let mut directive = make_transaction(
+                make_date(2024, 3, 1),
+                narration,
+                vec![
+                    ("Assets:Cash", dec!(10), "USD"),
+                    ("Equity:Opening", dec!(-10), "USD"),
+                ],
+            );
+            if let Directive::Transaction(transaction) = &mut directive {
+                transaction
+                    .metadata
+                    .insert("openledger-lamport".to_owned(), lamport.to_string());
+            }
+            directive
+        };
+        let journal = |model: &ReadModel| -> Vec<String> {
+            model
+                .journal_page(&JournalFilter::default(), false, 100, 0)
+                .entries
+                .iter()
+                .map(|entry| entry.transaction.narration.clone().unwrap_or_default())
+                .collect()
+        };
+        let register = |model: &ReadModel| -> Vec<String> {
+            model
+                .try_register_lines("Assets:Cash")
+                .expect("in range")
+                .iter()
+                .map(|line| line.transaction.narration.clone().unwrap_or_default())
+                .collect()
+        };
+
+        let mut model = ReadModel::build(&[stamped("ninth", 9)]);
+        model.index_directive(&stamped("third, arrived late", 3));
+        assert_eq!(journal(&model), ["third, arrived late", "ninth"]);
+
+        // Boot: two hand-typed lines share a placeholder lamport, so the
+        // txid orders them; finalizing gives the one listed second the lower.
+        let mut model = ReadModel::build(&[stamped("one", 5), stamped("two", 5)]);
+        let booted = journal(&model);
+        assert_eq!(booted, register(&model));
+        // In order (nothing out of place yet): the page off the vector, and
+        // the total still every match.
+        let in_order = model.journal_page(&JournalFilter::default(), true, 1, 0);
+        assert_eq!(in_order.entries.len(), 1);
+        assert_eq!(in_order.total, 2, "the total in order, not the page's");
+        model.reindex_directive(&stamped(&booted[1], 6));
+        model.reindex_directive(&stamped(&booted[0], 7));
+        assert_eq!(model.transactions.len(), 2, "reindexed, not added");
+        assert_eq!(journal(&model), [booted[1].clone(), booted[0].clone()]);
+        assert_eq!(
+            journal(&model),
+            register(&model),
+            "journal and register agree"
         );
     }
 

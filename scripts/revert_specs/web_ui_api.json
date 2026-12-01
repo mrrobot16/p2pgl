@@ -928,8 +928,8 @@
   },
   "WU-R64-journal-link-ignored": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "                    .any(|carried| carried == link)\n",
-    "new": "                    .any(|carried| carried == link || true)\n",
+    "old": "            .is_none_or(|link| transaction.links.iter().any(|carried| carried == link))\n",
+    "new": "            .is_none_or(|link| transaction.links.iter().any(|carried| carried == link || true))\n",
     "runs": [
       [
         "-p",
@@ -942,8 +942,8 @@
   },
   "WU-R65-journal-link-caret-kept": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "                    .map(|link| link.strip_prefix('^').unwrap_or(link)),\n",
-    "new": "                    .map(|link| link),\n",
+    "old": "                .map(|link| link.strip_prefix('^').unwrap_or(link)),\n",
+    "new": "                .map(|link| link),\n",
     "runs": [
       [
         "-p",
@@ -1125,8 +1125,8 @@
   },
   "WU-R78-register-oldest-first-by-default": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "    Ok(if oldest_first {\n",
-    "new": "    Ok(if !oldest_first {\n",
+    "old": "    let rows = if oldest_first {\n",
+    "new": "    let rows = if !oldest_first {\n",
     "runs": [
       [
         "-p",
@@ -1663,6 +1663,181 @@
         "--bin",
         "gl-node",
         "a_small_answer_and_health_stay_plain"
+      ]
+    ]
+  },
+  "WU-R115-late-entry-out-of-order-unnoticed": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                .is_some_and(|last| display_order(last, &indexed).is_gt())\n            {\n                self.out_of_display_order = true;\n",
+    "new": "                .is_some_and(|last| display_order(last, &indexed).is_gt())\n            {\n                self.out_of_display_order = false;\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_journal_lists_in_the_shared_order_with_its_total"
+      ]
+    ]
+  },
+  "WU-R116-journal-never-sorted": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            sorted.sort_by(|first, second| display_order(first, second));\n",
+    "new": "            sorted.sort_by(|_, _| std::cmp::Ordering::Equal);\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_journal_lists_in_the_shared_order_with_its_total"
+      ]
+    ]
+  },
+  "WU-R117-newest-first-ignored": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "    if newest_first {\n        entries.rev()",
+    "new": "    if false && newest_first {\n        entries.rev()",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_journal_lists_in_the_shared_order_with_its_total"
+      ]
+    ]
+  },
+  "WU-R118-journal-total-after-paging": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                matching().count(),\n",
+    "new": "                matching().count().saturating_sub(offset).min(limit),\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_journal_follows_the_lamport_within_a_date"
+      ]
+    ]
+  },
+  "WU-R119-graphql-newest-first-dropped": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        newest_first,\n        clamp_journal_limit(limit),\n        clamp_journal_offset(offset),\n    );\n",
+    "new": "        false,\n        clamp_journal_limit(limit),\n        clamp_journal_offset(offset),\n    );\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "journal_page_lists_newest_first_with_its_total"
+      ]
+    ]
+  },
+  "WU-R120-journal-page-total-capped-by-page": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        total: i32::try_from(page.total).unwrap_or(i32::MAX),\n",
+    "new": "        total: i32::try_from(page.total.min(clamp_journal_limit(limit))).unwrap_or(i32::MAX),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "journal_page_lists_newest_first_with_its_total"
+      ]
+    ]
+  },
+  "WU-R121-register-page-total-capped-by-page": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "    let total = i32::try_from(kept.len()).unwrap_or(i32::MAX);\n",
+    "new": "    let total = i32::try_from(kept.len().min(clamp_journal_limit(limit))).unwrap_or(i32::MAX);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_register_page_carries_the_filters_total"
+      ]
+    ]
+  },
+  "WU-R122-finalized-lamport-unnoticed": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    || after.is_some_and(|after| display_order(here, after).is_gt())\n                {\n                    self.out_of_display_order = true;\n",
+    "new": "                    || after.is_some_and(|after| display_order(here, after).is_gt())\n                {\n                    self.out_of_display_order = false;\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_journal_follows_the_lamport_within_a_date"
+      ]
+    ]
+  },
+  "WU-R123-journal-page-unweighed": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "    /// total always matches the page. Weighed like `journal`. Any key.\n    #[graphql(complexity = \"journal_complexity(limit, child_complexity)\")]\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
+    "new": "    /// total always matches the page. Weighed like `journal`. Any key.\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_page_types_weigh_as_the_journal"
+      ]
+    ]
+  },
+  "WU-R124-register-page-unweighed": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "    /// always matches the page. Weighed like `journal`. Any key.\n    #[graphql(complexity = \"journal_complexity(limit, child_complexity)\")]\n    #[allow(clippy::too_many_arguments)]\n    async fn register_page(",
+    "new": "    /// always matches the page. Weighed like `journal`. Any key.\n    #[allow(clippy::too_many_arguments)]\n    async fn register_page(",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_page_types_weigh_as_the_journal"
+      ]
+    ]
+  },
+  "WU-R125-journal-page-postings-look-ahead": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "            .field(\"entries\")\n            .field(\"postings\")\n",
+    "new": "            .field(\"postings\")\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "journal_page_lists_newest_first_with_its_total"
+      ]
+    ]
+  },
+  "WU-R126-sorted-total-after-paging": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            let total = sorted.len();\n",
+    "new": "            let total = sorted.len().saturating_sub(offset).min(limit);\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_journal_lists_in_the_shared_order_with_its_total"
+      ]
+    ]
+  },
+  "WU-R127-same-date-arrival-judged-by-date": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                .is_some_and(|last| display_order(last, &indexed).is_gt())\n",
+    "new": "                .is_some_and(|last| last.transaction.date > indexed.transaction.date)\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_journal_follows_the_lamport_within_a_date"
       ]
     ]
   }
