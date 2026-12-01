@@ -134,6 +134,16 @@ A test fails when the code and these files differ. After changing anything a
 client sees — a type, a field, an argument, a description — run `cargo xtask
 schema` and commit the rewritten files.
 
+### Compressed answers
+
+A GraphQL answer of 1 KiB or more comes gzip- or brotli-compressed to a
+client whose `Accept-Encoding` asks for one, as every browser does, on all
+three routes (`/graphql`, `/ledgers/<name>/graphql`, `/node/graphql`); a
+smaller answer, `/health`, and a client asking for neither get plain JSON.
+A long journal is about 7 times smaller on the wire with gzip, 8 with
+brotli. `curl
+--compressed` asks for it and decodes it.
+
 ### Health Check
 
 ```bash

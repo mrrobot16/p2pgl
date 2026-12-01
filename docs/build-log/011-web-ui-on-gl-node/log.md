@@ -518,9 +518,9 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** none.
 - **Gate:** `scripts/gate.sh` — 1,835 passed before the review's fixes,
   and passed again on the final state (its count is in `target/gate/`).
-- **Commit:** c4f7b5e, one commit with the 0.6.0 release preparation and
-  the power-cut fix below (5a568f7 and dcd669c, recorded before, were
-  amended into it)
+- **Commit:** dee54ce, one commit with the 0.6.0 release preparation,
+  the power-cut fix and the sandbox webhooks below (dcd669c, 5a568f7 and
+  c4f7b5e, recorded before, were amended into it); v0.6.0
 
 ## 2026-11-30 — 0.6.0: the installer's files survive a power cut
 
@@ -575,7 +575,7 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Rehearsal:** `scripts/rehearse_install.sh` passed on ubuntu-24.04 and
   debian-12, *after a reboot it serves again* among its checks (the VM
   stopped hard, as before).
-- **Commit:** c4f7b5e, with unit 7a and the release preparation.
+- **Commit:** dee54ce, with unit 7a and the release preparation.
 
 ## 2026-11-30 — 0.6.0: sandbox webhooks (the UI's api-gaps items 16 and 17)
 
@@ -616,5 +616,56 @@ to commit. The commit hash is filled in once the maintainer has committed.
   behaviour covers it); item 12's ruling has its own heading in plan.md.
 - **Departures from the plan:** none.
 - **Gate:** `scripts/gate.sh` — 1,840 passed, 0 failed, 0 ignored, on the
+  final state.
+- **Commit:** dee54ce, with unit 7a, the release preparation and the
+  power-cut fix: v0.6.0. From here, one new commit a unit (maintainer,
+  2026-11-30).
+
+## 2026-11-30 — Unit 14: compressed answers (the UI's api-gaps item 14)
+
+- **What changed:** `tower-http`'s `CompressionLayer` (features
+  `compression-gzip`, `compression-br`) on the GraphQL routes — the
+  companies' (`/graphql`, `/ledgers/{name}/graphql`) and the node
+  endpoint's — through `graphql_compression()` in `main.rs`: an answer of
+  `COMPRESSION_MINIMUM_BYTES` (1,024) or more, gzip or brotli as the
+  client's `Accept-Encoding` asks, level 4 for both. Not `/health` or the
+  webhook route. New crates in the lockfile, all through `tower-http`:
+  `async-compression`, `compression-codecs`, `compression-core`, `brotli`,
+  `brotli-decompressor`, `alloc-no-stdlib`, `alloc-stdlib`, `flate2`,
+  `zlib-rs`, `miniz_oxide`, `adler2`, `crc32fast`, `simd-adler32`; `flate2`
+  and `brotli` also as dev-dependencies, to decode in the tests. README
+  *Compressed answers*; CHANGELOG *Unreleased, Added*.
+- **Decisions (maintainer, 2026-11-30):** this unit before item 13; item
+  13's count comes as page types from one read; one new commit a unit.
+- **Choices made here:** the node compresses, not Caddy (it has no
+  `encode`), so a node reached directly gets it too. The level, measured
+  on a 1.35 MB journal-like answer with the command-line tools (times
+  include starting the tool): gzip 4, 202 KB, 6.7×, 23 ms; gzip 6, 176 KB,
+  7.7×, 33 ms; brotli 4, 166 KB, 8.2×, 30 ms; brotli 6, 153 KB, 8.9×,
+  47 ms; brotli 11, 129 KB, 10.5×, 3,036 ms. Level 4 for both: seven to
+  eight times smaller for some 25–30 ms an answer of that size; brotli's
+  best, the UI's "ten times", costs three seconds. The sample's random ids
+  compress worse than real answers. BREACH considered: keys travel in a
+  header, never a cookie (plan.md).
+- **Tests:** `a_large_answer_comes_compressed_to_a_client_that_asks` asks
+  each GraphQL route for an answer over 1 KiB, plain, gzip and brotli: the
+  compressed ones are smaller, carry `Content-Encoding` and `Vary:
+  Accept-Encoding`, and decode to the plain bytes;
+  `a_small_answer_and_health_stay_plain`.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R112 to
+  WU-R114; 3 of 3 bite.
+- **Review:** nothing Important. From its nits: the small-answer test is
+  larger (over 256 bytes), so WU-R114 does not hang on tower-http's own
+  32-byte floor; its doc says `/health` stays plain by the threshold (no
+  test pins the layer's placement beyond the GraphQL routes); README and
+  CHANGELOG say 7 times (gzip) and 8 (brotli), as measured; plan.md's
+  BREACH note names every answer carrying a secret (all small, so never
+  compressed).
+- **Departures from the plan:** the level was measured on a 1.35 MB
+  journal-like sample, not the UI's 1.27 MB answer (that company is the
+  UI's, not in this repository), and with the command-line tools rather
+  than the node's own encoder: the same codecs and levels, so the ratios
+  hold; the times include starting each tool.
+- **Gate:** `scripts/gate.sh` — 1,842 passed, 0 failed, 0 ignored, on the
   final state.
 - **Commit:** pending.

@@ -2642,4 +2642,187 @@ mod tests {
         );
         node.admin.stop_all().await;
     }
+
+    // ── 011 unit 14: compressed answers ────────────────────────────────────
+
+    /// `body` posted to `path` with `key`, asking for `accept_encoding` (or
+    /// for nothing): the status, the headers and the bytes as sent.
+    async fn send_accepting(
+        application: &Router,
+        path: &str,
+        key: Option<&str>,
+        body: &Value,
+        accept_encoding: Option<&str>,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let mut request = Request::builder()
+            .method(if body.is_null() { "GET" } else { "POST" })
+            .uri(path)
+            .header("host", "127.0.0.1")
+            .header("content-type", "application/json");
+        if let Some(key) = key {
+            request = request.header("x-api-key", key);
+        }
+        if let Some(encoding) = accept_encoding {
+            request = request.header("accept-encoding", encoding);
+        }
+        let request_body = if body.is_null() {
+            Body::empty()
+        } else {
+            Body::from(body.to_string())
+        };
+        let response = application
+            .clone()
+            .oneshot(request.body(request_body).expect("request"))
+            .await
+            .expect("response");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (status, headers, bytes.to_vec())
+    }
+
+    /// `bytes` decoded from `encoding`.
+    fn decoded(encoding: &str, bytes: &[u8]) -> Vec<u8> {
+        use std::io::Read;
+        let mut plain = Vec::new();
+        match encoding {
+            "gzip" => {
+                flate2::read::GzDecoder::new(bytes)
+                    .read_to_end(&mut plain)
+                    .expect("gzip");
+            }
+            "br" => {
+                brotli::Decompressor::new(bytes, 4096)
+                    .read_to_end(&mut plain)
+                    .expect("brotli");
+            }
+            other => panic!("no decoder for {other}"),
+        }
+        plain
+    }
+
+    /// The same field asked `times` times under aliases: an answer as large
+    /// as a test needs.
+    fn repeated(field: &str, times: usize) -> Value {
+        let fields: Vec<String> = (0..times)
+            .map(|index| format!("a{index}: {field}"))
+            .collect();
+        json!({ "query": format!("{{ {} }}", fields.join(" ")) })
+    }
+
+    /// 011 unit 14 (the UI's api-gaps item 14): an answer of 1 KiB or more
+    /// on each GraphQL route — the default ledger's, a company's, the node
+    /// endpoint's — comes compressed to a client that asks, gzip or brotli,
+    /// smaller, with `Vary: Accept-Encoding`, and decodes to exactly the
+    /// answer a client asking for nothing gets.
+    ///
+    /// Bug-catch: WU-R112 (the companies' routes uncompressed), WU-R113 (the
+    /// node endpoint uncompressed).
+    #[tokio::test]
+    async fn a_large_answer_comes_compressed_to_a_client_that_asks() {
+        let node = node().await;
+        let added = add(&node.application, "acme", None).await;
+        assert!(added["errors"].is_null(), "{added}");
+        let company = repeated("me { allowedFields }", 6);
+        for (path, request) in [
+            ("/graphql", &company),
+            ("/ledgers/acme/graphql", &company),
+            (
+                "/node/graphql",
+                &repeated("ledgers { name label nodeId }", 20),
+            ),
+        ] {
+            let (status, headers, plain) =
+                send_accepting(&node.application, path, Some(OPERATOR), request, None).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(
+                headers.get("content-encoding").is_none(),
+                "{path}: none asked"
+            );
+            let answer: Value = serde_json::from_slice(&plain).expect("json");
+            assert!(answer["errors"].is_null(), "{path}: {answer}");
+            assert!(
+                plain.len() >= usize::from(crate::COMPRESSION_MINIMUM_BYTES),
+                "{path}: a large answer ({} bytes)",
+                plain.len()
+            );
+            for encoding in ["gzip", "br"] {
+                let (status, headers, sent) = send_accepting(
+                    &node.application,
+                    path,
+                    Some(OPERATOR),
+                    request,
+                    Some(encoding),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{path} {encoding}");
+                assert_eq!(
+                    headers
+                        .get("content-encoding")
+                        .map(|value| value.as_bytes()),
+                    Some(encoding.as_bytes()),
+                    "{path}: {encoding}"
+                );
+                assert!(
+                    headers.get_all("vary").iter().any(|value| value
+                        .to_str()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains("accept-encoding")),
+                    "{path}: Vary: Accept-Encoding"
+                );
+                assert!(sent.len() < plain.len(), "{path} {encoding}: smaller");
+                assert_eq!(
+                    decoded(encoding, &sent),
+                    plain,
+                    "{path} {encoding}: the same answer"
+                );
+            }
+        }
+        node.admin.stop_all().await;
+    }
+
+    /// 011 unit 14: an answer under 1 KiB stays plain even to a client
+    /// that asks for compression: there compression would only cost time.
+    /// `/health`, a few bytes, is plain by that threshold too (and has no
+    /// compression layer of its own).
+    ///
+    /// Bug-catch: WU-R114 (every answer compressed, however small).
+    #[tokio::test]
+    async fn a_small_answer_and_health_stay_plain() {
+        let node = node().await;
+        let small = json!({ "query": "{ me { role allowedFields } }" });
+        let (status, headers, plain) = send_accepting(
+            &node.application,
+            "/graphql",
+            Some(OPERATOR),
+            &small,
+            Some("gzip, br"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get("content-encoding").is_none(), "small answer");
+        assert!(plain.len() < usize::from(crate::COMPRESSION_MINIMUM_BYTES));
+        // Well over tower-http's own floor of 32 bytes, so WU-R114 (no
+        // threshold of ours) compresses it.
+        assert!(plain.len() >= 256, "{} bytes", plain.len());
+        let answer: Value = serde_json::from_slice(&plain).expect("plain JSON");
+        assert_eq!(answer["data"]["me"]["role"], "OPERATOR", "{answer}");
+        let (status, headers, _) = send_accepting(
+            &node.application,
+            "/health",
+            None,
+            &Value::Null,
+            Some("gzip, br"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get("content-encoding").is_none(), "/health");
+        node.admin.stop_all().await;
+    }
 }

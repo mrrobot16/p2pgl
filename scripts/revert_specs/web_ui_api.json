@@ -1623,5 +1623,47 @@
         "a_sandbox_bank_is_given_the_webhook_address"
       ]
     ]
+  },
+  "WU-R112-company-routes-uncompressed": {
+    "file": "crates/gl-node/src/main.rs",
+    "old": "        .with_state(ledgers.clone())\n        .layer(graphql_compression())\n",
+    "new": "        .with_state(ledgers.clone())\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_large_answer_comes_compressed_to_a_client_that_asks"
+      ]
+    ]
+  },
+  "WU-R113-node-endpoint-uncompressed": {
+    "file": "crates/gl-node/src/main.rs",
+    "old": "            .with_state(schema)\n            .layer(graphql_compression())\n",
+    "new": "            .with_state(schema)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_large_answer_comes_compressed_to_a_client_that_asks"
+      ]
+    ]
+  },
+  "WU-R114-every-answer-compressed": {
+    "file": "crates/gl-node/src/main.rs",
+    "old": "        .compress_when(DefaultPredicate::new().and(SizeAbove::new(COMPRESSION_MINIMUM_BYTES)))\n",
+    "new": "        .compress_when(DefaultPredicate::new().and(SizeAbove::new(0)))\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_small_answer_and_health_stay_plain"
+      ]
+    ]
   }
 }

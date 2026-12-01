@@ -754,6 +754,45 @@ between requests cannot make the columns disagree. The UI subtracts
 figures from one response with a decimal library, never JavaScript
 numbers. Its schema is written here before its code, as for every unit.
 
+## Unit 14: compressed answers (the UI's api-gaps item 14)
+
+Written before the code. Decided (maintainer, 2026-11-30): this unit, then
+item 13 (newest-first journal, and page types carrying a total from one
+read), then the rest of the UI's list.
+
+No schema change: the same answers, smaller on the wire. Today every answer
+is plain JSON, from the node and through the installer's Caddy alike (its
+Caddyfile has no `encode`); the UI's default Transactions range on the
+10,000-entry test company is 1.27 MB.
+
+- **What:** `tower-http`'s `CompressionLayer` on the GraphQL routes
+  (`/graphql`, `/ledgers/{name}/graphql`, `/node/graphql`), gzip and
+  brotli, for an answer of 1 KiB or more to a client whose
+  `Accept-Encoding` asks for one; anything else as today. Not `/health` or
+  Plaid's webhook route: their answers are a few bytes. The node does it,
+  not Caddy, so a node reached directly (a laptop, the UI's tests on
+  `target/release/gl-node`) gets it too; Caddy passes it through.
+- **The level, set rather than left to the library:** one fast level for
+  both (gzip 4, brotli 4), chosen by measuring on the 1.27 MB answer: size
+  and time per answer, beside plain. The measurement goes in the log; if
+  either level costs more than it saves, the unit says so before it
+  ships.
+- **Not affected:** what an answer says, its status and headers but
+  `Content-Encoding`, `Vary: Accept-Encoding` and `Content-Length` (gone
+  when compressed); the request line, which records no size; the body
+  limit, which is the request's.
+- **BREACH:** compression can leak a secret in an answer when an attacker
+  can make the victim's browser send requests that reflect text of the
+  attacker's and watch their sizes. Keys travel in the `X-Api-Key` header,
+  never a cookie, so a third party's page cannot make a browser send a
+  keyed request. The answers carrying a secret (a granted key, a Link
+  token, an invitation or its reply) are small, so never compressed, asked
+  for by a key holder, and reflect no third party's text.
+- **Proof:** tests as a browser asks: `Accept-Encoding: gzip, br` gets a
+  compressed answer that decompresses to the same JSON; none, or an answer
+  under 1 KiB, gets plain JSON as today; `/health` is never compressed;
+  `Vary` is set. A revert check takes the layer off.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

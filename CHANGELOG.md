@@ -7,6 +7,16 @@ break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- **Compressed answers** (011 unit 14, the UI's api-gaps item 14): a
+  GraphQL answer of 1 KiB or more comes gzip- or brotli-compressed, at
+  level 4, to a client that asks (`Accept-Encoding`), on `/graphql`,
+  `/ledgers/<name>/graphql` and `/node/graphql`; smaller answers,
+  `/health`, and clients asking for neither stay plain. A long journal is
+  about 7 times smaller on the wire with gzip, 8 with brotli. README *Compressed
+  answers*.
+
 ## [0.6.0] — 2026-11-29
 
 The API a web UI builds on. The schema is published for clients to generate

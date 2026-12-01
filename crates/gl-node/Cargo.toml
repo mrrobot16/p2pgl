@@ -25,7 +25,7 @@ async-graphql-axum = "7"
 chrono = { workspace = true }
 tokio-stream = { workspace = true, features = ["sync"] }
 rust_decimal = { workspace = true }
-tower-http = { workspace = true, features = ["limit", "timeout"] }
+tower-http = { workspace = true, features = ["limit", "timeout", "compression-gzip", "compression-br"] }
 tower = { version = "0.5", features = ["util"] }
 hyper-util = { version = "0.1", features = [
     "server",
@@ -73,6 +73,10 @@ http-body-util = "0.1"
 tempfile = "3"
 rust_decimal_macros = "1"
 chrono = { workspace = true }
+# 011 unit 14: decoding the compressed answers the tests ask for; both are
+# already in the lockfile through tower-http's compression.
+flate2 = "1"
+brotli = "8"
 
 [lints]
 workspace = true

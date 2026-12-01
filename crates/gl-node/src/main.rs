@@ -779,6 +779,28 @@ pub(crate) fn build_application_with_limiter(
     )
 }
 
+/// 011 unit 14 (the UI's api-gaps item 14): the smallest GraphQL answer
+/// compressed. Below it the saving is a few hundred bytes at most.
+pub(crate) const COMPRESSION_MINIMUM_BYTES: u16 = 1024;
+
+/// 011 unit 14: GraphQL answers of [`COMPRESSION_MINIMUM_BYTES`] or more,
+/// gzip or brotli as the client's `Accept-Encoding` asks, at one fast
+/// level for both (4, measured in the unit's log); anything else, and a
+/// client asking for neither, plain as before. Keys travel in a header,
+/// never a cookie, so a third party's page cannot have a browser send the
+/// keyed requests a compression side channel (BREACH) needs.
+fn graphql_compression() -> tower_http::compression::CompressionLayer<
+    tower_http::compression::predicate::And<
+        tower_http::compression::predicate::DefaultPredicate,
+        tower_http::compression::predicate::SizeAbove,
+    >,
+> {
+    use tower_http::compression::predicate::{DefaultPredicate, Predicate, SizeAbove};
+    tower_http::compression::CompressionLayer::new()
+        .quality(tower_http::CompressionLevel::Precise(4))
+        .compress_when(DefaultPredicate::new().and(SizeAbove::new(COMPRESSION_MINIMUM_BYTES)))
+}
+
 /// [`build_application_with_limiter`] without the request line.
 pub(crate) fn application_routes(
     ledgers: ledgers::Ledgers,
@@ -808,6 +830,7 @@ pub(crate) fn application_routes(
         .route("/graphql", default_graphql)
         .route("/ledgers/{name}/graphql", post(ledgers::named_graphql))
         .with_state(ledgers.clone())
+        .layer(graphql_compression())
         .layer(middleware::from_fn_with_state(
             guard_state.clone(),
             request_guard::request_guard,
@@ -818,6 +841,7 @@ pub(crate) fn application_routes(
         Some(schema) => Router::new()
             .route("/node/graphql", post(ledger_admin::node_graphql))
             .with_state(schema)
+            .layer(graphql_compression())
             .layer(middleware::from_fn_with_state(
                 ledgers.clone(),
                 ledger_admin::operator_only,
