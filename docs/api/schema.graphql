@@ -1054,15 +1054,21 @@ type QueryRoot {
 	matching every `where` (a line's own key decides; without it, the
 	entry's), paged after the filters. Each row carries the account's
 	balance just after it, from its first entry, whatever the filters.
-	Weighed like `journal`. Any key.
+	With `subaccounts` (unit 6b), also the lines of every account under
+	`account` (`Income:Sales` takes `Income:Sales:Online`, not
+	`Income:SalesTax`; give it without a trailing `:`), grouped by account
+	in tree order (by name, part by part: each account's sub-accounts
+	follow it), each row with its own account and that account's balance;
+	the filters, the paging and the total run over them all. Weighed like
+	`journal`. Any key.
 	"""
-	register(account: String!, from: Date, to: Date, where: [MetadataMatch!]! = [], oldestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): [RegisterRow!]!
+	register(account: String!, subaccounts: Boolean! = false, from: Date, to: Date, where: [MetadataMatch!]! = [], oldestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): [RegisterRow!]!
 	"""
 	`register`'s page and how many rows its filters match before `limit`
 	and `offset` (011 unit 13), from one read of the books, so the total
 	always matches the page. Weighed like `journal`. Any key.
 	"""
-	registerPage(account: String!, from: Date, to: Date, where: [MetadataMatch!]! = [], oldestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): RegisterPage!
+	registerPage(account: String!, subaccounts: Boolean! = false, from: Date, to: Date, where: [MetadataMatch!]! = [], oldestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): RegisterPage!
 	"""
 	The UI's records of `type` (011 unit 5), in the order the access and
 	label records fold in (lamport, then content id), paged; weighed like
@@ -1148,6 +1154,11 @@ One line of the account, with the account's balance just after it (011
 unit 6).
 """
 type RegisterRow {
+	"""
+	The account this row is a line of: the one asked for, or with
+	`subaccounts` (011 unit 6b) one under it.
+	"""
+	account: String!
 	"""
 	`<entry>:<line>`: the entry's `ui-id` (or its txid when it has none),
 	then the line's place in the entry, from 0. The same on every node and

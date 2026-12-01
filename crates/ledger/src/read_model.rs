@@ -1267,6 +1267,28 @@ impl ReadModel {
         self.account_balance_checked(account, at).0
     }
 
+    /// `account` and every account under it (`Income:Sales` takes
+    /// `Income:Sales:Online`, not `Income:SalesTax`) that has a line, in tree
+    /// order — by name, part by part, so an account's sub-accounts follow it
+    /// before a sibling such as `Income:Sales-Fees` (011 unit 6b, a register
+    /// with its sub-accounts).
+    pub fn accounts_with_lines_under(&self, account: &str) -> Vec<&str> {
+        let mut accounts: Vec<&str> = self
+            .account_postings
+            .keys()
+            .map(String::as_str)
+            .filter(|name| {
+                name.strip_prefix(account)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+            })
+            .collect();
+        // By part: `-` and digits sort before `:`, so plain text order would
+        // put `Income:Sales-Online` between `Income:Sales` and its own
+        // sub-accounts.
+        accounts.sort_unstable_by(|first, second| first.split(':').cmp(second.split(':')));
+        accounts
+    }
+
     /// Every line of `account`, oldest first, with the account's balance just
     /// after it (011 unit 6, `register`): the account's entries in the order
     /// every node shares — date, then lamport, then txid — however they

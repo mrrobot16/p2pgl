@@ -569,6 +569,21 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   filters, and weighed like it.
 - **`registerPage`**: the page and the number of rows the filters match,
   `{ rows total }`, from one read (see `journalPage`).
+- **`subaccounts: true`** (011 unit 6b, a P&L Detail report): also the
+  lines of every account under `account` — `Expenses:Office` takes
+  `Expenses:Office:Paper` and its own sub-accounts, not
+  `Expenses:OfficeRent` — whether or not `account` has lines itself (a
+  root such as `Income` never does). Give the name without a trailing
+  `:`. The rows come grouped by account, in tree order (by name, part by
+  part, so `Expenses:Office:Paper:Recycled` comes before
+  `Expenses:Office:Paper-Bulk`, and each account's sub-accounts follow
+  it), each account's in the order above; each row says its `account`, and
+  its `balance` and `otherAccounts` are that account's. An entry with lines
+  on two of the accounts has a row in each. The filters, the paging and
+  `total` run over all the rows, so `registerPage(account: "Income",
+  subaccounts: true, from: …, to: …, oldestFirst: true)` and the same for
+  `Expenses` give a period's report in two calls, while each has at most
+  10,000 rows (`limit`'s most); past that, page with `offset`.
 
 ---
 

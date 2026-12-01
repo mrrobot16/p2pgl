@@ -47,6 +47,13 @@ break compatibility.
   account (of `itemId`'s bank, or every bank), whatever `accountId`, from
   the same read. An ignore written before this version kept no account and
   is listed only without `accountId`. README *Bank connections (Plaid)*.
+- **A register of an account and its sub-accounts** (011 unit 6b, the UI's
+  step 16, P&L Detail): `register(subaccounts: true)` and
+  `registerPage(subaccounts: true)` give the lines of the account and of
+  every account under it, grouped by account in tree order, each row with
+  its new `account` field and that account's own balance; the filters,
+  paging and total run over them all. `RegisterRow.account` is on every
+  row. README *Register*.
 
 ### Fixed
 

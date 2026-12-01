@@ -1125,8 +1125,8 @@
   },
   "WU-R78-register-oldest-first-by-default": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "    let rows = if oldest_first {\n",
-    "new": "    let rows = if !oldest_first {\n",
+    "old": "            if !oldest_first {\n",
+    "new": "            if oldest_first {\n",
     "runs": [
       [
         "-p",
@@ -2146,6 +2146,85 @@
         "--bin",
         "gl-node",
         "requests_on_the_blocking_pool_wait_for_a_place"
+      ]
+    ]
+  },
+  "WU-R150-register-subaccounts-ignored": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "    let accounts = if subaccounts {\n",
+    "new": "    let accounts = if false && subaccounts {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_register_of_an_account_and_its_subaccounts"
+      ]
+    ]
+  },
+  "WU-R151-subaccount-by-name-prefix": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))\n",
+    "new": "                    .is_some_and(|_| true)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_register_of_an_account_and_its_subaccounts"
+      ]
+    ]
+  },
+  "WU-R152-subaccounts-out-of-name-order": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        accounts.sort_unstable_by(|first, second| first.split(':').cmp(second.split(':')));\n",
+    "new": "        accounts.sort_unstable();\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_register_of_an_account_and_its_subaccounts"
+      ]
+    ]
+  },
+  "WU-R153-newest-first-not-per-account": {
+    "edits": [
+      {
+        "file": "crates/gl-node/src/graphql/register.rs",
+        "old": "            if !oldest_first {\n                group.reverse();\n            }\n",
+        "new": ""
+      },
+      {
+        "file": "crates/gl-node/src/graphql/register.rs",
+        "old": "    let total = i32::try_from(kept.len()).unwrap_or(i32::MAX);\n",
+        "new": "    let mut kept = kept;\n    if !oldest_first {\n        kept.reverse();\n    }\n    let total = i32::try_from(kept.len()).unwrap_or(i32::MAX);\n"
+      }
+    ],
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_register_of_an_account_and_its_subaccounts"
+      ]
+    ]
+  },
+  "WU-R154-row-given-the-account-asked-for": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        .map(|(name, line)| row(name, line))\n",
+    "new": "        .map(|(_, line)| row(&account, line))\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_register_of_an_account_and_its_subaccounts"
       ]
     ]
   }

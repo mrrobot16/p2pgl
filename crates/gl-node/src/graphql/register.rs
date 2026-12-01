@@ -53,6 +53,7 @@ fn row(account: &str, line: &RegisterLine<'_>) -> RegisterRow {
     // one before indexing); the fallback below is never reached.
     let amount = posting.amount.as_ref();
     RegisterRow {
+        account: account.to_owned(),
         identifier: format!("{entry}:{}", line.posting_index),
         transaction_identifier: TransactionIdentifier(line.transaction_identifier.to_owned()),
         date: DateScalar(transaction.date),
@@ -78,12 +79,14 @@ fn row(account: &str, line: &RegisterLine<'_>) -> RegisterRow {
     }
 }
 
-/// `register`: `account`'s lines, oldest first or newest first, from `from`
-/// to `to`, carrying every one of `matches`, paged after the filters.
+/// `register`: `account`'s lines — with `subaccounts`, also those of every
+/// account under it — oldest first or newest first, from `from` to `to`,
+/// carrying every one of `matches`, paged after the filters.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn register(
     context: &Context<'_>,
     account: String,
+    subaccounts: bool,
     from: Option<DateScalar>,
     to: Option<DateScalar>,
     matches: Vec<MetadataMatch>,
@@ -94,6 +97,7 @@ pub(super) async fn register(
     Ok(register_page(
         context,
         account,
+        subaccounts,
         from,
         to,
         matches,
@@ -106,11 +110,15 @@ pub(super) async fn register(
 }
 
 /// `register`'s page and how many rows its filters match (011 unit 13),
-/// from one read of the books.
+/// from one read of the books. With `subaccounts` (unit 6b), the rows of
+/// `account` and of every account under it, grouped by account in tree
+/// order, each account's in the shared order; the filters, the paging and
+/// the total run over them all.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn register_page(
     context: &Context<'_>,
     account: String,
+    subaccounts: bool,
     from: Option<DateScalar>,
     to: Option<DateScalar>,
     matches: Vec<MetadataMatch>,
@@ -125,31 +133,45 @@ pub(super) async fn register_page(
         });
     };
     let service = ledger.read().await;
-    let lines = service
-        .read_model()
-        .try_register_lines(&account)
-        .map_err(|error| out_of_range_error("register", error))?;
-    let kept: Vec<&RegisterLine<'_>> = lines
+    let read_model = service.read_model();
+    let accounts = if subaccounts {
+        read_model.accounts_with_lines_under(&account)
+    } else {
+        vec![account.as_str()]
+    };
+    let mut lines_by_account = Vec::with_capacity(accounts.len());
+    for name in accounts {
+        let lines = read_model
+            .try_register_lines(name)
+            .map_err(|error| out_of_range_error("register", error))?;
+        lines_by_account.push((name, lines));
+    }
+    let kept: Vec<(&str, &RegisterLine<'_>)> = lines_by_account
         .iter()
-        .filter(|line| {
-            let date = line.transaction.date;
-            from.as_ref().is_none_or(|from| date >= from.0)
-                && to.as_ref().is_none_or(|to| date <= to.0)
-                && carries(line, &matches)
+        .flat_map(|(name, lines)| {
+            let mut group: Vec<(&str, &RegisterLine<'_>)> = lines
+                .iter()
+                .filter(|line| {
+                    let date = line.transaction.date;
+                    from.as_ref().is_none_or(|from| date >= from.0)
+                        && to.as_ref().is_none_or(|to| date <= to.0)
+                        && carries(line, &matches)
+                })
+                .map(|line| (*name, line))
+                .collect();
+            if !oldest_first {
+                group.reverse();
+            }
+            group
         })
         .collect();
     let total = i32::try_from(kept.len()).unwrap_or(i32::MAX);
-    let page = |rows: Box<dyn Iterator<Item = &&RegisterLine<'_>> + '_>| -> Vec<RegisterRow> {
-        rows.skip(clamp_journal_offset(offset))
-            .take(clamp_journal_limit(limit))
-            .map(|line| row(&account, line))
-            .collect()
-    };
-    let rows = if oldest_first {
-        page(Box::new(kept.iter()))
-    } else {
-        page(Box::new(kept.iter().rev()))
-    };
+    let rows = kept
+        .iter()
+        .skip(clamp_journal_offset(offset))
+        .take(clamp_journal_limit(limit))
+        .map(|(name, line)| row(name, line))
+        .collect();
     Ok(RegisterPage { rows, total })
 }
 
@@ -498,6 +520,236 @@ mod tests {
             page_narrations(&page(json!({})).await),
             narrations(&rows(&node, json!({})).await),
             "the rows register gives"
+        );
+    }
+
+    /// 011 unit 6b (the UI's step 16, P&L Detail), as the report calls it:
+    /// `registerPage(account, subaccounts: true)` gives the lines of the
+    /// account and of every account under it — not of an account whose name
+    /// merely starts the same — grouped by account in tree order (a
+    /// sub-account before its parent's next sibling: `Paper:Recycled` before
+    /// `Paper-Bulk`), each row with its account, that account's own balance
+    /// and its other accounts; an entry with lines on two of them has a row
+    /// in each; newest first within each account by default; the total
+    /// across them all, a page crossing from one account to the next; `from`,
+    /// `to` and `where` across them; a root with no lines of its own
+    /// (`Expenses`), as the report asks; without `subaccounts`, the account
+    /// alone, as before.
+    ///
+    /// Bug-catch: WU-R150 (`subaccounts` ignored), WU-R151 (a look-alike
+    /// name taken for a sub-account), WU-R152 (the accounts in text order,
+    /// not tree order), WU-R153 (newest first applied to the whole list, not
+    /// within each account), WU-R154 (every row given the account asked for).
+    #[tokio::test]
+    async fn a_register_of_an_account_and_its_subaccounts() {
+        const PAGE: &str = "query($account: String!, $subaccounts: Boolean!, $from: Date, \
+            $to: Date, $where: [MetadataMatch!]!, $oldestFirst: Boolean!, $limit: Int!, \
+            $offset: Int!) { registerPage(account: $account, subaccounts: $subaccounts, \
+            from: $from, to: $to, where: $where, oldestFirst: $oldestFirst, limit: $limit, \
+            offset: $offset) { total rows { account narration amount { number } \
+            balance { number } otherAccounts } } }";
+        let node = node(true, None);
+        for account in [
+            "Assets:Bank",
+            "Expenses:Office",
+            "Expenses:Office:Paper",
+            "Expenses:Office:Paper:Recycled",
+            "Expenses:Office:Paper-Bulk",
+            "Expenses:OfficeRent",
+        ] {
+            let body = send(&node, OPEN, json!({ "name": account })).await;
+            assert_eq!(body["data"]["openAccount"], true, "{body}");
+        }
+        for (date, narration, amount, other) in [
+            ("2026-01-10", "Desk", "-100.00", "Expenses:Office"),
+            ("2026-01-12", "Rent", "-900.00", "Expenses:OfficeRent"),
+            ("2026-01-15", "Paper", "-20.00", "Expenses:Office:Paper"),
+            ("2026-01-20", "Chairs", "-50.00", "Expenses:Office"),
+            (
+                "2026-01-25",
+                "Recycled paper",
+                "-5.00",
+                "Expenses:Office:Paper:Recycled",
+            ),
+            (
+                "2026-01-28",
+                "Bulk paper",
+                "-40.00",
+                "Expenses:Office:Paper-Bulk",
+            ),
+        ] {
+            append(&node, date, narration, amount, "USD", other, &[], &[]).await;
+        }
+        let usd = |number: &str| json!({ "number": number, "currency": "USD" });
+        let body = send(
+            &node,
+            APPEND,
+            json!({ "input": {
+                "date": "2026-01-30", "narration": "Split",
+                "metadata": entries(&[("ui-dim-project", "P1")]),
+                "postings": [
+                    { "account": "Expenses:Office", "amount": usd("7.00") },
+                    { "account": "Expenses:Office:Paper", "amount": usd("3.00") },
+                    { "account": "Assets:Bank", "amount": usd("-10.00") },
+                ],
+            } }),
+        )
+        .await;
+        assert!(body["errors"].is_null(), "{body}");
+
+        let page = |variables: Value| {
+            let node = &node;
+            async move {
+                let mut variables = variables;
+                let defaults = json!({ "account": "Expenses:Office", "subaccounts": true,
+                    "where": [], "oldestFirst": false,
+                    "limit": 100, "offset": 0 });
+                for (key, value) in defaults.as_object().expect("defaults") {
+                    variables
+                        .as_object_mut()
+                        .expect("variables")
+                        .entry(key.clone())
+                        .or_insert(value.clone());
+                }
+                let body = send(node, PAGE, variables).await;
+                let page = &body["data"]["registerPage"];
+                let rows: Vec<(String, String, String)> = page["rows"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("registerPage: {body}"))
+                    .iter()
+                    .map(|row| {
+                        (
+                            row["account"].as_str().expect("account").to_owned(),
+                            row["narration"].as_str().expect("narration").to_owned(),
+                            row["balance"][0]["number"]
+                                .as_str()
+                                .expect("balance")
+                                .to_owned(),
+                        )
+                    })
+                    .collect();
+                (rows, page["total"].as_i64().expect("total"), body)
+            }
+        };
+        let row = |account: &str, narration: &str, balance: &str| {
+            (account.to_owned(), narration.to_owned(), balance.to_owned())
+        };
+        let office = "Expenses:Office";
+        let paper = "Expenses:Office:Paper";
+        let recycled = "Expenses:Office:Paper:Recycled";
+        let bulk = "Expenses:Office:Paper-Bulk";
+
+        let (rows, total, body) = page(json!({ "oldestFirst": true })).await;
+        assert_eq!(
+            rows,
+            [
+                row(office, "Desk", "100.00"),
+                row(office, "Chairs", "150.00"),
+                row(office, "Split", "157.00"),
+                row(paper, "Paper", "20.00"),
+                row(paper, "Split", "23.00"),
+                row(recycled, "Recycled paper", "5.00"),
+                row(bulk, "Bulk paper", "40.00"),
+            ],
+            "by account in tree order, each with its own balance: {body}"
+        );
+        assert_eq!(total, 7);
+        let split_rows = &body["data"]["registerPage"]["rows"];
+        assert_eq!(
+            split_rows[2]["otherAccounts"],
+            json!(["Assets:Bank", "Expenses:Office:Paper"])
+        );
+        assert_eq!(
+            split_rows[4]["otherAccounts"],
+            json!(["Assets:Bank", "Expenses:Office"])
+        );
+
+        assert_eq!(
+            page(json!({})).await.0,
+            [
+                row(office, "Split", "157.00"),
+                row(office, "Chairs", "150.00"),
+                row(office, "Desk", "100.00"),
+                row(paper, "Split", "23.00"),
+                row(paper, "Paper", "20.00"),
+                row(recycled, "Recycled paper", "5.00"),
+                row(bulk, "Bulk paper", "40.00"),
+            ],
+            "newest first within each account"
+        );
+        let (rows, total, _) = page(json!({ "oldestFirst": true, "limit": 2, "offset": 2 })).await;
+        assert_eq!(
+            (rows, total),
+            (
+                vec![row(office, "Split", "157.00"), row(paper, "Paper", "20.00")],
+                7
+            ),
+            "a page from one account into the next"
+        );
+        let (rows, total, _) = page(json!({ "oldestFirst": true, "from": "2026-01-16" })).await;
+        assert_eq!(
+            (rows, total),
+            (
+                vec![
+                    row(office, "Chairs", "150.00"),
+                    row(office, "Split", "157.00"),
+                    row(paper, "Split", "23.00"),
+                    row(recycled, "Recycled paper", "5.00"),
+                    row(bulk, "Bulk paper", "40.00"),
+                ],
+                5
+            ),
+            "from across them all, the balances whatever it"
+        );
+        let (rows, total, _) = page(json!({ "oldestFirst": true, "to": "2026-01-16" })).await;
+        assert_eq!(
+            (rows, total),
+            (
+                vec![row(office, "Desk", "100.00"), row(paper, "Paper", "20.00")],
+                2
+            ),
+            "to across them all"
+        );
+        let (rows, total, _) = page(json!({ "account": "Expenses", "oldestFirst": true })).await;
+        assert_eq!(
+            (rows, total),
+            (
+                vec![
+                    row(office, "Desk", "100.00"),
+                    row(office, "Chairs", "150.00"),
+                    row(office, "Split", "157.00"),
+                    row(paper, "Paper", "20.00"),
+                    row(paper, "Split", "23.00"),
+                    row(recycled, "Recycled paper", "5.00"),
+                    row(bulk, "Bulk paper", "40.00"),
+                    row("Expenses:OfficeRent", "Rent", "900.00"),
+                ],
+                8
+            ),
+            "a root with no lines of its own, the report's call"
+        );
+        let (rows, total, _) = page(json!({ "oldestFirst": true,
+            "where": [{ "key": "ui-dim-project", "value": "P1" }] }))
+        .await;
+        assert_eq!(
+            (rows, total),
+            (
+                vec![row(office, "Split", "157.00"), row(paper, "Split", "23.00")],
+                2
+            )
+        );
+        let (rows, total, _) = page(json!({ "subaccounts": false, "oldestFirst": true })).await;
+        assert_eq!(
+            (rows, total),
+            (
+                vec![
+                    row(office, "Desk", "100.00"),
+                    row(office, "Chairs", "150.00"),
+                    row(office, "Split", "157.00"),
+                ],
+                3
+            ),
+            "without subaccounts, the account alone"
         );
     }
 }

@@ -849,7 +849,7 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** none.
 - **Gate:** `scripts/gate.sh` — 1,852 passed, 0 failed, 0 ignored, on the
   final state.
-- **Commit:** 04fded4 (on eb674e5).
+- **Commit:** 775d600 (on eb674e5), with unit 18: 04fded4, this unit alone, was amended into it.
 
 ## 2026-12-01 — Unit 18: one heavy request no longer holds up the others (item 18)
 
@@ -916,4 +916,59 @@ to commit. The commit hash is filled in once the maintainer has committed.
   *Tests*).
 - **Gate:** `scripts/gate.sh` — 1,854 passed, 0 failed, 0 ignored, on the
   final state (a run before found the new test's lines unformatted).
+- **Commit:** 775d600 (on eb674e5), with unit 2d.
+
+## 2026-12-01 — Unit 6b: a register of an account and its sub-accounts (the UI's step 16)
+
+- **What changed:** `ReadModel::accounts_with_lines_under(account)`: the
+  account and every account under it (a name followed by `:`, not a name
+  that merely starts the same) with a line, in tree order (by name, part
+  by part). `register` and
+  `registerPage` gain `subaccounts` (default false): each such account's
+  lines, filtered, in the shared order (reversed per account unless
+  `oldestFirst`), the groups one after the other, paged and counted over
+  all of them. `RegisterRow` gains `account`. README *Register*;
+  CHANGELOG *Unreleased, Added*; the schema file.
+- **Decisions (maintainer, 2026-12-01):** the register with sub-accounts,
+  not a list of accounts nor the UI paging through one register per
+  account; after unit 18.
+- **Choices made here:** named 6b, as unit 6 is the register. Each row's
+  balance and `otherAccounts` are its own account's, as a one-account
+  register's are; an entry with lines on two of the accounts has a row in
+  each. The weight is unchanged (by the page asked for).
+  After the review, the accounts sort in tree order, part by part, not as
+  text: `-` and digits sort before `:`, so text order put
+  `Expenses:Office-Supplies` between `Expenses:Office` and its own
+  sub-accounts, which a report drawn as a tree with subtotals would trip
+  on. Each account under the one asked for scans its own entries
+  (`try_register_lines`), so an entry with lines on K of them is read K
+  times: linear on ordinary books, and at worst a few seconds of name
+  comparisons on books written to defeat it (1,000-line entries over
+  1,000 sub-accounts), under the 64 MiB cap; one pass with a balance per
+  account would make it linear, if ever needed.
+- **Tests:** `a_register_of_an_account_and_its_subaccounts` (a parent with
+  lines, two children, a grandchild, and `Expenses:OfficeRent` beside
+  them; an entry split across parent and child: grouped in tree order
+  (`Paper:Recycled` before `Paper-Bulk`), oldest and newest first per
+  account, each balance and `otherAccounts` its own account's, a page
+  crossing from one account into the next, `from`, `to` and `where` across
+  them, the root `Expenses` with no lines of its own, without
+  `subaccounts` the account alone).
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R150 to
+  WU-R154, 5 of 5 bite. After the review, WU-R152 undoes the tree order (text
+  order) and WU-R153 reverses the whole list rather than each account's,
+  both bite. WU-R78 (the register's newest-first default)
+  re-anchored on the order now applied per account, bites; the other
+  checks of `register.rs` (WU-R79, R80, R82, R121) rerun, 4 of 4 bite.
+- **Review:** no Important finding. From its nits: the tree order above
+  (the plan said name order); the test now asks for a root with no lines
+  of its own (the report's own call), `to`, and two children, as the
+  plan's proof said; WU-R153 undoes what its name says; the README says a
+  report is two calls only up to 10,000 rows a root, and that `account`
+  takes no trailing `:` (one with it matches nothing). Left: the cost
+  above.
+- **Departures from the plan:** tree order, not name order (from the
+  review).
+- **Gate:** `scripts/gate.sh` — 1,855 passed, 0 failed, 0 ignored, on the
+  final state.
 - **Commit:** pending.

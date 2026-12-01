@@ -1039,6 +1039,52 @@ company's endpoint runs on the runtime's blocking pool.
   answered before the journal is; and the revert check (the request run
   inline) fails it.
 
+## Unit 6b: a register of an account and its sub-accounts (the UI's step 16)
+
+Written before the code, for the UI to read (its step 16, P&L Detail:
+every income and expense account's lines in one request, where one
+`register` per account, each weighed as `journal`, fits some 7 accounts).
+Decided (maintainer, 2026-12-01): `register` and `registerPage` take
+`subaccounts`, after unit 18. Named 6b, as unit 6 is the register.
+
+A company's endpoint (`docs/api/schema.graphql`):
+
+```graphql
+# QueryRoot: register and registerPage gain subaccounts.
+register(account: String!, subaccounts: Boolean! = false, from: Date, to: Date,
+         where: [MetadataMatch!]! = [], oldestFirst: Boolean! = false,
+         limit: Int! = 100, offset: Int! = 0): [RegisterRow!]!
+registerPage(…the same…): RegisterPage!
+
+type RegisterRow {
+  """The account this row is a line of: `account`, or one under it."""
+  account: String!
+  # …the rest as before
+}
+```
+
+- **`subaccounts: true`:** the lines of `account` and of every account
+  under it (`Income` takes `Income:Sales` and `Income:Sales:Online`, not
+  `IncomeTax`), whether or not `account` itself has any (a root such as
+  `Income` never does). The rows are grouped by account, in name order;
+  within an account, the shared order, newest first unless `oldestFirst`.
+  The filters (`from`, `to`, `where`), the paging and `total` run over all
+  of them, so the UI pages through the whole report.
+- **Each row's balance** is its own account's, just after the row, from
+  that account's first entry (as `register`'s always was); `otherAccounts`
+  leaves out the row's own account. An entry with lines on two accounts
+  under `account` has a row in each.
+- **`RegisterRow.account`** is new, on every row: `account` itself when
+  `subaccounts` is false.
+- **Weight:** unchanged, as `journal`, by the page asked for. Two aliased
+  calls (`Income`, `Expenses`) cover the report.
+- **Proof:** tests as the UI calls it: a parent with two sub-accounts and
+  a grandchild, an account whose name merely starts the same, lines in
+  each; the rows grouped by account in name order, each account's
+  balances its own, the total across them, a page crossing from one
+  account to the next; `from`/`to` and `where` across them; without
+  `subaccounts`, as before.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

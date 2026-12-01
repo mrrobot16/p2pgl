@@ -142,6 +142,9 @@ pub struct MetadataMatch {
 /// unit 6).
 #[derive(SimpleObject, Debug, Clone)]
 pub struct RegisterRow {
+    /// The account this row is a line of: the one asked for, or with
+    /// `subaccounts` (011 unit 6b) one under it.
+    pub account: String,
     /// `<entry>:<line>`: the entry's `ui-id` (or its txid when it has none),
     /// then the line's place in the entry, from 0. The same on every node and
     /// after a restart; unique while no two entries share a `ui-id` (the UI

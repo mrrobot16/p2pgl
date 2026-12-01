@@ -358,13 +358,20 @@ impl QueryRoot {
     /// matching every `where` (a line's own key decides; without it, the
     /// entry's), paged after the filters. Each row carries the account's
     /// balance just after it, from its first entry, whatever the filters.
-    /// Weighed like `journal`. Any key.
+    /// With `subaccounts` (unit 6b), also the lines of every account under
+    /// `account` (`Income:Sales` takes `Income:Sales:Online`, not
+    /// `Income:SalesTax`; give it without a trailing `:`), grouped by account
+    /// in tree order (by name, part by part: each account's sub-accounts
+    /// follow it), each row with its own account and that account's balance;
+    /// the filters, the paging and the total run over them all. Weighed like
+    /// `journal`. Any key.
     #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
     #[allow(clippy::too_many_arguments)]
     async fn register(
         &self,
         context: &Context<'_>,
         account: String,
+        #[graphql(default)] subaccounts: bool,
         from: Option<DateScalar>,
         to: Option<DateScalar>,
         #[graphql(name = "where", default)] matches: Vec<super::types::MetadataMatch>,
@@ -375,6 +382,7 @@ impl QueryRoot {
         super::register::register(
             context,
             account,
+            subaccounts,
             from,
             to,
             matches,
@@ -394,6 +402,7 @@ impl QueryRoot {
         &self,
         context: &Context<'_>,
         account: String,
+        #[graphql(default)] subaccounts: bool,
         from: Option<DateScalar>,
         to: Option<DateScalar>,
         #[graphql(name = "where", default)] matches: Vec<super::types::MetadataMatch>,
@@ -404,6 +413,7 @@ impl QueryRoot {
         super::register::register_page(
             context,
             account,
+            subaccounts,
             from,
             to,
             matches,
