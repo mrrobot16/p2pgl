@@ -916,6 +916,40 @@ restoreBankTransactions(transactionIds: [String!]!): [BankBooking!]!
   Plaid modifying an ignored one updates it, removing it drops it; a read
   key is refused both.
 
+## Unit 5b: the bank feed's entries of an account (item 5)
+
+Written before the code, for the UI to read (its api-gaps item 5: the
+Posted tab). Decided (maintainer, 2026-12-01): a link prefix on `journal`,
+not a flag of the bank feed's own nor a metadata key. Every entry the feed
+writes (`syncBank`, `classifyBankTransactions`) carries one link,
+`^plaid-<transaction id>`, and the node already takes any `plaid-` link
+for a booked transaction when it looks for duplicates; so the prefix finds
+every entry already in the books, with nothing written again.
+
+A company's endpoint (`docs/api/schema.graphql`):
+
+```graphql
+# QueryRoot: journal and journalPage gain linkPrefix.
+journal(account: String, from: Date, to: Date, link: String, linkPrefix: String,
+        newestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): [Transaction!]!
+journalPage(account: String, from: Date, to: Date, link: String, linkPrefix: String,
+            newestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): JournalPage!
+```
+
+- **`linkPrefix`:** only the entries with a link that starts with it,
+  written with or without its `^`, as `link`. With the other filters it
+  narrows further (all of them must hold), before the paging and the
+  total. The Posted tab: `journalPage(account: <the mapped account>,
+  linkPrefix: "plaid-", newestFirst: true)`.
+- **An empty prefix** keeps every entry with a link at all; no prefix
+  keeps every entry, as before.
+- **Weight and order:** unchanged (unit 13): the page asked for, the
+  shared order.
+- **Proof:** tests as the UI calls it: the feed's entries of one account,
+  newest first with their total, and not an entry typed by hand nor one
+  linked by an invoice (`^inv-…`), nor the feed's entry of another
+  account; `^plaid-` as `plaid-`; with `link`, both hold.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

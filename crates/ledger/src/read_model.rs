@@ -1146,6 +1146,7 @@ impl ReadModel {
                 from,
                 to,
                 link,
+                link_prefix: None,
             },
             false,
             limit,
@@ -1207,14 +1208,16 @@ fn page_of<'a>(
 }
 
 /// What [`ReadModel::journal_page`] keeps (011 unit 13): with `link`, the
-/// entries carrying it; with `from` and `to`, those dated between them,
-/// inclusive; with `account`, those with a line on it.
+/// entries carrying it; with `link_prefix`, those with a link that starts
+/// with it (unit 5b: the bank feed's `plaid-`); with `from` and `to`, those
+/// dated between them, inclusive; with `account`, those with a line on it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JournalFilter<'a> {
     pub account: Option<&'a str>,
     pub from: Option<NaiveDate>,
     pub to: Option<NaiveDate>,
     pub link: Option<&'a str>,
+    pub link_prefix: Option<&'a str>,
 }
 
 /// A page of the journal and how many entries its filter matches before
@@ -1230,6 +1233,12 @@ impl JournalFilter<'_> {
         let transaction = &indexed.transaction;
         self.link
             .is_none_or(|link| transaction.links.iter().any(|carried| carried == link))
+            && self.link_prefix.is_none_or(|prefix| {
+                transaction
+                    .links
+                    .iter()
+                    .any(|carried| carried.starts_with(prefix))
+            })
             && self.from.is_none_or(|from| transaction.date >= from)
             && self.to.is_none_or(|to| transaction.date <= to)
             && self.account.is_none_or(|account| {

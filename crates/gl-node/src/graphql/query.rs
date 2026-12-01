@@ -194,9 +194,11 @@ impl QueryRoot {
 
     /// Journal of transactions, optionally filtered (FR-2 AC4). `link`: only
     /// the entries carrying that link, written with or without its `^` (011
-    /// unit 4: an invoice and its payments share one), with `account`, `from`
-    /// and `to` if given too; paged after every filter. In the order every
-    /// node shares (date, then lamport, then txid), oldest first unless
+    /// unit 4: an invoice and its payments share one). `linkPrefix`: only the
+    /// entries with a link that starts with it, also with or without its `^`
+    /// (unit 5b: `plaid-` for the bank feed's). With `account`, `from` and
+    /// `to` too, every filter given holds; paged after them all. In the order
+    /// every node shares (date, then lamport, then txid), oldest first unless
     /// `newestFirst` (011 unit 13).
     ///
     /// Weighted by the page it returns, not as one flat scan (M-45); see
@@ -210,6 +212,7 @@ impl QueryRoot {
         from: Option<DateScalar>,
         to: Option<DateScalar>,
         link: Option<String>,
+        link_prefix: Option<String>,
         #[graphql(default)] newest_first: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
@@ -219,6 +222,7 @@ impl QueryRoot {
             from,
             to,
             link,
+            link_prefix,
         };
         // M-45: postings are the bulk of a row (up to 1,000 each), so they
         // are materialized only when the query selects them. The weight
@@ -241,6 +245,7 @@ impl QueryRoot {
         from: Option<DateScalar>,
         to: Option<DateScalar>,
         link: Option<String>,
+        link_prefix: Option<String>,
         #[graphql(default)] newest_first: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
@@ -250,6 +255,7 @@ impl QueryRoot {
             from,
             to,
             link,
+            link_prefix,
         };
         // M-45, as `journal`: postings only when selected.
         let with_postings = context
@@ -806,11 +812,12 @@ struct JournalArguments {
     from: Option<DateScalar>,
     to: Option<DateScalar>,
     link: Option<String>,
+    link_prefix: Option<String>,
 }
 
 /// The page of the journal `filter` keeps and how many entries it matches,
 /// from one read of the books (011 unit 13): `journal` and `journalPage`.
-/// `link` is taken with or without its `^`.
+/// `link` and `link_prefix` are taken with or without their `^`.
 async fn journal_page(
     context: &Context<'_>,
     filter: &JournalArguments,
@@ -835,6 +842,10 @@ async fn journal_page(
                 .link
                 .as_deref()
                 .map(|link| link.strip_prefix('^').unwrap_or(link)),
+            link_prefix: filter
+                .link_prefix
+                .as_deref()
+                .map(|prefix| prefix.strip_prefix('^').unwrap_or(prefix)),
         },
         newest_first,
         clamp_journal_limit(limit),

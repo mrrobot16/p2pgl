@@ -773,4 +773,42 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** none.
 - **Gate:** `scripts/gate.sh` — 1,850 passed, 0 failed, 0 ignored, on the
   final state (a first run found the schema file a description behind).
+- **Commit:** 6ea3feb (on 55f2cc1).
+
+## 2026-12-01 — Unit 5b: the bank feed's entries of an account (item 5)
+
+- **What changed:** `ledger::read_model::JournalFilter` gains
+  `link_prefix`: an entry is kept when one of its links starts with it.
+  GraphQL: `journal` and `journalPage` gain `linkPrefix`, taken with or
+  without its `^` as `link` is; with the other filters every one given
+  holds, before the paging and the total. README *Journal* (the arguments
+  table) and *Bank connections (Plaid)* (the Posted tab's call);
+  CHANGELOG *Unreleased, Added*; the schema file.
+- **Decisions (maintainer, 2026-12-01):** a link prefix on `journal`, not a
+  flag of the bank feed's own (`bankFeed: true`) nor a metadata key the
+  feed would write (which entries already booked would lack).
+- **Choices made here:** named unit 5b, as the log's unit 5 is the UI's own
+  records. An empty prefix keeps every entry with a link (a prefix of
+  every text); no length cap, as `link` has none. The tab's call lists
+  `syncBank`'s imports (flag `!`, the suspense account) beside what
+  `classifyBankTransactions` booked (flag `*`), and an entry typed with a
+  `^plaid-` link, which the feed already takes for booked; the UI tells
+  them apart by flag.
+- **Tests:** `the_posted_tab_lists_the_bank_feeds_entries_of_an_account`
+  (two transactions booked from the inbox, with an entry typed by hand, one
+  an invoice links and a `^plaid-` link on another account beside them:
+  the feed's two newest first with their total, on any page; `^plaid-`;
+  with `link`; `journal` alike; an empty prefix; no prefix; a read key).
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R138 to
+  WU-R141, 4 of 4 bite.
+- **Review:** one Important, fixed: the schema file was generated before
+  the unit was renamed 5b, so it was a description behind the code (the
+  first gate run failed on it, as the review said it would); regenerated.
+  From its nits: the README says which `^plaid-` links typed by hand the
+  feed takes for booked (those naming a Plaid transaction id). Left: the
+  test books from the inbox only, not a `syncBank` import (the same link,
+  the same account; the code was read for it).
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,851 passed, 0 failed, 0 ignored, on the
+  final state.
 - **Commit:** pending.

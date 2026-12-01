@@ -514,6 +514,7 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 | `from` | Start date (inclusive) | `from: \"2024-01-01\"` |
 | `to` | End date (inclusive) | `to: \"2024-12-31\"` |
 | `link` | Only the entries carrying this link, with or without its `^` (an invoice and its payments share one); with the other filters if given, paged after them | `link: \"inv-1042\"` |
+| `linkPrefix` | Only the entries with a link that starts with this, with or without its `^`; `plaid-` gives the bank feed's (each entry it books carries `^plaid-<transaction id>`). An empty prefix keeps every entry with a link | `linkPrefix: \"plaid-\"` |
 | `newestFirst` | Newest first (default: oldest first). Either way the order every node shares: date, then lamport, then txid, so an entry that reaches a node late takes its place | `newestFirst: true` |
 | `limit` | Max results (default: 100) | `limit: 50` |
 | `offset` | Skip N results (for pagination) | `offset: 20` |
@@ -1769,6 +1770,19 @@ booked), or `NO_DETAILS` for one ignored by a node before this version,
 which kept nothing to put back (its `transaction` is null; it stays
 ignored). Both need a write key, as the inbox does. The log
 line reads `bank transactions restored restored=… not_restored=…`.
+
+What the feed booked to one account (011 unit 5b, the UI's Posted tab) is
+its entries carrying a `^plaid-` link, newest first with their count; any
+key:
+
+```graphql
+{ journalPage(account: "Assets:Bank:Checking", linkPrefix: "plaid-", newestFirst: true, limit: 100) { total entries { txid date flag payee narration links postings { account amount { number currency } } } } }
+```
+
+This lists both what `classifyBankTransactions` booked (flag `*`) and what
+`syncBank` imported to the suspense account (flag `!`), and any entry typed
+with a `^plaid-` link (one naming a Plaid transaction id the feed takes
+for booked).
 
 Each call that runs to its end writes one line to the node's log, with
 counts only: `bank transactions booked from the inbox booked=…

@@ -34,6 +34,12 @@ break compatibility.
   `BANK_NOT_CONNECTED`. Both need a write key. A node rolled back to 0.6.0 reads
   the inbox and drops the kept details at its next write. README *Bank
   connections (Plaid)*.
+- **The bank feed's entries of an account** (011 unit 5b, the UI's api-gaps
+  item 5): `journal(linkPrefix:)` and `journalPage(linkPrefix:)` keep the
+  entries with a link that starts with the prefix, written with or without
+  its `^`. With `linkPrefix: "plaid-"`, `account` and `newestFirst: true`,
+  that is what the feed booked to one account, newest first with its
+  total. README *Journal* and *Bank connections (Plaid)*.
 
 ### Fixed
 

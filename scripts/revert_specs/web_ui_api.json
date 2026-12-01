@@ -1980,5 +1980,61 @@
         "a_restore_needs_its_bank_and_room_in_the_inbox"
       ]
     ]
+  },
+  "WU-R138-link-prefix-ignored": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            && self.link_prefix.is_none_or(|prefix| {\n",
+    "new": "            && self.link_prefix.is_none_or(|prefix| true || {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_posted_tab_lists_the_bank_feeds_entries_of_an_account"
+      ]
+    ]
+  },
+  "WU-R139-link-prefix-matched-whole": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    .any(|carried| carried.starts_with(prefix))\n",
+    "new": "                    .any(|carried| carried == prefix)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_posted_tab_lists_the_bank_feeds_entries_of_an_account"
+      ]
+    ]
+  },
+  "WU-R140-link-prefix-caret-kept": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "                .map(|prefix| prefix.strip_prefix('^').unwrap_or(prefix)),\n",
+    "new": "                .map(|prefix| prefix),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_posted_tab_lists_the_bank_feeds_entries_of_an_account"
+      ]
+    ]
+  },
+  "WU-R141-journal-drops-link-prefix": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "            link_prefix,\n        };\n        // M-45: postings are the bulk",
+    "new": "            link_prefix: link_prefix.filter(|_| false),\n        };\n        // M-45: postings are the bulk",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_posted_tab_lists_the_bank_feeds_entries_of_an_account"
+      ]
+    ]
   }
 }

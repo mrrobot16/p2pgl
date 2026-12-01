@@ -2138,4 +2138,130 @@ mod tests {
             "nothing put back: {inbox}"
         );
     }
+
+    /// 011 unit 5b (the UI's item 5), as the Posted tab calls it: the bank
+    /// feed's entries of one account are `journalPage(account, linkPrefix:
+    /// "plaid-", newestFirst: true)`, newest first with their total, and not
+    /// an entry typed by hand, one an invoice links, nor the feed's link on
+    /// another account; `^plaid-` as `plaid-`; with `link` both hold;
+    /// `journal` filters as its page does; an empty prefix keeps the entries
+    /// with any link. A read key.
+    ///
+    /// Bug-catch: WU-R138 (the prefix ignored), WU-R139 (the prefix matched
+    /// as a whole link), WU-R140 (`^` kept on the prefix), WU-R141 (`journal`
+    /// dropping it).
+    #[tokio::test]
+    async fn the_posted_tab_lists_the_bank_feeds_entries_of_an_account() {
+        let fixture = waiting().await;
+        let body = run(
+            &fixture.schema,
+            Role::Write,
+            &classify(
+                r#"{ transactionId: "t1", account: "Expenses:Office", narration: "Paper" },
+                   { transactionId: "t4", account: "Expenses:Office", narration: "Refund" }"#,
+            ),
+        )
+        .await;
+        for booking in body["data"]["classifyBankTransactions"].as_array().unwrap() {
+            assert_eq!(booking["ok"], true, "{body}");
+        }
+        for (narration, links, from, to) in [
+            ("By hand", "[]", "Assets:Bank:Checking", "Expenses:Office"),
+            (
+                "Invoice paid",
+                r#"["inv-1"]"#,
+                "Assets:Bank:Checking",
+                "Expenses:Office",
+            ),
+            (
+                "Elsewhere",
+                r#"["plaid-x9"]"#,
+                "Expenses:Uncategorized",
+                "Expenses:Office",
+            ),
+        ] {
+            let append = format!(
+                r#"mutation {{ appendTransaction(input: {{ date: "2026-11-02", flag: "*", narration: "{narration}", links: {links}, postings: [{{ account: "{from}", amount: {{ number: "-5.00", currency: "USD" }} }}, {{ account: "{to}" }}] }}) {{ txid }} }}"#
+            );
+            let body = operator(&fixture.schema, &append).await;
+            assert!(body["errors"].is_null(), "{body}");
+        }
+        let posted = |field: &'static str, arguments: &'static str| {
+            let schema = &fixture.schema;
+            async move {
+                let query = if field == "journalPage" {
+                    format!(
+                        r#"{{ journalPage(account: "Assets:Bank:Checking", newestFirst: true, {arguments}) {{ total entries {{ narration links }} }} }}"#
+                    )
+                } else {
+                    format!(
+                        r#"{{ journal(account: "Assets:Bank:Checking", newestFirst: true, {arguments}) {{ narration links }} }}"#
+                    )
+                };
+                let body = run(schema, Role::Read, &query).await;
+                assert!(body["errors"].is_null(), "{body}");
+                let (entries, total) = if field == "journalPage" {
+                    (
+                        &body["data"]["journalPage"]["entries"],
+                        body["data"]["journalPage"]["total"].as_i64(),
+                    )
+                } else {
+                    (&body["data"]["journal"], None)
+                };
+                let narrations: Vec<String> = entries
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{body}"))
+                    .iter()
+                    .map(|entry| entry["narration"].as_str().unwrap().to_owned())
+                    .collect();
+                (narrations, total)
+            }
+        };
+        let feed = (vec!["Refund".to_owned(), "Paper".to_owned()], Some(2));
+        assert_eq!(
+            posted("journalPage", r#"linkPrefix: "plaid-""#).await,
+            feed,
+            "the feed's two, newest first"
+        );
+        assert_eq!(
+            posted("journalPage", r#"linkPrefix: "^plaid-""#).await,
+            feed
+        );
+        assert_eq!(
+            posted(
+                "journalPage",
+                r#"linkPrefix: "plaid-", limit: 1, offset: 1"#
+            )
+            .await,
+            (vec!["Paper".to_owned()], Some(2)),
+            "the total is the filters', whatever the page"
+        );
+        assert_eq!(
+            posted("journalPage", r#"linkPrefix: "plaid-", link: "plaid-t1""#).await,
+            (vec!["Paper".to_owned()], Some(1)),
+            "with link, both hold"
+        );
+        assert_eq!(
+            posted("journal", r#"linkPrefix: "plaid-""#).await,
+            (feed.0.clone(), None),
+            "journal filters as its page does"
+        );
+        assert_eq!(
+            posted("journalPage", r#"linkPrefix: """#).await,
+            (
+                vec![
+                    "Refund".to_owned(),
+                    "Invoice paid".to_owned(),
+                    "Paper".to_owned()
+                ],
+                Some(3)
+            ),
+            "an empty prefix keeps the entries with any link"
+        );
+        assert_eq!(
+            posted("journalPage", "limit: 100").await.1,
+            Some(4),
+            "no prefix keeps every entry of the account"
+        );
+    }
 }
