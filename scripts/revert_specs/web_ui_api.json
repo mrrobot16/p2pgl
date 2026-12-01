@@ -2036,5 +2036,117 @@
         "the_posted_tab_lists_the_bank_feeds_entries_of_an_account"
       ]
     ]
+  },
+  "WU-R142-inbox-account-ignored": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                .is_none_or(|account| &transaction.account_identifier == account)\n            {\n                waiting.push",
+    "new": "                .is_none_or(|account| true || &transaction.account_identifier == account)\n            {\n                waiting.push",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_inbox_answers_by_bank_account"
+      ]
+    ]
+  },
+  "WU-R143-inbox-counts-narrowed-to-account": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                .or_default() += 1;\n            if account_identifier\n",
+    "new": "                .or_default() += usize::from(account_identifier.as_ref().is_none_or(|account| &transaction.account_identifier == account));\n            if account_identifier\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_inbox_answers_by_bank_account"
+      ]
+    ]
+  },
+  "WU-R144-inbox-bank-ignored": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                    .is_none_or(|item| &transaction.item_identifier == item)\n",
+    "new": "                    .is_none_or(|item| true || &transaction.item_identifier == item)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_inbox_answers_by_bank_account"
+      ]
+    ]
+  },
+  "WU-R145-ignored-account-ignored": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                    && account_identifier.as_ref().is_none_or(|account| {\n",
+    "new": "                    && account_identifier.as_ref().is_none_or(|account| true || {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_inbox_answers_by_bank_account"
+      ]
+    ]
+  },
+  "WU-R146-old-ignore-under-every-account": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                            .is_some_and(|transaction| &transaction.account_identifier == account)\n",
+    "new": "                            .is_none_or(|transaction| &transaction.account_identifier == account)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_inbox_answers_by_bank_account"
+      ]
+    ]
+  },
+  "WU-R147-company-request-on-the-worker": {
+    "file": "crates/gl-node/src/graphql/mod.rs",
+    "old": "    if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {\n",
+    "new": "    if true || handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--test",
+        "shipped_binary",
+        "a_long_read_does_not_hold_up_another_companys_request"
+      ]
+    ]
+  },
+  "WU-R148-request-threads-uncapped": {
+    "file": "crates/gl-node/src/graphql/mod.rs",
+    "old": "    let place = threads\n        .acquire()\n        .await\n        .expect(\"the request threads are never closed\");\n",
+    "new": "    let place = ();\n    let _ = threads;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "requests_on_the_blocking_pool_wait_for_a_place"
+      ]
+    ]
+  },
+  "WU-R149-request-place-given-back-early": {
+    "file": "crates/gl-node/src/graphql/mod.rs",
+    "old": "        let _place = place;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "requests_on_the_blocking_pool_wait_for_a_place"
+      ]
+    ]
   }
 }

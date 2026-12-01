@@ -811,4 +811,109 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** none.
 - **Gate:** `scripts/gate.sh` — 1,851 passed, 0 failed, 0 ignored, on the
   final state.
+- **Commit:** eb674e5 (on 6ea3feb).
+
+## 2026-12-01 — Unit 2d: the inbox by bank account (item 2)
+
+- **What changed:** `bankInbox` and `ignoredBankTransactions` gain
+  `accountId` (Plaid's account id), narrowing the page and `total`; with
+  `itemId` too, both hold. `BankInboxPage` gains `waitingByAccount:
+  [InboxAccountCount { itemId accountId waiting }]`, counted in the same
+  pass over the same read of the inbox as the page, of `itemId`'s bank or
+  every bank, whatever `accountId`. README *Bank connections (Plaid)*;
+  CHANGELOG *Unreleased, Added*; the schema file.
+- **Decisions (maintainer, 2026-12-01):** the argument and the counts on
+  the inbox's page (not a count on `BankAccount`, which `connectedBanks`
+  serves to read keys, nor one aliased call per account); the ignored list
+  takes `accountId` too.
+- **Choices made here:** named 2d, as the log has units 2 to 2c. An
+  account with none waiting is not listed in the counts (the UI has
+  `connectedBanks` for the cards); the counts sort by `itemId`, then
+  `accountId`. An ignore an older node wrote kept its bank but no account,
+  so under `accountId` it is not listed (it cannot be restored either). The
+  question put to the maintainer said such an ignore keeps its account id;
+  it does not, which the code showed before the plan was written, and the
+  plan says so.
+- **Tests:** `the_inbox_answers_by_bank_account` (two accounts of one bank
+  and one of another waiting, an older node's ignore beside them: one
+  account's page and total with every account's count; with `itemId`, that
+  bank's counts; both filters holding; an account emptied by an ignore
+  left out; the ignored list by account, the old ignore only by its bank).
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R142 to
+  WU-R146, 5 of 5 bite.
+- **Review:** no Important finding. From its nits: `InboxAccountCount`'s
+  fields say where their ids come from (`connectedBanks`), so the schema
+  tells the UI; its unused `PartialEq, Eq` dropped. Left: `waitingByAccount`
+  is counted on every call, selected or not (a map entry per waiting
+  transaction, at most 20,000).
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,852 passed, 0 failed, 0 ignored, on the
+  final state.
+- **Commit:** 04fded4 (on eb674e5).
+
+## 2026-12-01 — Unit 18: one heavy request no longer holds up the others (item 18)
+
+- **What changed:** `graphql_handler` (a company's `/graphql` and
+  `/ledgers/<name>/graphql`) runs the request's execution and the building
+  of its JSON answer through `off_the_workers`: on a thread of the
+  runtime's blocking pool (`spawn_blocking`, the runtime's handle driving
+  the future), awaited by the request. A oneshot whose sender the request
+  holds stops the execution at its next await once the request's future is
+  dropped (the request timeout, a client gone), as before; a panic goes on
+  as one. On a current-thread runtime it runs inline. README
+  `http.maxRequestsPerLedger`; CHANGELOG *Unreleased, Fixed*.
+- **The cause, measured first** (a probe on the shipped binary, debug, 10
+  CPUs): a year's journal of 10,000 entries took 800 ms, and `{ __typename
+  }` to another company, sent 0.1 s in, took 689 ms, its own work `ms=0`.
+  With the change: 3 ms. A long read is CPU work with no await; on an
+  async worker it held the worker, and the tasks behind it — a new
+  connection's, spawned by the accept loop into that worker's next-task
+  slot, which other workers do not take — waited.
+- **Decisions (maintainer, 2026-12-01):** next after 2d; every company
+  request on the blocking pool (not only those over a weight, which would
+  need a parse first and a threshold kept up); `/node/graphql` and the Plaid
+  webhooks as they are.
+- **Choices made here:** compressing a large answer (unit 14) stays on a
+  worker, briefly. After the review, at most 256 requests run on the pool
+  at once (`MAXIMUM_REQUEST_THREADS`, a semaphore across the node, taken
+  before `spawn_blocking`): half the pool's 512 threads, as a request
+  there holds its thread while it waits too, and what it waits on — a
+  commit's write, the `.bean` poller, Plaid's address lookups — uses the
+  same pool. A request past the cap waits holding no thread. Its place
+  moves into the blocking work and is given back once that work stops, so
+  a request the timeout dropped mid-work still counts until then.
+- **Tests:** `a_long_read_does_not_hold_up_another_companys_request`
+  (`tests/shipped_binary.rs`: a company of 10,000 entries written to its
+  `.bean` before boot and a second one; the year's journal from one, the
+  small request to the other 50 ms in; the small request must take under a
+  quarter of the long read's time — before the change it took nearly all
+  of it, 730 ms of 790 in four runs, so "answered before the read" was not
+  enough: the read's 2.8 MB answer is still being read when the small one
+  lands). `requests_on_the_blocking_pool_wait_for_a_place` (in
+  `graphql/mod.rs`, a semaphore of its own: with every place taken a
+  request waits, and runs once one is free; a request dropped during work
+  with no await keeps its place until that work ends).
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R147 (the
+  request run inline): its first run did not bite, for a reason not found
+  (a stale build in the scratch copy is likely: the same test, reverted by
+  hand in that copy, failed); every run since bites — three more of the
+  check, and four of the test reverted in place. After the review, WU-R148
+  (no cap) and WU-R149 (the place given back with the request), both bite.
+- **Review:** one Important, fixed: with every request holding a pool
+  thread while it waits, 512 requests in flight (8 ledgers at their 64
+  slots, or one ledger set above 512) could take every thread, and the
+  commits and lookups they wait on would get none: every ledger stalled
+  until the 30-s timeout. Now the cap above (WU-R148, WU-R149). From its
+  nits: the CHANGELOG says what was measured (a 10-CPU machine), not
+  "whatever the number of CPUs". Left: a request the timeout drops frees
+  its ledger slot at once while its work runs to its next await, so a
+  ledger may briefly run past `http.maxRequestsPerLedger` (bounded by the
+  cap); at runtime shutdown a request awaiting a timer could print a panic
+  on its blocking thread (no resolver awaits one).
+- **Departures from the plan:** the cap (from the review; the plan said
+  the pool's 512 stood). The test asserts the small request took under a
+  quarter of the long read's time, not that it was answered first (see
+  *Tests*).
+- **Gate:** `scripts/gate.sh` — 1,854 passed, 0 failed, 0 ignored, on the
+  final state (a run before found the new test's lines unformatted).
 - **Commit:** pending.

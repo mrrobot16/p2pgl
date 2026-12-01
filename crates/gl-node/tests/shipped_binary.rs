@@ -1413,3 +1413,87 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     assert_eq!(node.cash(), usd("1000"));
     assert_eq!(node.stop().code(), Some(0));
 }
+
+/// 011 unit 18 (the UI's gap 18), as the UI saw it: while one company's long
+/// read runs — a year's journal of 10,000 entries — a small request to
+/// another company is answered at once, not when the read ends. Before, the
+/// read held an async worker and the small request's connection waited
+/// behind it (689 ms beside an 800 ms journal, on a debug build).
+///
+/// Bug-catch: WU-R147 (a company's request run on the async worker).
+#[test]
+fn a_long_read_does_not_hold_up_another_companys_request() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = directory.path().canonicalize().expect("canonical tempdir");
+    let mut node = Node::new(this_binary(), &directory);
+    let mut books =
+        String::from("2020-01-01 open Assets:Cash USD\n2020-01-01 open Income:Salary USD\n\n");
+    for index in 0..10_000 {
+        let day = index % 336;
+        books.push_str(&format!(
+            "2025-{:02}-{:02} * \"Entry {index}\"\n  Assets:Cash  10.00 USD\n  Income:Salary  -10.00 USD\n\n",
+            day / 28 + 1,
+            day % 28 + 1
+        ));
+    }
+    std::fs::write(directory.join("ledger.bean"), books).expect("the default company's books");
+    let acme = directory.join("data/ledgers/acme");
+    std::fs::create_dir_all(&acme).expect("acme folder");
+    std::fs::write(
+        acme.join("ledger.json"),
+        json!({
+            "signing": { "enabled": true },
+            "p2p": {
+                "enabled": true,
+                "relayMode": "disabled",
+                "bootstrapEndpointIds": [],
+                "swarmTopic": format!("shipped-binary/acme-{}", random_hexadecimal(8)),
+                "meshId": format!("acme-{}", random_hexadecimal(16)),
+            },
+        })
+        .to_string(),
+    )
+    .expect("acme ledger.json");
+    node.start("long-read").expect("boot");
+
+    let long_read = json!({ "query": "{ journal(from: \"2025-01-01\", to: \"2025-12-31\", limit: 10000) { txid date narration postings { account amount { number currency } } } }" }).to_string();
+    let small = json!({ "query": "{ __typename }" }).to_string();
+    let port = node.port;
+    let started = Instant::now();
+    let reading = {
+        let key = node.api_key.clone();
+        std::thread::spawn(move || {
+            let answer = http(port, "/graphql", Some(&key), Some(&long_read));
+            (answer, started.elapsed())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    let sent = Instant::now();
+    let answer = http(
+        port,
+        "/ledgers/acme/graphql",
+        Some(&node.api_key),
+        Some(&small),
+    );
+    let small_took = sent.elapsed();
+    let (read, read_answered) = reading.join().expect("the long read");
+
+    let (status, body) = read.expect("the long read answered");
+    assert_eq!(status, 200);
+    let entries: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(
+        entries["data"]["journal"].as_array().map(Vec::len),
+        Some(10_000),
+        "the whole year"
+    );
+    assert_eq!(
+        answer.expect("the small request answered"),
+        (200, r#"{"data":{"__typename":"QueryRoot"}}"#.to_owned())
+    );
+    // Before: the small request took nearly all the read's time (689 ms of
+    // 800); now a few milliseconds. A quarter leaves room for a loaded machine.
+    assert!(
+        small_took * 4 < read_answered,
+        "the small request took {small_took:?}, waiting on the long read ({read_answered:?})"
+    );
+}

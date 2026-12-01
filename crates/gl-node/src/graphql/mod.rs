@@ -202,9 +202,12 @@ pub async fn graphql_handler(
     if let Some(caller) = &caller {
         request = request.data(caller.clone());
     }
-    let response = schema.execute(request).await;
-    let errors = response.errors.len();
-    let response = GraphQLResponse::from(response).into_response();
+    let (errors, response) = off_the_workers(&REQUEST_THREADS, async move {
+        let response = schema.execute(request).await;
+        let errors = response.errors.len();
+        (errors, GraphQLResponse::from(response).into_response())
+    })
+    .await;
     // Only with a caller (review): without one — never, behind auth — the
     // line says `user=-`, as for any answer nobody behind a key made.
     match &caller {
@@ -212,6 +215,64 @@ pub async fn graphql_handler(
             .with_fields(&fields)
             .attach(response),
         None => response,
+    }
+}
+
+/// How many company requests run on the blocking pool at once (011 unit 18):
+/// half its 512 threads. A request there holds its thread while it waits
+/// too — for its ledger's lock, for a commit — and what it waits on needs
+/// the same pool: a commit's write, the `.bean` poller, Plaid's address
+/// lookups. Past this many, a request waits its turn without a thread.
+const MAXIMUM_REQUEST_THREADS: usize = 256;
+
+/// The node's [`MAXIMUM_REQUEST_THREADS`], shared by every ledger.
+static REQUEST_THREADS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MAXIMUM_REQUEST_THREADS);
+
+/// Run `future` — a request's execution and the building of its answer — on
+/// a thread of the runtime's blocking pool, not an async worker (011 unit 18,
+/// the UI's gap 18), once `threads` has room. A long read is CPU work with no
+/// await to yield at: on a worker it held that worker, and the tasks waiting
+/// on it — another request's new connection among them, which no other
+/// worker can take — waited until it ended. Dropping the returned future (the
+/// request timeout, a client gone) stops `future` at its next await, as when
+/// it ran here; its place in `threads` is given back once it has stopped. On
+/// a current-thread runtime (tests) it runs here, as before.
+async fn off_the_workers<F>(threads: &'static tokio::sync::Semaphore, future: F) -> F::Output
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    use tracing::Instrument;
+    let handle = tokio::runtime::Handle::current();
+    if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
+        return future.await;
+    }
+    let place = threads
+        .acquire()
+        .await
+        .expect("the request threads are never closed");
+    let (_stop_when_dropped, stopped) = tokio::sync::oneshot::channel::<()>();
+    let future = future.instrument(tracing::Span::current());
+    let joined = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        handle.block_on(async move {
+            tokio::select! {
+                output = future => Some(output),
+                _ = stopped => None,
+            }
+        })
+    })
+    .await;
+    match joined {
+        Ok(output) => output.expect("stopped only once this future is dropped"),
+        // A panic in the request goes on as it would have here; the other
+        // error, a blocking task cancelled before it ran, only happens as the
+        // runtime shuts down.
+        Err(error) => match error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(error) => panic!("the request did not run: {error}"),
+        },
     }
 }
 
@@ -369,6 +430,55 @@ fn enclosing_tag(page: &str, url: &str) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 011 unit 18 (found in review): a request goes to the blocking pool
+    /// only once there is a place for it — with every place taken it waits,
+    /// holding no thread, and runs once one is given back — and keeps its
+    /// place until its work has stopped, even when the request itself is
+    /// dropped first (a timeout during work with no await).
+    ///
+    /// Bug-catch: WU-R148 (no cap on the requests on the pool), WU-R149 (the
+    /// place given back with the request, its work still running).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn requests_on_the_blocking_pool_wait_for_a_place() {
+        static PLACES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let taken = PLACES.acquire().await.expect("a place");
+        let waiting = tokio::spawn(off_the_workers(&PLACES, async { 7 }));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!waiting.is_finished(), "it ran with no place free");
+        drop(taken);
+        assert_eq!(waiting.await.expect("it ran"), 7);
+
+        let (release_sender, release) = std::sync::mpsc::channel::<()>();
+        let running = tokio::spawn(off_the_workers(&PLACES, async move {
+            // Work with no await, as a long read's.
+            release.recv().ok();
+        }));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while PLACES.available_permits() != 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "it never took its place"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        running.abort();
+        let _ = running.await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            PLACES.available_permits(),
+            0,
+            "the request is gone, but its work still runs on its thread"
+        );
+        release_sender.send(()).expect("the work waits");
+        while PLACES.available_permits() != 1 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "its place was never given back"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
 
     /// L-66: both GraphiQL assets load the pinned release; no floating
     /// `graphiql@4/` reference survives.

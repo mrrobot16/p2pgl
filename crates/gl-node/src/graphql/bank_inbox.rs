@@ -3,7 +3,7 @@
 //! anything to the books; `bankInbox` lists what waits there for a bookkeeper
 //! (a write key). Booking from it is a separate step, by a person.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use async_graphql::{Context, InputObject, Result, SimpleObject};
 use ledger::model::{Amount as LedgerAmount, Flag};
@@ -82,10 +82,29 @@ pub struct InboxEntry {
 /// A page of the inbox.
 #[derive(SimpleObject, Debug, Clone)]
 pub struct BankInboxPage {
-    /// How many transactions wait (of this bank, when one was asked for).
+    /// How many transactions wait (of this bank and account, when asked for).
     pub total: usize,
     /// Oldest first, then by Plaid's id.
     pub transactions: Vec<InboxEntry>,
+    /// How many wait in each bank account (011 unit 2d): of bank `itemId`
+    /// when one was asked for, of every bank otherwise, whatever `accountId`.
+    /// An account with none waiting is not listed. By `itemId`, then
+    /// `accountId`.
+    pub waiting_by_account: Vec<InboxAccountCount>,
+}
+
+/// How many transactions wait in one bank account (011 unit 2d).
+#[derive(SimpleObject, Debug, Clone)]
+pub struct InboxAccountCount {
+    /// The bank: `connectedBanks { itemId }`.
+    #[graphql(name = "itemId")]
+    pub item_identifier: String,
+    /// The bank account: `connectedBanks { accounts { accountId } }`, as
+    /// `InboxEntry.accountId`.
+    #[graphql(name = "accountId")]
+    pub account_identifier: String,
+    /// How many of its transactions wait; at least 1.
+    pub waiting: usize,
 }
 
 /// The most transactions one `bankInbox` returns.
@@ -332,18 +351,25 @@ fn stopped(
 }
 
 /// The transactions waiting in the inbox — of bank `item_id`, or of every
-/// bank — oldest first, `first` of them (at most [`MAXIMUM_PAGE`]) from `offset`.
+/// bank, and of bank account `account_id` when given (011 unit 2d) — oldest
+/// first, `first` of them (at most [`MAXIMUM_PAGE`]) from `offset`; and how
+/// many wait in each account of the bank (or of every bank), whatever
+/// `account_id`, from the same read of the inbox.
 pub(super) async fn bank_inbox(
     context: &Context<'_>,
     item_identifier: Option<String>,
+    account_identifier: Option<String>,
     first: usize,
     offset: usize,
 ) -> Result<BankInboxPage> {
     let plaid = service(context)?;
     let connections = plaid.connections().await.map_err(failed)?;
-    let mut waiting: Vec<InboxTransaction> = {
+    let (mut waiting, waiting_by_account) = {
         let open = plaid.open_inbox().await.map_err(failed)?;
-        open.inbox
+        let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        let mut waiting: Vec<InboxTransaction> = Vec::new();
+        for transaction in open
+            .inbox
             .contents()
             .waiting
             .values()
@@ -352,8 +378,29 @@ pub(super) async fn bank_inbox(
                     .as_ref()
                     .is_none_or(|item| &transaction.item_identifier == item)
             })
-            .cloned()
-            .collect()
+        {
+            *counts
+                .entry((
+                    transaction.item_identifier.as_str(),
+                    transaction.account_identifier.as_str(),
+                ))
+                .or_default() += 1;
+            if account_identifier
+                .as_ref()
+                .is_none_or(|account| &transaction.account_identifier == account)
+            {
+                waiting.push(transaction.clone());
+            }
+        }
+        let waiting_by_account: Vec<InboxAccountCount> = counts
+            .into_iter()
+            .map(|((item, account), count)| InboxAccountCount {
+                item_identifier: item.to_owned(),
+                account_identifier: account.to_owned(),
+                waiting: count,
+            })
+            .collect();
+        (waiting, waiting_by_account)
     };
     waiting.sort_by(|first, second| {
         (first.date, &first.transaction_identifier)
@@ -369,6 +416,7 @@ pub(super) async fn bank_inbox(
     Ok(BankInboxPage {
         total,
         transactions,
+        waiting_by_account,
     })
 }
 
@@ -428,18 +476,21 @@ pub struct IgnoredEntry {
 /// A page of the ignored transactions (011, the UI's item 1).
 #[derive(SimpleObject, Debug, Clone)]
 pub struct IgnoredBankPage {
-    /// How many are ignored (of this bank, when one was asked for).
+    /// How many are ignored (of this bank and account, when asked for).
     pub total: usize,
     /// The latest ignored first, then by Plaid's id.
     pub transactions: Vec<IgnoredEntry>,
 }
 
 /// The transactions ignored in the inbox (011, the UI's item 1) — of bank
-/// `item_id`, or of every bank — the latest ignored first, `first` of them
-/// (at most [`MAXIMUM_PAGE`]) from `offset`.
+/// `item_id`, or of every bank, and of bank account `account_id` when given
+/// (unit 2d: an ignore an older node wrote kept no account, so is not listed
+/// then) — the latest ignored first, `first` of them (at most
+/// [`MAXIMUM_PAGE`]) from `offset`.
 pub(super) async fn ignored_bank_transactions(
     context: &Context<'_>,
     item_identifier: Option<String>,
+    account_identifier: Option<String>,
     first: usize,
     offset: usize,
 ) -> Result<IgnoredBankPage> {
@@ -455,6 +506,12 @@ pub(super) async fn ignored_bank_transactions(
                 item_identifier
                     .as_ref()
                     .is_none_or(|item| &ignored.item_identifier == item)
+                    && account_identifier.as_ref().is_none_or(|account| {
+                        ignored
+                            .transaction
+                            .as_ref()
+                            .is_some_and(|transaction| &transaction.account_identifier == account)
+                    })
             })
             .map(|(identifier, ignored)| (identifier.clone(), ignored.clone()))
             .collect()
@@ -936,6 +993,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use crate::access_control::Role;
+    use crate::bank_inbox::{IgnoredTransaction, InboxTransaction};
     use crate::graphql::plaid::tests::{code, mapped, operator, page, run, JOURNAL};
     use crate::plaid::tests::{self as mock, ITEM_IDENTIFIER};
 
@@ -2263,5 +2321,167 @@ mod tests {
             Some(4),
             "no prefix keeps every entry of the account"
         );
+    }
+
+    /// 011 unit 2d (the UI's item 2), as the account cards and the table call
+    /// it: `bankInbox(accountId:)` gives one account's page and total, with
+    /// how many wait in each account beside it — of every bank, or of
+    /// `itemId`'s — whatever account was asked for; an account with none
+    /// waiting is left out. `ignoredBankTransactions(accountId:)` gives one
+    /// account's ignored; an ignore an older node wrote, which kept no
+    /// account, is listed by its bank only.
+    ///
+    /// Bug-catch: WU-R142 (`accountId` ignored), WU-R143 (the counts narrowed
+    /// to the account asked for), WU-R144 (`itemId` ignored, the counts
+    /// with it), WU-R145 (the ignored list's `accountId` ignored), WU-R146 (an
+    /// old ignore listed under every account).
+    #[tokio::test]
+    async fn the_inbox_answers_by_bank_account() {
+        let fixture = waiting().await;
+        // t1 and t4 wait in acc1; t3 in the same bank's acc2; t9 in another
+        // bank's acc9; t8, of that bank, was ignored by an older node.
+        let plaid = fixture.plaid.clone().expect("Plaid on");
+        plaid
+            .open_inbox()
+            .await
+            .expect("open")
+            .inbox
+            .update(|contents| {
+                let first = contents.waiting["t1"].clone();
+                let elsewhere = |identifier: &str, item: &str, account: &str| InboxTransaction {
+                    transaction_identifier: identifier.to_owned(),
+                    item_identifier: item.to_owned(),
+                    account_identifier: account.to_owned(),
+                    ..first.clone()
+                };
+                contents
+                    .waiting
+                    .insert("t3".to_owned(), elsewhere("t3", ITEM_IDENTIFIER, "acc2"));
+                contents
+                    .waiting
+                    .insert("t9".to_owned(), elsewhere("t9", "item2", "acc9"));
+                contents.ignored.insert(
+                    "t8".to_owned(),
+                    IgnoredTransaction {
+                        item_identifier: "item2".to_owned(),
+                        at: "2026-11-01T00:00:00Z".to_owned(),
+                        by: "operator".to_owned(),
+                        reason: None,
+                        transaction: None,
+                    },
+                );
+            })
+            .expect("written");
+
+        let inbox = |arguments: String| {
+            let schema = &fixture.schema;
+            async move {
+                let query = format!(
+                    "{{ bankInbox({arguments}) {{ total transactions {{ transactionId }} waitingByAccount {{ itemId accountId waiting }} }} }}"
+                );
+                let body = run(schema, Role::Write, &query).await;
+                assert!(body["errors"].is_null(), "{body}");
+                let page = &body["data"]["bankInbox"];
+                let identifiers: Vec<String> = page["transactions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| entry["transactionId"].as_str().unwrap().to_owned())
+                    .collect();
+                (
+                    identifiers,
+                    page["total"].clone(),
+                    page["waitingByAccount"].clone(),
+                )
+            }
+        };
+        let count = |item: &str, account: &str, waiting: usize| json!({ "itemId": item, "accountId": account, "waiting": waiting });
+        let every_account = json!([
+            count(ITEM_IDENTIFIER, "acc1", 2),
+            count(ITEM_IDENTIFIER, "acc2", 1),
+            count("item2", "acc9", 1),
+        ]);
+        assert_eq!(
+            inbox(r#"accountId: "acc1""#.to_owned()).await,
+            (
+                vec!["t1".to_owned(), "t4".to_owned()],
+                json!(2),
+                every_account.clone()
+            ),
+            "one account's page and total, every account's count"
+        );
+        assert_eq!(
+            inbox(format!(r#"itemId: "{ITEM_IDENTIFIER}", accountId: "acc2""#)).await,
+            (
+                vec!["t3".to_owned()],
+                json!(1),
+                json!([
+                    count(ITEM_IDENTIFIER, "acc1", 2),
+                    count(ITEM_IDENTIFIER, "acc2", 1)
+                ])
+            ),
+            "with itemId, that bank's counts"
+        );
+        assert_eq!(
+            inbox(r#"itemId: "item2", accountId: "acc1""#.to_owned()).await,
+            (Vec::new(), json!(0), json!([count("item2", "acc9", 1)])),
+            "both hold"
+        );
+        assert_eq!(inbox("first: 1".to_owned()).await.1, json!(4));
+
+        let body = run(
+            &fixture.schema,
+            Role::Write,
+            &ignore(r#"{ transactionId: "t3" }"#),
+        )
+        .await;
+        assert_eq!(
+            body["data"]["ignoreBankTransactions"][0]["ok"], true,
+            "{body}"
+        );
+        assert_eq!(
+            inbox("first: 200".to_owned()).await.2,
+            json!([count(ITEM_IDENTIFIER, "acc1", 2), count("item2", "acc9", 1)]),
+            "an account with none waiting is left out"
+        );
+
+        let ignored = |arguments: &'static str| {
+            let schema = &fixture.schema;
+            async move {
+                let query = format!(
+                    "{{ ignoredBankTransactions({arguments}) {{ total transactions {{ transactionId }} }} }}"
+                );
+                let body = run(schema, Role::Write, &query).await;
+                assert!(body["errors"].is_null(), "{body}");
+                let page = &body["data"]["ignoredBankTransactions"];
+                let identifiers: Vec<String> = page["transactions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| entry["transactionId"].as_str().unwrap().to_owned())
+                    .collect();
+                (identifiers, page["total"].as_i64().unwrap())
+            }
+        };
+        assert_eq!(
+            ignored(r#"accountId: "acc2""#).await,
+            (vec!["t3".to_owned()], 1)
+        );
+        assert_eq!(
+            ignored(r#"accountId: "acc1""#).await,
+            (Vec::new(), 0),
+            "another account's ignore is not listed"
+        );
+        assert_eq!(
+            ignored(r#"accountId: "acc9""#).await,
+            (Vec::new(), 0),
+            "an old ignore kept no account"
+        );
+        assert_eq!(
+            ignored(r#"itemId: "item2""#).await,
+            (vec!["t8".to_owned()], 1),
+            "it is listed by its bank"
+        );
+        assert_eq!(ignored("first: 200").await.1, 2);
     }
 }

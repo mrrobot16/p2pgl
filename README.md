@@ -898,7 +898,7 @@ signing node without it refuses to boot, and the refusal names that remedy.
 | `http.requestTimeoutSeconds` | `30` | Whole-request ceiling, body read and GraphQL execution included (`408` on expiry). `1`–`300` |
 | `http.maxConnections` | `1024` | Concurrently served connections; excess stays in the kernel backlog. `8`–`65536` |
 | `http.maxConnectionsPerIp` | `64` | Concurrent connections one client may hold (keyed per IPv4 address or IPv6 /64, like the rate limiter), so one address cannot take every slot. **It bounds one address or one /64, not one network:** a routed IPv6 /48 is 65,536 /64 keys, far past the global cap, so per-prefix limits wider than a /64 belong in your proxy or firewall. Addresses listed in `trustedProxies` are exempt — list your reverse proxy there, or every client behind it shares this cap. Clamped to `maxConnections`. `8`–`65536` |
-| `http.maxRequestsPerLedger` | `64` | GraphQL requests one ledger serves at once; past it the ledger answers `503 LEDGER_BUSY` with `Retry-After`, and the node's other ledgers are unaffected. Counted after the key check, so only callers the ledger accepts take a slot. `1`–`65536` |
+| `http.maxRequestsPerLedger` | `64` | GraphQL requests one ledger serves at once; past it the ledger answers `503 LEDGER_BUSY` with `Retry-After`, and the node's other ledgers are unaffected. Counted after the key check, so only callers the ledger accepts take a slot. Each request runs on a thread of the runtime's blocking pool, at most 256 at once on the node (half the pool, which commits and the `.bean` poller also use); past that a request waits its turn, holding no thread. So a long report on one ledger does not hold up the requests of another. `1`–`65536` |
 | `http.rateLimit.perKey` | `120` | GraphQL requests a minute one caller with a key a ledger accepts may make on that ledger: a person (by user id, so a replaced key keeps the budget) or the operator key, whatever address it comes from, so people behind one office address each have their own. Each ledger counts its own; the node endpoint, `/node/graphql`, counts the operator key on its own too. Past it: `429` with `RATE_LIMITED`. `10`–`6000` |
 | `http.rateLimit.perAddress` | `60` | GraphQL requests a minute from one client address (an IPv4 address or an IPv6 /64, behind `trustedProxies` the forwarded one) without a key a ledger accepts: no key, a wrong key, a name not served, all of them on one count whatever ledger name they use. On a node with auth off (no keys to tell callers apart by) every caller is counted this way, on each ledger. `/health` keeps its own 120 a minute. `10`–`6000` |
 | `signing.enabled` | `false` | Sign transactions with Ed25519. Forced on when `p2p.enabled`. When on, the node's author id is its key's public half, P2P on or off |
@@ -1703,7 +1703,13 @@ ledgerAccount date amount { number currency } payee description category } }`
 lists what waits, oldest first: the amount as the bank account's posting will
 carry it (money out negative), Plaid's merchant as `payee`, the bank's text as
 `description`, Plaid's `category` as a hint. It needs a **write** key — the
-bookkeeper's — and a read key is refused. `fetchBankTransactions` and
+bookkeeper's — and a read key is refused. For one bank account (011 unit
+2d, the UI's account cards), `bankInbox(accountId: "…")` narrows the page
+and `total` to it (with `itemId` too, both hold), and `waitingByAccount {
+itemId accountId waiting }` says how many wait in each account — of
+`itemId`'s bank when given, of every bank otherwise, whatever `accountId` —
+so one call answers the cards and the table; an account with none waiting
+is not listed. `fetchBankTransactions` and
 `syncBank` share the bank's place at Plaid and run one at a time
 (`SYNC_IN_PROGRESS`): each transaction goes to whichever runs first, never
 both, and `syncBank` leaves what the inbox holds to the bookkeeper (its
@@ -1768,8 +1774,11 @@ back in the inbox, to be booked or ignored again, or refuses it:
 disconnected (its accounts and mappings are gone, so it could never be
 booked), or `NO_DETAILS` for one ignored by a node before this version,
 which kept nothing to put back (its `transaction` is null; it stays
-ignored). Both need a write key, as the inbox does. The log
-line reads `bank transactions restored restored=… not_restored=…`.
+ignored). Both need a write key, as the inbox does. The list takes
+`accountId` too, as `bankInbox` does; an ignore an older node wrote kept no
+account, so it is listed by its bank or with every bank, never under an
+account. The log line reads `bank transactions restored restored=…
+not_restored=…`.
 
 What the feed booked to one account (011 unit 5b, the UI's Posted tab) is
 its entries carrying a `^plaid-` link, newest first with their count; any

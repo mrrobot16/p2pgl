@@ -40,9 +40,26 @@ break compatibility.
   its `^`. With `linkPrefix: "plaid-"`, `account` and `newestFirst: true`,
   that is what the feed booked to one account, newest first with its
   total. README *Journal* and *Bank connections (Plaid)*.
+- **The bank inbox by account** (011 unit 2d, the UI's api-gaps item 2):
+  `bankInbox(accountId:)` and `ignoredBankTransactions(accountId:)` narrow
+  the page and its total to one bank account. The inbox's page gains
+  `waitingByAccount { itemId accountId waiting }`, how many wait in each
+  account (of `itemId`'s bank, or every bank), whatever `accountId`, from
+  the same read. An ignore written before this version kept no account and
+  is listed only without `accountId`. README *Bank connections (Plaid)*.
 
 ### Fixed
 
+- **One long request no longer holds up the node** (011 unit 18, the UI's
+  api-gaps item 18): a company's GraphQL request ran on an async worker,
+  and a long read — a year's journal of 10,000 entries — held that worker,
+  so another company's request waited until it ended (689 ms beside an
+  800 ms journal, on a debug build on a 10-CPU machine). Each request to
+  `/graphql` and `/ledgers/<name>/graphql` now runs on the runtime's
+  blocking pool, at most 256 at once on the node (past that a request
+  waits its turn); the small request answers in a few milliseconds. The
+  request timeout still ends one as before. README
+  `http.maxRequestsPerLedger`.
 - **`journal` lists in the order every node shares** (011 unit 13): date,
   then lamport, then txid, as `register` already did. It listed boot's
   order then arrival's, so an entry a node received dated before others

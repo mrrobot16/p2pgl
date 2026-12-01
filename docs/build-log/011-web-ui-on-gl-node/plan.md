@@ -950,6 +950,95 @@ journalPage(account: String, from: Date, to: Date, link: String, linkPrefix: Str
   linked by an invoice (`^inv-…`), nor the feed's entry of another
   account; `^plaid-` as `plaid-`; with `link`, both hold.
 
+## Unit 2d: the inbox by bank account (item 2)
+
+Written before the code, for the UI to read (its api-gaps item 2: the
+account cards with their waiting counts, and the table of one account's
+transactions). Decided (maintainer, 2026-12-01): an `accountId` argument,
+and the count per account on the inbox's page, from the same read; and
+the ignored list takes `accountId` too, so the Excluded tab follows the
+chosen account. Named 2d, as the log has units 2 to 2c.
+
+A company's endpoint (`docs/api/schema.graphql`), on the node holding its
+banks; a write key, as before:
+
+```graphql
+# QueryRoot: bankInbox and ignoredBankTransactions gain accountId.
+bankInbox(itemId: String, accountId: String,
+          first: Int! = 200, offset: Int! = 0): BankInboxPage!
+ignoredBankTransactions(itemId: String, accountId: String,
+                        first: Int! = 200, offset: Int! = 0): IgnoredBankPage!
+
+type BankInboxPage {
+  """How many transactions wait (of this bank and account, when asked for)."""
+  total: Int!
+  transactions: [InboxEntry!]!
+  """
+  How many wait in each bank account (of bank `itemId`, when asked for;
+  every account, whatever `accountId`): an account with none waiting is
+  not listed. By `itemId`, then `accountId`.
+  """
+  waitingByAccount: [InboxAccountCount!]!
+}
+
+type InboxAccountCount {
+  itemId: String!
+  accountId: String!
+  waiting: Int!
+}
+```
+
+- **`accountId`:** Plaid's id of the bank account (`connectedBanks {
+  accounts { accountId } }`, `InboxEntry.accountId`); with `itemId` too,
+  both hold. It narrows the page and `total`, not `waitingByAccount`, so
+  one call answers the cards and the table.
+- **An ignore an older node wrote** kept its bank (`itemId`) but no
+  account; under `accountId` it is not listed (it cannot be restored
+  either: `NO_DETAILS`), and is listed by its bank or with every bank, as
+  before.
+- **Weight:** unchanged, `HEAVY_RESOLVER_COMPLEXITY` each.
+- **Proof:** tests as the UI calls them: two accounts of one bank, one of
+  another, transactions waiting in each; one account's page and total,
+  the counts of every account beside it (and of one bank's with `itemId`);
+  an account with nothing waiting left out of the counts; the ignored
+  list of one account, an old ignore left out under `accountId` and listed
+  without it.
+
+## Unit 18: one heavy request no longer holds up the others (item 18)
+
+Written before the code, for the UI to read (its api-gaps item 18).
+Decided (maintainer, 2026-12-01): next after unit 2d; every request to a
+company's endpoint runs on the runtime's blocking pool.
+
+- **The cause, measured** (the shipped binary, debug, 10 CPUs; a company of
+  10,000 entries and a second company beside it): a year's journal took
+  800 ms, and `{ __typename }` to the other company, sent 0.1 s after it,
+  took 689 ms — answered as the journal ended, its own work `ms=0`. A
+  long read is CPU work with no await to yield at; on an async worker it
+  holds that worker, and the tasks waiting on it wait too — a new
+  connection's task, spawned by the accept loop onto that worker's
+  next-task slot, which no other worker can take. More CPUs do not help.
+- **The change:** `graphql_handler` (`/graphql`, `/ledgers/<name>/graphql`)
+  runs the request's execution and the building of its JSON answer on a
+  thread of the blocking pool (`spawn_blocking`, the runtime's handle
+  driving the future there), and awaits it. The worker is free at once.
+  Measured with the change: the small request 3 ms beside the same 800 ms
+  journal.
+- **Unchanged:** the request timeout (30 s) and a client hanging up still
+  stop a request at its next await, as before (the blocking thread is told
+  when the request's future is dropped); a commit's own write already runs
+  detached and finishes. `/node/graphql` (quick admin work, already on its
+  own task) and Plaid's webhooks (network waits) stay as they are. On a
+  current-thread runtime (most tests) the request runs inline, as before.
+- **Limits:** the blocking pool holds at most 512 threads; requests are
+  already capped per company (its request slots, `LEDGER_BUSY`) and per
+  node (1,024 connections). Compressing a large answer (unit 14) still runs
+  on a worker, briefly.
+- **Proof:** a test of the shipped binary, as the UI saw it: the heavy
+  journal on one company, a small request to another sent while it runs,
+  answered before the journal is; and the revert check (the request run
+  inline) fails it.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

@@ -337,13 +337,20 @@ A page of the inbox.
 """
 type BankInboxPage {
 	"""
-	How many transactions wait (of this bank, when one was asked for).
+	How many transactions wait (of this bank and account, when asked for).
 	"""
 	total: Int!
 	"""
 	Oldest first, then by Plaid's id.
 	"""
 	transactions: [InboxEntry!]!
+	"""
+	How many wait in each bank account (011 unit 2d): of bank `itemId`
+	when one was asked for, of every bank otherwise, whatever `accountId`.
+	An account with none waiting is not listed. By `itemId`, then
+	`accountId`.
+	"""
+	waitingByAccount: [InboxAccountCount!]!
 }
 
 """
@@ -514,7 +521,7 @@ A page of the ignored transactions (011, the UI's item 1).
 """
 type IgnoredBankPage {
 	"""
-	How many are ignored (of this bank, when one was asked for).
+	How many are ignored (of this bank and account, when asked for).
 	"""
 	total: Int!
 	"""
@@ -545,6 +552,25 @@ type IgnoredEntry {
 	restored).
 	"""
 	transaction: InboxEntry
+}
+
+"""
+How many transactions wait in one bank account (011 unit 2d).
+"""
+type InboxAccountCount {
+	"""
+	The bank: `connectedBanks { itemId }`.
+	"""
+	itemId: String!
+	"""
+	The bank account: `connectedBanks { accounts { accountId } }`, as
+	`InboxEntry.accountId`.
+	"""
+	accountId: String!
+	"""
+	How many of its transactions wait; at least 1.
+	"""
+	waiting: Int!
 }
 
 """
@@ -1061,17 +1087,21 @@ type QueryRoot {
 	connectedBanks: [ConnectedBank!]!
 	"""
 	The bank transactions waiting in this ledger's bank inbox (008), to be
-	booked by a bookkeeper: of bank `itemId`, or of every bank; oldest
-	first, `first` of them (at most 1000) from `offset`. A write key.
+	booked by a bookkeeper: of bank `itemId`, or of every bank, and of
+	bank account `accountId` when given (011 unit 2d); oldest first,
+	`first` of them (at most 1000) from `offset`; with how many wait in
+	each account (`waitingByAccount`), whatever `accountId`. A write key.
 	"""
-	bankInbox(itemId: String, first: Int! = 200, offset: Int! = 0): BankInboxPage!
+	bankInbox(itemId: String, accountId: String, first: Int! = 200, offset: Int! = 0): BankInboxPage!
 	"""
 	The transactions ignored in this ledger's bank inbox (011, the UI's
-	item 1): of bank `itemId`, or of every bank; the latest ignored first,
+	item 1): of bank `itemId`, or of every bank, and of bank account
+	`accountId` when given (unit 2d; an ignore an older node wrote kept no
+	account, and is listed only without it); the latest ignored first,
 	`first` of them (at most 1000) from `offset`, each with who ignored it,
 	when and why, and the transaction as it waited. A write key.
 	"""
-	ignoredBankTransactions(itemId: String, first: Int! = 200, offset: Int! = 0): IgnoredBankPage!
+	ignoredBankTransactions(itemId: String, accountId: String, first: Int! = 200, offset: Int! = 0): IgnoredBankPage!
 	"""
 	Verify DAG integrity and balance assertions (FR-5 AC1, §3.6).
 	

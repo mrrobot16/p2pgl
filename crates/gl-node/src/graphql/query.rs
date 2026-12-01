@@ -454,22 +454,33 @@ impl QueryRoot {
     }
 
     /// The bank transactions waiting in this ledger's bank inbox (008), to be
-    /// booked by a bookkeeper: of bank `itemId`, or of every bank; oldest
-    /// first, `first` of them (at most 1000) from `offset`. A write key.
+    /// booked by a bookkeeper: of bank `itemId`, or of every bank, and of
+    /// bank account `accountId` when given (011 unit 2d); oldest first,
+    /// `first` of them (at most 1000) from `offset`; with how many wait in
+    /// each account (`waitingByAccount`), whatever `accountId`. A write key.
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
     async fn bank_inbox(
         &self,
         context: &Context<'_>,
         #[graphql(name = "itemId")] item_identifier: Option<String>,
+        #[graphql(name = "accountId")] account_identifier: Option<String>,
         #[graphql(default = 200)] first: u32,
         #[graphql(default = 0)] offset: u32,
     ) -> async_graphql::Result<super::bank_inbox::BankInboxPage> {
-        super::bank_inbox::bank_inbox(context, item_identifier, first as usize, offset as usize)
-            .await
+        super::bank_inbox::bank_inbox(
+            context,
+            item_identifier,
+            account_identifier,
+            first as usize,
+            offset as usize,
+        )
+        .await
     }
 
     /// The transactions ignored in this ledger's bank inbox (011, the UI's
-    /// item 1): of bank `itemId`, or of every bank; the latest ignored first,
+    /// item 1): of bank `itemId`, or of every bank, and of bank account
+    /// `accountId` when given (unit 2d; an ignore an older node wrote kept no
+    /// account, and is listed only without it); the latest ignored first,
     /// `first` of them (at most 1000) from `offset`, each with who ignored it,
     /// when and why, and the transaction as it waited. A write key.
     #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
@@ -477,12 +488,14 @@ impl QueryRoot {
         &self,
         context: &Context<'_>,
         #[graphql(name = "itemId")] item_identifier: Option<String>,
+        #[graphql(name = "accountId")] account_identifier: Option<String>,
         #[graphql(default = 200)] first: u32,
         #[graphql(default = 0)] offset: u32,
     ) -> async_graphql::Result<super::bank_inbox::IgnoredBankPage> {
         super::bank_inbox::ignored_bank_transactions(
             context,
             item_identifier,
+            account_identifier,
             first as usize,
             offset as usize,
         )
