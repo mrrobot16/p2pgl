@@ -510,6 +510,44 @@ input IgnoreInput {
 }
 
 """
+A page of the ignored transactions (011, the UI's item 1).
+"""
+type IgnoredBankPage {
+	"""
+	How many are ignored (of this bank, when one was asked for).
+	"""
+	total: Int!
+	"""
+	The latest ignored first, then by Plaid's id.
+	"""
+	transactions: [IgnoredEntry!]!
+}
+
+"""
+An ignored bank transaction (011, the UI's item 1): who ignored it, when
+and why, and the transaction as it waited.
+"""
+type IgnoredEntry {
+	transactionId: String!
+	itemId: String!
+	"""
+	When it was ignored (RFC 3339, UTC).
+	"""
+	ignoredAt: String!
+	"""
+	Who ignored it: a user id, or `operator`.
+	"""
+	ignoredBy: String!
+	reason: String
+	"""
+	The transaction as it waited, kept up to date with Plaid's changes;
+	null for one ignored by an older node, which kept none (it cannot be
+	restored).
+	"""
+	transaction: InboxEntry
+}
+
+"""
 A bank transaction waiting to be booked.
 """
 type InboxEntry {
@@ -822,6 +860,15 @@ type MutationRoot {
 	"""
 	ignoreBankTransactions(items: [IgnoreInput!]!): [BankBooking!]!
 	"""
+	Put ignored transactions back in the bank inbox (011, the UI's item
+	1), up to 200 a call, to be booked or ignored again. Each is restored
+	or refused on its own: `NOT_IGNORED`, `NO_DETAILS` (ignored by an older
+	node, which kept nothing to put back), `BANK_NOT_CONNECTED` (its bank
+	was disconnected, so it could never be booked), `BANK_INBOX_FULL`. A write
+	key.
+	"""
+	restoreBankTransactions(transactionIds: [String!]!): [BankBooking!]!
+	"""
 	Fetch a bank's new posted transactions into the ledger's bank inbox,
 	writing nothing to the books (008): a bookkeeper books each from there.
 	Shares the bank's place at Plaid with `syncBank`: each transaction goes
@@ -1016,6 +1063,13 @@ type QueryRoot {
 	first, `first` of them (at most 1000) from `offset`. A write key.
 	"""
 	bankInbox(itemId: String, first: Int! = 200, offset: Int! = 0): BankInboxPage!
+	"""
+	The transactions ignored in this ledger's bank inbox (011, the UI's
+	item 1): of bank `itemId`, or of every bank; the latest ignored first,
+	`first` of them (at most 1000) from `offset`, each with who ignored it,
+	when and why, and the transaction as it waited. A write key.
+	"""
+	ignoredBankTransactions(itemId: String, first: Int! = 200, offset: Int! = 0): IgnoredBankPage!
 	"""
 	Verify DAG integrity and balance assertions (FR-5 AC1, §3.6).
 	

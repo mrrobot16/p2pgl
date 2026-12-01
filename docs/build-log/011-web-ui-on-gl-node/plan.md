@@ -846,6 +846,76 @@ type RegisterPage {
   total of the filters (account, dates, link, `where`) whatever the page;
   a page past the end is empty with the total still right.
 
+## Unit 1b: ignored bank transactions, listed and restored (item 1)
+
+Written before the code, for the UI to read (its api-gaps item 1: the
+Excluded tab, and its *Undo*). Decided (maintainer, 2026-11-30): a
+transaction ignored before this unit, whose details were not kept, is
+listed and its restore refused; and Plaid's changes reach an ignored
+transaction as they reach a waiting one.
+
+A company's endpoint (`docs/api/schema.graphql`), on the node holding its
+banks, as `bankInbox` (a write key; `PLAID_NOT_ENABLED` elsewhere):
+
+```graphql
+# QueryRoot gains:
+"""
+The transactions ignored in this ledger's bank inbox: of bank `itemId`, or of
+every bank; the latest ignored first, `first` of them (at most 1000) from
+`offset`. A write key.
+"""
+ignoredBankTransactions(itemId: String, first: Int! = 200, offset: Int! = 0): IgnoredBankPage!
+
+type IgnoredBankPage {
+  """How many are ignored (of this bank, when one was asked for)."""
+  total: Int!
+  transactions: [IgnoredEntry!]!
+}
+
+type IgnoredEntry {
+  transactionId: String!
+  itemId: String!
+  """When (RFC 3339, UTC) and by whom (a user id, or `operator`)."""
+  ignoredAt: String!
+  ignoredBy: String!
+  reason: String
+  """
+  The transaction as it waited, kept up to date with Plaid's changes; null
+  for one ignored by an older node, which kept none (it cannot be
+  restored).
+  """
+  transaction: InboxEntry
+}
+
+# MutationRoot gains:
+"""
+Put ignored transactions back in the bank inbox (011), up to 200 a call, to
+be booked or ignored again. Each is restored or refused on its own:
+`NOT_IGNORED`, `NO_DETAILS` (ignored by an older node: nothing to put back),
+`BANK_NOT_CONNECTED` (its bank disconnected since), `BANK_INBOX_FULL`. A write key.
+"""
+restoreBankTransactions(transactionIds: [String!]!): [BankBooking!]!
+```
+
+- **Kept from now on:** `ignoreBankTransactions` keeps the transaction as
+  it waited (`IgnoredTransaction.transaction`, read as none from an older
+  file), so the list can show it and a restore can put it back.
+- **Plaid's changes:** a fetch updates an ignored transaction's kept
+  details as it updates a waiting one, and drops an ignored one Plaid
+  removed (it will not be sent again). The fetch's `updated` and `dropped`
+  still count waiting ones only.
+- **Restore** moves it from ignored to waiting, as it was before the
+  ignore but with Plaid's latest; `fetchedAt` stays its first. The inbox's
+  cap (20,000 waiting) applies.
+- **`me`:** both fields join the bank feed's lists (left out where Plaid
+  is off) and the write fields.
+- **Proof:** tests as the UI calls them: ignore two, list them latest
+  first with their details, who and why; restore one, it waits again and
+  is listed no more; restore it twice, `NOT_IGNORED`; an old-format
+  ignored entry is listed with no transaction and refused `NO_DETAILS`;
+  Plaid modifying an ignored one updates it, removing it drops it; a read
+  key is refused both.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

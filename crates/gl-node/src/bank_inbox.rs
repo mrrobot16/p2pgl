@@ -39,8 +39,12 @@ pub(crate) const MAXIMUM_WAITING: usize = 20_000;
 pub(crate) const MAXIMUM_IGNORED: usize = 50_000;
 
 /// The largest inbox file written or read: room for the caps with ordinary
-/// bank text (a transaction takes a few hundred bytes). A write past it is
-/// refused (`Full`) and changes nothing; a larger file is not read.
+/// bank text (a transaction takes a few hundred bytes; an ignored one, which
+/// keeps its transaction since 011, some 600: 50,000 ignored and 20,000
+/// waiting come to about 40 MB, near the limit only if every ignore carries
+/// a 500-character reason). A write past it is refused (`Full`) and changes
+/// nothing: a write that shrinks the file (booking, restoring, Plaid's
+/// removals) still goes through. A larger file is not read.
 const MAXIMUM_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A bank transaction waiting to be booked: what the bookkeeper sees, and all
@@ -85,6 +89,11 @@ pub(crate) struct IgnoredTransaction {
     pub by: String,
     #[serde(default)]
     pub reason: Option<String>,
+    /// The transaction as it waited (011, the UI's item 1), kept up to date
+    /// with Plaid's changes, so it can be listed and put back. None in a file
+    /// an older node wrote: it kept no details.
+    #[serde(default)]
+    pub transaction: Option<InboxTransaction>,
 }
 
 /// What the inbox holds, by Plaid transaction id.
@@ -105,7 +114,11 @@ impl InboxContents {
     /// as they share the bank's place at Plaid: one sent again (a restart of
     /// Plaid's pages) or modified, as it is now; one removed, dropped. A
     /// booked one is never here: the books are not changed by the node. How
-    /// many were updated and dropped.
+    /// many waiting ones were updated and dropped.
+    ///
+    /// An ignored one with its details kept follows Plaid the same way (011,
+    /// the UI's item 1): modified, its details are updated; removed, it is
+    /// dropped from the ignored, as Plaid will not send it again. Not counted.
     pub(crate) fn take_plaid_changes<'a>(
         &mut self,
         sent: impl IntoIterator<Item = &'a crate::plaid::PostedTransaction>,
@@ -113,24 +126,21 @@ impl InboxContents {
     ) -> (usize, usize) {
         let mut updated = 0;
         for transaction in sent {
-            let Some(waiting) = self.waiting.get_mut(&transaction.transaction_identifier) else {
-                continue;
-            };
-            let Some(currency) = &transaction.currency else {
-                continue;
-            };
-            let now = InboxTransaction {
-                date: transaction.date,
-                amount: -transaction.amount,
-                currency: currency.clone(),
-                payee: transaction.merchant_name.clone(),
-                description: transaction.name.clone(),
-                category: transaction.category.clone(),
-                ..waiting.clone()
-            };
-            if *waiting != now {
-                *waiting = now;
-                updated += 1;
+            if let Some(waiting) = self.waiting.get_mut(&transaction.transaction_identifier) {
+                if let Some(now) = as_plaid_sent(waiting, transaction) {
+                    if *waiting != now {
+                        *waiting = now;
+                        updated += 1;
+                    }
+                }
+            } else if let Some(kept) = self
+                .ignored
+                .get_mut(&transaction.transaction_identifier)
+                .and_then(|ignored| ignored.transaction.as_mut())
+            {
+                if let Some(now) = as_plaid_sent(kept, transaction) {
+                    *kept = now;
+                }
             }
         }
         let mut dropped = 0;
@@ -138,9 +148,29 @@ impl InboxContents {
             if self.waiting.remove(identifier).is_some() {
                 dropped += 1;
             }
+            self.ignored.remove(identifier);
         }
         (updated, dropped)
     }
+}
+
+/// `kept` as Plaid sends it now: its date, amount, payee, description and
+/// category from `transaction`, the rest as it was; none when Plaid sent no
+/// currency.
+fn as_plaid_sent(
+    kept: &InboxTransaction,
+    transaction: &crate::plaid::PostedTransaction,
+) -> Option<InboxTransaction> {
+    let currency = transaction.currency.as_ref()?;
+    Some(InboxTransaction {
+        date: transaction.date,
+        amount: -transaction.amount,
+        currency: currency.clone(),
+        payee: transaction.merchant_name.clone(),
+        description: transaction.name.clone(),
+        category: transaction.category.clone(),
+        ..kept.clone()
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -442,6 +472,7 @@ pub(crate) mod tests {
                         at: "2026-11-14T10:00:00Z".to_owned(),
                         by: "u1".to_owned(),
                         reason: Some("a transfer".to_owned()),
+                        transaction: Some(waiting("t2", "-12.00")),
                     },
                 );
             })

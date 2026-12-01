@@ -1840,5 +1840,145 @@
         "the_journal_follows_the_lamport_within_a_date"
       ]
     ]
+  },
+  "WU-R128-ignore-keeps-no-details": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                            transaction: Some(waiting),\n",
+    "new": "                            transaction: Some(waiting).filter(|_| false),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_ignored_transaction_is_listed_and_restored"
+      ]
+    ]
+  },
+  "WU-R129-ignored-listed-oldest-first": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "        (&second.at, first_identifier).cmp(&(&first.at, second_identifier))\n",
+    "new": "        (&first.at, first_identifier).cmp(&(&second.at, second_identifier))\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_ignored_transaction_is_listed_and_restored"
+      ]
+    ]
+  },
+  "WU-R130-restore-puts-nothing-back": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                contents.waiting.insert(identifier.clone(), transaction);\n",
+    "new": "                drop(transaction);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_ignored_transaction_is_listed_and_restored"
+      ]
+    ]
+  },
+  "WU-R131-old-ignore-restored-as-nothing": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                if ignored.transaction.is_none() {\n",
+    "new": "                if false && ignored.transaction.is_none() {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "old_ignores_stay_and_plaid_changes_reach_ignored_ones"
+      ]
+    ]
+  },
+  "WU-R132-plaid-change-misses-ignored": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "                    *kept = now;\n",
+    "new": "                    let _ = now;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "old_ignores_stay_and_plaid_changes_reach_ignored_ones"
+      ]
+    ]
+  },
+  "WU-R133-plaid-removed-kept-ignored": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "            self.ignored.remove(identifier);\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "old_ignores_stay_and_plaid_changes_reach_ignored_ones"
+      ]
+    ]
+  },
+  "WU-R134-ignored-list-open-to-read-keys": {
+    "file": "crates/gl-node/src/access_control.rs",
+    "old": "pub const WRITE_QUERY_FIELDS: &[&str] = &[\"bankInbox\", \"ignoredBankTransactions\"];",
+    "new": "pub const WRITE_QUERY_FIELDS: &[&str] = &[\"bankInbox\"];",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_ignored_transaction_is_listed_and_restored"
+      ]
+    ]
+  },
+  "WU-R135-ignored-tie-against-id": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "        (&second.at, first_identifier).cmp(&(&first.at, second_identifier))\n",
+    "new": "        (&second.at, second_identifier).cmp(&(&first.at, first_identifier))\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_ignored_transaction_is_listed_and_restored"
+      ]
+    ]
+  },
+  "WU-R136-restore-of-disconnected-bank": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                if !connected.contains(&ignored.item_identifier) {\n",
+    "new": "                if false && !connected.contains(&ignored.item_identifier) {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_needs_its_bank_and_room_in_the_inbox"
+      ]
+    ]
+  },
+  "WU-R137-restore-cap-left-to-the-write": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                if contents.waiting.len() >= crate::bank_inbox::MAXIMUM_WAITING {\n",
+    "new": "                if false && contents.waiting.len() >= crate::bank_inbox::MAXIMUM_WAITING {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_needs_its_bank_and_room_in_the_inbox"
+      ]
+    ]
   }
 }

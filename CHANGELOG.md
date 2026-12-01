@@ -23,6 +23,17 @@ break compatibility.
   total }`: the page and how many the filters match before `limit` and
   `offset`, from one read of the books, so the count always matches the
   page. README *Journal* and *Register*.
+- **Ignored bank transactions, listed and restored** (011, the UI's
+  api-gaps item 1): `ignoredBankTransactions(itemId, first, offset)`, the
+  latest ignored first with who, when, why and the transaction as it
+  waited, and `restoreBankTransactions(transactionIds)`, which puts each
+  back in the inbox. An ignore now keeps the transaction, kept up to date
+  with Plaid's changes (one Plaid removes leaves the list); one ignored
+  before this version kept none, is listed without it and refused
+  `NO_DETAILS`; one of a bank since disconnected is refused
+  `BANK_NOT_CONNECTED`. Both need a write key. A node rolled back to 0.6.0 reads
+  the inbox and drops the kept details at its next write. README *Bank
+  connections (Plaid)*.
 
 ### Fixed
 

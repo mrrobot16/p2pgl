@@ -138,6 +138,7 @@ pub(crate) const PEOPLE_CHANGE_FIELDS: &[&str] = &["grantAccess", "revokeAccess"
 pub(crate) const BANK_FEED_FIELDS: &[&str] = &[
     "connectedBanks",
     "bankInbox",
+    "ignoredBankTransactions",
     "createPlaidLinkToken",
     "connectBank",
     "disconnectBank",
@@ -150,6 +151,7 @@ pub(crate) const BANK_FEED_FIELDS: &[&str] = &[
     "resetSandboxLogin",
     "classifyBankTransactions",
     "ignoreBankTransactions",
+    "restoreBankTransactions",
     "fetchBankTransactions",
     "syncBank",
 ];
@@ -647,9 +649,13 @@ mod tests {
             assert_eq!(code(&body), Some("NOT_AN_ADMIN_NODE"), "{request}: {body}");
         }
 
-        let bank_feed: [(&str, &str); 16] = [
+        let bank_feed: [(&str, &str); 18] = [
             ("connectedBanks", "{ connectedBanks { itemId } }"),
             ("bankInbox", "{ bankInbox { total } }"),
+            (
+                "ignoredBankTransactions",
+                "{ ignoredBankTransactions { total } }",
+            ),
             (
                 "createPlaidLinkToken",
                 "mutation { createPlaidLinkToken { linkToken } }",
@@ -694,6 +700,10 @@ mod tests {
             (
                 "ignoreBankTransactions",
                 r#"mutation { ignoreBankTransactions(items: [{ transactionId: "t" }]) { ok } }"#,
+            ),
+            (
+                "restoreBankTransactions",
+                r#"mutation { restoreBankTransactions(transactionIds: ["t"]) { ok } }"#,
             ),
             (
                 "fetchBankTransactions",

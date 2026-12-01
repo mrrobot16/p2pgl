@@ -720,4 +720,57 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** none.
 - **Gate:** `scripts/gate.sh` — 1,847 passed, 0 failed, 0 ignored, on the
   final state.
+- **Commit:** 55f2cc1
+
+## 2026-11-30 — Unit 1b: ignored bank transactions, listed and restored (item 1)
+
+- **What changed:** `IgnoredTransaction` gains `transaction`, the
+  `InboxTransaction` as it waited (`#[serde(default)]`: none from an older
+  node's file), which `ignoreBankTransactions` now keeps.
+  `InboxContents::take_plaid_changes` brings Plaid's changes to a kept one
+  (`as_plaid_sent`, shared with the waiting) and drops an ignored one Plaid
+  removed; its counts stay the waiting ones'. GraphQL:
+  `ignoredBankTransactions(itemId, first, offset)` → `IgnoredBankPage {
+  total transactions: [IgnoredEntry] }`, the latest ignored first, each
+  with `ignoredAt`, `ignoredBy`, `reason` and `transaction: InboxEntry`
+  (built by `inbox_entry`, shared with `bankInbox`); and
+  `restoreBankTransactions(transactionIds)` → `[BankBooking]`: `NOT_IGNORED`,
+  `NO_DETAILS`, `BANK_INBOX_FULL`, up to 200 a call, with a counts-only log
+  line. The list joins `WRITE_QUERY_FIELDS`, both `BANK_FEED_FIELDS`.
+  README *Bank connections (Plaid)*; CHANGELOG *Unreleased, Added*; the
+  schema file.
+- **Decisions (maintainer, 2026-11-30):** an ignore an older node wrote,
+  without details, is listed and its restore refused (`NO_DETAILS`); Plaid's
+  changes reach an ignored transaction as a waiting one.
+- **Choices made here:** a restore puts back what was kept, Plaid's latest,
+  `fetchedAt` its first; the inbox's 20,000 cap applies. A node rolled back
+  to 0.6.0 reads the file (no unknown-field refusal) and drops the kept
+  details at its next write, so those become `NO_DETAILS` after a roll
+  forward. The ignored list sorts by `at`, RFC 3339 in UTC to the second,
+  so the text sorts as the time; a tie by Plaid's id.
+- **Tests:** `an_ignored_transaction_is_listed_and_restored` (as the
+  Excluded tab: listed latest first with its details, restored, booked,
+  `NOT_IGNORED` the second time, a read key refused);
+  `old_ignores_stay_and_plaid_changes_reach_ignored_ones`; the `me` test's
+  table gains both fields; `the_inbox_survives_a_reopen` keeps details.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R128 to
+  WU-R134, 7 of 7 bite; `bank_inbox.json` BI-R8 re-anchored on the
+  write-query list (it still takes `bankInbox` alone out), bites. After
+  the review, WU-R135 to WU-R137; 10 of 10 of the unit's bite.
+- **Review:** one Important, fixed: `disconnectBank` drops a bank's waiting
+  transactions (no longer bookable) but keeps its ignored ones, which now
+  carry their details, so *Undo* could put one back where it could never
+  be booked and would hold a place under the cap. A restore now refuses one
+  whose bank is not connected, `BANK_NOT_CONNECTED`
+  (`a_restore_needs_its_bank_and_room_in_the_inbox`, WU-R136). From its
+  nits: the per-item cap answers `BANK_INBOX_FULL`, the code a full inbox
+  already had (was `INBOX_FULL`), each on its own (WU-R137); the tie of
+  ignore times is tested (WU-R135), with the times set through the inbox
+  rather than a second's sleep; `MAXIMUM_FILE_BYTES`' comment counts the
+  kept details (some 40 MB at both caps). Left: a disconnected bank's
+  ignored entries stay listed (not restorable) until removed by hand or by
+  Plaid; dropping them at `disconnectBank` is a choice for later.
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,850 passed, 0 failed, 0 ignored, on the
+  final state (a first run found the schema file a description behind).
 - **Commit:** pending.

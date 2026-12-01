@@ -1751,6 +1751,25 @@ bookkeepers' calls, fetches and syncs take turns; a call cut short (the
 request timeout) may have booked some of its list, which the next call finds
 in the books.
 
+What was ignored can be listed and put back (011, the UI's Excluded tab):
+
+```graphql
+{ ignoredBankTransactions(itemId: "…", first: 50) { total transactions { transactionId ignoredAt ignoredBy reason transaction { date amount { number currency } payee description } } } }
+mutation { restoreBankTransactions(transactionIds: ["…"]) { transactionId ok code message } }
+```
+
+The list is the latest ignored first, of one bank or of all, with who
+ignored each, when and why, and the transaction as it waited — kept up to
+date with Plaid: a charge Plaid changes while ignored is changed here too,
+and one Plaid removes leaves the list. `restoreBankTransactions` puts each
+back in the inbox, to be booked or ignored again, or refuses it:
+`NOT_IGNORED`, `BANK_INBOX_FULL`, `BANK_NOT_CONNECTED` for one of a bank since
+disconnected (its accounts and mappings are gone, so it could never be
+booked), or `NO_DETAILS` for one ignored by a node before this version,
+which kept nothing to put back (its `transaction` is null; it stays
+ignored). Both need a write key, as the inbox does. The log
+line reads `bank transactions restored restored=… not_restored=…`.
+
 Each call that runs to its end writes one line to the node's log, with
 counts only: `bank transactions booked from the inbox booked=…
 not_booked=…`, or `bank transactions ignored ignored=… not_ignored=…` —

@@ -364,39 +364,208 @@ pub(super) async fn bank_inbox(
         .into_iter()
         .skip(offset)
         .take(first.min(MAXIMUM_PAGE))
-        .map(|transaction| {
-            let bank = connections
-                .iter()
-                .find(|connection| connection.item_identifier == transaction.item_identifier);
-            let account = bank.and_then(|bank| {
-                bank.accounts
-                    .iter()
-                    .find(|account| account.account_identifier == transaction.account_identifier)
-            });
-            InboxEntry {
-                institution_name: bank.and_then(|bank| bank.institution_name.clone()),
-                account_name: account.map(|account| account.name.clone()),
-                account_mask: account.and_then(|account| account.mask.clone()),
-                ledger_account: account.and_then(|account| account.ledger_account.clone()),
-                transaction_identifier: transaction.transaction_identifier,
-                item_identifier: transaction.item_identifier,
-                account_identifier: transaction.account_identifier,
-                date: DateScalar(transaction.date),
-                amount: Amount {
-                    number: DecimalScalar(transaction.amount),
-                    currency: transaction.currency,
-                },
-                payee: transaction.payee,
-                description: transaction.description,
-                category: transaction.category,
-                fetched_at: transaction.fetched_at,
-            }
-        })
+        .map(|transaction| inbox_entry(&connections, transaction))
         .collect();
     Ok(BankInboxPage {
         total,
         transactions,
     })
+}
+
+/// `transaction` as the inbox shows it, with its bank's and account's names
+/// and mapping as `connections` have them now.
+fn inbox_entry(
+    connections: &[crate::plaid::BankConnection],
+    transaction: InboxTransaction,
+) -> InboxEntry {
+    let bank = connections
+        .iter()
+        .find(|connection| connection.item_identifier == transaction.item_identifier);
+    let account = bank.and_then(|bank| {
+        bank.accounts
+            .iter()
+            .find(|account| account.account_identifier == transaction.account_identifier)
+    });
+    InboxEntry {
+        institution_name: bank.and_then(|bank| bank.institution_name.clone()),
+        account_name: account.map(|account| account.name.clone()),
+        account_mask: account.and_then(|account| account.mask.clone()),
+        ledger_account: account.and_then(|account| account.ledger_account.clone()),
+        transaction_identifier: transaction.transaction_identifier,
+        item_identifier: transaction.item_identifier,
+        account_identifier: transaction.account_identifier,
+        date: DateScalar(transaction.date),
+        amount: Amount {
+            number: DecimalScalar(transaction.amount),
+            currency: transaction.currency,
+        },
+        payee: transaction.payee,
+        description: transaction.description,
+        category: transaction.category,
+        fetched_at: transaction.fetched_at,
+    }
+}
+
+/// An ignored bank transaction (011, the UI's item 1): who ignored it, when
+/// and why, and the transaction as it waited.
+#[derive(SimpleObject, Debug, Clone)]
+pub struct IgnoredEntry {
+    #[graphql(name = "transactionId")]
+    pub transaction_identifier: String,
+    #[graphql(name = "itemId")]
+    pub item_identifier: String,
+    /// When it was ignored (RFC 3339, UTC).
+    pub ignored_at: String,
+    /// Who ignored it: a user id, or `operator`.
+    pub ignored_by: String,
+    pub reason: Option<String>,
+    /// The transaction as it waited, kept up to date with Plaid's changes;
+    /// null for one ignored by an older node, which kept none (it cannot be
+    /// restored).
+    pub transaction: Option<InboxEntry>,
+}
+
+/// A page of the ignored transactions (011, the UI's item 1).
+#[derive(SimpleObject, Debug, Clone)]
+pub struct IgnoredBankPage {
+    /// How many are ignored (of this bank, when one was asked for).
+    pub total: usize,
+    /// The latest ignored first, then by Plaid's id.
+    pub transactions: Vec<IgnoredEntry>,
+}
+
+/// The transactions ignored in the inbox (011, the UI's item 1) — of bank
+/// `item_id`, or of every bank — the latest ignored first, `first` of them
+/// (at most [`MAXIMUM_PAGE`]) from `offset`.
+pub(super) async fn ignored_bank_transactions(
+    context: &Context<'_>,
+    item_identifier: Option<String>,
+    first: usize,
+    offset: usize,
+) -> Result<IgnoredBankPage> {
+    let plaid = service(context)?;
+    let connections = plaid.connections().await.map_err(failed)?;
+    let mut ignored: Vec<(String, IgnoredTransaction)> = {
+        let open = plaid.open_inbox().await.map_err(failed)?;
+        open.inbox
+            .contents()
+            .ignored
+            .iter()
+            .filter(|(_, ignored)| {
+                item_identifier
+                    .as_ref()
+                    .is_none_or(|item| &ignored.item_identifier == item)
+            })
+            .map(|(identifier, ignored)| (identifier.clone(), ignored.clone()))
+            .collect()
+    };
+    // RFC 3339 in UTC, one format: the text sorts as the time does.
+    ignored.sort_by(|(first_identifier, first), (second_identifier, second)| {
+        (&second.at, first_identifier).cmp(&(&first.at, second_identifier))
+    });
+    let total = ignored.len();
+    let transactions = ignored
+        .into_iter()
+        .skip(offset)
+        .take(first.min(MAXIMUM_PAGE))
+        .map(|(identifier, ignored)| IgnoredEntry {
+            transaction_identifier: identifier,
+            item_identifier: ignored.item_identifier,
+            ignored_at: ignored.at,
+            ignored_by: ignored.by,
+            reason: ignored.reason,
+            transaction: ignored
+                .transaction
+                .map(|transaction| inbox_entry(&connections, transaction)),
+        })
+        .collect();
+    Ok(IgnoredBankPage {
+        total,
+        transactions,
+    })
+}
+
+/// Put ignored transactions back in the inbox (011, the UI's item 1), each
+/// restored or refused on its own: `NOT_IGNORED`, `NO_DETAILS` (ignored by
+/// an older node, which kept nothing to put back), `BANK_NOT_CONNECTED` (its
+/// bank was disconnected: its accounts and mappings are gone, so it could
+/// never be booked), `BANK_INBOX_FULL`.
+pub(super) async fn restore_bank_transactions(
+    context: &Context<'_>,
+    transaction_identifiers: Vec<String>,
+) -> Result<Vec<BankBooking>> {
+    let plaid = service(context)?;
+    too_many(transaction_identifiers.len())?;
+    let connected: std::collections::HashSet<String> = plaid
+        .connections()
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .map(|connection| connection.item_identifier)
+        .collect();
+    let mut open = plaid.open_inbox().await.map_err(failed)?;
+    let outcome = open.inbox.update(|contents| {
+        transaction_identifiers
+            .iter()
+            .map(|identifier| {
+                let Some(ignored) = contents.ignored.get(identifier) else {
+                    return BankBooking::refused(
+                        identifier,
+                        "NOT_IGNORED",
+                        "no such transaction is ignored in the bank inbox",
+                    );
+                };
+                if ignored.transaction.is_none() {
+                    return BankBooking::refused(
+                        identifier,
+                        "NO_DETAILS",
+                        "this transaction was ignored by an older node, which kept nothing to put back",
+                    );
+                }
+                if !connected.contains(&ignored.item_identifier) {
+                    return BankBooking::refused(
+                        identifier,
+                        "BANK_NOT_CONNECTED",
+                        "its bank was disconnected: it could not be booked",
+                    );
+                }
+                if contents.waiting.len() >= crate::bank_inbox::MAXIMUM_WAITING {
+                    return BankBooking::refused(
+                        identifier,
+                        "BANK_INBOX_FULL",
+                        "the bank inbox is full: book or ignore some first",
+                    );
+                }
+                let Some(transaction) = contents
+                    .ignored
+                    .remove(identifier)
+                    .and_then(|ignored| ignored.transaction)
+                else {
+                    return BankBooking::refused(identifier, "NOT_IGNORED", "no such transaction is ignored in the bank inbox");
+                };
+                contents.waiting.insert(identifier.clone(), transaction);
+                BankBooking::done(identifier, None)
+            })
+            .collect::<Vec<_>>()
+    });
+    match outcome {
+        Ok(bookings) => {
+            let restored = bookings.iter().filter(|booking| booking.ok).count();
+            tracing::info!(
+                restored,
+                not_restored = bookings.len() - restored,
+                "bank transactions restored"
+            );
+            Ok(bookings)
+        }
+        Err(error) => {
+            let error = failed(error.into());
+            Ok(transaction_identifiers
+                .iter()
+                .map(|identifier| BankBooking::failed(identifier, &error))
+                .collect())
+        }
+    }
 }
 
 /// One transaction to book: the account it goes to (the other side of the
@@ -723,10 +892,13 @@ pub(super) async fn ignore_bank_transactions(
                     contents.ignored.insert(
                         identifier.to_owned(),
                         IgnoredTransaction {
-                            item_identifier: waiting.item_identifier,
+                            item_identifier: waiting.item_identifier.clone(),
                             at: at.clone(),
                             by: by.clone(),
                             reason,
+                            // Kept, so it can be listed and put back (011,
+                            // the UI's item 1).
+                            transaction: Some(waiting),
                         },
                     );
                     BankBooking::done(identifier, None)
@@ -1626,6 +1798,344 @@ mod tests {
         assert_eq!(
             run(&fixture.schema, Role::Write, INBOX).await["data"]["bankInbox"]["total"],
             1
+        );
+    }
+
+    /// Each ignored `(id, at)` given its time, through the ledger's own inbox.
+    async fn set_ignored_at(
+        fixture: &crate::graphql::plaid::tests::Fixture,
+        times: &[(&str, &str)],
+    ) {
+        let plaid = fixture.plaid.clone().expect("Plaid on");
+        plaid
+            .open_inbox()
+            .await
+            .expect("open")
+            .inbox
+            .update(|contents| {
+                for (identifier, at) in times {
+                    contents.ignored.get_mut(*identifier).expect("ignored").at = (*at).to_owned();
+                }
+            })
+            .expect("written");
+    }
+
+    const IGNORED: &str = "{ ignoredBankTransactions { total transactions { transactionId itemId ignoredAt ignoredBy reason transaction { transactionId date amount { number currency } accountId ledgerAccount } } } }";
+
+    fn restore(identifiers: &str) -> String {
+        format!(
+            "mutation {{ restoreBankTransactions(transactionIds: [{identifiers}]) {{ transactionId ok code message }} }}"
+        )
+    }
+
+    /// 011 (the UI's api-gaps item 1), as the Excluded tab calls it: what was
+    /// ignored is listed, the latest first, with who, when, why and the
+    /// transaction as it waited; *Undo* puts one back in the inbox, where it
+    /// is booked as any other, and it is listed no more; restoring it twice
+    /// is `NOT_IGNORED`; a read key may do neither.
+    ///
+    /// Bug-catch: WU-R128 (the details not kept on ignore), WU-R129 (the
+    /// list oldest first), WU-R130 (a restore that forgets the ignore but
+    /// puts nothing back), WU-R134 (the list open to a read key),
+    /// WU-R135 (a tie of times ordered against Plaid's id).
+    #[tokio::test]
+    async fn an_ignored_transaction_is_listed_and_restored() {
+        let fixture = waiting().await;
+        let body = run(
+            &fixture.schema,
+            Role::Write,
+            &ignore(r#"{ transactionId: "t1", reason: "a transfer" }"#),
+        )
+        .await;
+        assert_eq!(
+            body["data"]["ignoreBankTransactions"][0]["ok"], true,
+            "{body}"
+        );
+        let body = run(
+            &fixture.schema,
+            Role::Write,
+            &ignore(r#"{ transactionId: "t4" }"#),
+        )
+        .await;
+        assert_eq!(
+            body["data"]["ignoreBankTransactions"][0]["ok"], true,
+            "{body}"
+        );
+        // Both within one second: the same time, so Plaid's id orders them.
+        let order = |listed: &Value| -> Vec<String> {
+            listed["data"]["ignoredBankTransactions"]["transactions"]
+                .as_array()
+                .expect("transactions")
+                .iter()
+                .map(|entry| entry["transactionId"].as_str().expect("id").to_owned())
+                .collect()
+        };
+        set_ignored_at(
+            &fixture,
+            &[
+                ("t1", "2026-11-20T10:00:00Z"),
+                ("t4", "2026-11-20T10:00:00Z"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            order(&run(&fixture.schema, Role::Write, IGNORED).await),
+            ["t1", "t4"],
+            "a tie by Plaid's id"
+        );
+        set_ignored_at(&fixture, &[("t4", "2026-11-21T10:00:00Z")]).await;
+
+        let listed = run(&fixture.schema, Role::Write, IGNORED).await;
+        let page = &listed["data"]["ignoredBankTransactions"];
+        assert_eq!(page["total"], 2, "{listed}");
+        assert_eq!(
+            page["transactions"][0]["transactionId"], "t4",
+            "the latest first"
+        );
+        let transfer = &page["transactions"][1];
+        assert_eq!(transfer["transactionId"], "t1");
+        assert_eq!(transfer["reason"], "a transfer");
+        assert_eq!(transfer["ignoredBy"], "u_0123456789abcdef");
+        assert_eq!(transfer["itemId"], ITEM_IDENTIFIER);
+        assert_eq!(
+            transfer["transaction"]["amount"],
+            json!({ "number": "-12.34", "currency": "USD" }),
+            "as it waited: {transfer}"
+        );
+        assert_eq!(transfer["transaction"]["date"], "2026-11-01");
+        assert_eq!(
+            transfer["transaction"]["ledgerAccount"],
+            "Assets:Bank:Checking"
+        );
+        let other_bank = run(
+            &fixture.schema,
+            Role::Write,
+            r#"{ ignoredBankTransactions(itemId: "another-bank") { total } }"#,
+        )
+        .await;
+        assert_eq!(other_bank["data"]["ignoredBankTransactions"]["total"], 0);
+
+        let read = run(&fixture.schema, Role::Read, IGNORED).await;
+        assert_eq!(code(&read), Some("FORBIDDEN"), "{read}");
+        let read = run(&fixture.schema, Role::Read, &restore(r#""t1""#)).await;
+        assert_eq!(code(&read), Some("FORBIDDEN"), "{read}");
+
+        let body = run(&fixture.schema, Role::Write, &restore(r#""t1""#)).await;
+        assert_eq!(
+            body["data"]["restoreBankTransactions"][0]["ok"], true,
+            "{body}"
+        );
+        let inbox = run(&fixture.schema, Role::Write, INBOX).await;
+        assert_eq!(
+            inbox["data"]["bankInbox"]["total"], 1,
+            "t1 waits again: {inbox}"
+        );
+        assert_eq!(
+            inbox["data"]["bankInbox"]["transactions"][0]["amount"]["number"],
+            "-12.34"
+        );
+        let listed = run(&fixture.schema, Role::Write, IGNORED).await;
+        assert_eq!(
+            listed["data"]["ignoredBankTransactions"]["total"], 1,
+            "{listed}"
+        );
+        let again = run(&fixture.schema, Role::Write, &restore(r#""t1""#)).await;
+        assert_eq!(
+            again["data"]["restoreBankTransactions"][0]["code"],
+            "NOT_IGNORED"
+        );
+
+        let book = run(
+            &fixture.schema,
+            Role::Write,
+            &classify(r#"{ transactionId: "t1", account: "Expenses:Office" }"#),
+        )
+        .await;
+        assert_eq!(
+            book["data"]["classifyBankTransactions"][0]["ok"], true,
+            "{book}"
+        );
+        assert_eq!(
+            booked(&operator(&fixture.schema, BOOKED).await, "t1").len(),
+            1
+        );
+    }
+
+    /// 011 (the UI's item 1): an ignore an older node wrote, which kept no
+    /// details, is listed without its transaction and refused `NO_DETAILS`,
+    /// staying ignored; and Plaid's changes reach an ignored transaction as
+    /// a waiting one — modified, its kept details follow; removed, it leaves
+    /// the ignored list.
+    ///
+    /// Bug-catch: WU-R131 (an old ignore restored as nothing, lost), WU-R132
+    /// (Plaid's change not reaching an ignored one), WU-R133 (one Plaid
+    /// removed kept as ignored).
+    #[tokio::test]
+    async fn old_ignores_stay_and_plaid_changes_reach_ignored_ones() {
+        let fixture = waiting().await;
+        let plaid = fixture.plaid.clone().expect("Plaid on");
+        plaid
+            .open_inbox()
+            .await
+            .expect("open")
+            .inbox
+            .update(|contents| {
+                let waiting = contents.waiting.remove("t4").expect("t4 waits");
+                contents.ignored.insert(
+                    "t4".to_owned(),
+                    crate::bank_inbox::IgnoredTransaction {
+                        item_identifier: waiting.item_identifier,
+                        at: "2026-11-02T09:00:00Z".to_owned(),
+                        by: "operator".to_owned(),
+                        reason: None,
+                        transaction: None,
+                    },
+                );
+            })
+            .expect("written as an older node did");
+        let listed = run(&fixture.schema, Role::Write, IGNORED).await;
+        let old = &listed["data"]["ignoredBankTransactions"]["transactions"][0];
+        assert_eq!(old["transactionId"], "t4", "{listed}");
+        assert!(old["transaction"].is_null(), "no details kept: {old}");
+        let refused = run(&fixture.schema, Role::Write, &restore(r#""t4""#)).await;
+        assert_eq!(
+            refused["data"]["restoreBankTransactions"][0]["code"], "NO_DETAILS",
+            "{refused}"
+        );
+        let listed = run(&fixture.schema, Role::Write, IGNORED).await;
+        assert_eq!(
+            listed["data"]["ignoredBankTransactions"]["total"], 1,
+            "still ignored"
+        );
+
+        let body = run(
+            &fixture.schema,
+            Role::Write,
+            &ignore(r#"{ transactionId: "t1" }"#),
+        )
+        .await;
+        assert_eq!(
+            body["data"]["ignoreBankTransactions"][0]["ok"], true,
+            "{body}"
+        );
+        fixture.mock.synchronize_page(page(
+            vec![],
+            vec![mock::synchronize_transaction(
+                "t1",
+                "acc1",
+                15.25,
+                "2026-11-02",
+                false,
+            )],
+            vec![],
+        ));
+        let body = operator(&fixture.schema, &fetch()).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let listed = run(&fixture.schema, Role::Write, IGNORED).await;
+        let modified = listed["data"]["ignoredBankTransactions"]["transactions"]
+            .as_array()
+            .expect("transactions")
+            .iter()
+            .find(|entry| entry["transactionId"] == "t1")
+            .cloned()
+            .expect("t1 ignored");
+        assert_eq!(
+            modified["transaction"]["amount"]["number"], "-15.25",
+            "{modified}"
+        );
+        assert_eq!(modified["transaction"]["date"], "2026-11-02");
+
+        fixture
+            .mock
+            .synchronize_page(page(vec![], vec![], vec!["t1"]));
+        let body = operator(&fixture.schema, &fetch()).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let listed = run(&fixture.schema, Role::Write, IGNORED).await;
+        assert_eq!(
+            listed["data"]["ignoredBankTransactions"]["total"], 1,
+            "t1 removed by Plaid, t4 left: {listed}"
+        );
+    }
+
+    /// 011 (found in review): a restore puts back only what can be booked
+    /// and what fits. One of a bank since disconnected — its accounts and
+    /// mappings gone — is refused `BANK_NOT_CONNECTED` and stays ignored;
+    /// with the inbox at its cap, each is refused `BANK_INBOX_FULL` on its own,
+    /// not the call as a whole.
+    ///
+    /// Bug-catch: WU-R136 (a disconnected bank's transaction put back, never
+    /// to be booked), WU-R137 (the cap left to the write, which fails the
+    /// whole call).
+    #[tokio::test]
+    async fn a_restore_needs_its_bank_and_room_in_the_inbox() {
+        let fixture = waiting().await;
+        let body = run(
+            &fixture.schema,
+            Role::Write,
+            &ignore(r#"{ transactionId: "t1" }, { transactionId: "t4" }"#),
+        )
+        .await;
+        assert!(body["errors"].is_null(), "{body}");
+
+        let plaid = fixture.plaid.clone().expect("Plaid on");
+        plaid
+            .open_inbox()
+            .await
+            .expect("open")
+            .inbox
+            .update(|contents| {
+                for index in 0..crate::bank_inbox::MAXIMUM_WAITING {
+                    let identifier = format!("full-{index}");
+                    contents.waiting.insert(
+                        identifier.clone(),
+                        crate::bank_inbox::tests::waiting(&identifier, "-1.00"),
+                    );
+                }
+            })
+            .expect("the inbox filled to its cap");
+        // Each answered on its own: one never ignored is still `NOT_IGNORED`
+        // beside one refused for room (a call failed whole gives both the
+        // inbox's `BANK_INBOX_FULL`).
+        let full = run(
+            &fixture.schema,
+            Role::Write,
+            &restore(r#""t1", "never-ignored""#),
+        )
+        .await;
+        let codes: Vec<&str> = full["data"]["restoreBankTransactions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{full}"))
+            .iter()
+            .map(|result| result["code"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(codes, ["BANK_INBOX_FULL", "NOT_IGNORED"], "{full}");
+        plaid
+            .open_inbox()
+            .await
+            .expect("open")
+            .inbox
+            .update(|contents| {
+                contents
+                    .waiting
+                    .retain(|identifier, _| !identifier.starts_with("full-"));
+            })
+            .expect("emptied");
+
+        let body = operator(
+            &fixture.schema,
+            &format!(r#"mutation {{ disconnectBank(itemId: "{ITEM_IDENTIFIER}") }}"#),
+        )
+        .await;
+        assert!(body["errors"].is_null(), "{body}");
+        let refused = run(&fixture.schema, Role::Write, &restore(r#""t1""#)).await;
+        assert_eq!(
+            refused["data"]["restoreBankTransactions"][0]["code"], "BANK_NOT_CONNECTED",
+            "{refused}"
+        );
+        let inbox = run(&fixture.schema, Role::Write, INBOX).await;
+        assert_eq!(
+            inbox["data"]["bankInbox"]["total"], 0,
+            "nothing put back: {inbox}"
         );
     }
 }

@@ -96,8 +96,9 @@ pub const ADMIN_FIELDS: &[&str] = &[
 
 /// Query root fields that need a write key, not a read one: the bank-feed
 /// inbox (build-log 008) holds bank transactions not yet booked, which only
-/// a bookkeeper — who can book them — may see.
-pub const WRITE_QUERY_FIELDS: &[&str] = &["bankInbox"];
+/// a bookkeeper — who can book them — may see; and the ones ignored (011,
+/// the UI's item 1), which a bookkeeper may put back.
+pub const WRITE_QUERY_FIELDS: &[&str] = &["bankInbox", "ignoredBankTransactions"];
 
 /// The schema extension that enforces [`Role`]s; see the module doc.
 pub struct AccessControl;
@@ -306,6 +307,7 @@ mod tests {
             Role::Write
         );
         assert!(WRITE_QUERY_FIELDS.contains(&"bankInbox"));
+        assert!(WRITE_QUERY_FIELDS.contains(&"ignoredBankTransactions"));
         assert!(ADMIN_FIELDS.contains(&"fetchBankTransactions"));
     }
 }

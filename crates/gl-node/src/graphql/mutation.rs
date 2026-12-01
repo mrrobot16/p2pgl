@@ -481,6 +481,21 @@ impl MutationRoot {
         super::bank_inbox::ignore_bank_transactions(context, items).await
     }
 
+    /// Put ignored transactions back in the bank inbox (011, the UI's item
+    /// 1), up to 200 a call, to be booked or ignored again. Each is restored
+    /// or refused on its own: `NOT_IGNORED`, `NO_DETAILS` (ignored by an older
+    /// node, which kept nothing to put back), `BANK_NOT_CONNECTED` (its bank
+    /// was disconnected, so it could never be booked), `BANK_INBOX_FULL`. A write
+    /// key.
+    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    async fn restore_bank_transactions(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "transactionIds")] transaction_identifiers: Vec<String>,
+    ) -> Result<Vec<super::bank_inbox::BankBooking>> {
+        super::bank_inbox::restore_bank_transactions(context, transaction_identifiers).await
+    }
+
     /// Fetch a bank's new posted transactions into the ledger's bank inbox,
     /// writing nothing to the books (008): a bookkeeper books each from there.
     /// Shares the bank's place at Plaid with `syncBank`: each transaction goes

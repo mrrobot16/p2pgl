@@ -46,8 +46,8 @@
   },
   "BI-R8-inbox-open-to-read-keys": {
     "file": "crates/gl-node/src/access_control.rs",
-    "old": "pub const WRITE_QUERY_FIELDS: &[&str] = &[\"bankInbox\"];",
-    "new": "pub const WRITE_QUERY_FIELDS: &[&str] = &[];",
+    "old": "pub const WRITE_QUERY_FIELDS: &[&str] = &[\"bankInbox\", \"ignoredBankTransactions\"];",
+    "new": "pub const WRITE_QUERY_FIELDS: &[&str] = &[\"ignoredBankTransactions\"];",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "the_inbox_is_a_bookkeepers_and_fetching_an_admins"],
       ["-p", "gl-node", "--bin", "gl-node", "the_bank_inbox_needs_a_write_key"]

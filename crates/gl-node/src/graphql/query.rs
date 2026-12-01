@@ -462,6 +462,27 @@ impl QueryRoot {
             .await
     }
 
+    /// The transactions ignored in this ledger's bank inbox (011, the UI's
+    /// item 1): of bank `itemId`, or of every bank; the latest ignored first,
+    /// `first` of them (at most 1000) from `offset`, each with who ignored it,
+    /// when and why, and the transaction as it waited. A write key.
+    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    async fn ignored_bank_transactions(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "itemId")] item_identifier: Option<String>,
+        #[graphql(default = 200)] first: u32,
+        #[graphql(default = 0)] offset: u32,
+    ) -> async_graphql::Result<super::bank_inbox::IgnoredBankPage> {
+        super::bank_inbox::ignored_bank_transactions(
+            context,
+            item_identifier,
+            first as usize,
+            offset as usize,
+        )
+        .await
+    }
+
     /// Verify DAG integrity and balance assertions (FR-5 AC1, §3.6).
     ///
     /// `ok`/`errors` cover the structural checks — content hashes (I5), parent
