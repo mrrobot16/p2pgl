@@ -150,7 +150,20 @@ brotli. `curl
 curl -s http://127.0.0.1:4000/health | jq .
 ```
 
-Response (a loopback node with no proxy in front, or any node with a valid `X-Api-Key`):
+Without a key, any node — loopback or public — answers with its status and
+version, and nothing else (011 unit 8c):
+```json
+{
+  "status": "ok",
+  "version": "0.7.0"
+}
+```
+
+With a valid `X-Api-Key` (the operator's, or a person's key that company
+accepts), it answers with everything:
+```bash
+curl -s -H "X-Api-Key: $GL_NODE_API_KEY" http://127.0.0.1:4000/health | jq .
+```
 ```json
 {
   "status": "ok",
@@ -161,6 +174,8 @@ Response (a loopback node with no proxy in front, or any node with a valid `X-Ap
   "finishedAt": "2026-12-02T18:01:09.880Z"
 }
 ```
+A node with auth off (loopback only) has no keys to tell callers apart by,
+and answers everyone with everything.
 
 `startAt` is when the gl-node process started; `finishedAt`, when this
 company's ledger finished starting (its books loaded, its API built) — at
@@ -168,7 +183,30 @@ boot, the gap is roughly how long the node took to bring this company up
 (the `default` company starts first, the others after it) (011 unit 8). Both
 are RFC 3339 in UTC to the millisecond. `startAt` changes only when the node
 restarts; `finishedAt` also when the company does: one added later, or
-restarted (`ledger accept`), has its own. `/ledgers/<name>/health` answers for that company.
+restarted (`ledger accept`), has its own. `/ledgers/<name>/health` answers for
+that company, to a key it accepts.
+
+**What a caller without a key learns (L-09).** Head and peer counts report
+mesh size and write activity, and the start times say when the node was last
+restarted (and so patched): they need a key, on every node. The version names
+the build to look up advisories for; it is shown by default since 011 unit
+8c, the operator's to hide with `"http": { "healthShowsVersion": false }`,
+which brings back the bare answer:
+```json
+{
+  "status": "ok"
+}
+```
+The installer's checks through Caddy accept either answer. The status code
+is `200` in every case, which is all a container health check or
+load-balancer probe reads.
+
+**A short answer is a healthy node, not a broken one.** The detail fields are
+*absent* rather than null or zero, so a missing `peers` cannot be misread as
+"this node has lost its mesh": send the `X-Api-Key` header for the detail.
+Until unit 8c a loopback node answered everyone with everything and a public
+node (a non-loopback `bindAddress`, or a proxy in front) strangers with the
+bare answer; the key decides now, wherever the node is.
 
 `/health` sits behind the same Host guard as `/graphql`: a request whose `Host`
 header is not in `allowedHosts` gets `403` (loopback names are always allowed,
@@ -177,34 +215,6 @@ what stops a DNS-rebinding page from reading it. It also has its own rate
 limit — 120 requests per minute per client, separate from the GraphQL budget so
 a busy API client cannot fail your health probe — and answers `429` past it.
 Point monitors at a listed host name, not a raw IP that is not in `allowedHosts`.
-
-On a **public node** — a non-loopback `bindAddress`, or a proxy in front
-(`tls.mode: "terminated"`, or `trustedProxies` set), even on the same host —
-an unauthenticated request gets the liveness answer and nothing else:
-```json
-{
-  "status": "ok"
-}
-```
-Version, head count, peer count and the start times are reconnaissance for
-anyone who can reach the port (a start time says when the node was last
-restarted, and so patched), so they are disclosed only to a caller holding
-the API key, the same key `/graphql` requires. An operator who wants the
-version visible anyway sets `http.healthShowsVersion`: the keyless answer
-then adds `version`, and nothing else; the installer's checks through Caddy
-accept either answer. The status code is `200` in every case, which is all
-a container health check or load-balancer probe reads.
-
-**A bare `{"status":"ok"}` is a healthy node, not a broken one.** The
-detail fields are *absent* rather than null or zero, precisely so an empty
-`peers` cannot be misread as "this node has lost its mesh" — if you need the
-detail from a public node, send the `X-Api-Key` header. The split keys off the
-**config**, not the caller's address: behind the TLS terminator a public node
-sits behind, every request arrives from the proxy, so a caller-address rule
-would hand the loopback treatment to the whole internet — as the bind did,
-before this rule, for a loopback node behind a proxy on its own host. The
-shipped compose stack publishes on host loopback but still binds `0.0.0.0`
-inside the container, so its nodes answer with the minimal body.
 
 ---
 
@@ -937,7 +947,7 @@ signing node without it refuses to boot, and the refusal names that remedy.
 | `http.maxRequestsPerLedger` | `64` | GraphQL requests one ledger serves at once; past it the ledger answers `503 LEDGER_BUSY` with `Retry-After`, and the node's other ledgers are unaffected. Counted after the key check, so only callers the ledger accepts take a slot. Each request runs on a thread of the runtime's blocking pool, at most 256 at once on the node (half the pool, which commits and the `.bean` poller also use); past that a request waits its turn, holding no thread. So a long report on one ledger does not hold up the requests of another. `1`–`65536` |
 | `http.rateLimit.perKey` | `120` | GraphQL requests a minute one caller with a key a ledger accepts may make on that ledger: a person (by user id, so a replaced key keeps the budget) or the operator key, whatever address it comes from, so people behind one office address each have their own. Each ledger counts its own; the node endpoint, `/node/graphql`, counts the operator key on its own too. Past it: `429` with `RATE_LIMITED`. `10`–`6000` |
 | `http.rateLimit.perAddress` | `60` | GraphQL requests a minute from one client address (an IPv4 address or an IPv6 /64, behind `trustedProxies` the forwarded one) without a key a ledger accepts: no key, a wrong key, a name not served, all of them on one count whatever ledger name they use. On a node with auth off (no keys to tell callers apart by) every caller is counted this way, on each ledger. `/health` keeps its own 120 a minute. `10`–`6000` |
-| `http.healthShowsVersion` | `false` | On a public node, `/health` without a key adds the node's `version` to its `{"status":"ok"}` (011 unit 8b); `heads`, `peers`, `startAt` and `finishedAt` still need a key. Off, a stranger learns only that the node is up (L-09): a version names the advisories that apply to it. A loopback node, or a caller with a key, sees everything either way. A node older than the release that adds this key refuses a config that has it |
+| `http.healthShowsVersion` | `true` | Whether `/health` tells a caller without a key the node's `version`, beside `"status":"ok"` (011 unit 8b; on by default since 8c), on any node; `heads`, `peers`, `startAt` and `finishedAt` need a key (except on a node with auth off, which tells everyone everything). `false` brings back L-09's bare `{"status":"ok"}`: a version names the advisories that apply to the build. A node older than the release that adds this key refuses a config that has it |
 | `signing.enabled` | `false` | Sign transactions with Ed25519. Forced on when `p2p.enabled`. When on, the node's author id is its key's public half, P2P on or off |
 | `signing.allowWritesWhenEverySignatureFails` | `false` | Accept API writes even when every signature in the history failed at boot (a wrong `meshId` or key); by default they are refused with `EVERY_SIGNATURE_FAILED` (§Mesh identity) |
 | `p2p.enabled` | `false` | Enable Iroh mesh replication |
@@ -1528,7 +1538,7 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   -d '{"query": "{ health { status } }"}'
 ```
 
-The `/health` endpoint never *requires* authentication. On a public node (a non-loopback bind, or a proxy in front) it discloses its version/heads/peers detail only to a request carrying a valid `X-Api-Key`. It is not unconditional, though: like `/graphql`, it answers `403` to a request whose `Host` is not in `allowedHosts`, and `429` past its own rate limit — see [Health Check](#health-check).
+The `/health` endpoint never *requires* authentication. Without a valid `X-Api-Key` it answers with its status and version (or the status alone, with `http.healthShowsVersion: false`); the detail — heads, peers and the start times — goes only to a request carrying a valid key, on every node (011 unit 8c), or to every caller on a node with auth off. It is not unconditional, though: like `/graphql`, it answers `403` to a request whose `Host` is not in `allowedHosts`, and `429` past its own rate limit — see [Health Check](#health-check).
 
 ### People and keys
 
@@ -2149,7 +2159,10 @@ gl-node ledger remove acme                     # stops it; moves its folder asid
   edit to `ledger.json`, or to retry one that was refused at boot once its
   folder is fixed (or to serve a folder copied in by hand). Settings that do
   not load or conflict are refused before anything stops: the ledger keeps
-  serving as it was.
+  serving as it was. A company on a fixed `p2p.listenPort` that restarts
+  (here, or through `acceptLedger` and `ledger accept`) waits up to 5 s for
+  its port, which the endpoint it replaces may take a moment to let go of,
+  before `START_FAILED` (011 unit 21).
 
 The `default` ledger is the config file's: it changes with the config file
 and a restart of the node. Behind the CLI is the node endpoint,

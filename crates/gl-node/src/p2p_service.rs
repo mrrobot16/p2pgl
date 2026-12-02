@@ -46,6 +46,55 @@ pub(crate) async fn bind_endpoint(
     on_a_thread_of_its_own(move || builder.bind()).await
 }
 
+/// How long a company's fixed `p2p.listenPort` is waited for before its
+/// endpoint binds (011 unit 21): a restart (`restartLedger`, `acceptLedger`,
+/// `ledger accept`) binds the port the stopped endpoint held, and that
+/// endpoint can take a moment to let go of its socket — the bind then failed
+/// with "Failed to bind sockets" and the company stayed stopped.
+pub(crate) const FIXED_PORT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How often a held port is tried again while it is waited for.
+const FIXED_PORT_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Whether UDP `port` (IPv4, all addresses: the one an endpoint on a fixed
+/// port must bind) is free within `within`, tried every [`FIXED_PORT_RETRY`].
+async fn port_free_within(port: u16, within: std::time::Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).is_ok() {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(FIXED_PORT_RETRY).await;
+    }
+}
+
+/// Bind `builder`'s endpoint (011 unit 21): on a fixed `port`, once nothing
+/// holds it, waiting up to `within` — a port still held then fails the bind as
+/// before, naming it; on a port of the system's choice (0), at once.
+pub(crate) async fn bind_on_its_port(
+    builder: iroh::endpoint::Builder,
+    port: u16,
+    within: std::time::Duration,
+) -> Result<iroh::Endpoint, iroh::endpoint::BindError> {
+    if port != 0 && !port_free_within(port, FIXED_PORT_RETRY).await {
+        info!(
+            port,
+            ?within,
+            "p2p.listenPort is held; waiting for it to be free"
+        );
+        if !port_free_within(port, within).await {
+            warn!(
+                port,
+                "p2p.listenPort is still held; binding it all the same"
+            );
+        }
+    }
+    bind_endpoint(builder).await
+}
+
 /// The future `make` gives, polled to its end on a blocking thread of its own
 /// (`Handle::block_on`), in the caller's span and under the caller's tracing
 /// subscriber: a span it holds entered across an `.await` is entered and left
@@ -83,7 +132,12 @@ pub async fn boot_peer_to_peer(
 ) -> Result<PeerNode, Box<dyn std::error::Error + Send + Sync>> {
     let secret_key = node_secret_key.iroh_secret_key();
 
-    let endpoint = bind_endpoint(endpoint_builder(configuration)?.secret_key(secret_key)).await?;
+    let endpoint = bind_on_its_port(
+        endpoint_builder(configuration)?.secret_key(secret_key),
+        configuration.listen_port,
+        FIXED_PORT_WAIT,
+    )
+    .await?;
 
     let node_identifier = endpoint.id();
     info!(
@@ -1317,6 +1371,58 @@ mod tests {
     };
     use crate::anti_entropy_alpn::AntiEntropyTimeouts;
     use crate::graphql::SharedLedger;
+
+    /// A free UDP port on all IPv4 addresses, as an endpoint on a fixed
+    /// `p2p.listenPort` binds it: the socket holding it, and the port.
+    fn held_port() -> (std::net::UdpSocket, u16) {
+        let socket = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
+            .expect("a free UDP port");
+        let port = socket.local_addr().expect("address").port();
+        (socket, port)
+    }
+
+    /// 011 unit 21 (the UI's item 21): a company's endpoint on a fixed
+    /// `p2p.listenPort` binds once the port is let go of — as a restarted
+    /// company's, while the endpoint it replaces still holds its socket —
+    /// rather than failing at once and leaving the company stopped; a port
+    /// held past the wait still fails the bind. Built with the production
+    /// builder, the port mapper off, so nothing leaves the machine.
+    ///
+    /// Bug-catch: WU-R178 (the bind not waiting for its port).
+    #[tokio::test]
+    async fn an_endpoint_on_a_fixed_port_waits_for_it_to_be_let_go() {
+        let _serialized = NET_TEST_LOCK.lock().await;
+        let builder = |port: u16| {
+            endpoint_builder(&PeerToPeerConfiguration {
+                enabled: true,
+                relay_mode: "disabled".to_owned(),
+                listen_port: port,
+                ..PeerToPeerConfiguration::default()
+            })
+            .expect("production builder")
+            .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+        };
+
+        let (held, port) = held_port();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(held);
+        });
+        let endpoint = bind_on_its_port(builder(port), port, FIXED_PORT_WAIT)
+            .await
+            .expect("bound once the port was let go");
+        release.await.expect("released");
+        endpoint.close().await;
+
+        let (held, port) = held_port();
+        assert!(
+            bind_on_its_port(builder(port), port, std::time::Duration::from_millis(300))
+                .await
+                .is_err(),
+            "a port held past the wait still fails the bind"
+        );
+        drop(held);
+    }
 
     // ─── M-32: the boot log must not print the join credential ─────────────
 

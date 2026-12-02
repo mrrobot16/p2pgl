@@ -11,8 +11,8 @@
 #                   GL_NODE_PLAID_SECRET and GL_NODE_SECRETS_KEY for Plaid.
 #                   It must be readable by you alone (chmod 600).
 #   --config FILE   the node's config (default: config/gl-node.local.json;
-#                   config/gl-node.public-test.json makes the node public,
-#                   to try what a stranger sees: run it with GL_NODE_API_KEY).
+#                   config/gl-node.public-test.json runs it as a public
+#                   node, behind a proxy: give it GL_NODE_API_KEY).
 #   BINARY          the gl-node to run (default: the newest release in
 #                   releases/ for this machine, else target/release/gl-node).
 #   --source        build the working tree (cargo build -p gl-node, a debug

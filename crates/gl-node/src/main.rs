@@ -425,7 +425,6 @@ async fn main() {
         authentication_enabled: configuration.authentication.enabled,
         operator_key: configuration.authentication.api_key.clone(),
         graphiql: configuration.graphiql_enabled(),
-        public_bind: configuration.is_public(),
         health_shows_version: configuration.http.health_shows_version,
         node_identifiers: ledger_runtime::NodeIdentifiers::default(),
         plaid: plaid_environment,

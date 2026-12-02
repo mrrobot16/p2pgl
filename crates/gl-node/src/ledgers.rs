@@ -822,7 +822,6 @@ pub(crate) mod test_node {
             let health = HealthState {
                 ledger: ledger.clone(),
                 peer_registry,
-                public_bind: false,
                 authentication: authentication.clone(),
                 finished_at: chrono::Utc::now(),
                 version_to_strangers: false,
@@ -1290,7 +1289,6 @@ mod tests {
         let health = HealthState {
             ledger,
             peer_registry: p2p::node::PeerRegistry::new(),
-            public_bind: false,
             authentication: authentication.clone(),
             finished_at: chrono::Utc::now(),
             version_to_strangers: false,

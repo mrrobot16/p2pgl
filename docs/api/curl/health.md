@@ -1,10 +1,10 @@
 # Health
 
-GET /health answers anyone; the detail (version, heads, peers, and the start times `startAt` and `finishedAt`) needs a key on a public node, except the version where the node sets `http.healthShowsVersion`.
+GET /health answers anyone with its status and version (`http.healthShowsVersion: false` leaves the version out); the detail (heads, peers, and the start times `startAt` and `finishedAt`) needs a key, on every node.
 
 Set the variables first: [README](README.md).
 
-## Health (no key)
+## Health (no key: status and version)
 
 ```bash
 curl -s "$OPENLEDGER_URL/health" | jq .

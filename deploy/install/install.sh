@@ -89,9 +89,9 @@ land() {  # temporary file (in the file's folder), file, mode
 }
 
 # 011 unit 8b: /health's answer to a caller without a key, through Caddy —
-# exactly {"status":"ok"}, or with the version alone where the node sets
-# http.healthShowsVersion, and never more (L-09: the stranger learns nothing
-# else). The `openledger` command has the same function; both run in the gate
+# exactly {"status":"ok"}, or with the version alone (the default since 011
+# unit 8c; http.healthShowsVersion: false gives the bare answer), and never
+# more (L-09: the stranger learns nothing else). The `openledger` command has the same function; both run in the gate
 # (crates/gl-node/src/config.rs) under a Mac's bash 3.2.
 health_answer_ok() {  # the body
   [[ "$1" =~ ^\{\"status\":\"ok\"(,\"version\":\"[0-9A-Za-z.+-]+\")?\}$ ]]

@@ -1225,6 +1225,55 @@ holds unless an operator turns it on; the version only — `startAt`,
   answers `{"status":"ok"}` alone; on, `{status, version}` and nothing else;
   with a key, everything; the config reads the key, false by default.
 
+## Unit 8c: `/health` tells its version without a key, by default
+
+Asked by the maintainer (2026-12-02), after unit 8b (e75afcb): without a key,
+`/health` answers `{"status":"ok","version":"…"}` by default, on **every**
+node, loopback included (`scripts/run_local_node.sh --source` too). So:
+
+- **The key decides, not the bind:** a valid key (or auth off, loopback
+  only) gets everything; no key, or a wrong one, gets the status and the
+  version; `heads`, `peers` and the start times need a key on every node.
+  `HealthState.public_bind` and `NodeSettings.public_bind`, which decided it
+  before, go.
+- **`http.healthShowsVersion` is on by default;** `false` gives L-09's bare
+  `{"status":"ok"}`.
+- **A breaking change:** a loopback node told every caller everything; a
+  monitor reading `heads` or `peers` there without a key now gets neither.
+  CHANGELOG *Breaking*.
+- **What reads the old answer follows:** the shipped-binary test of an
+  `init` node, and `scripts/rehearse_install.sh` (a stranger's answer: the
+  status and the version, nothing else); the installer already takes either.
+- **Proof:** tests: no key or a wrong one, `{status, version}` exactly; the
+  switch off, the bare answer; a valid key, everything, switch on or off;
+  auth off, everything; the config on by default.
+
+## Unit 21: a restarted company waits for its port (the UI's item 21)
+
+Found by the UI (2026-12-02): `restartLedger` on a company with its own P2P
+port (`addLedger(newMeshPorts:)`) sometimes failed, "Failed to bind
+sockets", `START_FAILED`, the company left stopped — 4 runs in 18 of the
+UI's tests on a busy machine; `acceptLedger` likely the same. 0.7.0's own
+release run failed once the same way (`servers_join_a_company_and_all_of_them_replicate`,
+restarting `acme` after `ledger accept`). Decided (maintainer,
+2026-12-02): this first, then item 20, then 12 and 7.
+
+- **The cause:** a stop closes the company's router and aborts its tasks
+  without waiting for them to end; until the endpoint's last holder is
+  dropped, its UDP socket stays bound, and the restart binds the same fixed
+  port at once. iroh's `Endpoint::close` does not close the socket: it goes
+  with the last `Arc` of it, held by every connection's sender (the
+  handler's connection cache included) and by iroh's own actor, which close
+  aborts without awaiting. Awaiting our own tasks alone would not free it,
+  hence the wait for the port.
+- **The change:** before binding a fixed `p2p.listenPort`, the endpoint
+  waits until the port is free (an IPv4 bind tried every 100 ms) for up to
+  5 s, then binds as now; a port still held then fails as before, named in
+  the log. A port of the system's choice (0) binds at once. It covers every
+  start — a restart, an accept, an add, a node's boot.
+- **Proof:** a test on the production builder (port mapper off): a port
+  held, let go of 300 ms later, is bound; one held past a short wait fails.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

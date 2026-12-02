@@ -1,18 +1,4 @@
 {
-  "I-R1-health-detail-by-the-bind": {
-    "file": "crates/gl-node/src/main.rs",
-    "old": "        public_bind: configuration.is_public(),",
-    "new": "        public_bind: configuration.binds_non_loopback(),",
-    "runs": [
-      [
-        "-p",
-        "gl-node",
-        "--test",
-        "shipped_binary",
-        "a_node_set_up_by_initialize_is_public_behind_its_proxy"
-      ]
-    ]
-  },
   "I-R2-a-proxy-does-not-make-a-node-public": {
     "file": "crates/gl-node/src/config.rs",
     "old": "            || self.tls.mode == \"terminated\"\n",

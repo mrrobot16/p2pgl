@@ -1246,4 +1246,109 @@ to commit. The commit hash is filled in once the maintainer has committed.
   does not know", covers it meanwhile).
 - **Gate:** `scripts/gate.sh` — 1,862 passed, 0 failed, 0 ignored, on the
   final state.
+- **Commit:** e75afcb (on 2a5c608).
+
+## 2026-12-02 — Unit 8c: `/health` tells its version without a key, by default
+
+- **What changed:** `health_handler` decides by the key alone, on every
+  node: a valid `X-Api-Key` (or auth off, loopback only) gets everything; no
+  key, or a wrong one, gets `{"status":"ok","version":"…"}` — the version
+  while `http.healthShowsVersion` is on, now its default
+  (`default_health_shows_version`); off, L-09's bare `{"status":"ok"}`.
+  `HealthState.public_bind` and `NodeSettings.public_bind`, which made a
+  loopback node tell everyone everything and a public one strangers
+  nothing, are gone. `scripts/rehearse_install.sh` (`stranger_health`) and
+  the shipped-binary test of an `init` node expect the status and the
+  version from a stranger; the installer's `health_answer_ok` (8b) already
+  takes either answer. README *Health Check* (rewritten) and
+  *Configuration*; `docs/api/curl/health.md`; CHANGELOG *Unreleased*: the
+  change under *Breaking*, units 8 and 8b's entries corrected.
+- **Decisions (maintainer, 2026-12-02):** without a key, the status and the
+  version by default on every node, loopback included
+  (`run_local_node.sh --source` answering just those), the switch to turn
+  the version off.
+- **Choices made here:** a node with auth off (allowed on loopback only,
+  M-2) has no key to judge by and keeps telling everyone everything, as
+  every caller there is the operator on `/graphql`. `public_bind` removed
+  rather than left unread. A breaking change for a monitor that read
+  `heads` or `peers` from a loopback node without a key: CHANGELOG
+  *Breaking*. `config/gl-node.public-test.json` (8b) is no longer needed to
+  see a stranger's answer on this machine: a loopback node gives the same.
+- **Tests:** `without_a_key_health_is_the_status_and_the_version`,
+  `with_the_version_switched_off_a_stranger_gets_the_bare_answer`,
+  `with_a_valid_key_health_is_full` (switch on and off),
+  `a_node_without_authentication_shows_everything`, and unit 8's
+  `health_says_when_the_node_started_and_its_books_were_ready` (now with a
+  key; none without), replacing the L-09 tests by bind;
+  `health_shows_version_is_on_unless_turned_off` (config);
+  `a_node_set_up_by_initialize_is_public_behind_its_proxy` (shipped binary)
+  expects the status and the version from a stranger.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R169 now the
+  switch off by default; WU-R176 (auth off taken for a caller without a
+  key) and WU-R177 (the detail without a key), new; WU-R165 to WU-R168,
+  WU-R170 and WU-R171 pointed at the new tests: 10 of 10 bite, with WU-R172.
+  `installer.json` I-R1 (the detail decided by `is_public`, not the bind
+  alone) retired: nothing decides the detail by the bind now.
+  After the review, WU-R177 also runs the shipped-binary test of an `init`
+  node, whose operator check now asks for the detail (`heads`, `startAt`),
+  not the version a stranger has too; it bites.
+- **Review:** one Important, fixed: the README's *API keys* still said a
+  public node shows its version only with a key. From its nits: the
+  shipped-binary test and the rehearsal tell the operator by the detail,
+  and the test's doc and `Bug-catch` no longer name the retired I-R1; the
+  comments that still had the bind decide (`ledger_runtime.rs`, the
+  `is_public` doc, `auth.rs`), the Insomnia collection's description, the
+  installer's and the run script's comments say the key decides; the new
+  behaviour is labelled 8c, not 8b; the CHANGELOG's *Breaking* tells a
+  public node's operator how to keep the bare answer, and the README's row
+  that auth off shows everyone everything.
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,861 passed, 0 failed, 0 ignored, on the
+  final state (one test fewer than 8b's 1,862: five L-09 tests by bind
+  became four by key).
+- **Commit:** d6a2e30 (on e75afcb).
+
+## 2026-12-02 — Unit 21: a restarted company waits for its port (the UI's item 21)
+
+- **What changed:** `p2p_service::bind_on_its_port`: on a fixed
+  `p2p.listenPort`, the endpoint waits until the port is free — an IPv4 UDP
+  bind tried every 100 ms (`port_free_within`), up to `FIXED_PORT_WAIT` (5 s)
+  — then binds as before; a port still held then fails as before, with a
+  warning naming it; port 0 binds at once. `boot_peer_to_peer` binds through
+  it, so every start waits: a restart, an accept, an add, a node's boot.
+  README *Several ledgers*; CHANGELOG *Unreleased, Fixed*.
+- **The cause, as found:** `RunningLedger::stop` shuts the router down and
+  aborts the company's tasks without awaiting them, so the endpoint's
+  socket can outlive the stop by a moment; the restart bound the same port
+  at once. iroh's `Endpoint::close` never closes the socket itself: it goes
+  with the last `Arc` of it, held by every connection's sender (the
+  handler's connection cache too) and by iroh's actor, aborted and not
+  awaited, so awaiting our tasks alone would not free it (the review). 0.7.0's release run hit it once
+  (`servers_join_a_company_and_all_of_them_replicate`, `START_FAILED`
+  after `ledger accept`), then put down to the test harness's port picking.
+- **Decisions (maintainer, 2026-12-02):** item 21 first, then 20, then 12
+  and 7.
+- **Choices made here:** wait for the port before binding rather than
+  retry the bind: iroh's `Builder` is not `Clone`, and building it again
+  per attempt would start an address-refresh task each time. 5 s, every
+  100 ms: the UI saw 348 ms restarts; a port another program holds fails
+  5 s later than before. The `info` line says when a start waits.
+- **Tests:** `an_endpoint_on_a_fixed_port_waits_for_it_to_be_let_go` (the
+  production builder, port mapper off: a port held and let go of 300 ms
+  later is bound; one held past a 300 ms wait fails).
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R178 (the
+  bind not waiting), bites. The call in `boot_peer_to_peer` itself is not
+  pinned by a test: one would boot an endpoint with the port mapper on.
+- **Departures from the plan:** none.
+- **Review:** nothing Important. It confirmed the cause in iroh 1.0.3 (the
+  socket goes with its last `Arc`, above) and that the IPv4 probe sees the
+  port iroh holds: neither netwatch nor std's UDP bind sets SO_REUSEADDR or
+  SO_REUSEPORT. From its nits: the README sentence moved to the `restart`
+  bullet, *Fixed* placed after *Added* in the CHANGELOG, the `info` line
+  worded for a boot as well as a restart (it gives the wait), and the test
+  takes `NET_TEST_LOCK`. Left as noted: only IPv4 is probed; if the old
+  `[::]:port` outlived it, iroh would skip IPv6 until the next restart, but
+  both sockets go in the same drop.
+- **Gate:** `scripts/gate.sh` — 1,862 passed, 0 failed, 0 ignored, after
+  the review's fixes (and before them, the same).
 - **Commit:** pending.

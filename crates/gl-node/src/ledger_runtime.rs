@@ -34,11 +34,8 @@ pub(crate) struct NodeSettings {
     pub operator_key: String,
     /// Whether GraphiQL (and so introspection) is on.
     pub graphiql: bool,
-    /// Whether strangers reach the node (L-09, `/health`): `NodeConfiguration::is_public`,
-    /// a non-loopback bind or a TLS terminator in front (005).
-    pub public_bind: bool,
-    /// `http.healthShowsVersion` (011 unit 8b): a public node's keyless
-    /// `/health` tells its version.
+    /// `http.healthShowsVersion` (011 unit 8b; on by default since 8c): a keyless
+    /// `/health` tells the node's version too.
     pub health_shows_version: bool,
     /// The node ids of the ledgers started so far, by id, with their ledger's
     /// name (003, decision 1): no two ledgers share a node key.
@@ -902,16 +899,14 @@ async fn start_ledger(
 
     // Health state with live shared ledger + peer registry.
     //
-    // L-09: the bind decides how much detail `/health` discloses to an
-    // unauthenticated caller, and the auth state lets an authenticated operator
-    // get the full picture on a public bind regardless.
+    // L-09 and 011 unit 8c: the key decides how much `/health` discloses — a
+    // valid one (or auth off) the full detail, none the status and version.
     // T44: kept for the shutdown compaction (`RunningLedger::stop`), since `HealthState` takes
     // ownership of the shared handle.
     let ledger_for_shutdown = shared_ledger.clone();
     let health_state = HealthState {
         ledger: shared_ledger,
         peer_registry,
-        public_bind: node.public_bind,
         version_to_strangers: node.health_shows_version,
         authentication: authentication_state.clone(),
         finished_at: chrono::Utc::now(),
@@ -1012,7 +1007,6 @@ mod tests {
             authentication_enabled: true,
             operator_key: "operator-key-for-the-runtime-tests-0123456789".to_owned(),
             graphiql: false,
-            public_bind: false,
             health_shows_version: false,
             node_identifiers: NodeIdentifiers::default(),
             plaid: Arc::default(),

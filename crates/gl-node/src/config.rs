@@ -296,11 +296,11 @@ pub struct HttpConfiguration {
     #[serde(default)]
     pub rate_limit: RateLimitConfiguration,
 
-    /// Whether a public node's `/health` tells a caller without a key its
-    /// version (011 unit 8b). Off: L-09, the bare `{"status":"ok"}`. On: the
-    /// version too, nothing else (the start times, heads and peers still need
-    /// a key).
-    #[serde(default)]
+    /// Whether `/health` tells a caller without a key the node's version (011
+    /// unit 8b; on by default since 8c), `{"status":"ok","version":…}`; off, L-09's bare
+    /// `{"status":"ok"}`. Never more without a key: the start times, heads and
+    /// peers need one, on every node.
+    #[serde(default = "default_health_shows_version")]
     pub health_shows_version: bool,
 }
 
@@ -352,7 +352,7 @@ impl Default for HttpConfiguration {
             maximum_connections_per_ip: default_maximum_connections_per_ip(),
             maximum_requests_per_ledger: default_maximum_requests_per_ledger(),
             rate_limit: RateLimitConfiguration::default(),
-            health_shows_version: false,
+            health_shows_version: default_health_shows_version(),
         }
     }
 }
@@ -1838,6 +1838,11 @@ pub(crate) fn default_maximum_requests_per_ledger() -> usize {
     64
 }
 
+/// `http.healthShowsVersion` unless the config says otherwise (on since 011 unit 8c).
+fn default_health_shows_version() -> bool {
+    true
+}
+
 fn default_maximum_connections_per_ip() -> usize {
     HttpServerSettings::default().maximum_connections_per_ip
 }
@@ -2509,8 +2514,9 @@ impl NodeConfiguration {
     /// `trustedProxies` entry, the operator's word that a proxy forwards to it
     /// (review: with `tls.mode` left `"disabled"` it is a proxy all the same).
     /// Every rule that
-    /// protects a node others reach keys on this (L-09's minimal `/health`, M-2
-    /// auth on, no GraphiQL, H-01's key given on purpose and `allowedHosts`),
+    /// protects a node others reach keys on this (M-2 auth on, no GraphiQL,
+    /// H-01's key given on purpose and `allowedHosts`; `/health`'s detail is
+    /// decided by the key alone since 011 unit 8c),
     /// so a loopback node behind a proxy is held to them as the public node it
     /// is. Only the rule that a non-loopback bind must be terminated keys on
     /// the bind itself.
@@ -3631,12 +3637,13 @@ mod tests {
         );
     }
 
-    /// 011 unit 8b: `http.healthShowsVersion` is off unless the config turns it
-    /// on (L-09 holds by default), and is read when it does.
+    /// 011 unit 8c: `http.healthShowsVersion` is on unless the config turns it
+    /// off (the maintainer's default, 2026-12-02), with or without an `http`
+    /// section, and `false` is read when given.
     ///
-    /// Bug-catch: WU-R169 (the switch on by default).
+    /// Bug-catch: WU-R169 (the switch off by default).
     #[test]
-    fn health_shows_version_is_off_unless_turned_on() {
+    fn health_shows_version_is_on_unless_turned_off() {
         let shows = |http: &str| {
             let file = write_temporary_configuration(&format!(
                 r#"{{ "ledgerPath": "./data/ledger.bean", "http": {{ {http} }} }}"#
@@ -3646,16 +3653,16 @@ mod tests {
                 .http
                 .health_shows_version
         };
-        assert!(!shows(""), "off by default");
+        assert!(shows(""), "on by default");
         assert!(shows(r#""healthShowsVersion": true"#));
         assert!(!shows(r#""healthShowsVersion": false"#));
         let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
         assert!(
-            !NodeConfiguration::load_from_path(&file.path().to_path_buf())
+            NodeConfiguration::load_from_path(&file.path().to_path_buf())
                 .expect("loads")
                 .http
                 .health_shows_version,
-            "off with no http section"
+            "on with no http section"
         );
     }
 

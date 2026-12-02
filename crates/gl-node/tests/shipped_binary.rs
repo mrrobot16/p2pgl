@@ -1097,12 +1097,12 @@ fn ledgers_are_added_and_removed_while_the_node_runs() {
 /// The installer's node, on the shipped binary (005 step 2): `gl-node init`
 /// writes the config of a node behind an HTTPS proxy on the same host, and a
 /// second `init` is refused; the node boots from it, and though it binds
-/// loopback it is public — `/health` tells a caller without a key `ok` and
-/// nothing else (L-09), and its operator the version — and a request without
-/// the key gets 401.
+/// loopback it is public — `/health` tells a caller without a key its status
+/// and version and nothing else (011 unit 8c; L-09 keeps the rest behind the
+/// key), and its operator the detail — and a request without the key gets 401.
 ///
-/// Bug-catch: decide `/health`'s detail by the bind alone and the proxy hands
-/// every stranger the node's version, heads and peers.
+/// Bug-catch: WU-R177 (the detail without a key: the proxy would hand every
+/// stranger the node's heads, peers and start times).
 #[test]
 fn a_node_set_up_by_initialize_is_public_behind_its_proxy() {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -1136,15 +1136,17 @@ fn a_node_set_up_by_initialize_is_public_behind_its_proxy() {
         .unwrap_or_else(|log| panic!("boot: {log}"));
     let (status, body) = http(node.port, "/health", None, None).expect("health");
     assert_eq!(status, 200);
+    // 011 unit 8c: the version, by default, and nothing else.
     assert_eq!(
         serde_json::from_str::<Value>(&body).expect("JSON"),
-        json!({ "status": "ok" }),
+        json!({ "status": "ok", "version": VERSION }),
         "a stranger learns nothing else"
     );
     let (_, body) = http(node.port, "/health", Some(&node.api_key), None).expect("health");
+    let detail: Value = serde_json::from_str(&body).expect("JSON");
     assert!(
-        body.contains(env!("CARGO_PKG_VERSION")),
-        "the operator sees it: {body}"
+        detail.get("heads").is_some() && detail.get("startAt").is_some(),
+        "the operator sees the detail: {body}"
     );
     let (status, _) = node.graphql_with("{ verify { ok } }", None);
     assert_eq!(status, 401);

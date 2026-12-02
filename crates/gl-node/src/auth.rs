@@ -145,7 +145,8 @@ impl AuthenticationState {
     /// Note this answers "whose key is this", not "is allowed through":
     /// `enabled` is the middleware's policy, not part of the credential check.
     /// With auth disabled there is no key to match, so this is `None`, and the
-    /// health handler's loopback branch is what keeps a local node informative.
+    /// health handler's `!enabled` branch is what keeps such a node (loopback
+    /// only, M-2) informative.
     pub async fn authenticate(&self, headers: &axum::http::HeaderMap) -> Option<Caller> {
         if !self.enabled {
             return None;

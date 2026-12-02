@@ -54,27 +54,14 @@ fn shown_time(time: chrono::DateTime<chrono::Utc>) -> String {
 pub struct HealthState {
     pub ledger: Arc<RwLock<ledger::service::LedgerService>>,
     pub peer_registry: p2p::node::PeerRegistry,
-    /// True when strangers can reach the node (L-09): a non-loopback bind, or a
-    /// proxy in front (`tls.mode: "terminated"`, `trustedProxies`) —
-    /// `NodeConfiguration::is_public`.
-    ///
-    /// Keyed on the **config**, not on the client address, deliberately: behind
-    /// the TLS terminator `tls.mode: "terminated"` assumes, the peer address is
-    /// the proxy's and a client-address rule would hand every remote caller the
-    /// loopback treatment — and so, until 005, did the bind: a loopback bind
-    /// behind a proxy on the same host served the full body to the internet.
-    /// `is_public()` is the same predicate config validation uses for the
-    /// graphiql/auth/allowedHosts rules, so one deployment cannot be "public"
-    /// for one check and private for another.
-    pub public_bind: bool,
-    /// The API-key state, so a public bind can still serve full detail to an
-    /// authenticated operator (L-09).
+    /// The API-key state: a valid key gets the full detail (L-09), and with
+    /// auth off (a loopback node only, M-2) every caller does.
     pub authentication: crate::auth::AuthenticationState,
     /// When this company's ledger finished starting (011 unit 8): set as its
     /// health state is built, at the end of its start.
     pub finished_at: chrono::DateTime<chrono::Utc>,
-    /// `http.healthShowsVersion` (011 unit 8b): a public node tells a caller
-    /// without a key its version, and nothing more.
+    /// `http.healthShowsVersion` (011 unit 8b; on by default since 8c): a caller
+    /// without a key is told the version too, and nothing more.
     pub version_to_strangers: bool,
 }
 
@@ -82,37 +69,34 @@ pub struct HealthState {
 ///
 /// Exempt from auth even when `auth.enabled` (§2.9) — it must answer `200` to an
 /// unauthenticated prober, which is all the Docker `HEALTHCHECK` and
-/// [`probe_local_health`] read. What it answers *with* depends on whether
-/// the node is public (L-09, `NodeConfiguration::is_public`):
+/// [`probe_local_health`] read. What it answers *with* depends on the key
+/// (011 unit 8c, the maintainer's decision, 2026-12-02), on every node, loopback
+/// or public alike:
 ///
-/// * **not public** (a loopback bind with no proxy in front) — full detail,
-///   unauthenticated. This matches the loopback-trust precedent already in the
-///   config rules (GraphiQL is allowed only there, and auth may be off only
-///   there), and it keeps the endpoint useful for the operator running
-///   `curl localhost:3000/health`.
-/// * **public** (a non-loopback bind, or a proxy in front, even on the same
-///   host) — `{"status":"ok"}` and nothing else (or the version too, with
-///   `http.healthShowsVersion`: 011 unit 8b), unless the request carries a
-///   valid `X-Api-Key`. Version, head count, peer count and
-///   the start times are reconnaissance: the version names the exact build to
-///   look up advisories for, heads/peers report mesh size and write activity,
-///   and `startAt`/`finishedAt` say when the node was last restarted (and so
-///   patched), to anyone who can reach the port.
+/// * **a valid `X-Api-Key`** (the operator's or a person's, any role), or a node
+///   with auth off (loopback only, M-2) — the full detail: head and peer
+///   counts, version, and the start times.
+/// * **no key, or a wrong one** — `{"status":"ok","version":"…"}`, and with
+///   `http.healthShowsVersion: false` the bare `{"status":"ok"}` (L-09's
+///   answer). Head count, peer count and the start times are never shown
+///   without a key: they report mesh size, write activity and when the node
+///   was last restarted (and so patched). The version, which names the build
+///   to look up advisories for, is shown by default since 011 unit 8c, the
+///   operator's to turn off.
 ///
-/// The unauthenticated-public branch is the only one reachable with auth off on
-/// a public node, because config validation (M-2) refuses that combination at
-/// boot — so there is no "public, auth disabled, full detail" case to handle.
+/// Until unit 8c a loopback node gave every caller the full detail, and a
+/// public one the bare answer: the key decides now, wherever the node is.
 pub async fn health_handler(
     State(state): State<HealthState>,
     headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
     // Any valid key — the operator's or a person's, any role — sees the detail
     // (002-users-and-roles): a read key already sees more through the reports.
-    let detailed =
-        !state.public_bind || state.authentication.authenticate(&headers).await.is_some();
+    let detailed = !state.authentication.enabled
+        || state.authentication.authenticate(&headers).await.is_some();
     if !detailed {
-        // 011 unit 8b: the version alone, when the operator chose to show it
-        // (`http.healthShowsVersion`); off, L-09's bare answer.
+        // 011 unit 8c: the version alone, unless the operator turned it off
+        // (`http.healthShowsVersion: false`: L-09's bare answer).
         return (
             StatusCode::OK,
             Json(HealthResponse {
@@ -204,7 +188,6 @@ mod tests {
         let state = HealthState {
             ledger: Arc::new(RwLock::new(service)),
             peer_registry: p2p::node::PeerRegistry::new(),
-            public_bind: false,
             finished_at: chrono::Utc::now(),
             version_to_strangers: false,
             authentication: crate::auth::AuthenticationState {
@@ -237,16 +220,16 @@ mod tests {
         assert!(!health["version"].as_str().unwrap().is_empty());
     }
 
-    // ── L-09: detail is disclosed by bind, and by key on a public bind ───
+    const KEY: &str = "a-real-api-key-at-least-16-bytes";
 
-    /// A `/health` router over a one-directive ledger, with the L-09 knobs.
-    fn health_application(public_bind: bool, api_key: &str) -> (tempfile::TempDir, Router) {
-        health_application_with(public_bind, api_key, false)
+    /// A `/health` router over a one-directive ledger, as a node starts it by
+    /// default (`http.healthShowsVersion` on); `api_key` empty is auth off.
+    fn health_application(api_key: &str) -> (tempfile::TempDir, Router) {
+        health_application_with(api_key, true)
     }
 
     /// [`health_application`] with `http.healthShowsVersion` as given (011 unit 8b).
     fn health_application_with(
-        public_bind: bool,
         api_key: &str,
         version_to_strangers: bool,
     ) -> (tempfile::TempDir, Router) {
@@ -258,7 +241,6 @@ mod tests {
         let state = HealthState {
             ledger: Arc::new(RwLock::new(service)),
             peer_registry: p2p::node::PeerRegistry::new(),
-            public_bind,
             finished_at: chrono::Utc::now(),
             version_to_strangers,
             authentication: crate::auth::AuthenticationState {
@@ -288,51 +270,97 @@ mod tests {
         serde_json::from_slice(&bytes).expect("valid JSON")
     }
 
-    #[tokio::test]
-    async fn test_public_bind_unauthenticated_health_is_minimal() {
-        // L-09: version/heads/peers are reconnaissance for anyone who can reach
-        // the port — the build to look up advisories for, plus mesh size and
-        // write activity. On a public bind an unauthenticated caller gets the
-        // liveness answer and nothing else.
-        let (_directory, router) = health_application(true, "a-real-api-key-at-least-16-bytes");
-        let body = health_body(router, None).await;
+    fn keys(body: &serde_json::Value) -> Vec<String> {
+        body.as_object()
+            .expect("a JSON object")
+            .keys()
+            .cloned()
+            .collect()
+    }
 
-        assert_eq!(body["status"], "ok");
-        let object = body.as_object().expect("a JSON object");
-        assert_eq!(
-            object.keys().collect::<Vec<_>>(),
-            vec!["status"],
-            "no detail key may be present, not even as null: {body}"
-        );
-        for key in ["version", "heads", "peers"] {
-            assert!(!object.contains_key(key), "{key} must be absent: {body}");
+    /// 011 unit 8c, by default: a caller without a key, or with a wrong one,
+    /// gets `{"status":"ok","version":…}` and nothing more — on any node, a
+    /// loopback one too: head and peer counts and the start times need a key.
+    ///
+    /// Bug-catch: WU-R170 (the version left out by default), WU-R171 (the rest
+    /// of the detail shown with it), WU-R177 (the detail without a key).
+    #[tokio::test]
+    async fn without_a_key_health_is_the_status_and_the_version() {
+        let (_directory, router) = health_application(KEY);
+        for stranger in [None, Some("not-the-key")] {
+            let body = health_body(router.clone(), stranger).await;
+            assert_eq!(keys(&body), ["status", "version"], "{body}");
+            assert_eq!(body["status"], "ok");
+            assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
         }
     }
 
+    /// L-09, at the operator's choice (`http.healthShowsVersion: false`): a
+    /// caller without a key, or with a wrong one, gets the liveness answer and
+    /// nothing else — no detail key present, not even as null.
+    ///
+    /// Bug-catch: WU-R170 (the switch ignored).
     #[tokio::test]
-    async fn test_public_bind_with_valid_key_gets_full_health() {
-        // The operator is not locked out of their own node: the same key that
-        // opens `/graphql` opens the detail here, through the same check.
-        let key = "a-real-api-key-at-least-16-bytes";
-        let (_directory, router) = health_application(true, key);
-        let body = health_body(router, Some(key)).await;
+    async fn with_the_version_switched_off_a_stranger_gets_the_bare_answer() {
+        let (_directory, router) = health_application_with(KEY, false);
+        for stranger in [None, Some("not-the-key")] {
+            assert_eq!(
+                health_body(router.clone(), stranger).await,
+                serde_json::json!({ "status": "ok" })
+            );
+        }
+    }
 
-        assert_eq!(body["status"], "ok");
-        assert_eq!(body["heads"], 0); // one `open`, no transactions
-        assert_eq!(body["peers"], 0);
-        assert!(body["version"]
-            .as_str()
-            .is_some_and(|version| !version.is_empty()));
+    /// L-09: the operator is not locked out of their own node — the key that
+    /// opens `/graphql` opens the full detail here, switch on or off.
+    #[tokio::test]
+    async fn with_a_valid_key_health_is_full() {
+        for shows in [true, false] {
+            let (_directory, router) = health_application_with(KEY, shows);
+            let body = health_body(router, Some(KEY)).await;
+            let mut present = keys(&body);
+            present.sort();
+            assert_eq!(
+                present,
+                [
+                    "finishedAt",
+                    "heads",
+                    "peers",
+                    "startAt",
+                    "status",
+                    "version"
+                ],
+                "{body}"
+            );
+            assert_eq!(body["heads"], 0); // one `open`, no transactions
+            assert_eq!(body["peers"], 0);
+            for field in ["version", "startAt", "finishedAt"] {
+                assert!(body[field].is_string(), "{field}: {body}");
+            }
+        }
+    }
+
+    /// A node with auth off (allowed on loopback only, M-2) has no keys to
+    /// tell callers apart by, so every caller gets the full detail, as every
+    /// caller there is the operator on `/graphql`.
+    ///
+    /// Bug-catch: WU-R176 (auth off taken for a caller without a key).
+    #[tokio::test]
+    async fn a_node_without_authentication_shows_everything() {
+        let (_directory, router) = health_application("");
+        let body = health_body(router, None).await;
+        for field in ["heads", "peers", "version", "startAt", "finishedAt"] {
+            assert!(body.get(field).is_some(), "{field}: {body}");
+        }
     }
 
     /// 011 unit 8: `/health` says when the process started (`startAt`) and
     /// when this company's ledger finished starting (`finishedAt`): RFC 3339
     /// in UTC to the millisecond, the start no later than the finish, the same
-    /// on every call (not the time of the call); on a loopback node, and with
-    /// a key on a public one, never to a stranger there (L-09).
+    /// on every call (not the time of the call); with a key, never without.
     ///
     /// Bug-catch: WU-R165 (`finishedAt` the time of the call), WU-R166
-    /// (`startAt` left out), WU-R167 (the times shown to a stranger), WU-R168
+    /// (`startAt` left out), WU-R167 (the times shown without a key), WU-R168
     /// (`startAt` the time of the call).
     #[tokio::test]
     async fn health_says_when_the_node_started_and_its_books_were_ready() {
@@ -347,14 +375,14 @@ mod tests {
             );
             chrono::DateTime::parse_from_rfc3339(text).expect("RFC 3339")
         };
-        let (_directory, router) = health_application(false, "");
-        let first = health_body(router.clone(), None).await;
+        let (_directory, router) = health_application(KEY);
+        let first = health_body(router.clone(), Some(KEY)).await;
         assert!(
             read(&first, "startAt") <= read(&first, "finishedAt"),
             "{first}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        let second = health_body(router, None).await;
+        let second = health_body(router.clone(), Some(KEY)).await;
         assert_eq!(
             first["startAt"], second["startAt"],
             "fixed for the node's life"
@@ -363,77 +391,11 @@ mod tests {
             first["finishedAt"], second["finishedAt"],
             "fixed for the ledger's"
         );
-
-        let key = "a-real-api-key-at-least-16-bytes";
-        let (_directory, router) = health_application(true, key);
-        let keyed = health_body(router.clone(), Some(key)).await;
-        read(&keyed, "startAt");
-        read(&keyed, "finishedAt");
         let stranger = health_body(router, None).await;
         assert!(
             stranger.get("startAt").is_none() && stranger.get("finishedAt").is_none(),
-            "never to a stranger on a public node: {stranger}"
+            "never without a key: {stranger}"
         );
-    }
-
-    /// 011 unit 8b: with `http.healthShowsVersion` on, a public node tells a
-    /// caller without a key (or with a wrong one) its version and nothing
-    /// more — the start times, heads and peers still need a key; a valid key
-    /// still gets everything. Off, the bare answer stands (the L-09 tests).
-    ///
-    /// Bug-catch: WU-R170 (the switch ignored), WU-R171 (the rest of the
-    /// detail shown with the version).
-    #[tokio::test]
-    async fn a_public_node_may_show_its_version_without_a_key() {
-        let key = "a-real-api-key-at-least-16-bytes";
-        let (_directory, router) = health_application_with(true, key, true);
-        for wrong in [None, Some("not-the-key")] {
-            let body = health_body(router.clone(), wrong).await;
-            let object = body.as_object().expect("a JSON object");
-            assert_eq!(
-                object.keys().collect::<Vec<_>>(),
-                vec!["status", "version"],
-                "the version and nothing more: {body}"
-            );
-            assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-        }
-        let keyed = health_body(router, Some(key)).await;
-        for field in ["heads", "peers", "version", "startAt", "finishedAt"] {
-            assert!(keyed.get(field).is_some(), "{field} with a key: {keyed}");
-        }
-
-        let (_directory, router) = health_application_with(true, key, false);
-        assert_eq!(
-            health_body(router, None).await,
-            serde_json::json!({ "status": "ok" }),
-            "off: L-09's bare answer"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_public_bind_with_wrong_key_is_minimal() {
-        let (_directory, router) = health_application(true, "a-real-api-key-at-least-16-bytes");
-        let body = health_body(router, Some("not-the-key")).await;
-        assert_eq!(
-            body.as_object().unwrap().keys().collect::<Vec<_>>(),
-            ["status"]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_loopback_bind_serves_full_health_unauthenticated() {
-        // The loopback-trust precedent this codebase already follows for
-        // GraphiQL and for `auth.enabled`: a node reachable only from the host
-        // stays fully informative to `curl localhost:3000/health`.
-        let (_directory, router) = health_application(false, "");
-        let body = health_body(router, None).await;
-
-        assert_eq!(body["status"], "ok");
-        assert_eq!(body["heads"], 0);
-        assert_eq!(body["peers"], 0);
-        assert!(body["version"]
-            .as_str()
-            .is_some_and(|version| !version.is_empty()));
     }
 
     #[test]

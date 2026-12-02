@@ -443,7 +443,6 @@ pub(crate) mod test_node {
             HealthState {
                 ledger: ledger.clone(),
                 peer_registry,
-                public_bind: false,
                 finished_at: chrono::Utc::now(),
                 version_to_strangers: false,
                 authentication,

@@ -97,7 +97,7 @@
       "_type": "request_group",
       "parentId": "wrk_openledger",
       "name": "Health",
-      "description": "GET /health answers anyone; the detail (version, heads, peers) needs a key on a public node."
+      "description": "GET /health answers anyone with its status and version (http.healthShowsVersion: false leaves the version out); the detail (heads, peers, startAt, finishedAt) needs a key, on every node."
     },
     {
       "_id": "fld_node",

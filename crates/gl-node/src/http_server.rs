@@ -1405,7 +1405,6 @@ mod tests {
             HealthState {
                 ledger: shared,
                 peer_registry,
-                public_bind: false,
                 finished_at: chrono::Utc::now(),
                 version_to_strangers: false,
                 authentication: AuthenticationState {

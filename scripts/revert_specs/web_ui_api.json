@@ -2378,7 +2378,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "health_says_when_the_node_started_and_its_books_were_ready test_public_bind_unauthenticated_health_is_minimal"
+        "health_says_when_the_node_started_and_its_books_were_ready"
       ]
     ]
   },
@@ -2392,7 +2392,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "health_says_when_the_node_started_and_its_books_were_ready test_public_bind_unauthenticated_health_is_minimal"
+        "health_says_when_the_node_started_and_its_books_were_ready"
       ]
     ]
   },
@@ -2406,7 +2406,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "health_says_when_the_node_started_and_its_books_were_ready test_public_bind_unauthenticated_health_is_minimal"
+        "health_says_when_the_node_started_and_its_books_were_ready without_a_key_health_is_the_status_and_the_version"
       ]
     ]
   },
@@ -2420,21 +2420,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "health_says_when_the_node_started_and_its_books_were_ready test_public_bind_unauthenticated_health_is_minimal"
-      ]
-    ]
-  },
-  "WU-R169-health-version-switch-on-by-default": {
-    "file": "crates/gl-node/src/config.rs",
-    "old": "            health_shows_version: false,\n",
-    "new": "            health_shows_version: true,\n",
-    "runs": [
-      [
-        "-p",
-        "gl-node",
-        "--bin",
-        "gl-node",
-        "health_shows_version_is_off_unless_turned_on"
+        "health_says_when_the_node_started_and_its_books_were_ready"
       ]
     ]
   },
@@ -2448,7 +2434,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "a_public_node_may_show_its_version_without_a_key"
+        "without_a_key_health_is_the_status_and_the_version with_the_version_switched_off_a_stranger_gets_the_bare_answer"
       ]
     ]
   },
@@ -2462,7 +2448,7 @@
         "gl-node",
         "--bin",
         "gl-node",
-        "a_public_node_may_show_its_version_without_a_key"
+        "without_a_key_health_is_the_status_and_the_version with_the_version_switched_off_a_stranger_gets_the_bare_answer"
       ]
     ]
   },
@@ -2519,6 +2505,69 @@
         "--bin",
         "gl-node",
         "the_installer_takes_the_version_alone_from_a_keyless_health"
+      ]
+    ]
+  },
+  "WU-R169-health-version-switch-off-by-default": {
+    "file": "crates/gl-node/src/config.rs",
+    "old": "fn default_health_shows_version() -> bool {\n    true\n}\n",
+    "new": "fn default_health_shows_version() -> bool {\n    false\n}\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "health_shows_version_is_on_unless_turned_off"
+      ]
+    ]
+  },
+  "WU-R176-health-auth-off-taken-for-a-stranger": {
+    "file": "crates/gl-node/src/health.rs",
+    "old": "    let detailed = !state.authentication.enabled\n        || state",
+    "new": "    let detailed = false\n        || state",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_node_without_authentication_shows_everything"
+      ]
+    ]
+  },
+  "WU-R177-health-detail-without-a-key": {
+    "file": "crates/gl-node/src/health.rs",
+    "old": "    let detailed = !state.authentication.enabled\n        ||",
+    "new": "    let detailed = true || !state.authentication.enabled\n        ||",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "without_a_key_health_is_the_status_and_the_version with_the_version_switched_off_a_stranger_gets_the_bare_answer"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--test",
+        "shipped_binary",
+        "a_node_set_up_by_initialize_is_public_behind_its_proxy"
+      ]
+    ]
+  },
+  "WU-R178-fixed-port-bind-not-waiting": {
+    "file": "crates/gl-node/src/p2p_service.rs",
+    "old": "    if port != 0 && !port_free_within(port, FIXED_PORT_RETRY).await {\n",
+    "new": "    if false && port != 0 && !port_free_within(port, FIXED_PORT_RETRY).await {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_endpoint_on_a_fixed_port_waits_for_it_to_be_let_go"
       ]
     ]
   }

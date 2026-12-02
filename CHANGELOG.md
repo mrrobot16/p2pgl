@@ -7,24 +7,48 @@ break compatibility.
 
 ## [Unreleased]
 
+### Breaking
+
+- **`/health` without a key: the status and the version, on every node**
+  (011 unit 8c). The key decides what `/health` tells, wherever the node is:
+  without a key, or with a wrong one, `{"status":"ok","version":"…"}` and
+  nothing else; with a valid key, everything (`heads`, `peers`, `version`,
+  `startAt`, `finishedAt`); a node with auth off (loopback only), everything
+  to everyone. Before, a loopback node told every caller everything, and a
+  public node told a caller without a key `{"status":"ok"}` alone. A monitor
+  that read `heads` or `peers` from a loopback node without a key must now
+  send `X-Api-Key`. A public node now tells strangers its version, which
+  names the advisories that apply to it (L-09): to keep the bare
+  `{"status":"ok"}`, set `"http": { "healthShowsVersion": false }` once it
+  runs this release (an older one refuses the key). README *Health Check*.
+
 ### Added
 
 - **`/health` says when the node started and its books were ready** (011
   unit 8): `startAt`, when the gl-node process started, and `finishedAt`,
   when that company's ledger finished starting, both RFC 3339 in UTC to the
   millisecond: `startAt` changes only when the node restarts, `finishedAt`
-  also when the company does. Shown where `version` is: on a
-  loopback node, or with a valid `X-Api-Key` (L-09); a stranger on a public
-  node still gets `{"status":"ok"}` alone. README *Health Check*.
-- **`http.healthShowsVersion`** (011 unit 8b), off by default: when on, a
-  public node's `/health` without a key answers `{ "status": "ok",
-  "version": "…" }`; the start times, heads and peers still need a key.
-  Off, L-09's bare answer stands. The installer's checks of `/health`
-  through Caddy (an installer run's last, `openledger node-endpoint`'s)
-  accept exactly that answer or the bare one, so a node with the switch on
-  can be upgraded. A new config key: a node older than this release refuses
-  a config that has it, so take it out before rolling back. README
-  *Configuration* and *Health Check*.
+  also when the company does. Only with a valid `X-Api-Key` (or on a node
+  with auth off): a start time says when the node was last restarted, and
+  so patched (L-09). README *Health Check*.
+- **`http.healthShowsVersion`** (011 units 8b and 8c), on by default: `false` hides
+  the version from a caller without a key, who then gets L-09's bare
+  `{"status":"ok"}`. The installer's checks of `/health` through Caddy (an
+  installer run's last, `openledger node-endpoint`'s) accept exactly either
+  answer, so a node can be upgraded whichever it gives. A new config key: a
+  node older than this release refuses a config that has it, so take it out
+  before rolling back. README *Configuration* and *Health Check*.
+
+### Fixed
+
+- **A restarted company no longer stays stopped for its port** (011 unit
+  21, the UI's item 21): a company on a fixed `p2p.listenPort` that
+  restarts (`restartLedger`, `acceptLedger`, `ledger accept`) bound the port
+  the stopped endpoint could still be holding, failed with "Failed to bind
+  sockets" (`START_FAILED`) and stayed stopped — 4 runs in 18 of the UI's
+  tests on a busy machine, and once in 0.7.0's own release run. Its
+  endpoint now waits up to 5 s for the port to be let go of, then binds; a
+  port another program holds still fails, then. README *Several ledgers*.
 
 ## [0.7.0] — 2026-12-02
 

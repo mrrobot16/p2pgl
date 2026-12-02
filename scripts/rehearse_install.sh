@@ -82,11 +82,14 @@ for template in "${templates[@]}"; do
   }
   answer() { https "$@" | tail -1; }
   body() { https "$@" | sed '$d'; }
+  # A stranger's /health (011 unit 8c): the status and the version by
+  # default, and nothing else.
+  stranger_health() { [[ "$1" =~ ^\{\"status\":\"ok\",\"version\":\"[0-9A-Za-z.+-]+\"\}$ ]]; }
 
-  check "a stranger's /health is ok and nothing else" \
-    test "$(body /health)" = '{"status":"ok"}'
-  check "the operator's /health has the version" \
-    grep -q '"version"' <(body /health "$key")
+  check "a stranger's /health is the status and the version, nothing else" \
+    stranger_health "$(body /health)"
+  check "the operator's /health has the detail" \
+    grep -q '"heads"' <(body /health "$key")
   check "GraphQL without a key is refused (401)" \
     test "$(answer /graphql '' '{"query":"{ verify { ok } }"}')" = 401
   check "GraphQL with the operator key answers" \
@@ -237,7 +240,7 @@ for template in "${templates[@]}"; do
     test "$(in_vm sudo openledger request-log)" = on \
       && test "$rust_logs" = 0 \
       && test -z "$(started_with)" \
-      && test "$(body /health)" = '{"status":"ok"}' \
+      && stranger_health "$(body /health)" \
       && grep -q ' INFO http::stranger: ledger=default method=GET path=/health ' \
         <<< "$(in_vm sudo openledger logs --http -n 500)"
   }
@@ -281,14 +284,14 @@ for template in "${templates[@]}"; do
   install_it ops-2@ledger.test > "$update" 2>&1 || { tail -20 "$update"; fail "the run with a new e-mail failed"; }
   check "a run with a new e-mail updates the Caddyfile the installer wrote (no .new) and restarts Caddy" \
     sh -c "grep -q 'updated /opt/openledger/caddy/Caddyfile' '$update' && grep -q 'restarted openledger-caddy' '$update' && ! limactl shell '$vm' test -e /opt/openledger/caddy/Caddyfile.new"
-  check "and it serves after it" test "$(body /health)" = '{"status":"ok"}'
+  check "and it serves after it" stranger_health "$(body /health)"
   check "an installer run keeps the node endpoint on" \
     grep -q '"name":"acme"' <(body /node/graphql "$key" "$ledgers")
 
   limactl stop "$vm" >> "$log" 2>&1 && limactl start "$vm" >> "$log" 2>&1 || fail "the VM did not restart"
   ok_after=""
   for _ in $(seq 60); do
-    [[ "$(body /health 2>/dev/null)" == '{"status":"ok"}' ]] && { ok_after=1; break; }
+    stranger_health "$(body /health 2>/dev/null)" && { ok_after=1; break; }
     sleep 2
   done
   check "after a reboot it serves again" test -n "$ok_after"
