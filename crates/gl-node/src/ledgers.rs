@@ -645,8 +645,9 @@ fn rewrite(uri: &Uri, path: &str) -> Option<Uri> {
     Uri::builder().path_and_query(path_and_query).build().ok()
 }
 
-/// A GraphQL-shaped refusal (the operator's view of a ledger not served).
-fn refusal(status: StatusCode, code: &str, message: String) -> Response {
+/// A GraphQL-shaped refusal (the operator's view of a ledger not served;
+/// since 011 unit 20 also the request timeout's 504).
+pub(crate) fn refusal(status: StatusCode, code: &str, message: String) -> Response {
     let body = json!({ "errors": [{ "message": message, "extensions": { "code": code } }] });
     (status, Json(body)).into_response()
 }
@@ -845,6 +846,7 @@ pub(crate) mod test_node {
             false,
             limiter,
             None,
+            crate::http_server::HttpServerSettings::default().request_timeout,
         );
         let acme = shared.pop().expect("acme");
         let default = shared.pop().expect("default");

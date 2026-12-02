@@ -20,9 +20,11 @@
 //!
 //! This module replaces `axum::serve` with the documented manual-hyper pattern
 //! and adds the missing bounds: a header-read timeout (which hyper re-arms
-//! before every request head, so it also bounds idle keep-alive), a whole-request
-//! timeout, a semaphore-backed connection ceiling, and a per-IP share of that
-//! ceiling (M-33).
+//! before every request head, so it also bounds idle keep-alive), a
+//! semaphore-backed connection ceiling, and a per-IP share of that ceiling
+//! (M-33). The whole-request timeout is the application's own since 011 unit
+//! 20 ([`whole_request_timeout`], in `application_routes`), inside its CORS
+//! layer and its request line, so its 504 reaches a browser.
 //!
 //! It also speaks **HTTP/1.1 only** (M-22). hyper-util's `auto` builder sniffs
 //! the `PRI * HTTP/2.0` preface and would otherwise serve cleartext HTTP/2
@@ -54,7 +56,6 @@ use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower::Service;
-use tower_http::timeout::TimeoutLayer;
 use tracing::{debug, info, warn};
 
 /// How long a client may take to deliver a complete request head.
@@ -138,7 +139,11 @@ pub struct HttpServerSettings {
     /// Time a client gets to send a complete request head. Re-armed per head,
     /// so it doubles as the idle keep-alive bound.
     pub header_read_timeout: Duration,
-    /// Time a single request gets end to end, including body read and execution.
+    /// Time a single request gets end to end, including body read and
+    /// execution: enforced by the application's [`whole_request_timeout`]
+    /// (011 unit 20), which `main` builds it with. `serve_hardened` does not
+    /// enforce it, only logs it: a router served without that layer has no
+    /// request timeout.
     pub request_timeout: Duration,
     /// Ceiling on concurrently served connections.
     pub maximum_connections: usize,
@@ -258,6 +263,44 @@ impl Drop for PerIpSlot {
     }
 }
 
+/// What a timed-out request is told (011 unit 20): its work may still be
+/// running, so a client should look before trying again, and not at once.
+pub(crate) const REQUEST_TIMEOUT_MESSAGE: &str = "the request ran past the node's request \
+     timeout (http.requestTimeoutSeconds); its work may still be running and a write may \
+     still land, so look before trying again, and do not retry at once";
+
+/// Bound the whole request, body read and GraphQL execution included, at
+/// `limit` (`http.requestTimeoutSeconds`): async-graphql reads the body
+/// inside the handler, so this is what covers a stalled body (M-13), and it
+/// is the wall-clock bound on execution. Past it the request's future is
+/// dropped and the answer is `504` with a GraphQL refusal body, code
+/// `REQUEST_TIMEOUT`.
+///
+/// 011 unit 20 (the UI's item 20): it sits inside the CORS layer and the
+/// request line (`application_routes`), so the 504 carries the CORS headers
+/// of any other answer and its request line says `status=504`. Through
+/// 0.7.0 `serve_hardened` wrapped the whole application in tower-http's
+/// `TimeoutLayer`, whose empty 408 a browser blocked as if the node were
+/// down. Not 408: browsers take a 408 as "send it again" and resend the
+/// request themselves, a POST too, unseen by the page (Chromium on a
+/// reused HTTP/1.1 connection, Firefox on HTTP/2 and on an HTTP/1.1 request
+/// a second old), so a timed-out write was sent again; they never resend
+/// a 504.
+pub(crate) async fn whole_request_timeout(
+    axum::extract::State(limit): axum::extract::State<Duration>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    match tokio::time::timeout(limit, next.run(request)).await {
+        Ok(response) => response,
+        Err(_elapsed) => crate::ledgers::refusal(
+            StatusCode::GATEWAY_TIMEOUT,
+            "REQUEST_TIMEOUT",
+            REQUEST_TIMEOUT_MESSAGE.to_owned(),
+        ),
+    }
+}
+
 /// Serve `application` on `listener` until `shutdown` resolves (M-13).
 ///
 /// Drop-in replacement for
@@ -279,15 +322,10 @@ pub async fn serve_hardened<S>(
 where
     S: Future<Output = ()> + Send + 'static,
 {
-    // Bound the whole request, not just the head. async-graphql reads the body
-    // inside the handler, so this is what covers a stalled body — and it is
-    // also the first wall-clock bound GraphQL execution has ever had.
-    // `TimeoutLayer::new` is deprecated in tower-http 0.6.7+; the explicit
-    // constructor yields the same 408 Request Timeout.
-    let application = application.layer(TimeoutLayer::with_status_code(
-        StatusCode::REQUEST_TIMEOUT,
-        settings.request_timeout,
-    ));
+    // The whole request is bounded inside `application` (011 unit 20,
+    // [`whole_request_timeout`]): `settings.request_timeout` is only logged
+    // here. Through 0.7.0 a `TimeoutLayer` here wrapped the application,
+    // outside its CORS layer, and its empty 408 reached no browser.
     let mut make_service = application.into_make_service_with_connect_info::<SocketAddr>();
 
     // A zero cap would silently accept nothing; treat it as "one at a time".
@@ -763,7 +801,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stalled_request_body_is_closed_by_request_timeout() {
         let _serialized = NET_TEST_LOCK.lock().await;
-        let server = spawn_server(test_router(), short_settings()).await;
+        // 011 unit 20: the timeout is the application's, as `main` builds it.
+        let application = test_router().layer(axum::middleware::from_fn_with_state(
+            REQUEST_TIMEOUT,
+            whole_request_timeout,
+        ));
+        let server = spawn_server(application, short_settings()).await;
 
         let mut stream = TcpStream::connect(server.address).await.expect("connect");
         let head = format!(
@@ -782,8 +825,8 @@ mod tests {
             .expect("server held a stalled request body open past 4x the request timeout (M-13)");
         let response = String::from_utf8_lossy(&response);
         assert!(
-            response.is_empty() || response.starts_with("HTTP/1.1 408"),
-            "expected a 408 or a close, got: {response}"
+            response.is_empty() || response.starts_with("HTTP/1.1 504"),
+            "expected a 504 or a close, got: {response}"
         );
     }
 

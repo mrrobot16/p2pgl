@@ -941,7 +941,7 @@ signing node without it refuses to boot, and the refusal names that remedy.
 | `plaid.webhookImport` | `"inbox"` | What a webhook's "new transactions" does: `"inbox"` fetches them into the bank-feed inbox for a bookkeeper to book (`fetchBankTransactions`); `"entries"` imports them straight into the books, flagged `!` (`syncBank`) — see [Webhooks](#webhooks) |
 | `plaid.redirectUri` | unset | Where Plaid Link comes back to after a bank's own login page (OAuth): a page of the client app, also listed in the Plaid Dashboard under *Allowed redirect URIs*; `https://` only, no query string (in the sandbox also `http://localhost`) — see *Banks that log in on their own site* under [Bank connections](#bank-connections-plaid) |
 | `http.headerReadTimeoutSeconds` | `30` | Time a client gets to send a complete request head; also bounds idle keep-alive. `1`–`300` |
-| `http.requestTimeoutSeconds` | `30` | Whole-request ceiling, body read and GraphQL execution included (`408` on expiry). `1`–`300` |
+| `http.requestTimeoutSeconds` | `30` | Whole-request ceiling, body read and GraphQL execution included. On expiry, `504` with the CORS headers of any other answer and a GraphQL error coded `REQUEST_TIMEOUT`, on every route: the work may still be running and a write may still land, so a client should look before trying again, and not at once. Not `408` (0.7.0 and older): browsers resend a request answered 408 on their own, a write too, and the page never sees it. `1`–`300` |
 | `http.maxConnections` | `1024` | Concurrently served connections; excess stays in the kernel backlog. `8`–`65536` |
 | `http.maxConnectionsPerIp` | `64` | Concurrent connections one client may hold (keyed per IPv4 address or IPv6 /64, like the rate limiter), so one address cannot take every slot. **It bounds one address or one /64, not one network:** a routed IPv6 /48 is 65,536 /64 keys, far past the global cap, so per-prefix limits wider than a /64 belong in your proxy or firewall. Addresses listed in `trustedProxies` are exempt — list your reverse proxy there, or every client behind it shares this cap. Clamped to `maxConnections`. `8`–`65536` |
 | `http.maxRequestsPerLedger` | `64` | GraphQL requests one ledger serves at once; past it the ledger answers `503 LEDGER_BUSY` with `Retry-After`, and the node's other ledgers are unaffected. Counted after the key check, so only callers the ledger accepts take a slot. Each request runs on a thread of the runtime's blocking pool, at most 256 at once on the node (half the pool, which commits and the `.bean` poller also use); past that a request waits its turn, holding no thread. So a long report on one ledger does not hold up the requests of another. `1`–`65536` |
@@ -1099,7 +1099,9 @@ INFO http::stranger: ledger=default method=GET path=/health operation=- kind=- f
   `operationName`; and when the operation it picked has no field it could
   name (only a spread of a fragment the query lacks).
 - `user` is the person's user id, `operator`, or `-` when no key let the
-  request through to a handler. On a loopback node with `auth.enabled:
+  request through — one it let through keeps its user even when the handler
+  never answered (the request timeout's 504, a client that hung up). On a
+  loopback node with `auth.enabled:
   false` every caller is the operator.
 - `errors` counts the GraphQL errors in the answer, never their messages.
 - `client` is the caller's address as the rate limiter works it out: behind a
@@ -1108,9 +1110,12 @@ INFO http::stranger: ledger=default method=GET path=/health operation=- kind=- f
 - `path` is the path only, never the query string, escaped, and cut to 128
   bytes and marked `…` when longer; a non-standard `method` is `?`.
   `cut_short=true` (with `status=-`) marks a request whose answer was never
-  sent: the 408 timeout, or a client that hung up. A write may still have
-  landed — a mutation runs to its end once it starts — so look in the books
-  before telling a client their posting failed.
+  sent: a client that hung up. A write may still have landed — a mutation
+  runs to its end once it starts — so look in the books before telling a
+  client their posting failed. The same holds for a `status=504` line, the
+  request timeout's answer (0.7.0 and older: a `cut_short=true` line). Both
+  name the `user` a key let through, so they are key holders' lines, but
+  not the `operation` or `fields`: the handler never answered.
 
 **Level:** `INFO` for an answer below 400, a passing `/health` included;
 `WARN` for 4xx, 5xx and a request cut short — a refused or failed request,

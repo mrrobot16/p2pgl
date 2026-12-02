@@ -1274,6 +1274,54 @@ restarting `acme` after `ledger accept`). Decided (maintainer,
 - **Proof:** a test on the production builder (port mapper off): a port
   held, let go of 300 ms later, is bound; one held past a short wait fails.
 
+## Unit 20: a timed-out request's 408 a browser can read (the UI's item 20)
+
+Found by the UI (2026-12-02, on a 0.7.0 release build with
+`http.requestTimeoutSeconds: 1` and a stalled body): an ordinary answer
+to an allowed `Origin` carries `Access-Control-Allow-Origin`, the
+timeout's `408` does not, and its body is empty. The browser blocks it, so
+the app sees what it sees when the node is down and can only offer an
+immediate retry, the one 0.7.0 asks clients not to make.
+
+- **The cause:** `serve_hardened` wraps the whole router in tower-http's
+  `TimeoutLayer`, outside the router's `CorsLayer` and its request line;
+  the 408 it makes is empty and passes through neither.
+- **Decisions (maintainer, 2026-12-02):** the timeout moves inside CORS and
+  the request line (outermost first: request line, CORS, timeout, body
+  limit, then each route's own layers); every route's 408 carries the
+  GraphQL refusal body, `{"errors":[{"message":…,"extensions":{"code":
+  "REQUEST_TIMEOUT"}}]}`, the shape of `LEDGER_BUSY` and the other
+  refusals; no `Retry-After`: the message says the work may still be
+  running and a write may still land, so look before trying again and do
+  not retry at once.
+- **The change:** a middleware of the node's own,
+  `http_server::whole_request_timeout`, in `application_routes`, answers
+  the 408 with that body when the request runs past
+  `http.requestTimeoutSeconds`; `serve_hardened` no longer applies a
+  timeout of its own (the setting stays in `HttpServerSettings`, passed to
+  the application by `main`). As before, what times out is dropped: the
+  same requests end at the same moment.
+- **The request line:** a timed-out request is answered now, so its line
+  says `status=408` (`WARN`) where it said `status=- cut_short=true`; a
+  client that hangs up is still `cut_short`. The 408 is made outside the
+  handler, so its line names no `user` or `operation`, as the cut-short
+  line did not.
+- **Decided at review (maintainer, 2026-12-02):** the status is **504**,
+  not 408. Browsers resend a request answered 408 themselves, unseen by
+  the page and whatever its method (Chromium on a reused HTTP/1.1
+  connection; Firefox on HTTP/2, so behind Caddy too, and on an HTTP/1.1
+  request a second old), so the body would rarely be read and a timed-out
+  write would be sent again; they never resend a 504. And the line keeps
+  its user: the request line puts an empty caller slot on every request,
+  which auth (and `operator_only`) fills, so a timed-out or cut-short
+  request a key let through is a key holder's line, not hidden by the
+  key-holders filters.
+- **Proof:** on the real router with a short timeout, a request from an
+  allowed `Origin` held by the ledger's lock is answered 408 with
+  `Access-Control-Allow-Origin`, the JSON body and the code, and its line
+  says `status=408`; the stalled-body test on `serve_hardened` runs on a
+  router with the timeout.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

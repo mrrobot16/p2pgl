@@ -1259,6 +1259,9 @@ pub(crate) async fn operator_only(
     next: Next,
 ) -> Response {
     if ledgers.is_operator(request.headers()).await {
+        // 011 unit 20: the request line names the operator even when the
+        // answer is not the handler's (the timeout's 504, a hang-up).
+        crate::request_log::CallerSlot::fill(&request, &crate::access_control::Caller::operator());
         next.run(request).await
     } else {
         crate::auth::unauthorized()
@@ -1394,6 +1397,7 @@ pub(crate) mod test_node {
             false,
             RateLimiter::graphql(),
             Some(node_schema(Arc::clone(&admin), false)),
+            crate::http_server::HttpServerSettings::default().request_timeout,
         );
         Node {
             directory,

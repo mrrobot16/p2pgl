@@ -889,8 +889,11 @@ alerts, watch
 for many `status=503` lines for one ledger (it is busy: raise
 `http.maxRequestsPerLedger` or find the caller) and `status=5xx` lines from
 key holders. A line with `cut_short=true` is a request whose answer was
-never sent (the timeout, or a client that hung up); a posting may still have
-landed, so check the books before telling a client it failed. The lines
+never sent (a client that hung up), and one with `status=504` a request
+that ran past `http.requestTimeoutSeconds` (0.7.0 and older log it as
+`cut_short=true`, and a key holder's as a stranger's line, hidden by
+`--no-strangers` and `key-holders`); a posting may still have landed in
+either, so check the books before telling a client it failed. The lines
 carry client addresses and user ids, and stay as long as the log's rotation
 keeps them (on an installed server, Docker's: 10 MB × 5 files), readable by
 root. Every request writes one, a stranger's and Docker's health check (one

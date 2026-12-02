@@ -506,6 +506,7 @@ async fn main() {
             Arc::clone(&node_admin),
             configuration.graphiql_enabled(),
         )),
+        configuration.http_server_settings().request_timeout,
     );
 
     // Bind and serve.
@@ -736,13 +737,16 @@ pub(crate) fn build_application(
         graphiql,
         RateLimiter::graphql(),
         None,
+        http_server::HttpServerSettings::default().request_timeout,
     )
 }
 
 /// Assemble the full application router.
 ///
 /// Layer order, outermost first: the request line (009, `request_log`), CORS,
-/// body limit (H-05), then per route the
+/// the whole-request timeout (`request_timeout`, 011 unit 20: inside CORS and
+/// the request line, so its 504 reaches a browser and gets its line), body
+/// limit (H-05), then per route the
 /// request guard (H-01), the rate limiter and — on `/graphql` only — auth. The
 /// guard is outermost among those so a rejected Host, Content-Type or Origin
 /// never reaches the limiter or the schema.
@@ -774,11 +778,22 @@ pub(crate) fn build_application_with_limiter(
     graphiql: bool,
     limiter: RateLimiter,
     node: Option<ledger_admin::NodeSchema>,
+    request_timeout: std::time::Duration,
 ) -> Router {
     let log = request_log::RequestLogState::new(&limiter);
-    application_routes(ledgers, guard_state, cors, graphiql, limiter, node).layer(
-        middleware::from_fn_with_state(log, request_log::request_log),
+    application_routes(
+        ledgers,
+        guard_state,
+        cors,
+        graphiql,
+        limiter,
+        node,
+        request_timeout,
     )
+    .layer(middleware::from_fn_with_state(
+        log,
+        request_log::request_log,
+    ))
 }
 
 /// 011 unit 14 (the UI's api-gaps item 14): the smallest GraphQL answer
@@ -811,6 +826,7 @@ pub(crate) fn application_routes(
     graphiql: bool,
     limiter: RateLimiter,
     node: Option<ledger_admin::NodeSchema>,
+    request_timeout: std::time::Duration,
 ) -> Router {
     // GraphQL routes — POST always; GraphiQL on GET only when enabled (the
     // `default` ledger's: its page posts to `/graphql`).
@@ -901,6 +917,10 @@ pub(crate) fn application_routes(
         .merge(graphql_routes)
         .merge(node_routes)
         .layer(RequestBodyLimitLayer::new(GRAPHQL_MAXIMUM_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            request_timeout,
+            http_server::whole_request_timeout,
+        ))
         .layer(cors)
 }
 

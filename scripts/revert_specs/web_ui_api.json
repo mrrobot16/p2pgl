@@ -2570,5 +2570,82 @@
         "an_endpoint_on_a_fixed_port_waits_for_it_to_be_let_go"
       ]
     ]
+  },
+  "WU-R179-timeout-outside-cors": {
+    "file": "crates/gl-node/src/main.rs",
+    "old": "        .layer(middleware::from_fn_with_state(\n            request_timeout,\n            http_server::whole_request_timeout,\n        ))\n        .layer(cors)\n}\n",
+    "new": "        .layer(cors)\n        .layer(middleware::from_fn_with_state(\n            request_timeout,\n            http_server::whole_request_timeout,\n        ))\n}\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_timed_out_request_is_answered_504_a_browser_can_read"
+      ]
+    ]
+  },
+  "WU-R181-no-request-timeout": {
+    "file": "crates/gl-node/src/main.rs",
+    "old": "        .layer(middleware::from_fn_with_state(\n            request_timeout,\n            http_server::whole_request_timeout,\n        ))\n        .layer(cors)\n}\n",
+    "new": "        .layer(cors)\n}\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_timed_out_request_is_answered_504_a_browser_can_read"
+      ]
+    ]
+  },
+  "WU-R180-empty-answer": {
+    "file": "crates/gl-node/src/http_server.rs",
+    "old": "        Err(_elapsed) => crate::ledgers::refusal(\n            StatusCode::GATEWAY_TIMEOUT,\n            \"REQUEST_TIMEOUT\",\n            REQUEST_TIMEOUT_MESSAGE.to_owned(),\n        ),\n",
+    "new": "        Err(_elapsed) => axum::response::IntoResponse::into_response(StatusCode::GATEWAY_TIMEOUT),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_timed_out_request_is_answered_504_a_browser_can_read"
+      ]
+    ]
+  },
+  "WU-R182-caller-slot-not-filled": {
+    "file": "crates/gl-node/src/request_log.rs",
+    "old": "            let _ = slot.0.set(caller.clone());\n",
+    "new": "            let _ = (slot, caller);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_timed_out_request_is_answered_504_a_browser_can_read"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_request_cut_short_still_logs_a_line"
+      ]
+    ]
+  },
+  "WU-R183-a-408-browsers-resend": {
+    "file": "crates/gl-node/src/http_server.rs",
+    "old": "            StatusCode::GATEWAY_TIMEOUT,\n",
+    "new": "            StatusCode::REQUEST_TIMEOUT,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_timed_out_request_is_answered_504_a_browser_can_read"
+      ]
+    ]
   }
 }

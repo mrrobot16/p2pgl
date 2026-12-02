@@ -1306,7 +1306,8 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Gate:** `scripts/gate.sh` — 1,861 passed, 0 failed, 0 ignored, on the
   final state (one test fewer than 8b's 1,862: five L-09 tests by bind
   became four by key).
-- **Commit:** d6a2e30 (on e75afcb).
+- **Commit:** d6a2e30 (on e75afcb), then amended with unit 21 into
+  812b555.
 
 ## 2026-12-02 — Unit 21: a restarted company waits for its port (the UI's item 21)
 
@@ -1351,4 +1352,68 @@ to commit. The commit hash is filled in once the maintainer has committed.
   both sockets go in the same drop.
 - **Gate:** `scripts/gate.sh` — 1,862 passed, 0 failed, 0 ignored, after
   the review's fixes (and before them, the same).
+- **Commit:** 812b555 (on e75afcb), with unit 8c: the maintainer amended
+  8c's commit with it.
+
+## 2026-12-02 — Unit 20: a timed-out request's answer a browser can read (the UI's item 20)
+
+- **Found by:** the UI, on a 0.7.0 release build with
+  `http.requestTimeoutSeconds: 1` and a stalled body: the 408 went out with
+  `content-length: 0` and no `Access-Control-Allow-Origin`, so the browser
+  blocked it and the app could only say the node could not be reached and
+  offer an immediate retry.
+- **The cause:** `serve_hardened` wrapped the whole application in
+  tower-http's `TimeoutLayer`, outside the router's `CorsLayer` and its
+  request line.
+- **Decisions (maintainer, 2026-12-02):** the timeout inside CORS and the
+  request line; a GraphQL error body coded `REQUEST_TIMEOUT` on every
+  route; no `Retry-After`, the message says not to retry at once. At
+  review: **504, not 408** (below), and the line keeps its user.
+- **What was built:** `http_server::whole_request_timeout`, a middleware
+  answering 504 with `ledgers::refusal`'s body (now `pub(crate)`), in
+  `application_routes` between CORS and the body limit; the timeout is
+  passed through `build_application_with_limiter` (`main` gives it
+  `http_server_settings().request_timeout`, the tests the default).
+  `serve_hardened` no longer applies a timeout; it still logs the setting.
+  `request_log::CallerSlot`: the request line puts an empty slot on every
+  request, `authentication_middleware` and `operator_only` fill it with the
+  caller they let through, and a line whose answer carries no note (the
+  504, a hang-up) takes its user from it: target `http`, `user=…`.
+- **Why 504:** the review asked whether browsers replay a 408; their source
+  says yes, unseen by the page and for any method. Chromium
+  (`http_network_transaction.cc`, `DoReadHeadersComplete`): a 408 on a
+  reused HTTP/1.x socket is `ResetConnectionAndRequestForResend`. Firefox
+  (`nsHttpTransaction.cpp`, `HandleContentStart`): a 408 on HTTP/2 or
+  later, or on HTTP/1.x when the request was written a second or more
+  before, forces a restart. So the body would rarely reach the page, and a
+  timed-out mutation would be sent again. Neither replays a 504.
+- **Tests:** `a_timed_out_request_is_answered_504_a_browser_can_read` (the
+  real router, an allowed `Origin`, the ledger's lock held past a 300 ms
+  timeout: 504, the CORS header, the JSON body, code and message, one
+  `WARN http:` line with `user=operator status=504` and no `cut_short`).
+  `a_request_cut_short_still_logs_a_line` now expects the key holder's line
+  (`WARN http: … user=operator status=-`).
+  `stalled_request_body_is_closed_by_request_timeout` runs on a router with
+  the timeout, as `main` builds it, and expects a 504 or a close.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R179 (the
+  timeout outside CORS), WU-R180 (an empty answer), WU-R181 (no timeout in
+  the application), WU-R182 (the caller's slot never filled), WU-R183 (a
+  408 again), all bite. `node_logs.json` NL-R1 and NL-R10 re-anchored on the
+  reshaped code, both still bite. `operator_only` filling the slot is not
+  pinned by a test: a node-endpoint request would have to be held past the
+  timeout.
+- **Docs:** README `http.requestTimeoutSeconds` and *Request log* (`user`,
+  the 504 line); OPERATIONS's request-line note; CHANGELOG *Breaking*; the
+  stale `TimeoutLayer` comments in `ledger_commit.rs`.
+- **Review:** two Important, both taken to the maintainer and changed: the
+  408 browsers replay (now 504) and the timed-out line hidden as a
+  stranger's (now the key holder's). From its nits: `ledger_commit.rs`'s
+  comments, "through 0.7.0" for "until 0.7.0", the test pins the target
+  and the user, and `HttpServerSettings::request_timeout` says it is only
+  logged by `serve_hardened`.
+- **Departures from the plan:** 504 instead of 408, and the caller slot,
+  both decided at review (plan, *Unit 20*).
+- **Gate:** `scripts/gate.sh` — 1,863 passed, 0 failed, 0 ignored, after
+  the review's changes (the first gate, on the 408 version before the
+  review: the same).
 - **Commit:** pending.

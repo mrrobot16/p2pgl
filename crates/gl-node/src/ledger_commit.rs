@@ -57,7 +57,9 @@
 //! # Cancellation (H-11)
 //!
 //! Every one of those four paths is a future someone else can drop. The node's
-//! own `TimeoutLayer` answers 408 and drops the inner service future; an
+//! own request timeout (`http_server::whole_request_timeout`, a 504 since 011
+//! unit 20; tower-http's 408 `TimeoutLayer` before) drops the inner service
+//! future; an
 //! HTTP/2 `RST_STREAM` on the cleartext h2c port does the same on demand; a
 //! panic unwinds through it. Before H-11 a drop anywhere between `prepare` and
 //! the bookkeeping that follows the `await` was catastrophic and invisible: the
@@ -157,7 +159,7 @@ pub(crate) async fn acquire_write_permit(ledger: &SharedLedger) -> WritePermit {
 /// The whole hand-off runs inside a `tokio::spawn`, and this function only
 /// awaits its `JoinHandle`. Dropping a `JoinHandle` **detaches** the task
 /// rather than aborting it, so a caller whose future is dropped mid-commit —
-/// the 408 `TimeoutLayer`, an HTTP/2 `RST_STREAM`, a `select!` losing a race —
+/// the request timeout, an HTTP/2 `RST_STREAM`, a `select!` losing a race —
 /// stops waiting for the outcome and changes nothing else: the write completes,
 /// `finish_commit` folds the receipt in, and the permit is released at the end
 /// of the task rather than at the moment of the cancel.
@@ -984,9 +986,10 @@ mod tests {
 
     /// The 408 path shape specifically (H-11 trigger 1).
     ///
-    /// The node installs `tower_http`'s `TimeoutLayer` on its HTTP stack, with
-    /// a `requestTimeoutSeconds` that is legal all the way down to one second.
-    /// When it fires it returns `Poll::Ready(Ok(408))` and **drops the inner
+    /// The node bounds every request (`http_server::whole_request_timeout`;
+    /// through 0.7.0 `tower_http`'s `TimeoutLayer`, a 408), with a
+    /// `requestTimeoutSeconds` that is legal all the way down to one second.
+    /// When it fires it answers 504 (408 before 011 unit 20) and **drops the inner
     /// service future** — that is the entire mechanism; nothing on the dropped
     /// path is given a chance to clean up. This reproduces it on the real
     /// GraphQL handler future, dropped the same way the layer would drop it,

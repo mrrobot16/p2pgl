@@ -1,8 +1,8 @@
 {
   "NL-R1-the-layer-removed": {
     "file": "crates/gl-node/src/main.rs",
-    "old": "    application_routes(ledgers, guard_state, cors, graphiql, limiter, node).layer(\n        middleware::from_fn_with_state(log, request_log::request_log),\n    )",
-    "new": "    let _ = log;\n    application_routes(ledgers, guard_state, cors, graphiql, limiter, node)",
+    "old": "    )\n    .layer(middleware::from_fn_with_state(\n        log,\n        request_log::request_log,\n    ))\n}\n",
+    "new": "    )\n}\n",
     "runs": [
       [
         "-p",
@@ -113,7 +113,7 @@
   },
   "NL-R10-the-drop-guard-removed": {
     "file": "crates/gl-node/src/request_log.rs",
-    "old": "            write_line(&head, None, None);",
+    "old": "            write_line(&head, None, self.caller.note().as_ref());",
     "new": "            let _ = head;",
     "runs": [
       [

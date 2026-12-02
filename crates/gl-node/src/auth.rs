@@ -184,12 +184,16 @@ pub async fn authentication_middleware(
     }
 
     if !authentication_state.enabled {
+        crate::request_log::CallerSlot::fill(&request, &Caller::operator());
         request.extensions_mut().insert(Caller::operator());
         return next.run(request).await;
     }
 
     match authentication_state.authenticate(request.headers()).await {
         Some(caller) => {
+            // 011 unit 20: the request line names them even when the
+            // answer is not the handler's (the timeout's 504, a hang-up).
+            crate::request_log::CallerSlot::fill(&request, &caller);
             request.extensions_mut().insert(caller);
             next.run(request).await
         }

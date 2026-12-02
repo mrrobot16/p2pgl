@@ -9,6 +9,24 @@ break compatibility.
 
 ### Breaking
 
+- **A timed-out request is answered `504`, which a browser can read** (011
+  unit 20, the UI's item 20). The request timeout (`http.requestTimeoutSeconds`)
+  wrapped the node's routes outside their CORS layer, so its `408` went out
+  without `Access-Control-Allow-Origin` and with an empty body, and a
+  browser blocked it as if the node were down. It is now inside CORS, and it
+  answers **`504`** with the CORS headers of any other answer and a GraphQL
+  error coded `REQUEST_TIMEOUT`, saying the work may still be running, so
+  look before trying again and not at once (no `Retry-After`). Not `408`:
+  browsers resend a request answered 408 on their own, a POST too, unseen
+  by the page (Chromium on a reused HTTP/1.1 connection; Firefox on HTTP/2,
+  behind the installer's Caddy too, and on an HTTP/1.1 request a second
+  old), so a timed-out write was sent again. A client that matched `408`
+  must match `504` or the code. Its request line now says `status=504` and
+  names the key holder (target `http`), where it said `user=- status=-
+  cut_short=true` as a stranger's line, hidden by `--no-strangers` and
+  `request-log key-holders`; a key holder's request cut short by a hang-up
+  now names them too. README *Configuration* (`http.requestTimeoutSeconds`)
+  and *Request log*.
 - **`/health` without a key: the status and the version, on every node**
   (011 unit 8c). The key decides what `/health` tells, wherever the node is:
   without a key, or with a wrong one, `{"status":"ok","version":"…"}` and

@@ -12,7 +12,10 @@
 //! key let through carries a [`RequestNote`] — only code behind a key attaches
 //! one: the GraphQL handlers, after `authentication_middleware` or `operator_only`, and
 //! `take_a_slot`'s 503 — which fills in its `user`, `operation`, `kind` and
-//! `fields`; every other line says `-` for them.
+//! `fields`; every other line says `-` for them, except that a request a key
+//! let through whose answer is not the handler's (the request timeout's 504,
+//! a client that hangs up) still names its `user` ([`CallerSlot`], 011 unit
+//! 20).
 //!
 //! `operation` is the name the client gave its request, if any; `kind` and
 //! `fields` are what ran: whether a query or a mutation, and the root fields
@@ -111,6 +114,35 @@ impl RequestNote {
     pub(crate) fn attach(self, mut response: Response) -> Response {
         response.extensions_mut().insert(self);
         response
+    }
+}
+
+/// Who a key let through, for the line of a request whose answer carries no
+/// [`RequestNote`] (011 unit 20): the request timeout's 504, made outside the
+/// handler, and a request cut short by a client that hangs up. [`request_log`]
+/// puts an empty one on every request; `authentication_middleware` and
+/// `operator_only` fill it once they let the caller through. Until then such
+/// a line named no user and went to `http::stranger`, so the key-holders
+/// filters hid the lines an operator checks before telling a client a
+/// posting failed.
+#[derive(Clone, Default)]
+pub(crate) struct CallerSlot(Arc<std::sync::OnceLock<Caller>>);
+
+impl CallerSlot {
+    /// Note `caller` in `request`'s slot, if it has one (a router without the
+    /// request line has none).
+    pub(crate) fn fill(request: &Request<Body>, caller: &Caller) {
+        if let Some(slot) = request.extensions().get::<CallerSlot>() {
+            let _ = slot.0.set(caller.clone());
+        }
+    }
+
+    /// The note for a line whose answer carries none: the caller a key let
+    /// through, nothing else known.
+    fn note(&self) -> Option<RequestNote> {
+        self.0
+            .get()
+            .map(|caller| RequestNote::new(Some(caller), None, 0))
     }
 }
 
@@ -290,16 +322,19 @@ struct Head {
 }
 
 /// Writes the line for a request that never finished (009): the router's
-/// future is dropped by `serve_hardened`'s `TimeoutLayer` (408) and by a
-/// client that hangs up, and the request still gets its line.
+/// future is dropped by a client that hangs up, and the request still gets
+/// its line, with the user a key let through ([`CallerSlot`], 011 unit 20).
+/// (Through 0.7.0 also by `serve_hardened`'s timeout; the timeout is now
+/// inside the request line and answers 504, logged as any answer.)
 struct CutShort {
     head: Option<Head>,
+    caller: CallerSlot,
 }
 
 impl Drop for CutShort {
     fn drop(&mut self) {
         if let Some(head) = self.head.take() {
-            write_line(&head, None, None);
+            write_line(&head, None, self.caller.note().as_ref());
         }
     }
 }
@@ -308,9 +343,11 @@ impl Drop for CutShort {
 /// router.
 pub(crate) async fn request_log(
     State(state): State<RequestLogState>,
-    request: Request<Body>,
+    mut request: Request<Body>,
     next: Next,
 ) -> Response {
+    let caller = CallerSlot::default();
+    request.extensions_mut().insert(caller.clone());
     let path = request.uri().path();
     let head = Head {
         ledger: ledger_field(path),
@@ -319,14 +356,17 @@ pub(crate) async fn request_log(
         client: state.clients.client_of(&request),
         started: Instant::now(),
     };
-    let mut cut_short = CutShort { head: Some(head) };
+    let mut cut_short = CutShort {
+        head: Some(head),
+        caller,
+    };
     let response = next.run(request).await;
     if let Some(head) = cut_short.head.take() {
-        write_line(
-            &head,
-            Some(response.status()),
-            response.extensions().get::<RequestNote>(),
-        );
+        let note = match response.extensions().get::<RequestNote>() {
+            Some(note) => Some(note.clone()),
+            None => cut_short.caller.note(),
+        };
+        write_line(&head, Some(response.status()), note.as_ref());
     }
     response
 }
@@ -1206,12 +1246,15 @@ mod tests {
         assert!(!lines[0].contains("suppressed="), "{logged}");
     }
 
-    /// 009, M-13: a request the server gives up on — `serve_hardened`'s
-    /// timeout, or a client hanging up, drops the router's future — still
-    /// writes its line, `status=- cut_short=true`.
+    /// 009, M-13: a request whose answer is never sent — a client hanging
+    /// up drops the router's future — still writes its line, `status=-
+    /// cut_short=true`, and (011 unit 20) names the user a key let through,
+    /// a key holder's line. (The request timeout answers 504 since 011 unit
+    /// 20: `a_timed_out_request_is_answered_504_a_browser_can_read`.)
     ///
     /// Bug-catch: remove the drop guard (NL-R10) and a request cut short
-    /// leaves no trace.
+    /// leaves no trace; leave the caller's slot empty (WU-R182) and it is a
+    /// stranger's line, hidden by the key-holders filters.
     #[tokio::test]
     async fn a_request_cut_short_still_logs_a_line() {
         let (_directory, application, _, acme, _) = node();
@@ -1235,10 +1278,97 @@ mod tests {
         let lines = http_lines(&logged);
         assert_eq!(lines.len(), 1, "{logged}");
         assert!(
-            lines[0].contains(" WARN http::stranger: ledger=acme method=POST path=/ledgers/acme/graphql operation=- kind=- fields=- user=- status=- "),
+            lines[0].contains(" WARN http: ledger=acme method=POST path=/ledgers/acme/graphql operation=- kind=- fields=- user=operator status=- "),
             "{logged}"
         );
         assert!(lines[0].ends_with(" cut_short=true"), "{logged}");
+    }
+
+    /// 011 unit 20 (the UI's item 20): a request that runs past the request
+    /// timeout, from a page on an allowed `Origin`, is answered `504` (not
+    /// 408, which browsers resend unseen) with the CORS header of any other
+    /// answer and a GraphQL refusal body, code `REQUEST_TIMEOUT`, and its
+    /// request line is the key holder's, `user=operator status=504`. Before,
+    /// the timeout wrapped the router outside CORS and the request line: an
+    /// empty 408 the browser blocked, logged as a stranger's, cut short.
+    ///
+    /// Bug-catch: the timeout outside CORS (WU-R179), the empty answer
+    /// (WU-R180), no timeout in the application (WU-R181), the caller's
+    /// slot left empty (WU-R182), a 408 (WU-R183).
+    #[tokio::test]
+    async fn a_timed_out_request_is_answered_504_a_browser_can_read() {
+        const ORIGIN: &str = "https://books.example";
+        let (_directory, _, _, acme, ledgers) = node();
+        let configuration: crate::config::NodeConfiguration = serde_json::from_value(json!({
+            "ledgerPath": "./data/ledger.bean",
+            "cors": { "allowedOrigins": [ORIGIN] },
+        }))
+        .expect("configuration");
+        let application = crate::build_application_with_limiter(
+            ledgers,
+            crate::request_guard::RequestGuardState {
+                allowed_hosts: std::sync::Arc::new(["127.0.0.1".to_owned()].into()),
+                allowed_origins: std::sync::Arc::new([ORIGIN.to_owned()].into()),
+                tls_terminated: false,
+            },
+            configuration.cors_layer(),
+            false,
+            crate::rate_limit::RateLimiter::graphql(),
+            None,
+            Duration::from_millis(300),
+        );
+        let held = acme.write().await;
+        let (response, logged) = capture_logs("info", async {
+            let mut waiting = request(
+                "POST",
+                "/ledgers/acme/graphql",
+                Some(OPERATOR),
+                query(READ),
+                PEER,
+            );
+            waiting
+                .headers_mut()
+                .insert("origin", ORIGIN.parse().expect("header value"));
+            let answered = tokio::time::timeout(
+                Duration::from_secs(10),
+                application.clone().oneshot(waiting),
+            )
+            .await
+            .expect("the request timeout answers the request");
+            answered.expect("response")
+        })
+        .await;
+        drop(held);
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .map(|value| value.to_str().expect("text")),
+            Some(ORIGIN),
+            "the 504 carries the CORS header a browser needs"
+        );
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).expect("a JSON body");
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"], "REQUEST_TIMEOUT",
+            "{body}"
+        );
+        assert_eq!(
+            body["errors"][0]["message"],
+            crate::http_server::REQUEST_TIMEOUT_MESSAGE,
+            "{body}"
+        );
+        let lines = http_lines(&logged);
+        assert_eq!(lines.len(), 1, "{logged}");
+        assert!(lines[0].contains(" WARN http: "), "{logged}");
+        assert!(lines[0].contains(" user=operator status=504 "), "{logged}");
+        assert!(!lines[0].contains("cut_short"), "{logged}");
     }
 
     /// 010 (reverses 009's decision 1): a `/health` that answers 200 is
