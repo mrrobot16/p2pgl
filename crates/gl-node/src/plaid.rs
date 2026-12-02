@@ -439,6 +439,10 @@ struct PlaidAccount {
     kind: String,
     #[serde(default)]
     subtype: Option<String>,
+    /// Read leniently ([`read_balance`]): a balance that does not read is
+    /// skipped, not a failed connect.
+    #[serde(default)]
+    balances: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -510,6 +514,10 @@ struct SynchronizePage {
     modified: Vec<Value>,
     #[serde(default)]
     removed: Vec<Value>,
+    /// The accounts the page's transactions are of, with their balances
+    /// (011 unit 3b), when Plaid sends them; read one by one, leniently.
+    #[serde(default)]
+    accounts: Vec<Value>,
     next_cursor: String,
     has_more: bool,
 }
@@ -640,6 +648,9 @@ pub(crate) struct Page {
     /// of the wrong kind, an id or amount it will not store): Plaid's id when
     /// it is one this node can repeat, and what is wrong. Noted, not imported.
     pub unreadable: Vec<(Option<String>, String)>,
+    /// The balances of the accounts the page lists (011 unit 3b), by
+    /// Plaid's account id: stored with the page's cursor.
+    pub balances: Vec<(String, BankBalance)>,
     /// Where this page leaves the bank, for [`PlaidService::commit_page`].
     pub next_cursor: String,
     /// Whether more pages follow; the last page's cursor is the one Plaid
@@ -904,6 +915,62 @@ pub(crate) struct BankAccount {
     /// imported through an earlier connection).
     #[serde(default)]
     pub import_from: Option<chrono::NaiveDate>,
+    /// Its balance as Plaid last gave it (011 unit 3b), in Plaid's sign;
+    /// `None` until Plaid has given one this node could read.
+    #[serde(default)]
+    pub balance: Option<BankBalance>,
+}
+
+/// A bank account's balance as Plaid gave it (011 unit 3b): in Plaid's sign,
+/// where a card's or a loan's is what is owed, positive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BankBalance {
+    pub current: Option<rust_decimal::Decimal>,
+    pub available: Option<rust_decimal::Decimal>,
+    pub currency: String,
+    /// When this node read it from Plaid (RFC 3339, UTC).
+    pub read_at: String,
+    /// When the bank last updated it, when Plaid says (RFC 3339).
+    pub updated_at: Option<String>,
+}
+
+/// The balance in Plaid's `balances` object, read at `read_at`; `None` when
+/// it has no currency this node can store, or neither figure is a decimal.
+/// Never an error: an unreadable balance leaves the last one kept.
+fn read_balance(balances: &Value, read_at: &str) -> Option<BankBalance> {
+    let currency = balances
+        .get("iso_currency_code")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            balances
+                .get("unofficial_currency_code")
+                .and_then(Value::as_str)
+        })
+        .filter(|currency| check_identifier("currency", currency).is_ok())?;
+    // Plaid's `-0.0` parses as a zero without a sign (011 unit 3b's test).
+    let figure = |name: &str| -> Option<rust_decimal::Decimal> {
+        match balances.get(name)? {
+            Value::Number(number) => number.to_string().parse().ok(),
+            _ => None,
+        }
+    };
+    let (current, available) = (figure("current"), figure("available"));
+    if current.is_none() && available.is_none() {
+        return None;
+    }
+    let updated_at = balances
+        .get("last_updated_datetime")
+        .and_then(Value::as_str)
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        // Written again, not kept as sent: a time with endless digits reads.
+        .map(|time| time.to_rfc3339());
+    Some(BankBalance {
+        current,
+        available,
+        currency: currency.to_owned(),
+        read_at: read_at.to_owned(),
+        updated_at,
+    })
 }
 
 impl BankConnection {
@@ -1338,6 +1405,7 @@ impl PlaidService {
                 json!({ "access_token": access_token.expose() }),
             )
             .await?;
+        let read_at = chrono::Utc::now().to_rfc3339();
         let mut accounts = Vec::with_capacity(got.accounts.len());
         for account in got.accounts {
             check_identifier("account_id", &account.account_identifier)?;
@@ -1349,6 +1417,10 @@ impl PlaidService {
                 subtype: account.subtype,
                 ledger_account: None,
                 import_from: None,
+                balance: account
+                    .balances
+                    .as_ref()
+                    .and_then(|balances| read_balance(balances, &read_at)),
             });
         }
         let institution_name = match got.item.institution_identifier {
@@ -1651,6 +1723,19 @@ impl PlaidService {
                 page.removed.push(removed.transaction_identifier);
             }
         }
+        let read_at = chrono::Utc::now().to_rfc3339();
+        for account in &raw.accounts {
+            let identifier = account
+                .get("account_id")
+                .and_then(Value::as_str)
+                .filter(|identifier| check_identifier("account_id", identifier).is_ok());
+            let balance = account
+                .get("balances")
+                .and_then(|balances| read_balance(balances, &read_at));
+            if let (Some(identifier), Some(balance)) = (identifier, balance) {
+                page.balances.push((identifier.to_owned(), balance));
+            }
+        }
         session.at = Some(raw.next_cursor);
         session.done = !raw.has_more;
         Ok(Some(page))
@@ -1687,6 +1772,35 @@ impl PlaidService {
         if !page.has_more {
             store.put(&complete_cursor_name(item_identifier), &Secret::new(cursor))?;
             session.series_start = Some(cursor.to_owned());
+        }
+        // 011 unit 3b: the balances the page carried, onto the accounts as
+        // stored now. Best effort: a balance not stored is no failed sync.
+        if !page.balances.is_empty() {
+            let described = match store.get(&information_name(item_identifier)) {
+                Ok(Some(text)) => serde_json::from_str::<BankConnection>(text.expose()).ok(),
+                _ => None,
+            };
+            if let Some(mut connection) = described {
+                for (identifier, balance) in &page.balances {
+                    if let Some(account) = connection
+                        .accounts
+                        .iter_mut()
+                        .find(|account| &account.account_identifier == identifier)
+                    {
+                        account.balance = Some(balance.clone());
+                    }
+                }
+                let stored = serde_json::to_string(&connection)
+                    .map_err(|error| PlaidError::Unexpected(error.to_string()))
+                    .and_then(|text| {
+                        store
+                            .put(&information_name(item_identifier), &Secret::new(text))
+                            .map_err(PlaidError::from)
+                    });
+                if let Err(error) = stored {
+                    warn!(item_id = %item_identifier, %error, "a bank's balances were not stored");
+                }
+            }
         }
         Ok(true)
     }
@@ -1819,6 +1933,18 @@ impl PlaidService {
                     known.mask = account.mask;
                     known.kind = account.kind;
                     known.subtype = account.subtype;
+                    // One Plaid sent unreadable leaves the last (unit 3b), as
+                    // does one read before a sync page stored a newer one
+                    // while Plaid was asked (the same format and zone: the
+                    // text sorts as the time).
+                    let newer = match (&account.balance, &known.balance) {
+                        (Some(fresh), Some(kept)) => fresh.read_at >= kept.read_at,
+                        (Some(_), None) => true,
+                        (None, _) => false,
+                    };
+                    if newer {
+                        known.balance = account.balance;
+                    }
                 }
                 None => connection.accounts.push(account),
             }

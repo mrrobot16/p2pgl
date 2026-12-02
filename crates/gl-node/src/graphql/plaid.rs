@@ -65,6 +65,43 @@ pub struct BankAccount {
     pub ledger_account: Option<String>,
     /// The first date imported (`mapBankAccount`'s `importFrom`).
     pub import_from: Option<super::scalars::DateScalar>,
+    /// The bank's balance as Plaid last gave it (011 unit 3b), in the
+    /// ledger's sign: a card's or a loan's (what is owed) negative, as its
+    /// liability account shows it. Null until Plaid has given one. As fresh
+    /// as the last connect, `refreshBankAccounts` or sync that listed it.
+    pub current_balance: Option<super::types::Amount>,
+    /// What the bank says can be spent or drawn now, as Plaid gives it (a
+    /// card's unused credit, positive: not turned); often null.
+    pub available_balance: Option<super::types::Amount>,
+    /// When this node read the balance from Plaid (RFC 3339, UTC).
+    pub balance_read_at: Option<String>,
+    /// When the bank last updated it, when Plaid says (few banks do).
+    pub balance_updated_at: Option<String>,
+}
+
+/// One of `account`'s balance figures, as `figure` picks it (011 unit 3b);
+/// with `ledger_sign`, in the ledger's sign: Plaid gives a card's or a loan's
+/// balance as what is owed, positive, which its liability account shows
+/// negative. (What is available to spend is not a balance of the account,
+/// and is shown as Plaid gives it.)
+fn shown_balance(
+    account: &crate::plaid::BankAccount,
+    figure: impl Fn(&crate::plaid::BankBalance) -> Option<rust_decimal::Decimal>,
+    ledger_sign: bool,
+) -> Option<super::types::Amount> {
+    let balance = account.balance.as_ref()?;
+    let number = figure(balance)?;
+    let owed = ledger_sign && matches!(account.kind.as_str(), "credit" | "loan");
+    let mut shown = if owed { -number } else { number };
+    // A card paid off is `0`, as its posted balance reads, never `-0`
+    // (turning a zero keeps a sign on it).
+    if shown.is_zero() {
+        shown.set_sign_positive(true);
+    }
+    Some(super::types::Amount {
+        number: super::scalars::DecimalScalar(shown),
+        currency: balance.currency.clone(),
+    })
 }
 
 impl From<BankConnection> for ConnectedBank {
@@ -80,14 +117,27 @@ impl From<BankConnection> for ConnectedBank {
             accounts: connection
                 .accounts
                 .into_iter()
-                .map(|account| BankAccount {
-                    account_identifier: account.account_identifier,
-                    name: account.name,
-                    mask: account.mask,
-                    kind: account.kind,
-                    subtype: account.subtype,
-                    ledger_account: account.ledger_account,
-                    import_from: account.import_from.map(super::scalars::DateScalar),
+                .map(|account| {
+                    let current_balance = shown_balance(&account, |balance| balance.current, true);
+                    let available_balance =
+                        shown_balance(&account, |balance| balance.available, false);
+                    let (balance_read_at, balance_updated_at) =
+                        account.balance.map_or((None, None), |balance| {
+                            (Some(balance.read_at), balance.updated_at)
+                        });
+                    BankAccount {
+                        account_identifier: account.account_identifier,
+                        name: account.name,
+                        mask: account.mask,
+                        kind: account.kind,
+                        subtype: account.subtype,
+                        ledger_account: account.ledger_account,
+                        import_from: account.import_from.map(super::scalars::DateScalar),
+                        current_balance,
+                        available_balance,
+                        balance_read_at,
+                        balance_updated_at,
+                    }
                 })
                 .collect(),
         }
@@ -2038,5 +2088,152 @@ pub(super) mod tests {
             "{banks}"
         );
         assert!(queued.go_again(), "the queued sync goes once more");
+    }
+
+    /// 011 unit 3b (the UI's item 3), as the account cards call it: a bank
+    /// connected with balances shows them on `connectedBanks` — a checking
+    /// account's as Plaid gives it, a card's current balance turned to the
+    /// ledger's sign (what is owed, negative) and its unused credit as given
+    /// — with when they were read and, where Plaid says, when the bank
+    /// updated them; an account whose balance does not read has none; a
+    /// loan paid off reads `0`, never `-0`. A sync page listing an account
+    /// brings its new balance; one it lists unreadably, or not at all, keeps
+    /// its own. `refreshBankAccounts` reads them again — Plaid's `-0.0` as a
+    /// zero without a sign — and an unreadable one there keeps the last.
+    ///
+    /// Bug-catch: WU-R155 (`/accounts/get`'s balances dropped), WU-R156 (a
+    /// sync page's balances dropped), WU-R157 (a page's balances not
+    /// stored), WU-R158 (a card's balance in Plaid's sign), WU-R159 (a
+    /// card's unused credit turned too), WU-R160 (a refresh's unreadable
+    /// balance wiping the last), WU-R161 (a turned zero shown `-0`).
+    #[tokio::test]
+    async fn the_bank_balances_plaid_sends_are_kept() {
+        const BANKS: &str = "{ connectedBanks { accounts { accountId currentBalance { number currency } availableBalance { number currency } balanceReadAt balanceUpdatedAt } } }";
+        let fixture = fixture(true).await;
+        let accounts = |checking: Value, card: Value| {
+            serde_json::json!([
+                { "account_id": "acc1", "name": "Plaid Checking", "mask": "0000",
+                  "type": "depository", "subtype": "checking", "balances": checking },
+                { "account_id": "acc2", "name": "Plaid Credit Card", "mask": "3333",
+                  "type": "credit", "subtype": "credit card", "balances": card },
+                { "account_id": "acc3", "name": "Plaid Saving", "mask": "1111",
+                  "type": "depository", "subtype": "savings",
+                  "balances": { "current": "a lot", "iso_currency_code": "USD" } },
+                { "account_id": "acc4", "name": "Plaid Money Market", "mask": "4444",
+                  "type": "depository", "subtype": "money market",
+                  "balances": { "current": 2500, "iso_currency_code": "USD" } },
+                { "account_id": "acc5", "name": "Plaid Student Loan", "mask": "5555",
+                  "type": "loan", "subtype": "student",
+                  "balances": { "current": 0, "iso_currency_code": "USD" } },
+            ])
+        };
+        *fixture.mock.accounts.lock().unwrap() = Some(accounts(
+            serde_json::json!({ "current": 110.5, "available": 100, "iso_currency_code": "USD",
+                "last_updated_datetime": "2026-11-30T12:00:00Z" }),
+            serde_json::json!({ "current": 500.25, "available": 1499.75,
+                "iso_currency_code": "USD" }),
+        ));
+        for account in ["Assets:Bank:Checking", "Expenses:Uncategorized"] {
+            let body = operator(
+                &fixture.schema,
+                &format!(r#"mutation {{ openAccount(name: "{account}", date: "2026-01-01") }}"#),
+            )
+            .await;
+            assert!(body["errors"].is_null(), "{body}");
+        }
+        let body = operator(&fixture.schema, CONNECT).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let map = format!(
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1", ledgerAccount: "Assets:Bank:Checking") {{ accounts {{ accountId }} }} }}"#
+        );
+        let body = operator(&fixture.schema, &map).await;
+        assert!(body["errors"].is_null(), "{body}");
+
+        let shown = |body: &Value, account: &str| -> Value {
+            body["data"]["connectedBanks"][0]["accounts"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{body}"))
+                .iter()
+                .find(|shown| shown["accountId"] == account)
+                .cloned()
+                .unwrap_or_else(|| panic!("{account}: {body}"))
+        };
+        let usd = |number: &str| serde_json::json!({ "number": number, "currency": "USD" });
+        let banks = operator(&fixture.schema, BANKS).await;
+        let checking = shown(&banks, "acc1");
+        assert_eq!(checking["currentBalance"], usd("110.5"), "{banks}");
+        assert_eq!(checking["availableBalance"], usd("100"));
+        assert_eq!(checking["balanceUpdatedAt"], "2026-11-30T12:00:00+00:00");
+        assert!(checking["balanceReadAt"].is_string());
+        let card = shown(&banks, "acc2");
+        assert_eq!(
+            card["currentBalance"],
+            usd("-500.25"),
+            "owed: the ledger's sign"
+        );
+        assert_eq!(
+            card["availableBalance"],
+            usd("1499.75"),
+            "unused credit, as given"
+        );
+        assert!(card["balanceUpdatedAt"].is_null());
+        let saving = shown(&banks, "acc3");
+        assert!(saving["currentBalance"].is_null(), "{banks}");
+        assert!(saving["balanceReadAt"].is_null());
+        assert_eq!(
+            shown(&banks, "acc5")["currentBalance"],
+            usd("0"),
+            "a loan paid off: 0, as its posted balance reads, not -0"
+        );
+
+        let mut synchronize_page_answer = page(vec![], vec![], vec![]);
+        synchronize_page_answer["accounts"] = serde_json::json!([
+            { "account_id": "acc1", "balances": { "current": 90, "iso_currency_code": "USD" } },
+            { "account_id": "acc2", "balances": { "current": null, "iso_currency_code": "USD" } },
+        ]);
+        fixture.mock.synchronize_page(synchronize_page_answer);
+        let body = operator(&fixture.schema, &synchronize()).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let banks = operator(&fixture.schema, BANKS).await;
+        assert_eq!(
+            shown(&banks, "acc1")["currentBalance"],
+            usd("90"),
+            "{banks}"
+        );
+        assert!(
+            shown(&banks, "acc1")["availableBalance"].is_null(),
+            "the page's balance as a whole"
+        );
+        assert_eq!(
+            shown(&banks, "acc2")["currentBalance"],
+            usd("-500.25"),
+            "unreadable on the page: kept"
+        );
+        assert_eq!(
+            shown(&banks, "acc4")["currentBalance"],
+            usd("2500"),
+            "not on the page: kept"
+        );
+
+        *fixture.mock.accounts.lock().unwrap() = Some(accounts(
+            serde_json::json!({ "current": -0.0, "iso_currency_code": "USD" }),
+            serde_json::json!({ "current": "owed", "iso_currency_code": "USD" }),
+        ));
+        let refresh = format!(
+            r#"mutation {{ refreshBankAccounts(itemId: "{ITEM_IDENTIFIER}") {{ itemId }} }}"#
+        );
+        let body = operator(&fixture.schema, &refresh).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let banks = operator(&fixture.schema, BANKS).await;
+        assert_eq!(
+            shown(&banks, "acc1")["currentBalance"],
+            usd("0.0"),
+            "Plaid's -0.0: a zero without a sign: {banks}"
+        );
+        assert_eq!(
+            shown(&banks, "acc2")["currentBalance"],
+            usd("-500.25"),
+            "unreadable on a refresh: kept"
+        );
     }
 }

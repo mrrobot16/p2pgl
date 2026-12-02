@@ -54,6 +54,13 @@ break compatibility.
   its new `account` field and that account's own balance; the filters,
   paging and total run over them all. `RegisterRow.account` is on every
   row. README *Register*.
+- **The bank's own balance** (011 unit 3b, the UI's api-gaps item 3):
+  `BankAccount` on `connectedBanks` gains `currentBalance`,
+  `availableBalance`, `balanceReadAt` and `balanceUpdatedAt`: the balance
+  Plaid sends at connect, at `refreshBankAccounts` and on sync pages,
+  until now dropped, with no new call to Plaid. `currentBalance` is in the
+  ledger's sign (a card's or a loan's negative). README *Bank connections
+  (Plaid)*.
 
 ### Fixed
 

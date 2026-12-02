@@ -971,4 +971,57 @@ to commit. The commit hash is filled in once the maintainer has committed.
   review).
 - **Gate:** `scripts/gate.sh` — 1,855 passed, 0 failed, 0 ignored, on the
   final state.
+- **Commit:** 9045b66 (on 775d600).
+
+## 2026-12-01 — Unit 3b: the bank's own balance (item 3)
+
+- **What changed:** `plaid::BankAccount` keeps `balance: Option<BankBalance>`
+  (`current`, `available`, `currency`, `read_at`, `updated_at`; Plaid's
+  sign; `#[serde(default)]`, so a bank stored before reads with none).
+  `read_balance` reads Plaid's `balances` object leniently. `describe`
+  (`/accounts/get`, at connect and `refreshBankAccounts`) keeps it; a
+  refresh replaces a known account's only with one that reads. A
+  `/transactions/sync` page's `accounts`, when Plaid sends them, become
+  `Page.balances`, stored onto the bank's accounts in `commit_page` with
+  the cursor (best effort: logged, never a failed sync). GraphQL
+  `BankAccount` gains `currentBalance`, `availableBalance`,
+  `balanceReadAt`, `balanceUpdatedAt`. README *Bank connections (Plaid)*;
+  CHANGELOG *Unreleased, Added*; the schema file.
+- **Decisions (maintainer, 2026-12-01):** keep what Plaid sends (no call
+  to `/accounts/balance/get`, which Plaid bills, nor an extra
+  `/accounts/get` per sync); the ledger's sign.
+- **Choices made here:** named 3b, as unit 3 is account metadata. Stored
+  in Plaid's sign and turned when shown, by the account's type (`credit`,
+  `loan`), so a type Plaid changes later is shown right. Only
+  `currentBalance` is turned: a card's `available` is its unused credit,
+  not a balance of the liability, so it stays as Plaid gives it. A
+  balance needs a currency that reads and one figure that is a decimal;
+  otherwise the last one stays. A page's balance replaces the stored one
+  whole (an `available` the page leaves out is then null).
+  After the review: a zero is shown without a sign (turning a card's `0`
+  gave `-0`, beside a posted `0`; Plaid's own `-0.0` already parses as an
+  unsigned zero, so only the turn needed it); `updated_at` is stored as
+  written again by the node, not as sent (a time with endless digits
+  reads); a refresh keeps a balance a sync page stored while Plaid was
+  asked, when that one was read later.
+- **Tests:** `the_bank_balances_plaid_sends_are_kept` (in
+  `graphql/plaid.rs`: a checking, a card, a savings account whose balance
+  does not read, a money-market account and a loan paid off; connected,
+  synced with a page listing two of them, one unreadably, refreshed with
+  the checking's `-0.0` and the card's unreadable).
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R155 to
+  WU-R160, 6 of 6 bite. After the review, WU-R161 (a turned zero shown `-0`)
+  bites, and WU-R160 re-anchored on the refresh's rule, bites. A check
+  that Plaid's `-0.0` is read unsigned did not bite: the parse does it
+  already, so that code was removed; the test still asks.
+- **Review:** one Important, fixed: a card or loan paid off showed `-0`
+  (WU-R161). From its nits: the README says a sync lists only the accounts
+  with transactions on its page, and that Plaid may cache its figures; the
+  test now holds an account no page lists, and checks it keeps its
+  balance; `updated_at` stored as written again; a refresh keeps a later
+  balance. Left: a page whose `accounts` is null, not an array, fails as
+  one whose `added` is (Plaid documents an array).
+- **Departures from the plan:** `availableBalance` as Plaid gives it, not
+  turned (the plan said "same sign"; see *Choices*).
+- **Gate:** pending.
 - **Commit:** pending.

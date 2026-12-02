@@ -257,6 +257,26 @@ type BankAccount {
 	The first date imported (`mapBankAccount`'s `importFrom`).
 	"""
 	importFrom: Date
+	"""
+	The bank's balance as Plaid last gave it (011 unit 3b), in the
+	ledger's sign: a card's or a loan's (what is owed) negative, as its
+	liability account shows it. Null until Plaid has given one. As fresh
+	as the last connect, `refreshBankAccounts` or sync that listed it.
+	"""
+	currentBalance: Amount
+	"""
+	What the bank says can be spent or drawn now, as Plaid gives it (a
+	card's unused credit, positive: not turned); often null.
+	"""
+	availableBalance: Amount
+	"""
+	When this node read the balance from Plaid (RFC 3339, UTC).
+	"""
+	balanceReadAt: String
+	"""
+	When the bank last updated it, when Plaid says (few banks do).
+	"""
+	balanceUpdatedAt: String
 }
 
 """

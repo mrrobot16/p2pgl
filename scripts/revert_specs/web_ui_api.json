@@ -2227,5 +2227,103 @@
         "a_register_of_an_account_and_its_subaccounts"
       ]
     ]
+  },
+  "WU-R155-accounts-get-balances-dropped": {
+    "file": "crates/gl-node/src/plaid.rs",
+    "old": "                    .and_then(|balances| read_balance(balances, &read_at)),\n",
+    "new": "                    .and_then(|_| None::<BankBalance>),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_bank_balances_plaid_sends_are_kept"
+      ]
+    ]
+  },
+  "WU-R156-sync-page-balances-dropped": {
+    "file": "crates/gl-node/src/plaid.rs",
+    "old": "                page.balances.push((identifier.to_owned(), balance));\n",
+    "new": "                let _ = (identifier, balance);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_bank_balances_plaid_sends_are_kept"
+      ]
+    ]
+  },
+  "WU-R157-page-balances-not-stored": {
+    "file": "crates/gl-node/src/plaid.rs",
+    "old": "                        account.balance = Some(balance.clone());\n",
+    "new": "                        let _ = (account, balance);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_bank_balances_plaid_sends_are_kept"
+      ]
+    ]
+  },
+  "WU-R158-card-balance-in-plaids-sign": {
+    "file": "crates/gl-node/src/graphql/plaid.rs",
+    "old": "    let owed = ledger_sign && matches!(account.kind.as_str(), \"credit\" | \"loan\");\n",
+    "new": "    let owed = false && ledger_sign && matches!(account.kind.as_str(), \"credit\" | \"loan\");\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_bank_balances_plaid_sends_are_kept"
+      ]
+    ]
+  },
+  "WU-R159-unused-credit-turned": {
+    "file": "crates/gl-node/src/graphql/plaid.rs",
+    "old": "                        shown_balance(&account, |balance| balance.available, false);\n",
+    "new": "                        shown_balance(&account, |balance| balance.available, true);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_bank_balances_plaid_sends_are_kept"
+      ]
+    ]
+  },
+  "WU-R160-refresh-unreadable-wipes-balance": {
+    "file": "crates/gl-node/src/plaid.rs",
+    "old": "                        (None, _) => false,\n",
+    "new": "                        (None, _) => true,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_bank_balances_plaid_sends_are_kept"
+      ]
+    ]
+  },
+  "WU-R161-turned-zero-shown-negative": {
+    "file": "crates/gl-node/src/graphql/plaid.rs",
+    "old": "        shown.set_sign_positive(true);\n",
+    "new": "        let _ = &mut shown;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_bank_balances_plaid_sends_are_kept"
+      ]
+    ]
   }
 }

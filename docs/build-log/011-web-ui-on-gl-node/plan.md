@@ -1085,6 +1085,55 @@ type RegisterRow {
   account to the next; `from`/`to` and `where` across them; without
   `subaccounts`, as before.
 
+## Unit 3b: the bank's own balance (item 3)
+
+Written before the code, for the UI to read (its api-gaps item 3: each
+account card's *Bank: $x* beside *Posted: $y*). Decided (maintainer,
+2026-12-01): keep the balances Plaid already sends, with no new call to
+Plaid, and give them in the ledger's sign. Named 3b, as unit 3 is account
+metadata.
+
+A company's endpoint (`docs/api/schema.graphql`), on `connectedBanks`
+(any key, as the bank list is):
+
+```graphql
+type BankAccount {
+  # …as before
+  """
+  The bank's balance as Plaid last gave it, in the ledger's sign: a card's
+  or loan's (owed) negative, as its liability account shows it. Null until
+  Plaid has given one.
+  """
+  currentBalance: Amount
+  """What the bank says can be spent or drawn now, same sign; often null."""
+  availableBalance: Amount
+  """When this node read the balance from Plaid (RFC 3339, UTC)."""
+  balanceReadAt: String
+  """When the bank last updated it, when Plaid says (few banks do)."""
+  balanceUpdatedAt: String
+}
+```
+
+- **Where from:** Plaid's `/accounts/get` answer (at `connectBank`,
+  `connectSandboxBank` and `refreshBankAccounts`), which carries each
+  account's `balances`, until now dropped; and each `/transactions/sync`
+  page (`syncBank`, `fetchBankTransactions`, a webhook's), which lists the
+  accounts its transactions are of with theirs, when Plaid sends them. A
+  page's balances are stored with its cursor. No new Plaid call: the
+  figure is as fresh as the last connect, refresh or sync, and the card
+  says when (`balanceReadAt`).
+- **The sign:** stored as Plaid gives it; turned when shown for an account
+  of type `credit` or `loan`. Bank and savings accounts as given.
+- **Read with care:** an amount that is not a decimal, or a balance
+  without a currency, is skipped (the last good one kept), never a failed
+  connect or sync.
+- **Proof:** tests as the UI calls it: a bank connected with balances on
+  a checking and a credit account, `connectedBanks` showing them (the
+  card's turned) and when they were read; a sync page listing the
+  checking account with a new balance updates it, an account it does not
+  list keeps its own; a refresh updates them; a balance Plaid sends
+  unreadable leaves the last one.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

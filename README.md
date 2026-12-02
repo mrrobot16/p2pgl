@@ -1705,6 +1705,24 @@ the accounts already known keep their mappings (one Plaid no longer lists is
 kept). `unmapBankAccount(itemId, accountId)` stops an account's import; it is
 refused while the bank syncs (`SYNC_IN_PROGRESS`).
 
+**The bank's own balance** (011 unit 3b, the UI's *Bank: $x* beside
+*Posted: $y*). `connectedBanks { accounts { currentBalance { number
+currency } availableBalance { number currency } balanceReadAt
+balanceUpdatedAt } }` gives each account's balance as Plaid last gave it:
+in Plaid's answer at `connectBank` and `refreshBankAccounts`, and on each
+sync or fetch page that lists the account (Plaid lists only the accounts
+with transactions on that page, and says its figures may be cached), so an
+account with nothing new keeps the figure it was last given;
+`refreshBankAccounts` reads every account's again. The node makes no other
+call to Plaid for it;
+`balanceReadAt` says when the node read it, `balanceUpdatedAt` when the
+bank updated it (when Plaid says; few banks do). `currentBalance` is in the
+ledger's sign: a card's or a loan's (what is owed) negative, as its
+liability account shows it (one paid off reads `0`), so it compares with
+the posted balance as it is. `availableBalance` is what can be spent or drawn, as Plaid gives it (a
+card's unused credit, positive), and often null. A balance Plaid sends that
+does not read is skipped, and the last one kept.
+
 **The bank-feed inbox** (build-log 008). Instead of writing entries,
 `fetchBankTransactions(itemId)` (admin) puts a bank's new posted transactions
 in the company's **inbox**, writing nothing to the books, and answers with
