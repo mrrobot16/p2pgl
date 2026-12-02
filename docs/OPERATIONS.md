@@ -403,9 +403,47 @@ Roll back every node of the mesh, as you upgraded every node.
 Every release rehearses this upgrade and rollback from the previous release's
 binary, on one machine (`docs/RELEASE.md`).
 
+### To 0.7.0 (from 0.6.0, or from 0.5.0)
+
+0.6.0 was tagged but shipped no files: a server on 0.5.0 goes straight to
+0.7.0, and *To 0.6.0* below applies to it too.
+
+- **An installed server:** `openledger upgrade --version 0.7.0`. From 0.5.0,
+  it brings 0.6.0's changes with it — the installer's (the node endpoint,
+  off; a Caddy restart of a second or two) and the node's (rate limits per
+  key, among others): read *To 0.6.0* first. From a 0.6.0 build, nothing in
+  the installer changes.
+- **No config key** is added or changed.
+- **Records are written as before:** 0.7.0 writes no new kind, so a mesh
+  can be upgraded one node at a time; a 0.6.0 node only lacks the new
+  queries and fields.
+- **On the node that holds a company's banks**, two of its own files (never
+  replicated) gain fields: the bank inbox keeps each ignored transaction's
+  details, so it can be put back, and each bank's description keeps its
+  accounts' balances as Plaid last gave them. Nothing to do: 0.7.0 reads
+  the files 0.6.0 and 0.5.0 wrote.
+- **Each company request runs on a thread of its own** (the runtime's
+  blocking pool), at most 256 at once on the node, so one long report no
+  longer holds up the others. There is no setting for it. The request
+  timeout (`http.requestTimeoutSeconds`) now ends a long read on time with
+  `408`, where it used to answer late; a low timeout and heavy reports
+  (a register with `subaccounts`, a balance sheet with a fiscal year start
+  on large books) may need it raised.
+- **Rolling back to a 0.6.0 build:** nothing to undo first. Following
+  *Rolling back* above restores the backup taken before the upgrade, and
+  nothing more happens. Where the bank node's files are kept instead, the
+  0.6.0 build reads both and drops the new fields at its next write of
+  each: a transaction ignored under 0.7.0 can then no longer be restored
+  after upgrading again (`NO_DETAILS`), and the balances come back at the
+  next connect or refresh, or for the accounts a sync lists. **To 0.5.0:** also *To 0.6.0*'s *Rolling back*.
+
 ### To 0.6.0, the release a web UI builds on (from 0.5.0)
 
-- **An installed server:** `openledger upgrade --version 0.6.0`. Its
+Tagged on dee54ce with no release files: upgrade to 0.7.0 instead (above);
+these notes apply to that upgrade from 0.5.0.
+
+- **An installed server:** with 0.7.0, `openledger upgrade --version 0.7.0`
+  (`--version 0.6.0` finds no files). Its
   installer adds `openledger node-endpoint` and the file it writes,
   `/opt/openledger/caddy/node-endpoint.caddy`, **off**: the node endpoint
   stays unreachable from outside until you turn it on (*The node endpoint

@@ -7,6 +7,47 @@ break compatibility.
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-02
+
+The first release with files since 0.5.0: it holds everything of 0.6.0
+(its `v0.6.0` tag, on dee54ce, shipped no files) and what a web UI asked for
+since. Pages say how many rows they hold; answers come compressed; the
+journal lists newest first, in the order every node shares, and by a link's
+start (the bank feed's entries); an account's register takes its
+sub-accounts and gives each row's balance within the period (a P&L Detail);
+the bank feed's inbox lists and restores what was ignored and answers by
+bank account; and each bank account shows its own balance as Plaid last
+gave it. One long request no longer holds up the node's other requests.
+
+**Status: pilot,** as 0.6.0. Every change is additive for clients, with
+three exceptions: `journal` lists in the shared order, so a node that
+received an entry out of date order lists it in its place, not last; a
+register row's `exact` also covers its new `periodBalance` (with `from`,
+false when either figure is rounded); and the request timeout
+(`http.requestTimeoutSeconds`, 30 s) now ends a long read on time with
+`408`, where a read that held its thread to the end used to finish and
+answer late — the work still runs to its end on its thread, so a client
+should not retry such a read at once.
+
+**Upgrading:** from 0.6.0 or from 0.5.0, `docs/OPERATIONS.md`, *To 0.7.0*.
+With the installer, `openledger upgrade --version 0.7.0`.
+
+**Known limits.**
+
+- The 0.6.0 and 0.5.0 limits stand (below).
+- **A bank account's balance** is as fresh as the last connect,
+  `refreshBankAccounts`, or sync page listing the account; a sync page lists
+  only the accounts with transactions on it, and Plaid may cache its
+  figures.
+- **A register with `subaccounts`** reads each account's lines on its own,
+  so an entry with lines on several of them is read once for each.
+- **A disconnected bank's ignored transactions** stay listed, and cannot be
+  restored (`BANK_NOT_CONNECTED`): disconnecting drops only what waits.
+- **At most 256 company requests run at once** on the node; past that a
+  request waits its turn, and the wait counts against its request
+  timeout. One the timeout ends frees its company's slot while its work
+  runs to its next await.
+
 ### Added
 
 - **Compressed answers** (011 unit 14, the UI's api-gaps item 14): a
@@ -61,6 +102,13 @@ break compatibility.
   until now dropped, with no new call to Plaid. `currentBalance` is in the
   ledger's sign (a card's or a loan's negative). README *Bank connections
   (Plaid)*.
+- **A register's balance within the period** (011 unit 6c, the UI's P&L
+  Detail): `RegisterRow.periodBalance`, the account's running sum from
+  `from` (zero just before it), per currency, whatever `where` or the
+  order; a currency with no line since `from` is not listed; without
+  `from`, the same as `balance`, which keeps its meaning. `exact` now
+  covers both: with `from`, a row's `exact` is false when either figure is
+  rounded. README *Register*.
 
 ### Fixed
 
@@ -72,13 +120,27 @@ break compatibility.
   `/graphql` and `/ledgers/<name>/graphql` now runs on the runtime's
   blocking pool, at most 256 at once on the node (past that a request
   waits its turn); the small request answers in a few milliseconds. The
-  request timeout still ends one as before. README
-  `http.maxRequestsPerLedger`.
+  request timeout now ends a long read on time (`408`), where one that
+  held its worker used to answer late; its work runs on to its next
+  await. README `http.maxRequestsPerLedger`.
 - **`journal` lists in the order every node shares** (011 unit 13): date,
   then lamport, then txid, as `register` already did. It listed boot's
   order then arrival's, so an entry a node received dated before others
   listed last until a restart, and two nodes could list the same entries
   differently.
+
+### Security
+
+- Dependencies (`Cargo.lock` only): `curve25519-dalek` 5.0.0 to 5.1.0,
+  compiled in through iroh, for RUSTSEC-2026-0620 (a scalar multiplication
+  bug in its AVX-512 backend), published 2026-11-29 and caught by the
+  release's audit. The 4.1.3 our signatures use (`ed25519-dalek` 2) has no
+  fixed 4.x, and builds here never compile that backend (it needs a nightly
+  compiler); the advisory is ignored for it in `.cargo/audit.toml`, with
+  the evidence and when to retire it. `cargo audit` then finds no
+  vulnerability; four allowed warnings remain: `chrono` unmaintained
+  (RUSTSEC-2026-0543), `paste` unmaintained (RUSTSEC-2024-0436), `rustix`
+  1.1.4 unsound (RUSTSEC-2026-0486) and `pin-project-lite` 0.2.17 yanked.
 
 ## [0.6.0] — 2026-11-29
 
@@ -104,6 +166,9 @@ existing books before relying on it.
 **Upgrading from 0.5.0:** `docs/OPERATIONS.md`, *Upgrading* and *To 0.6.0*.
 With the installer, `openledger upgrade --version 0.6.0` (the installer adds
 `openledger node-endpoint`, off).
+
+*Tagged (`v0.6.0`, dee54ce) but published with no release files: upgrade to
+0.7.0 instead, which holds all of it.*
 
 **Known limits.**
 

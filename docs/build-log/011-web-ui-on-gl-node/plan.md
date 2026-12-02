@@ -1134,6 +1134,54 @@ type BankAccount {
   list keeps its own; a refresh updates them; a balance Plaid sends
   unreadable leaves the last one.
 
+## Unit 6c: a register's balance within the period (the UI's step 16)
+
+Written before the code, for the UI to read (its item 19: a P&L Detail's
+*Balance* starts at zero on the report's first day, where `balance`
+counts from the account's first entry). Decided (maintainer, 2026-12-01):
+a new field, `balance` keeping its meaning; then 0.7.0 is cut (2026-12-02:
+in place of a 0.6.0 with files).
+
+```graphql
+type RegisterRow {
+  # …as before
+  """
+  The account's running sum of its lines from `from` up to and including
+  this row, per currency, sorted: zero just before `from`. Without `from`,
+  the same as `balance`. Whatever `where` or the order.
+  """
+  periodBalance: [Amount!]!
+}
+```
+
+- **Folded as `balance` is:** exactly, per currency, in the shared order
+  (T76's per-scale sum), so a figure is spelled as the reports spell it;
+  `exact` now covers both (`true` when every figure in `balance` and
+  `periodBalance` is). With `subaccounts`, each account's own.
+- **Proof:** tests as the report calls it: lines before, on and after
+  `from`, in two currencies, oldest and newest first: `periodBalance`
+  starts at the first line on or after `from` and runs on; `balance`
+  unchanged; with `where`, the sum still counts the lines `where` hides;
+  without `from`, the two are equal; with `subaccounts`, each account's.
+
+## 0.7.0: the release preparation
+
+Decided (maintainer, 2026-12-02): no 0.6.0 with release files (its tag
+stays on dee54ce); 0.7.0, from main once unit 6c is in, is the first
+release with files since 0.5.0. Steps 2 to 4 of `docs/RELEASE.md`:
+
+- **Version** 0.7.0 in `[workspace.package]` and `Cargo.lock`, and the
+  installer's `RELEASE_VERSION`; the README's version samples.
+- **CHANGELOG:** *Unreleased* becomes `[0.7.0] — 2026-12-02`, with a
+  summary, its status, how to upgrade, and its known limits, as 0.6.0's;
+  a new empty *Unreleased* above it.
+- **`docs/OPERATIONS.md`:** *To 0.7.0* — from 0.6.0 and, since 0.6.0
+  shipped no files, from 0.5.0 (0.6.0's notes apply too): no config key,
+  no installer change; the bank inbox and the banks' descriptions gain
+  fields a 0.6.0 node reads and drops at its next write; rolling back.
+- **Proof:** `release.sh`'s own checks (version, installer, image), run by
+  the maintainer; the gate here.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

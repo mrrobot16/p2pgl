@@ -1023,5 +1023,119 @@ to commit. The commit hash is filled in once the maintainer has committed.
   one whose `added` is (Plaid documents an array).
 - **Departures from the plan:** `availableBalance` as Plaid gives it, not
   turned (the plan said "same sign"; see *Choices*).
+- **Gate:** `scripts/gate.sh` on the commit (dc63d84, committed before a
+  clean run) — 1,856 passed, 0 failed, 0 ignored. The run before failed
+  one test of another unit's, `servers_join_a_company_and_all_of_them_replicate`:
+  node b could not bind the port the harness had picked and let go of
+  (`Address already in use`), taken meanwhile by a test beside it — a
+  race in `tests/shipped_binary.rs`'s `free_port`, not this unit.
+- **Commit:** dc63d84 (on 9045b66).
+
+## 2026-12-02 — Unit 6c: a register's balance within the period (the UI's step 16)
+
+- **What changed:** `ReadModel::try_register_lines_from(account,
+  period_start)`: each line also carries `period_balance`, the account's
+  running sum from the first line dated on or after the start, folded as
+  the balance is (T76's per-scale sum; empty before the start, the balance
+  itself without one); `try_register_lines` is it without a start.
+  `exact` covers both. `register` and `registerPage` pass `from` as the
+  start, for each account under `subaccounts`; `RegisterRow` gains
+  `periodBalance`. README *Register*; CHANGELOG *Unreleased, Added*; the
+  schema file.
+- **Decisions (maintainer):** a new field, `balance` keeping its meaning
+  (2026-12-01); no 0.6.0 release with files — the next release is 0.7.0,
+  once this unit is in (2026-12-02).
+- **Choices made here:** named 6c, after 6b. The period starts at `from`
+  whatever `where` hides, so the figures match the report's totals; a row
+  hidden by `where` still counts.
+  After the review: without a start the period sum is the balance itself,
+  not folded a second time; a currency with no line since `from` is not
+  listed in `periodBalance` (so it may list fewer currencies than
+  `balance`), and the docs say to pair the two by currency.
+- **Tests:** `the_period_balance_starts_at_zero_on_from` (lines before, on
+  and after `from` in two currencies, and a third with lines only before
+  it, missing from `periodBalance`: oldest and newest first, `where`,
+  without `from`, and with `subaccounts`, each account its own).
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R162 to
+  WU-R164, 3 of 3 bite. WU-R162 re-anchored after the review, bites.
+- **Review:** no Important finding. From its nits: the currencies a period
+  has no line in, documented and tested; no second fold without a start;
+  the CHANGELOG says `exact` now covers both figures; the fold's closure
+  renamed `figures`. Left: nothing pins `exact` turning false for the
+  period sum alone (one closure reports both); the curl and Insomnia
+  examples do not ask for `periodBalance` (nor for 6b's and 3b's fields).
+- **Departures from the plan:** none.
+- **Gate:** `scripts/gate.sh` — 1,857 passed, 0 failed, 0 ignored, on the
+  final state.
+- **Commit:** 701b161 (on dc63d84), with the 0.7.0 release preparation: e87d784, then a01440e, were amended into it.
+
+## 2026-12-02 — 0.7.0: the release preparation
+
+- **What changed:** version 0.7.0 in `Cargo.toml` (`Cargo.lock` follows)
+  and the installer's `RELEASE_VERSION`, and the README's version samples.
+  CHANGELOG: *Unreleased* became `[0.7.0] — 2026-12-02`, with its summary,
+  status (pilot; three exceptions to additive: `journal`'s shared order,
+  `exact` covering `periodBalance`, and the timeout ending long reads on
+  time), how to upgrade and its known limits;
+  a new empty *Unreleased*. `docs/OPERATIONS.md`: *To 0.7.0*, from 0.6.0
+  and from 0.5.0 (no config key, no installer change, no new record kind;
+  two files of the bank node gain fields; rolling back), and a note on
+  *To 0.6.0* that it shipped no files.
+- **Decisions (maintainer, 2026-12-02):** no 0.6.0 with files; its tag
+  stays on dee54ce; 0.7.0 is cut from main.
+- **Checked here:** since dee54ce nothing changed in `deploy/`, the
+  Dockerfiles, the config keys (`config.rs`) or `docs/OPERATIONS.md`; the
+  bank inbox and bank descriptions read older files (`serde(default)`) and
+  carry no `deny_unknown_fields`, so an older node reads theirs.
+- **Review:** one finding fixed before the commit, a release note that was
+  wrong: since unit 18 the request timeout ends a long read on time
+  (`408`), where a read that held its worker used to finish and answer
+  late (tower-http's timeout polls its sleep before the handler); unit
+  18's CHANGELOG said "as before". The status now names it as a third
+  exception to additive, *Fixed* says it, the 256 limit says the wait
+  counts against the timeout, and *To 0.7.0* says a low timeout with heavy
+  reads may need raising. From its nits: *To 0.6.0* and the 0.6.0
+  CHANGELOG no longer send a reader to `--version 0.6.0` (no files); rate
+  limits per key named the node's change, not the installer's; the rollback
+  note says it is for files kept rather than restored from the backup; a
+  sync brings balances back only for the accounts it lists.
+- **For the release (maintainer):** `scripts/release.sh --previous <a 0.5.0
+  gl-node>` from the main folder, on the commit of this step: the
+  rehearsal from 0.5.0 is the upgrade every 0.5.0 server makes (its test
+  config uses only keys 0.5.0 knows; it does not touch the bank node's
+  files, whose rollback rests on their serde defaults). Without
+  `--previous`, every other check still runs.
+- **Gate:** `scripts/gate.sh` — 1,857 passed, 0 failed, 0 ignored, on the
+  final state (recorded here after the commit, so `release.sh` found that
+  pass and skipped its gate).
+- **Commit:** 701b161 (on dc63d84), with unit 6c.
+
+## 2026-12-02 — 0.7.0: the audit's curve25519-dalek advisory
+
+- **What happened:** `scripts/release.sh` on 701b161 skipped the gate (it
+  had passed on that tree) and stopped at `cargo audit`: RUSTSEC-2026-0620,
+  a scalar multiplication bug in curve25519-dalek's AVX-512 (IFMA)
+  backend, published 2026-11-29, in 4.1.3 (`security`'s ed25519-dalek 2.2:
+  the ledger's own signatures) and 5.0.0 (iroh's ed25519-dalek 3). Fixed
+  in >= 5.1.0; no 4.x release.
+- **Decided (maintainer, 2026-12-02):** update the 5.x, ignore the 4.x with
+  its evidence; moving `security` to ed25519-dalek 3 waits for a unit of
+  its own.
+- **What changed:** `Cargo.lock`: curve25519-dalek 5.0.0 to 5.1.0 (a
+  compatible update, nothing else moved). `.cargo/audit.toml`: an entry for
+  RUSTSEC-2026-0620, for what is left (4.1.3), under the file's rule (only
+  what is provably not compiled), with its evidence, the commands that
+  show it, and when to retire it. CHANGELOG `[0.7.0]`, *Security*. Also
+  here: 701b161 recorded for unit 6c and the release preparation (the
+  amends had made e87d784 and a01440e stale).
+- **The evidence:** 4.1.3 compiles its AVX-512 backend only under
+  `cfg(nightly)`, which its build script sets on a nightly rustc alone;
+  5.x's only when AVX-512 target features are on at build time. Every
+  build here is stable (`rust:1.91-slim` in both Dockerfiles; 1.97.1 on
+  the release machine) and sets no `RUSTFLAGS`, `target-cpu` or
+  `target-feature`; the build scripts' output here chose `serial`, with no
+  `nightly`. `cargo audit` then finds no vulnerability; four allowed
+  warnings remain (`chrono` and `paste` unmaintained, `rustix` 1.1.4
+  unsound, `pin-project-lite` 0.2.17 yanked).
 - **Gate:** pending.
 - **Commit:** pending.

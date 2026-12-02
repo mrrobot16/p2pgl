@@ -47,7 +47,7 @@ You'll see:
 ```
 INFO  loading configuration path=gl-node.config.json
 INFO  generated a new API key; clients send the file's contents as the X-Api-Key header (H-01) path=./data/api.key
-INFO  gl-node starting address=127.0.0.1:4000 version=0.6.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
+INFO  gl-node starting address=127.0.0.1:4000 version=0.7.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
 ```
 
 Every `/graphql` request needs that key in an `X-Api-Key` header — see [Using Auth](#using-auth). The first boot writes it to `./data/api.key` (readable by your account only); later boots read it back.
@@ -156,7 +156,7 @@ Response (a loopback node with no proxy in front, or any node with a valid `X-Ap
   "status": "ok",
   "heads": 0,
   "peers": 0,
-  "version": "0.6.0"
+  "version": "0.7.0"
 }
 ```
 
@@ -557,6 +557,13 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 - **`balance`** is the account's, per currency, just after the row: every
   line of the account up to it, from the first entry, whatever `from`,
   `to`, `where` or the order. `exact` says whether every figure is (T76).
+- **`periodBalance`** (011 unit 6c, a P&L Detail's *Balance*) is the
+  account's running sum from `from`: zero just before it, so the first row
+  of the period carries its own amount, then on like `balance`, per
+  currency, whatever `where` or the order. A currency with no line since
+  `from` is not listed, so it may list fewer currencies than `balance`:
+  pair the two by currency, not by place. Without `from` it equals
+  `balance`. `exact` covers it too.
 - **`where`**: rows carrying every `{ key, value }` given. A line's own
   value for a key decides; a line without the key takes the entry's, so a
   `ui-dim-project` on a line overrides the entry's. The node's own

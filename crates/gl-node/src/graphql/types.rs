@@ -163,7 +163,15 @@ pub struct RegisterRow {
     /// line of the account up to and including this one, from its first
     /// entry, whatever `from`, `where` or the order.
     pub balance: Vec<Amount>,
-    /// `true` when every figure in `balance` is exact (T76).
+    /// The account's running sum of its lines from `from` up to and including
+    /// this row, per currency, sorted (011 unit 6c, a P&L Detail's balance):
+    /// zero just before `from`; a currency with no line since `from` is not
+    /// listed, so it may list fewer currencies than `balance` (pair them by
+    /// currency, not by place). Without `from`, the same as `balance`.
+    /// Whatever `where` or the order.
+    pub period_balance: Vec<Amount>,
+    /// `true` when every figure in `balance` and `periodBalance` is exact
+    /// (T76).
     pub exact: bool,
     /// The entry's other accounts, sorted, each once (the split column).
     pub other_accounts: Vec<String>,

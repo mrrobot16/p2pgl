@@ -176,7 +176,12 @@ pub struct RegisterLine<'a> {
     /// The account's balance just after this line, per currency, as
     /// reported (T76).
     pub balance: CurrencyBalances,
-    /// Whether every figure in `balance` equals its exact sum.
+    /// The account's running sum from the period's start, as `balance` is
+    /// folded (011 unit 6c, [`ReadModel::try_register_lines_from`]); empty on
+    /// a line before the start.
+    pub period_balance: CurrencyBalances,
+    /// Whether every figure in `balance` and `period_balance` equals its
+    /// exact sum.
     pub exact: bool,
 }
 
@@ -1297,6 +1302,18 @@ impl ReadModel {
     /// per currency, and reported once per row (T76); refused with
     /// [`OutOfRange`] if any figure is.
     pub fn try_register_lines(&self, account: &str) -> Result<Vec<RegisterLine<'_>>, OutOfRange> {
+        self.try_register_lines_from(account, None)
+    }
+
+    /// [`Self::try_register_lines`], each line also with the account's
+    /// running sum from `period_start` (011 unit 6c): zero before it, folded
+    /// as the balance is, from the first line dated on or after it. Without
+    /// a start, the same as the balance.
+    pub fn try_register_lines_from(
+        &self,
+        account: &str,
+        period_start: Option<NaiveDate>,
+    ) -> Result<Vec<RegisterLine<'_>>, OutOfRange> {
         let Some(identifiers) = self.account_postings.get(account) else {
             return Ok(Vec::new());
         };
@@ -1312,9 +1329,11 @@ impl ReadModel {
         // would print a cancelled finer scale (`100 + 19.99 - 19.99` as
         // `100.00`, where the sum reads `100`; review).
         let mut running: BTreeMap<String, ExactSum> = BTreeMap::new();
+        let mut period: BTreeMap<String, ExactSum> = BTreeMap::new();
         let mut out_of_range = false;
         let mut lines = Vec::new();
         for entry in entries {
+            let in_period = period_start.is_some_and(|start| entry.transaction.date >= start);
             for (posting_index, posting) in entry.transaction.postings.iter().enumerate() {
                 if posting.account != account {
                     continue;
@@ -1328,20 +1347,36 @@ impl ReadModel {
                     .entry(amount.currency.clone())
                     .or_default()
                     .add(amount.number);
+                if in_period {
+                    period
+                        .entry(amount.currency.clone())
+                        .or_default()
+                        .add(amount.number);
+                }
                 let mut exact = true;
-                let balance = running
-                    .iter()
-                    .map(|(currency, total)| {
-                        let figure = total.exact().figure(&mut out_of_range);
-                        exact &= figure.exact;
-                        (currency.clone(), figure.value)
-                    })
-                    .collect();
+                let mut figures = |sums: &BTreeMap<String, ExactSum>| -> CurrencyBalances {
+                    sums.iter()
+                        .map(|(currency, total)| {
+                            let figure = total.exact().figure(&mut out_of_range);
+                            exact &= figure.exact;
+                            (currency.clone(), figure.value)
+                        })
+                        .collect()
+                };
+                let balance = figures(&running);
+                // Without a start the period is the whole history: the
+                // balance itself, not folded twice.
+                let period_balance = if period_start.is_some() {
+                    figures(&period)
+                } else {
+                    balance.clone()
+                };
                 lines.push(RegisterLine {
                     transaction_identifier: &entry.transaction_identifier,
                     transaction: &entry.transaction,
                     posting_index,
                     balance,
+                    period_balance,
                     exact,
                 });
             }

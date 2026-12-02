@@ -2325,5 +2325,47 @@
         "the_bank_balances_plaid_sends_are_kept"
       ]
     ]
+  },
+  "WU-R162-period-sum-from-first-entry": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            let in_period = period_start.is_some_and(|start| entry.transaction.date >= start);\n",
+    "new": "            let in_period = true || period_start.is_some_and(|start| entry.transaction.date >= start);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_period_balance_starts_at_zero_on_from"
+      ]
+    ]
+  },
+  "WU-R163-period-start-not-passed": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "            .try_register_lines_from(name, from.as_ref().map(|from| from.0))\n",
+    "new": "            .try_register_lines_from(name, None)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_period_balance_starts_at_zero_on_from"
+      ]
+    ]
+  },
+  "WU-R164-period-balance-shows-balance": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        period_balance: amounts_to_graphql(&line.period_balance),\n",
+    "new": "        period_balance: amounts_to_graphql(&line.balance),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_period_balance_starts_at_zero_on_from"
+      ]
+    ]
   }
 }

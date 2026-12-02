@@ -30,4 +30,31 @@ ignore = [
     # command above starts printing a tree (which would mean something in the
     # workspace turned the feature on and the advisory became live).
     "RUSTSEC-2026-0235",
+
+    # RUSTSEC-2026-0620 — curve25519-dalek, a scalar multiplication bug in the
+    # AVX-512 (IFMA) backend. Fixed in >= 5.1.0, with no 4.x release.
+    #
+    # 5.x (iroh's ed25519-dalek 3) is on 5.1.0, fixed (0.7.0's preparation).
+    # What is left is 4.1.3, through `security`'s ed25519-dalek 2.2 (the
+    # ledger's own signatures): LIVE as a dependency, but its AVX-512 backend
+    # is NOT COMPILED. In 4.1.3 that backend is behind `cfg(nightly)`
+    # (`src/backend/mod.rs`, `get_selected_backend`; `src/backend/vector`),
+    # and its build script sets `nightly` only when rustc's channel is
+    # nightly. Every build here is stable: `rust:1.91-slim` in `Dockerfile`
+    # and `Dockerfile.cross`, stable rustc on the release machine; nothing
+    # sets RUSTFLAGS, `target-cpu` or `target-feature`.
+    #
+    # Reproduce:  cargo tree -i curve25519-dalek@4.1.3 -e normal
+    #             -> ed25519-dalek v2.2.0 -> security (live)
+    #             grep -h 'nightly\|curve25519_dalek_backend' \
+    #               target/*/build/curve25519-dalek-*/output
+    #             -> a backend of "serial" or "simd", never "avx512", and no
+    #                `cargo:rustc-cfg=nightly` line.
+    # (Release builds: the same files under target/release/build.)
+    #
+    # RETIRE THIS ENTRY WHEN: `security` moves to ed25519-dalek 3 (and so
+    # curve25519-dalek >= 5.1), or a build turns on a nightly compiler or
+    # AVX-512 target features (the grep above then shows `nightly` or
+    # "avx512"), which would make the advisory live.
+    "RUSTSEC-2026-0620",
 ]

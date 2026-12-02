@@ -72,6 +72,7 @@ fn row(account: &str, line: &RegisterLine<'_>) -> RegisterRow {
                 .unwrap_or_default(),
         },
         balance: amounts_to_graphql(&line.balance),
+        period_balance: amounts_to_graphql(&line.period_balance),
         exact: line.exact,
         other_accounts: other_accounts.into_iter().map(str::to_owned).collect(),
         entry_metadata: shown_metadata(&transaction.metadata),
@@ -142,7 +143,7 @@ pub(super) async fn register_page(
     let mut lines_by_account = Vec::with_capacity(accounts.len());
     for name in accounts {
         let lines = read_model
-            .try_register_lines(name)
+            .try_register_lines_from(name, from.as_ref().map(|from| from.0))
             .map_err(|error| out_of_range_error("register", error))?;
         lines_by_account.push((name, lines));
     }
@@ -750,6 +751,184 @@ mod tests {
                 3
             ),
             "without subaccounts, the account alone"
+        );
+    }
+
+    /// 011 unit 6c (the UI's step 16, P&L Detail), as the report calls it:
+    /// `periodBalance` is the account's running sum from `from` — zero just
+    /// before it, so the first row on or after `from` carries its own amount —
+    /// per currency, sorted, a currency with no line since `from` not listed,
+    /// while `balance` still counts from the first entry; the same oldest or newest first; `where` hides rows but not
+    /// their amounts from the sum; without `from` the two are the same; with
+    /// `subaccounts`, each account's own.
+    ///
+    /// Bug-catch: WU-R162 (the period sum counted from the first entry),
+    /// WU-R163 (the period sum never told the start), WU-R164 (the period
+    /// sum not shown: the balance in its place).
+    #[tokio::test]
+    async fn the_period_balance_starts_at_zero_on_from() {
+        const PERIOD: &str = "query($account: String!, $subaccounts: Boolean!, $from: Date, \
+            $where: [MetadataMatch!]!, $oldestFirst: Boolean!) { register(account: $account, \
+            subaccounts: $subaccounts, from: $from, where: $where, oldestFirst: $oldestFirst) \
+            { account narration balance { number currency } \
+            periodBalance { number currency } exact } }";
+        let node = node(true, None);
+        for account in ["Assets:Bank", "Income:Sales", "Income:Fees"] {
+            let body = send(&node, OPEN, json!({ "name": account })).await;
+            assert_eq!(body["data"]["openAccount"], true, "{body}");
+        }
+        for (date, narration, amount, currency, other, project) in [
+            (
+                "2026-01-05",
+                "Before",
+                "100.00",
+                "USD",
+                "Income:Sales",
+                "P1",
+            ),
+            (
+                "2026-01-20",
+                "Pound fee",
+                "40.00",
+                "GBP",
+                "Income:Fees",
+                "P1",
+            ),
+            (
+                "2026-02-01",
+                "On from",
+                "30.00",
+                "USD",
+                "Income:Sales",
+                "P1",
+            ),
+            (
+                "2026-02-10",
+                "Euro fee",
+                "50.00",
+                "EUR",
+                "Income:Fees",
+                "P1",
+            ),
+            (
+                "2026-03-01",
+                "Refund",
+                "-20.00",
+                "USD",
+                "Income:Sales",
+                "P2",
+            ),
+        ] {
+            append(
+                &node,
+                date,
+                narration,
+                amount,
+                currency,
+                other,
+                &[],
+                &[("ui-dim-project", project)],
+            )
+            .await;
+        }
+        let rows = |variables: Value| {
+            let node = &node;
+            async move {
+                let mut variables = variables;
+                let defaults = json!({ "account": "Assets:Bank", "subaccounts": false,
+                    "from": "2026-02-01", "where": [], "oldestFirst": true });
+                for (key, value) in defaults.as_object().expect("defaults") {
+                    variables
+                        .as_object_mut()
+                        .expect("variables")
+                        .entry(key.clone())
+                        .or_insert(value.clone());
+                }
+                let body = send(node, PERIOD, variables).await;
+                body["data"]["register"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("register: {body}"))
+                    .iter()
+                    .map(|row| {
+                        assert_eq!(row["exact"], true, "{row}");
+                        let figures = |field: &str| -> Vec<String> {
+                            row[field]
+                                .as_array()
+                                .expect("figures")
+                                .iter()
+                                .map(|amount| {
+                                    format!(
+                                        "{} {}",
+                                        amount["number"].as_str().expect("number"),
+                                        amount["currency"].as_str().expect("currency")
+                                    )
+                                })
+                                .collect()
+                        };
+                        (
+                            row["narration"].as_str().expect("narration").to_owned(),
+                            figures("balance"),
+                            figures("periodBalance"),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        let row = |narration: &str, balance: &[&str], period: &[&str]| {
+            (
+                narration.to_owned(),
+                balance
+                    .iter()
+                    .map(|figure| (*figure).to_owned())
+                    .collect::<Vec<_>>(),
+                period
+                    .iter()
+                    .map(|figure| (*figure).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let oldest = vec![
+            row("On from", &["40.00 GBP", "130.00 USD"], &["30.00 USD"]),
+            row(
+                "Euro fee",
+                &["50.00 EUR", "40.00 GBP", "130.00 USD"],
+                &["50.00 EUR", "30.00 USD"],
+            ),
+            row(
+                "Refund",
+                &["50.00 EUR", "40.00 GBP", "110.00 USD"],
+                &["50.00 EUR", "10.00 USD"],
+            ),
+        ];
+        assert_eq!(
+            rows(json!({})).await,
+            oldest,
+            "from zero on `from`, a currency with no line since not listed; \
+             balance from the first entry"
+        );
+        let mut newest = oldest.clone();
+        newest.reverse();
+        assert_eq!(rows(json!({ "oldestFirst": false })).await, newest);
+        assert_eq!(
+            rows(json!({ "where": [{ "key": "ui-dim-project", "value": "P2" }] })).await,
+            vec![row(
+                "Refund",
+                &["50.00 EUR", "40.00 GBP", "110.00 USD"],
+                &["50.00 EUR", "10.00 USD"]
+            )],
+            "the rows where hides still count"
+        );
+        for (narration, balance, period) in rows(json!({ "from": null })).await {
+            assert_eq!(balance, period, "{narration}: without from, the balance");
+        }
+        assert_eq!(
+            rows(json!({ "account": "Income", "subaccounts": true })).await,
+            vec![
+                row("Euro fee", &["-50.00 EUR", "-40.00 GBP"], &["-50.00 EUR"]),
+                row("On from", &["-130.00 USD"], &["-30.00 USD"]),
+                row("Refund", &["-110.00 USD"], &["-10.00 USD"]),
+            ],
+            "each account's own: Income:Fees, then Income:Sales"
         );
     }
 }
