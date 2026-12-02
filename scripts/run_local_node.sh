@@ -10,7 +10,9 @@
 #                   .gitignore keeps out of git): GL_NODE_PLAID_CLIENT_ID,
 #                   GL_NODE_PLAID_SECRET and GL_NODE_SECRETS_KEY for Plaid.
 #                   It must be readable by you alone (chmod 600).
-#   --config FILE   the node's config (default: gl-node.local.json).
+#   --config FILE   the node's config (default: config/gl-node.local.json;
+#                   config/gl-node.public-test.json makes the node public,
+#                   to try what a stranger sees: run it with GL_NODE_API_KEY).
 #   BINARY          the gl-node to run (default: the newest release in
 #                   releases/ for this machine, else target/release/gl-node).
 #   --source        build the working tree (cargo build -p gl-node, a debug
@@ -33,7 +35,7 @@ cd "$(dirname "$0")/.."
 fail() { printf 'run_local_node: %s\n' "$*" >&2; exit 1; }
 
 env_file=.env
-config=gl-node.local.json
+config=config/gl-node.local.json
 binary="" from_source="" watch="" no_strangers="" no_request_log=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -43,7 +45,7 @@ while [[ $# -gt 0 ]]; do
     --watch) from_source=1; watch=1; shift ;;
     --no-strangers) no_strangers=1; shift ;;
     --no-request-log) no_request_log=1; shift ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     -*) fail "unknown option $1 (see --help)" ;;
     *) [[ -z "$binary" ]] || fail "one binary only"; binary=$1; shift ;;
   esac

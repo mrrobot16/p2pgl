@@ -517,6 +517,7 @@ mod tests {
                 peer_registry,
                 public_bind: false,
                 finished_at: chrono::Utc::now(),
+                version_to_strangers: false,
                 authentication: AuthenticationState {
                     enabled: false,
                     api_key: String::new(),

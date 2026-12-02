@@ -1185,4 +1185,65 @@ to commit. The commit hash is filled in once the maintainer has committed.
   so).
 - **Gate:** `scripts/gate.sh` — 1,858 passed, 0 failed, 0 ignored, on the
   final state.
+- **Commit:** 2a5c608 (on afad5b7).
+
+## 2026-12-02 — Unit 8b: a public node may show its version without a key
+
+- **What changed:** `http.healthShowsVersion` (`HttpConfiguration`, default
+  `false`) reaches each ledger through `NodeSettings.health_shows_version`
+  and becomes `HealthState.version_to_strangers`; the keyless branch of
+  `health_handler` then fills `version`, and nothing else. README
+  *Configuration* (a table row) and *Health Check*; `docs/api/curl/health.md`;
+  CHANGELOG *Unreleased, Added*. After the review, `deploy/install/install.sh`:
+  `health_answer_ok`, in the installer and, word for word, in the
+  `openledger` command, takes exactly `{"status":"ok"}` or
+  `{"status":"ok","version":"…"}` and nothing more; an installer run's last
+  check of `/health` through Caddy and `openledger node-endpoint`'s Caddy
+  restart use it (they compared with the bare answer alone).
+  Also, at the maintainer's request: the local configs in `config/` with the
+  others there — `gl-node.local.json` moved to `config/gl-node.local.json`
+  (`scripts/run_local_node.sh`'s default and the README follow), and
+  `config/gl-node.public-test.json`, new: a node that counts as public
+  (`trustedProxies` 127.0.0.1) with the switch on, to try locally what a
+  stranger sees (`GL_NODE_API_KEY` set, as a public node needs).
+  `gl-node.config.json` stays in the root (the binary's default name), the
+  `deploy/` templates with the deploy files.
+- **Decisions (maintainer, 2026-12-02):** a config switch, off by default
+  (L-09 holds unless an operator turns it on), and the version only (the
+  start times, heads and peers stay behind a key).
+- **Choices made here:** the name `http.healthShowsVersion`, per node like
+  the other `http` keys. A new config key: an older node refuses a config
+  that has it (`deny_unknown_fields`), which the CHANGELOG says; the next
+  release's *To …* in `docs/OPERATIONS.md` will say to take it out before
+  rolling back.
+- **Tests:** `a_public_node_may_show_its_version_without_a_key` (on: no key
+  and a wrong key get `{status, version}` and nothing else, a valid key
+  everything; off: the bare answer); `health_shows_version_is_off_unless_turned_on`
+  (config: off by default, with or without an `http` section, read when
+  set); `the_health_version_switch_reaches_each_ledger` (a started
+  ledger's health state carries the node's setting, off and on).
+  `the_installer_takes_the_version_alone_from_a_keyless_health` (the two
+  copies the same; the function, run in bash, takes the two answers and
+  refuses a detail field, an empty version, a trailing space, a second line;
+  both checks call it).
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R169 to
+  WU-R172, 4 of 4 bite. After the review, WU-R173 to WU-R175 (the check
+  loosened, and each call back to the bare answer), 3 of 3 bite; WU-R94
+  (`land`'s sync) re-anchored past the new function, bites.
+- **Review:** one Important, fixed: with the switch on, an installed server
+  could not be upgraded nor its node endpoint turned on or off — the
+  installer compared `/health` through Caddy with the bare answer alone, so
+  an upgrade reported a healthy node as failed and left it "UPGRADE NOT
+  FINISHED". Now `health_answer_ok`, as above. From its nits: the doc
+  comments of `HealthResponse` and `health_handler` name the version-only
+  answer; the README's line reflowed. Left: `scripts/rehearse_install.sh`
+  still expects the bare answer, right for a rehearsal that never sets the
+  key; the config's `health_shows_version` is `version_to_strangers` in the
+  health state.
+- **Departures from the plan:** `docs/OPERATIONS.md` does not yet say to
+  take the key out before rolling back: the next release's *To …* will (the
+  generic *Rolling back* step 4, "remove config keys the previous release
+  does not know", covers it meanwhile).
+- **Gate:** `scripts/gate.sh` — 1,862 passed, 0 failed, 0 ignored, on the
+  final state.
 - **Commit:** pending.

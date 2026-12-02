@@ -11,8 +11,9 @@ use tokio::sync::RwLock;
 
 /// Response body for `GET /health` (§2.9).
 ///
-/// The three detail fields are optional so the same type can serialize both
-/// shapes L-09 needs: the full body, and a bare `{"status":"ok"}` with the
+/// The detail fields are optional so the same type can serialize every shape
+/// L-09 needs: the full body, a bare `{"status":"ok"}`, and (011 unit 8b,
+/// `http.healthShowsVersion`) `{"status":"ok","version":…}`, with the other
 /// detail keys **absent** rather than null/zero — an absent key cannot be
 /// mistaken for "this node has no peers".
 #[derive(Debug, Serialize)]
@@ -72,6 +73,9 @@ pub struct HealthState {
     /// When this company's ledger finished starting (011 unit 8): set as its
     /// health state is built, at the end of its start.
     pub finished_at: chrono::DateTime<chrono::Utc>,
+    /// `http.healthShowsVersion` (011 unit 8b): a public node tells a caller
+    /// without a key its version, and nothing more.
+    pub version_to_strangers: bool,
 }
 
 /// Handler for `GET /health`.
@@ -87,8 +91,9 @@ pub struct HealthState {
 ///   there), and it keeps the endpoint useful for the operator running
 ///   `curl localhost:3000/health`.
 /// * **public** (a non-loopback bind, or a proxy in front, even on the same
-///   host) — `{"status":"ok"}` and nothing else, unless the
-///   request carries a valid `X-Api-Key`. Version, head count, peer count and
+///   host) — `{"status":"ok"}` and nothing else (or the version too, with
+///   `http.healthShowsVersion`: 011 unit 8b), unless the request carries a
+///   valid `X-Api-Key`. Version, head count, peer count and
 ///   the start times are reconnaissance: the version names the exact build to
 ///   look up advisories for, heads/peers report mesh size and write activity,
 ///   and `startAt`/`finishedAt` say when the node was last restarted (and so
@@ -106,13 +111,17 @@ pub async fn health_handler(
     let detailed =
         !state.public_bind || state.authentication.authenticate(&headers).await.is_some();
     if !detailed {
+        // 011 unit 8b: the version alone, when the operator chose to show it
+        // (`http.healthShowsVersion`); off, L-09's bare answer.
         return (
             StatusCode::OK,
             Json(HealthResponse {
                 status: "ok".to_owned(),
                 heads: None,
                 peers: None,
-                version: None,
+                version: state
+                    .version_to_strangers
+                    .then(|| env!("CARGO_PKG_VERSION").to_owned()),
                 start_at: None,
                 finished_at: None,
             }),
@@ -197,6 +206,7 @@ mod tests {
             peer_registry: p2p::node::PeerRegistry::new(),
             public_bind: false,
             finished_at: chrono::Utc::now(),
+            version_to_strangers: false,
             authentication: crate::auth::AuthenticationState {
                 enabled: false,
                 api_key: String::new(),
@@ -231,6 +241,15 @@ mod tests {
 
     /// A `/health` router over a one-directive ledger, with the L-09 knobs.
     fn health_application(public_bind: bool, api_key: &str) -> (tempfile::TempDir, Router) {
+        health_application_with(public_bind, api_key, false)
+    }
+
+    /// [`health_application`] with `http.healthShowsVersion` as given (011 unit 8b).
+    fn health_application_with(
+        public_bind: bool,
+        api_key: &str,
+        version_to_strangers: bool,
+    ) -> (tempfile::TempDir, Router) {
         let directory = tempfile::tempdir().unwrap();
         let bean_path = directory.path().join("test.bean");
         std::fs::write(&bean_path, "2024-01-01 open Assets:Cash USD\n").unwrap();
@@ -241,6 +260,7 @@ mod tests {
             peer_registry: p2p::node::PeerRegistry::new(),
             public_bind,
             finished_at: chrono::Utc::now(),
+            version_to_strangers,
             authentication: crate::auth::AuthenticationState {
                 enabled: !api_key.is_empty(),
                 api_key: api_key.to_owned(),
@@ -353,6 +373,40 @@ mod tests {
         assert!(
             stranger.get("startAt").is_none() && stranger.get("finishedAt").is_none(),
             "never to a stranger on a public node: {stranger}"
+        );
+    }
+
+    /// 011 unit 8b: with `http.healthShowsVersion` on, a public node tells a
+    /// caller without a key (or with a wrong one) its version and nothing
+    /// more — the start times, heads and peers still need a key; a valid key
+    /// still gets everything. Off, the bare answer stands (the L-09 tests).
+    ///
+    /// Bug-catch: WU-R170 (the switch ignored), WU-R171 (the rest of the
+    /// detail shown with the version).
+    #[tokio::test]
+    async fn a_public_node_may_show_its_version_without_a_key() {
+        let key = "a-real-api-key-at-least-16-bytes";
+        let (_directory, router) = health_application_with(true, key, true);
+        for wrong in [None, Some("not-the-key")] {
+            let body = health_body(router.clone(), wrong).await;
+            let object = body.as_object().expect("a JSON object");
+            assert_eq!(
+                object.keys().collect::<Vec<_>>(),
+                vec!["status", "version"],
+                "the version and nothing more: {body}"
+            );
+            assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        }
+        let keyed = health_body(router, Some(key)).await;
+        for field in ["heads", "peers", "version", "startAt", "finishedAt"] {
+            assert!(keyed.get(field).is_some(), "{field} with a key: {keyed}");
+        }
+
+        let (_directory, router) = health_application_with(true, key, false);
+        assert_eq!(
+            health_body(router, None).await,
+            serde_json::json!({ "status": "ok" }),
+            "off: L-09's bare answer"
         );
     }
 

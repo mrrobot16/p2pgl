@@ -16,6 +16,15 @@ break compatibility.
   also when the company does. Shown where `version` is: on a
   loopback node, or with a valid `X-Api-Key` (L-09); a stranger on a public
   node still gets `{"status":"ok"}` alone. README *Health Check*.
+- **`http.healthShowsVersion`** (011 unit 8b), off by default: when on, a
+  public node's `/health` without a key answers `{ "status": "ok",
+  "version": "…" }`; the start times, heads and peers still need a key.
+  Off, L-09's bare answer stands. The installer's checks of `/health`
+  through Caddy (an installer run's last, `openledger node-endpoint`'s)
+  accept exactly that answer or the bare one, so a node with the switch on
+  can be upgraded. A new config key: a node older than this release refuses
+  a config that has it, so take it out before rolling back. README
+  *Configuration* and *Health Check*.
 
 ## [0.7.0] — 2026-12-02
 

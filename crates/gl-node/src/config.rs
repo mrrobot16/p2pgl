@@ -295,6 +295,13 @@ pub struct HttpConfiguration {
     /// GraphQL requests a minute per key and per address (011 unit 2c).
     #[serde(default)]
     pub rate_limit: RateLimitConfiguration,
+
+    /// Whether a public node's `/health` tells a caller without a key its
+    /// version (011 unit 8b). Off: L-09, the bare `{"status":"ok"}`. On: the
+    /// version too, nothing else (the start times, heads and peers still need
+    /// a key).
+    #[serde(default)]
+    pub health_shows_version: bool,
 }
 
 /// `http.rateLimit` (011 unit 2c): GraphQL requests a minute. A caller a
@@ -345,6 +352,7 @@ impl Default for HttpConfiguration {
             maximum_connections_per_ip: default_maximum_connections_per_ip(),
             maximum_requests_per_ledger: default_maximum_requests_per_ledger(),
             rate_limit: RateLimitConfiguration::default(),
+            health_shows_version: false,
         }
     }
 }
@@ -3623,6 +3631,34 @@ mod tests {
         );
     }
 
+    /// 011 unit 8b: `http.healthShowsVersion` is off unless the config turns it
+    /// on (L-09 holds by default), and is read when it does.
+    ///
+    /// Bug-catch: WU-R169 (the switch on by default).
+    #[test]
+    fn health_shows_version_is_off_unless_turned_on() {
+        let shows = |http: &str| {
+            let file = write_temporary_configuration(&format!(
+                r#"{{ "ledgerPath": "./data/ledger.bean", "http": {{ {http} }} }}"#
+            ));
+            NodeConfiguration::load_from_path(&file.path().to_path_buf())
+                .unwrap_or_else(|error| panic!("{http}: {error}"))
+                .http
+                .health_shows_version
+        };
+        assert!(!shows(""), "off by default");
+        assert!(shows(r#""healthShowsVersion": true"#));
+        assert!(!shows(r#""healthShowsVersion": false"#));
+        let file = write_temporary_configuration(r#"{ "ledgerPath": "./data/ledger.bean" }"#);
+        assert!(
+            !NodeConfiguration::load_from_path(&file.path().to_path_buf())
+                .expect("loads")
+                .http
+                .health_shows_version,
+            "off with no http section"
+        );
+    }
+
     /// 011 unit 2c: `http.rateLimit` defaults to 120 requests a minute per key
     /// and 60 per address, takes either from 10 to 6,000, and refuses a value
     /// outside that or a field it does not know at boot.
@@ -6039,6 +6075,74 @@ mod tests {
     fn installer_text() -> String {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         std::fs::read_to_string(root.join("deploy/install/install.sh")).expect("install.sh")
+    }
+
+    /// 011 unit 8b (found in review): the installer and the `openledger`
+    /// command judge `/health`'s keyless answer through Caddy with one
+    /// function, word for word in both: exactly `{"status":"ok"}`, or with the
+    /// version alone (a node with `http.healthShowsVersion`); a detail field,
+    /// an empty version, a trailing space or a second line fails it, so it
+    /// still proves a stranger learns nothing more. Both checks that read it —
+    /// an installer run's last, and `openledger node-endpoint`'s Caddy restart
+    /// — use it, so a node with the switch on can be upgraded.
+    ///
+    /// Bug-catch: WU-R173 (the check loosened to any answer with "ok"),
+    /// WU-R174 (the node endpoint's restart back to the bare answer only),
+    /// WU-R175 (an installer run's last check back to the bare answer only).
+    #[test]
+    fn the_installer_takes_the_version_alone_from_a_keyless_health() {
+        let text = installer_text();
+        let start = text
+            .lines()
+            .position(|line| line.starts_with("health_answer_ok() {"))
+            .expect("install.sh defines health_answer_ok");
+        let mut lines: Vec<&str> = text
+            .lines()
+            .skip(start)
+            .take_while(|line| *line != "}")
+            .collect();
+        lines.push("}");
+        let function = lines.join("\n");
+        assert_eq!(
+            text.matches(&format!("{function}\n")).count(),
+            2,
+            "the installer's copy and the command's, word for word"
+        );
+        let judged = |body: &str| {
+            std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!("{function}\nhealth_answer_ok \"$1\""))
+                .arg("bash")
+                .arg(body)
+                .status()
+                .expect("bash runs")
+                .success()
+        };
+        for body in [
+            r#"{"status":"ok"}"#,
+            r#"{"status":"ok","version":"0.8.0"}"#,
+            r#"{"status":"ok","version":"0.8.0-rc.1"}"#,
+        ] {
+            assert!(judged(body), "taken: {body}");
+        }
+        for body in [
+            r#"{"status":"ok","heads":0}"#,
+            r#"{"status":"ok","version":"0.8.0","heads":1}"#,
+            r#"{"status":"ok","version":"0.8.0","startAt":"x"}"#,
+            r#"{"status":"ok","version":""}"#,
+            r#"{"status":"ok"} "#,
+            "{\"status\":\"ok\"}\nmore",
+            "",
+            "ok",
+        ] {
+            assert!(!judged(body), "refused: {body:?}");
+        }
+        for call in [
+            r#"health_answer_ok "$(https_health)" && return 0"#,
+            r#"health_answer_ok "$health" \"#,
+        ] {
+            assert!(text.contains(call), "install.sh lacks {call}");
+        }
     }
 
     /// The lines of `text` after the one that is `opener`, up to `EOF`.

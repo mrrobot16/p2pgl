@@ -1,6 +1,6 @@
 # Health
 
-GET /health answers anyone; the detail (version, heads, peers, and the start times `startAt` and `finishedAt`) needs a key on a public node.
+GET /health answers anyone; the detail (version, heads, peers, and the start times `startAt` and `finishedAt`) needs a key on a public node, except the version where the node sets `http.healthShowsVersion`.
 
 Set the variables first: [README](README.md).
 

@@ -825,6 +825,7 @@ pub(crate) mod test_node {
                 public_bind: false,
                 authentication: authentication.clone(),
                 finished_at: chrono::Utc::now(),
+                version_to_strangers: false,
             };
             ledgers.insert_parts(name, schema, authentication, health, false);
             shared.push(ledger);
@@ -1292,6 +1293,7 @@ mod tests {
             public_bind: false,
             authentication: authentication.clone(),
             finished_at: chrono::Utc::now(),
+            version_to_strangers: false,
         };
         ledgers.insert_parts("default", schema, authentication, health, false);
         ledgers

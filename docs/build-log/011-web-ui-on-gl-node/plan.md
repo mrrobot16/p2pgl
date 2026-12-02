@@ -1208,6 +1208,23 @@ node's life, the gap being how long the company took to start; shown where
   with a key on a public one, absent without; `startAt` no later than
   `finishedAt`; the same on two calls (not the time of the call).
 
+## Unit 8b: a public node may show its version without a key
+
+Asked by the maintainer (2026-12-02): `/health`'s version, without a key,
+on his public nodes. Decided: a config switch, off by default, so L-09
+holds unless an operator turns it on; the version only — `startAt`,
+`finishedAt`, `heads` and `peers` stay behind a key.
+
+- **`http.healthShowsVersion`** (boolean, default `false`): when `true`, a
+  public node's keyless `/health` is `{ "status": "ok", "version": "…" }`.
+  With a key, or on a loopback node, nothing changes (everything is shown).
+- **A new config key:** a node older than the release that adds it refuses
+  a config that has it (`deny_unknown_fields`); `docs/OPERATIONS.md` says to
+  take it out before rolling back.
+- **Proof:** tests on the handler: a public node with the switch off still
+  answers `{"status":"ok"}` alone; on, `{status, version}` and nothing else;
+  with a key, everything; the config reads the key, false by default.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

@@ -1362,6 +1362,7 @@ pub(crate) mod test_node {
             operator_key: OPERATOR.to_owned(),
             graphiql: false,
             public_bind: false,
+            health_shows_version: false,
             node_identifiers: NodeIdentifiers::default(),
             plaid,
         };

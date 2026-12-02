@@ -1360,8 +1360,8 @@
   },
   "WU-R94-installer-land-renames-before-sync": {
     "file": "deploy/install/install.sh",
-    "old": "  chmod \"$3\" \"$1\" && sync \"$1\" && mv -f \"$1\" \"$2\" && sync \"$(dirname \"$2\")\"\n}\n\nusage=",
-    "new": "  chmod \"$3\" \"$1\" && mv -f \"$1\" \"$2\" && sync \"$(dirname \"$2\")\"\n}\n\nusage=",
+    "old": "  chmod \"$3\" \"$1\" && sync \"$1\" && mv -f \"$1\" \"$2\" && sync \"$(dirname \"$2\")\"\n}\n\n# 011 unit 8b: /health",
+    "new": "  chmod \"$3\" \"$1\" && mv -f \"$1\" \"$2\" && sync \"$(dirname \"$2\")\"\n}\n\n# 011 unit 8b: /health",
     "runs": [
       [
         "-p",
@@ -2421,6 +2421,104 @@
         "--bin",
         "gl-node",
         "health_says_when_the_node_started_and_its_books_were_ready test_public_bind_unauthenticated_health_is_minimal"
+      ]
+    ]
+  },
+  "WU-R169-health-version-switch-on-by-default": {
+    "file": "crates/gl-node/src/config.rs",
+    "old": "            health_shows_version: false,\n",
+    "new": "            health_shows_version: true,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "health_shows_version_is_off_unless_turned_on"
+      ]
+    ]
+  },
+  "WU-R170-health-version-switch-ignored": {
+    "file": "crates/gl-node/src/health.rs",
+    "old": "                version: state\n                    .version_to_strangers\n                    .then(|| env!(\"CARGO_PKG_VERSION\").to_owned()),\n",
+    "new": "                version: state\n                    .version_to_strangers\n                    .then(|| env!(\"CARGO_PKG_VERSION\").to_owned())\n                    .filter(|_| false),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_public_node_may_show_its_version_without_a_key"
+      ]
+    ]
+  },
+  "WU-R171-health-detail-shown-with-version": {
+    "file": "crates/gl-node/src/health.rs",
+    "old": "                heads: None,\n                peers: None,\n                version: state\n",
+    "new": "                heads: Some(0),\n                peers: None,\n                version: state\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_public_node_may_show_its_version_without_a_key"
+      ]
+    ]
+  },
+  "WU-R172-health-version-switch-left-at-start": {
+    "file": "crates/gl-node/src/ledger_runtime.rs",
+    "old": "        version_to_strangers: node.health_shows_version,\n",
+    "new": "        version_to_strangers: false,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_health_version_switch_reaches_each_ledger"
+      ]
+    ]
+  },
+  "WU-R173-installer-health-check-loosened": {
+    "file": "deploy/install/install.sh",
+    "old": "# (crates/gl-node/src/config.rs) under a Mac's bash 3.2.\nhealth_answer_ok() {  # the body\n  [[ \"$1\" =~ ^\\{\\\"status\\\":\\\"ok\\\"(,\\\"version\\\":\\\"[0-9A-Za-z.+-]+\\\")?\\}$ ]]\n",
+    "new": "# (crates/gl-node/src/config.rs) under a Mac's bash 3.2.\nhealth_answer_ok() {  # the body\n  [[ \"$1\" == *'\"status\":\"ok\"'* ]]\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_installer_takes_the_version_alone_from_a_keyless_health"
+      ]
+    ]
+  },
+  "WU-R174-node-endpoint-restart-bare-health-only": {
+    "file": "deploy/install/install.sh",
+    "old": "        health_answer_ok \"$(https_health)\" && return 0\n",
+    "new": "        [[ \"$(https_health)\" == '{\"status\":\"ok\"}' ]] && return 0\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_installer_takes_the_version_alone_from_a_keyless_health"
+      ]
+    ]
+  },
+  "WU-R175-installer-last-check-bare-health-only": {
+    "file": "deploy/install/install.sh",
+    "old": "health_answer_ok \"$health\" \\\n",
+    "new": "[[ \"$health\" == '{\"status\":\"ok\"}' ]] \\\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_installer_takes_the_version_alone_from_a_keyless_health"
       ]
     ]
   }

@@ -37,6 +37,9 @@ pub(crate) struct NodeSettings {
     /// Whether strangers reach the node (L-09, `/health`): `NodeConfiguration::is_public`,
     /// a non-loopback bind or a TLS terminator in front (005).
     pub public_bind: bool,
+    /// `http.healthShowsVersion` (011 unit 8b): a public node's keyless
+    /// `/health` tells its version.
+    pub health_shows_version: bool,
     /// The node ids of the ledgers started so far, by id, with their ledger's
     /// name (003, decision 1): no two ledgers share a node key.
     pub node_identifiers: NodeIdentifiers,
@@ -909,6 +912,7 @@ async fn start_ledger(
         ledger: shared_ledger,
         peer_registry,
         public_bind: node.public_bind,
+        version_to_strangers: node.health_shows_version,
         authentication: authentication_state.clone(),
         finished_at: chrono::Utc::now(),
     };
@@ -1009,6 +1013,7 @@ mod tests {
             operator_key: "operator-key-for-the-runtime-tests-0123456789".to_owned(),
             graphiql: false,
             public_bind: false,
+            health_shows_version: false,
             node_identifiers: NodeIdentifiers::default(),
             plaid: Arc::default(),
         }
@@ -1084,6 +1089,25 @@ mod tests {
             .await
             .expect("starts with the credentials, the lock released before");
         running.stop().await;
+    }
+
+    /// 011 unit 8b: the node's `http.healthShowsVersion` reaches every
+    /// company's `/health` it starts, off and on.
+    ///
+    /// Bug-catch: WU-R172 (the switch left behind at the start).
+    #[tokio::test]
+    async fn the_health_version_switch_reaches_each_ledger() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let configuration = ledger_at(&directory.path().join("acme.bean"));
+        for shows in [false, true] {
+            let node = NodeSettings {
+                health_shows_version: shows,
+                ..settings()
+            };
+            let running = start("acme", &configuration, &node).await.expect("starts");
+            assert_eq!(running.health.version_to_strangers, shows);
+            running.stop().await;
+        }
     }
 
     /// 003 step 4: stopping a ledger ends every task it started — the file

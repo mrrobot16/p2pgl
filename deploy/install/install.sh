@@ -88,6 +88,15 @@ land() {  # temporary file (in the file's folder), file, mode
   chmod "$3" "$1" && sync "$1" && mv -f "$1" "$2" && sync "$(dirname "$2")"
 }
 
+# 011 unit 8b: /health's answer to a caller without a key, through Caddy —
+# exactly {"status":"ok"}, or with the version alone where the node sets
+# http.healthShowsVersion, and never more (L-09: the stranger learns nothing
+# else). The `openledger` command has the same function; both run in the gate
+# (crates/gl-node/src/config.rs) under a Mac's bash 3.2.
+health_answer_ok() {  # the body
+  [[ "$1" =~ ^\{\"status\":\"ok\"(,\"version\":\"[0-9A-Za-z.+-]+\")?\}$ ]]
+}
+
 usage="usage: sudo bash install.sh --domain NAME --email ADDRESS [--version X.Y.Z] [--binary FILE] [--ssh-port PORT] [--test-tls] [--no-firewall] [--node-endpoint]"
 domain="" email="" version="$RELEASE_VERSION" binary="" ssh_port_given="" test_tls="" firewall=1 node_endpoint=""
 while [[ $# -gt 0 ]]; do
@@ -756,6 +765,11 @@ https_health() {
   fi
   curl -fsS --max-time 10 "${tls[@]}" "https://$DOMAIN/health" 2>&1
 }
+# The installer's own copy, word for word (011 unit 8b): exactly
+# {"status":"ok"}, or with the version alone, and never more.
+health_answer_ok() {  # the body
+  [[ "$1" =~ ^\{\"status\":\"ok\"(,\"version\":\"[0-9A-Za-z.+-]+\")?\}$ ]]
+}
 # 011 unit 2b: the node endpoint, /node/graphql, through Caddy. The file the
 # Caddyfile imports, which this command owns: the installer writes it, off,
 # only when it is missing. The three functions below, up to
@@ -1190,7 +1204,7 @@ $usage" ;;
     caddy_up() {  # Caddy restarted, and https://DOMAIN/health answering through it
       docker compose -f /opt/openledger/compose.yml restart caddy >/dev/null 2>&1 || return 1
       for _ in $(seq 30); do
-        [[ "$(https_health)" == '{"status":"ok"}' ]] && return 0
+        health_answer_ok "$(https_health)" && return 0
         sleep 1
       done
       return 1
@@ -1473,7 +1487,7 @@ for _ in $(seq 90); do
   health=$(curl -fsS --max-time 5 "${curl_tls[@]}" "https://$domain/health" 2>/dev/null) && break
   sleep 2
 done
-[[ "$health" == '{"status":"ok"}' ]] \
+health_answer_ok "$health" \
   || fail "https://$domain/health did not answer with a valid certificate (got: ${health:-nothing}): docker logs openledger-caddy"
 say "  https://$domain/health: $health"
 # This installer, once it has run to the end: what `openledger upgrade

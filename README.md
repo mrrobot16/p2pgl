@@ -189,9 +189,11 @@ an unauthenticated request gets the liveness answer and nothing else:
 Version, head count, peer count and the start times are reconnaissance for
 anyone who can reach the port (a start time says when the node was last
 restarted, and so patched), so they are disclosed only to a caller holding
-the API key — the same
-key `/graphql` requires. The status code is `200` in every case, which is all a
-container health check or load-balancer probe reads.
+the API key, the same key `/graphql` requires. An operator who wants the
+version visible anyway sets `http.healthShowsVersion`: the keyless answer
+then adds `version`, and nothing else; the installer's checks through Caddy
+accept either answer. The status code is `200` in every case, which is all
+a container health check or load-balancer probe reads.
 
 **A bare `{"status":"ok"}` is a healthy node, not a broken one.** The
 detail fields are *absent* rather than null or zero, precisely so an empty
@@ -935,6 +937,7 @@ signing node without it refuses to boot, and the refusal names that remedy.
 | `http.maxRequestsPerLedger` | `64` | GraphQL requests one ledger serves at once; past it the ledger answers `503 LEDGER_BUSY` with `Retry-After`, and the node's other ledgers are unaffected. Counted after the key check, so only callers the ledger accepts take a slot. Each request runs on a thread of the runtime's blocking pool, at most 256 at once on the node (half the pool, which commits and the `.bean` poller also use); past that a request waits its turn, holding no thread. So a long report on one ledger does not hold up the requests of another. `1`–`65536` |
 | `http.rateLimit.perKey` | `120` | GraphQL requests a minute one caller with a key a ledger accepts may make on that ledger: a person (by user id, so a replaced key keeps the budget) or the operator key, whatever address it comes from, so people behind one office address each have their own. Each ledger counts its own; the node endpoint, `/node/graphql`, counts the operator key on its own too. Past it: `429` with `RATE_LIMITED`. `10`–`6000` |
 | `http.rateLimit.perAddress` | `60` | GraphQL requests a minute from one client address (an IPv4 address or an IPv6 /64, behind `trustedProxies` the forwarded one) without a key a ledger accepts: no key, a wrong key, a name not served, all of them on one count whatever ledger name they use. On a node with auth off (no keys to tell callers apart by) every caller is counted this way, on each ledger. `/health` keeps its own 120 a minute. `10`–`6000` |
+| `http.healthShowsVersion` | `false` | On a public node, `/health` without a key adds the node's `version` to its `{"status":"ok"}` (011 unit 8b); `heads`, `peers`, `startAt` and `finishedAt` still need a key. Off, a stranger learns only that the node is up (L-09): a version names the advisories that apply to it. A loopback node, or a caller with a key, sees everything either way. A node older than the release that adds this key refuses a config that has it |
 | `signing.enabled` | `false` | Sign transactions with Ed25519. Forced on when `p2p.enabled`. When on, the node's author id is its key's public half, P2P on or off |
 | `signing.allowWritesWhenEverySignatureFails` | `false` | Accept API writes even when every signature in the history failed at boot (a wrong `meshId` or key); by default they are refused with `EVERY_SIGNATURE_FAILED` (§Mesh identity) |
 | `p2p.enabled` | `false` | Enable Iroh mesh replication |
@@ -1982,7 +1985,7 @@ connected before the URL was set, or before 0.6.0, has none either: run
 To run one on your own machine, put the three secrets in `.env` at the
 repository's root (one `NAME=value` a line: `GL_NODE_PLAID_CLIENT_ID`,
 `GL_NODE_PLAID_SECRET`, `GL_NODE_SECRETS_KEY`; `.gitignore` keeps it out of
-git; `chmod 600 .env`), that config in `gl-node.local.json`, and run
+git; `chmod 600 .env`), that config in `config/gl-node.local.json`, and run
 `scripts/run_local_node.sh`. It refuses an env file others can read or git
 tracks, passes the secrets to the node only, and runs the newest release in
 `releases/`, a binary you name, or with `--source` the working tree, built

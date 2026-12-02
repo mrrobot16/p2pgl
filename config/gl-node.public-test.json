@@ -1,0 +1,7 @@
+{
+  "ledgerPath": "data/blank.bean",
+  "trustedProxies": ["127.0.0.1"],
+  "allowedHosts": ["localhost"],
+  "cors": { "allowedOrigins": ["http://localhost:3000", "http://127.0.0.1:3000"] },
+  "http": { "healthShowsVersion": true }
+}
