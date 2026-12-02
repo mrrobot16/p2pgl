@@ -1067,7 +1067,8 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** none.
 - **Gate:** `scripts/gate.sh` — 1,857 passed, 0 failed, 0 ignored, on the
   final state.
-- **Commit:** 701b161 (on dc63d84), with the 0.7.0 release preparation: e87d784, then a01440e, were amended into it.
+- **Commit:** afad5b7 (on dc63d84), with the 0.7.0 release preparation
+  and its audit fix: e87d784, a01440e and 701b161 were amended into it.
 
 ## 2026-12-02 — 0.7.0: the release preparation
 
@@ -1108,7 +1109,7 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Gate:** `scripts/gate.sh` — 1,857 passed, 0 failed, 0 ignored, on the
   final state (recorded here after the commit, so `release.sh` found that
   pass and skipped its gate).
-- **Commit:** 701b161 (on dc63d84), with unit 6c.
+- **Commit:** afad5b7 (on dc63d84), with unit 6c and the audit fix.
 
 ## 2026-12-02 — 0.7.0: the audit's curve25519-dalek advisory
 
@@ -1137,5 +1138,51 @@ to commit. The commit hash is filled in once the maintainer has committed.
   `nightly`. `cargo audit` then finds no vulnerability; four allowed
   warnings remain (`chrono` and `paste` unmaintained, `rustix` 1.1.4
   unsound, `pin-project-lite` 0.2.17 yanked).
-- **Gate:** pending.
+- **Gate:** `scripts/gate.sh` — 1,857 passed, 0 failed, 0 ignored, on the
+  final state; `release.sh` then skipped its gate on that pass.
+- **Commit:** afad5b7 (on dc63d84), with unit 6c and the release
+  preparation. **Released** as `v0.7.0` (tag on afad5b7, 2026-12-02):
+  `release.sh` passed the audit and the builds; its shipped-binary tests
+  failed once on `servers_join_a_company_and_all_of_them_replicate`
+  (`START_FAILED` restarting `acme`: most likely `free_datagram_ports`
+  handing out a UDP port that a test beside it took first; the node's log,
+  in the test's temp folder, was gone) and passed with
+  `RUST_TEST_THREADS=1`. Published on GitHub with its six files, the
+  installer's checked against `SHA256SUMS`.
+
+## 2026-12-02 — Unit 8: `/health` says when the node started and its books were ready
+
+- **What changed:** `HealthResponse` gains `startAt` and `finishedAt`
+  (`Option`s, `skip_serializing_if`, so absent where the detail is).
+  `startAt` is a process-wide `LazyLock` time that `main` takes first
+  (`health::note_process_start`); `finishedAt` is `HealthState.finished_at`,
+  set as a company's health state is built at the end of `start_ledger`.
+  Both shown as RFC 3339 in UTC to the millisecond. README *Health Check*;
+  CHANGELOG *Unreleased, Added*.
+- **Decisions (maintainer, 2026-12-02):** the node's start and the company's
+  start ending, not a request's; shown where `version` is (L-09).
+- **Choices made here:** `finishedAt` is the end of the company's start (its
+  books loaded and its API built) rather than the moment it is first served,
+  which follows within the same start; a company added or restarted later
+  has its own.
+- **Tests:** `health_says_when_the_node_started_and_its_books_were_ready`
+  (format, `startAt` no later than `finishedAt`, both the same on two calls,
+  shown with a key on a public node and not without);
+  `test_public_bind_unauthenticated_health_is_minimal` already pins the
+  stranger's `{"status":"ok"}`.
+- **Revert checks:** `scripts/revert_specs/web_ui_api.json` WU-R165 to
+  WU-R168, 4 of 4 bite.
+- **Review:** no Important finding. From its nits: the README says the gap
+  between the two times is, at boot, roughly how long the node took to
+  bring the company up (the `default` company starts first, the others
+  after it), and the CHANGELOG that `finishedAt` changes when the company
+  restarts (the plan said both were fixed for the node's life);
+  `docs/api/curl/health.md` and the handler's L-09 comment name the start
+  times. Left: `startAt` and `finishedAt` are not a matching pair
+  (`startedAt` would be); they are the maintainer's names.
+- **Departures from the plan:** `finishedAt` is not fixed for the node's
+  life when the company restarts (the plan's wording; the code was always
+  so).
+- **Gate:** `scripts/gate.sh` — 1,858 passed, 0 failed, 0 ignored, on the
+  final state.
 - **Commit:** pending.

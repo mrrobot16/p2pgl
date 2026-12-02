@@ -24,6 +24,28 @@ pub struct HealthResponse {
     pub peers: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// When the gl-node process started (011 unit 8), RFC 3339 in UTC.
+    #[serde(rename = "startAt", skip_serializing_if = "Option::is_none")]
+    pub start_at: Option<String>,
+    /// When this company's ledger finished starting — its books loaded, its
+    /// API built (011 unit 8), RFC 3339 in UTC.
+    #[serde(rename = "finishedAt", skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
+/// When the gl-node process started (011 unit 8): taken the first time it is
+/// read, which `main` does as it begins.
+static PROCESS_STARTED_AT: std::sync::LazyLock<chrono::DateTime<chrono::Utc>> =
+    std::sync::LazyLock::new(chrono::Utc::now);
+
+/// Take the process's start time now, if not taken yet: `main` calls it first.
+pub fn note_process_start() {
+    std::sync::LazyLock::force(&PROCESS_STARTED_AT);
+}
+
+/// A time as `/health` shows it: RFC 3339 in UTC, to the millisecond.
+fn shown_time(time: chrono::DateTime<chrono::Utc>) -> String {
+    time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// Shared state for the health endpoint.
@@ -47,6 +69,9 @@ pub struct HealthState {
     /// The API-key state, so a public bind can still serve full detail to an
     /// authenticated operator (L-09).
     pub authentication: crate::auth::AuthenticationState,
+    /// When this company's ledger finished starting (011 unit 8): set as its
+    /// health state is built, at the end of its start.
+    pub finished_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// Handler for `GET /health`.
@@ -63,10 +88,11 @@ pub struct HealthState {
 ///   `curl localhost:3000/health`.
 /// * **public** (a non-loopback bind, or a proxy in front, even on the same
 ///   host) — `{"status":"ok"}` and nothing else, unless the
-///   request carries a valid `X-Api-Key`. Version, head count and peer count are
-///   reconnaissance: the version names the exact build to look up advisories
-///   for, and heads/peers report mesh size and write activity to anyone who can
-///   reach the port.
+///   request carries a valid `X-Api-Key`. Version, head count, peer count and
+///   the start times are reconnaissance: the version names the exact build to
+///   look up advisories for, heads/peers report mesh size and write activity,
+///   and `startAt`/`finishedAt` say when the node was last restarted (and so
+///   patched), to anyone who can reach the port.
 ///
 /// The unauthenticated-public branch is the only one reachable with auth off on
 /// a public node, because config validation (M-2) refuses that combination at
@@ -87,6 +113,8 @@ pub async fn health_handler(
                 heads: None,
                 peers: None,
                 version: None,
+                start_at: None,
+                finished_at: None,
             }),
         );
     }
@@ -97,6 +125,8 @@ pub async fn health_handler(
         heads: Some(service.head_count() as u64),
         peers: Some(state.peer_registry.count() as u64),
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        start_at: Some(shown_time(*PROCESS_STARTED_AT)),
+        finished_at: Some(shown_time(state.finished_at)),
     };
     (StatusCode::OK, Json(response))
 }
@@ -166,6 +196,7 @@ mod tests {
             ledger: Arc::new(RwLock::new(service)),
             peer_registry: p2p::node::PeerRegistry::new(),
             public_bind: false,
+            finished_at: chrono::Utc::now(),
             authentication: crate::auth::AuthenticationState {
                 enabled: false,
                 api_key: String::new(),
@@ -209,6 +240,7 @@ mod tests {
             ledger: Arc::new(RwLock::new(service)),
             peer_registry: p2p::node::PeerRegistry::new(),
             public_bind,
+            finished_at: chrono::Utc::now(),
             authentication: crate::auth::AuthenticationState {
                 enabled: !api_key.is_empty(),
                 api_key: api_key.to_owned(),
@@ -271,6 +303,57 @@ mod tests {
         assert!(body["version"]
             .as_str()
             .is_some_and(|version| !version.is_empty()));
+    }
+
+    /// 011 unit 8: `/health` says when the process started (`startAt`) and
+    /// when this company's ledger finished starting (`finishedAt`): RFC 3339
+    /// in UTC to the millisecond, the start no later than the finish, the same
+    /// on every call (not the time of the call); on a loopback node, and with
+    /// a key on a public one, never to a stranger there (L-09).
+    ///
+    /// Bug-catch: WU-R165 (`finishedAt` the time of the call), WU-R166
+    /// (`startAt` left out), WU-R167 (the times shown to a stranger), WU-R168
+    /// (`startAt` the time of the call).
+    #[tokio::test]
+    async fn health_says_when_the_node_started_and_its_books_were_ready() {
+        note_process_start();
+        let read = |body: &serde_json::Value, key: &str| -> chrono::DateTime<chrono::FixedOffset> {
+            let text = body[key]
+                .as_str()
+                .unwrap_or_else(|| panic!("{key}: {body}"));
+            assert!(
+                text.ends_with('Z') && text.len() == "2026-12-02T18:01:07.412Z".len(),
+                "{key} in UTC to the millisecond: {text}"
+            );
+            chrono::DateTime::parse_from_rfc3339(text).expect("RFC 3339")
+        };
+        let (_directory, router) = health_application(false, "");
+        let first = health_body(router.clone(), None).await;
+        assert!(
+            read(&first, "startAt") <= read(&first, "finishedAt"),
+            "{first}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let second = health_body(router, None).await;
+        assert_eq!(
+            first["startAt"], second["startAt"],
+            "fixed for the node's life"
+        );
+        assert_eq!(
+            first["finishedAt"], second["finishedAt"],
+            "fixed for the ledger's"
+        );
+
+        let key = "a-real-api-key-at-least-16-bytes";
+        let (_directory, router) = health_application(true, key);
+        let keyed = health_body(router.clone(), Some(key)).await;
+        read(&keyed, "startAt");
+        read(&keyed, "finishedAt");
+        let stranger = health_body(router, None).await;
+        assert!(
+            stranger.get("startAt").is_none() && stranger.get("finishedAt").is_none(),
+            "never to a stranger on a public node: {stranger}"
+        );
     }
 
     #[tokio::test]

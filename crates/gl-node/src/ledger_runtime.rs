@@ -910,6 +910,7 @@ async fn start_ledger(
         peer_registry,
         public_bind: node.public_bind,
         authentication: authentication_state.clone(),
+        finished_at: chrono::Utc::now(),
     };
 
     Ok(RunningLedger {

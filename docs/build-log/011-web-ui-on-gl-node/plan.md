@@ -1182,6 +1182,32 @@ release with files since 0.5.0. Steps 2 to 4 of `docs/RELEASE.md`:
 - **Proof:** `release.sh`'s own checks (version, installer, image), run by
   the maintainer; the gate here.
 
+## Unit 8: `/health` says when the node started and its books were ready
+
+Asked by the maintainer (2026-12-02), after 0.7.0. Decided: `startAt`, when
+the gl-node process started, and `finishedAt`, when this company's ledger
+finished starting (its books loaded, its API built) — both fixed for the
+node's life, the gap being how long the company took to start; shown where
+`version` is.
+
+```json
+{ "status": "ok", "heads": 12, "peers": 2, "version": "0.7.0",
+  "startAt": "2026-12-02T18:01:07.412Z", "finishedAt": "2026-12-02T18:01:09.880Z" }
+```
+
+- **`startAt`:** taken once, as `main` begins; the same on every company's
+  `/health` of the node.
+- **`finishedAt`:** taken as the company's start ends (`start_ledger`, its
+  health state built); a company added later, or restarted (a `ledger
+  accept`), has its own.
+- **Both** RFC 3339 in UTC, to the millisecond.
+- **L-09:** on a loopback node, or with a valid `X-Api-Key`; absent from the
+  bare `{"status":"ok"}` a stranger gets from a public node (a start time says
+  when the node was last restarted, and so patched).
+- **Proof:** tests on the health handler: both there on a loopback node and
+  with a key on a public one, absent without; `startAt` no later than
+  `finishedAt`; the same on two calls (not the time of the call).
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

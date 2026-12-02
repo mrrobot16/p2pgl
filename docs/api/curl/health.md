@@ -1,6 +1,6 @@
 # Health
 
-GET /health answers anyone; the detail (version, heads, peers) needs a key on a public node.
+GET /health answers anyone; the detail (version, heads, peers, and the start times `startAt` and `finishedAt`) needs a key on a public node.
 
 Set the variables first: [README](README.md).
 
@@ -10,7 +10,7 @@ Set the variables first: [README](README.md).
 curl -s "$OPENLEDGER_URL/health" | jq .
 ```
 
-## Health (with key: version, heads, peers)
+## Health (with key: version, heads, peers, startAt, finishedAt)
 
 ```bash
 curl -s "$OPENLEDGER_URL/health" \

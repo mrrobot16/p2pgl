@@ -7,6 +7,16 @@ break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- **`/health` says when the node started and its books were ready** (011
+  unit 8): `startAt`, when the gl-node process started, and `finishedAt`,
+  when that company's ledger finished starting, both RFC 3339 in UTC to the
+  millisecond: `startAt` changes only when the node restarts, `finishedAt`
+  also when the company does. Shown where `version` is: on a
+  loopback node, or with a valid `X-Api-Key` (L-09); a stranger on a public
+  node still gets `{"status":"ok"}` alone. README *Health Check*.
+
 ## [0.7.0] — 2026-12-02
 
 The first release with files since 0.5.0: it holds everything of 0.6.0

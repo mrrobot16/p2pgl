@@ -2367,5 +2367,61 @@
         "the_period_balance_starts_at_zero_on_from"
       ]
     ]
+  },
+  "WU-R165-health-finished-at-time-of-call": {
+    "file": "crates/gl-node/src/health.rs",
+    "old": "        finished_at: Some(shown_time(state.finished_at)),\n",
+    "new": "        finished_at: Some(shown_time(chrono::Utc::now())),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "health_says_when_the_node_started_and_its_books_were_ready test_public_bind_unauthenticated_health_is_minimal"
+      ]
+    ]
+  },
+  "WU-R166-health-start-at-left-out": {
+    "file": "crates/gl-node/src/health.rs",
+    "old": "        start_at: Some(shown_time(*PROCESS_STARTED_AT)),\n",
+    "new": "        start_at: None,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "health_says_when_the_node_started_and_its_books_were_ready test_public_bind_unauthenticated_health_is_minimal"
+      ]
+    ]
+  },
+  "WU-R167-health-times-shown-to-strangers": {
+    "file": "crates/gl-node/src/health.rs",
+    "old": "                start_at: None,\n                finished_at: None,\n",
+    "new": "                start_at: Some(shown_time(*PROCESS_STARTED_AT)),\n                finished_at: Some(shown_time(state.finished_at)),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "health_says_when_the_node_started_and_its_books_were_ready test_public_bind_unauthenticated_health_is_minimal"
+      ]
+    ]
+  },
+  "WU-R168-health-start-at-time-of-call": {
+    "file": "crates/gl-node/src/health.rs",
+    "old": "        start_at: Some(shown_time(*PROCESS_STARTED_AT)),\n",
+    "new": "        start_at: Some(shown_time(chrono::Utc::now())),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "health_says_when_the_node_started_and_its_books_were_ready test_public_bind_unauthenticated_health_is_minimal"
+      ]
+    ]
   }
 }

@@ -1214,6 +1214,7 @@ mod tests {
                 ledger: shared,
                 peer_registry,
                 public_bind: false,
+                finished_at: chrono::Utc::now(),
                 authentication: crate::auth::AuthenticationState {
                     enabled: false,
                     api_key: String::new(),

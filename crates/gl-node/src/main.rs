@@ -346,6 +346,8 @@ fn run_node_identifier(arguments: &[String]) -> ! {
 
 #[tokio::main]
 async fn main() {
+    // 011 unit 8: `/health`'s `startAt`, taken before anything else runs.
+    health::note_process_start();
     match parse_cli() {
         CliAction::Version => {
             println!("gl-node {}", env!("CARGO_PKG_VERSION"));

@@ -156,9 +156,19 @@ Response (a loopback node with no proxy in front, or any node with a valid `X-Ap
   "status": "ok",
   "heads": 0,
   "peers": 0,
-  "version": "0.7.0"
+  "version": "0.7.0",
+  "startAt": "2026-12-02T18:01:07.412Z",
+  "finishedAt": "2026-12-02T18:01:09.880Z"
 }
 ```
+
+`startAt` is when the gl-node process started; `finishedAt`, when this
+company's ledger finished starting (its books loaded, its API built) — at
+boot, the gap is roughly how long the node took to bring this company up
+(the `default` company starts first, the others after it) (011 unit 8). Both
+are RFC 3339 in UTC to the millisecond. `startAt` changes only when the node
+restarts; `finishedAt` also when the company does: one added later, or
+restarted (`ledger accept`), has its own. `/ledgers/<name>/health` answers for that company.
 
 `/health` sits behind the same Host guard as `/graphql`: a request whose `Host`
 header is not in `allowedHosts` gets `403` (loopback names are always allowed,
@@ -176,12 +186,14 @@ an unauthenticated request gets the liveness answer and nothing else:
   "status": "ok"
 }
 ```
-Version, head count and peer count are reconnaissance for anyone who can reach
-the port, so they are disclosed only to a caller holding the API key — the same
+Version, head count, peer count and the start times are reconnaissance for
+anyone who can reach the port (a start time says when the node was last
+restarted, and so patched), so they are disclosed only to a caller holding
+the API key — the same
 key `/graphql` requires. The status code is `200` in every case, which is all a
 container health check or load-balancer probe reads.
 
-**A bare `{"status":"ok"}` is a healthy node, not a broken one.** The three
+**A bare `{"status":"ok"}` is a healthy node, not a broken one.** The
 detail fields are *absent* rather than null or zero, precisely so an empty
 `peers` cannot be misread as "this node has lost its mesh" — if you need the
 detail from a public node, send the `X-Api-Key` header. The split keys off the

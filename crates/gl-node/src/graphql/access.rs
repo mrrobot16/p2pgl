@@ -444,6 +444,7 @@ pub(crate) mod test_node {
                 ledger: ledger.clone(),
                 peer_registry,
                 public_bind: false,
+                finished_at: chrono::Utc::now(),
                 authentication,
             },
             RequestGuardState {
