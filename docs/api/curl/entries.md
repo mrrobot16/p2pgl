@@ -145,6 +145,27 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Open an account earlier
+
+For history older than the account, such as a bank feed's: the account then
+takes entries from `date` on. It is refused when the date is not earlier
+(`OPEN_NOT_EARLIER`).
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($name: String!, $date: Date!) { openAccountEarlier(name: $name, date: $date) }",
+  "variables": {
+    "name": "Income:Sales",
+    "date": "2025-01-01"
+  }
+}
+JSON
+```
+
 ## Close an account
 
 ```bash

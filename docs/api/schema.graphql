@@ -768,6 +768,17 @@ type MutationRoot {
 	"""
 	openAccount(name: String!, date: Date!, currencies: [String!], metadata: [MetadataInput!]): Boolean!
 	"""
+	Open an account earlier than it was (011 unit 3c), so that it takes
+	entries from `date` on — bank history older than the account, say.
+	Writes a second `open` of the account dated `date`, with the
+	currencies of its first; nothing written before is changed, and the
+	account's `openedOn` becomes `date`. Refused with `NO_SUCH_ACCOUNT`
+	for an account never opened, `OPEN_NOT_EARLIER` for a date on or
+	after its first opening, and `CLOSED_BEFORE_OPENED` when a close of
+	it is dated before that opening.
+	"""
+	openAccountEarlier(name: String!, date: Date!): Boolean!
+	"""
 	Give a person access (`docs/build-log/002-users-and-roles`): a new
 	person when `userId` is left out — `name` then required — or, for
 	someone on the access list, a new role, expiry and key (their old key

@@ -7,6 +7,35 @@ break compatibility.
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-03
+
+What a web UI asked for after 0.7.0. An account can be opened earlier, for
+history older than it, such as a bank feed's. A request that runs past the
+timeout gets an answer a browser can read: `504`, coded `REQUEST_TIMEOUT`.
+`/health` tells its version without a key and, with one, when the node
+started and its books were ready. A restarted company no longer stays
+stopped for its port.
+
+**Status: pilot,** as 0.7.0. Every change is additive for clients, with
+two exceptions, both under *Breaking*: a timed-out request is answered
+`504` where it was `408`, and `/health` without a key answers with the
+status and the version, a loopback node's too, where a loopback node told
+everything and a public node the status alone (a node with auth off still
+tells everyone everything).
+
+**Upgrading:** from 0.7.0, `docs/OPERATIONS.md`, *To 0.8.0*. With the
+installer, `openledger upgrade --version 0.8.0`; `--binary` alone runs the
+0.7.0 installer, whose check of `/health` stops the upgrade: add
+`--installer` with 0.8.0's `install.sh`.
+
+**Known limits.**
+
+- The 0.7.0 limits stand (below).
+- **An account opened earlier** has two `open` lines in the ledger file,
+  and `bean-check` refuses the second, so the file no longer passes it as
+  it is. gl-node and every release since 0.1.0 read it. A peer's second
+  `open` could already put one there.
+
 ### Breaking
 
 - **A timed-out request is answered `504`, which a browser can read** (011
@@ -53,9 +82,22 @@ break compatibility.
   the version from a caller without a key, who then gets L-09's bare
   `{"status":"ok"}`. The installer's checks of `/health` through Caddy (an
   installer run's last, `openledger node-endpoint`'s) accept exactly either
-  answer, so a node can be upgraded whichever it gives. A new config key: a
-  node older than this release refuses a config that has it, so take it out
-  before rolling back. README *Configuration* and *Health Check*.
+  answer, so a node can be upgraded with this release's installer whichever
+  it gives (an upgrade with `--binary` alone runs the 0.7.0 installer, which
+  wants the bare answer: add `--installer`). A new config key: a node older
+  than 0.8.0 refuses a config that has it, so take it out before rolling
+  back. README *Configuration* and *Health Check*.
+- **`openAccountEarlier(name, date)`: an account opened earlier** (011 unit
+  3c, asked by the UI). History older than an account, such as a bank
+  feed's, was `ACCOUNT_NOT_OPEN`, and nothing could move an account's
+  opening date. The mutation writes a second `open` of the account, dated
+  earlier, with the currencies of its first; nothing written before is
+  changed, and every release accepts the record from a peer. The account's
+  `openedOn` becomes the new date, and its metadata's `entered-by` names
+  who opened it earlier. Refused with `NO_SUCH_ACCOUNT`, `OPEN_NOT_EARLIER`
+  (a date on or after its opening), and `CLOSED_BEFORE_OPENED` (a `close`
+  dated before its opening). A write key, as `openAccount`. README *Open an
+  Account Earlier*.
 
 ### Fixed
 

@@ -26,6 +26,20 @@ pub enum ServiceError {
     /// The account was never opened (011 unit 3: an account record names
     /// one).
     NoSuchAccount { account: String },
+    /// 011 unit 3c: an earlier `open` of an account dated on or after its
+    /// first.
+    OpenNotEarlier {
+        account: String,
+        opened_on: NaiveDate,
+        date: NaiveDate,
+    },
+    /// 011 unit 3c: an earlier `open` of an account with a `close` dated
+    /// before its first `open`.
+    ClosedBeforeOpened {
+        account: String,
+        closed_on: NaiveDate,
+        opened_on: NaiveDate,
+    },
     /// §3.12: a resource limit was exceeded.
     ResourceLimitExceeded { message: String },
     /// Account name violates §2.3.
@@ -119,6 +133,26 @@ impl std::fmt::Display for ServiceError {
             }
             ServiceError::NoSuchAccount { account } => {
                 write!(formatter, "Account {account} was never opened")
+            }
+            ServiceError::OpenNotEarlier {
+                account,
+                opened_on,
+                date,
+            } => {
+                write!(
+                    formatter,
+                    "Account {account} is open from {opened_on}: an earlier opening needs a date before that, not {date}"
+                )
+            }
+            ServiceError::ClosedBeforeOpened {
+                account,
+                closed_on,
+                opened_on,
+            } => {
+                write!(
+                    formatter,
+                    "Account {account} has a close dated {closed_on}, before it was opened on {opened_on}: an earlier opening would leave it closed inside its history"
+                )
             }
             ServiceError::ResourceLimitExceeded { message } => {
                 write!(formatter, "Resource limit exceeded: {message}")
@@ -229,6 +263,8 @@ impl ServiceError {
             ServiceError::AccountHasLaterTransactions { .. } => "ACCOUNT_HAS_LATER_TRANSACTIONS",
             ServiceError::AccountNotOpen { .. } => "ACCOUNT_NOT_OPEN",
             ServiceError::NoSuchAccount { .. } => "NO_SUCH_ACCOUNT",
+            ServiceError::OpenNotEarlier { .. } => "OPEN_NOT_EARLIER",
+            ServiceError::ClosedBeforeOpened { .. } => "CLOSED_BEFORE_OPENED",
             ServiceError::ResourceLimitExceeded { .. } => "RESOURCE_LIMIT_EXCEEDED",
             ServiceError::InvalidAccountName { .. } => "INVALID_ACCOUNT_NAME",
             ServiceError::InvalidCurrency { .. } => "INVALID_CURRENCY",

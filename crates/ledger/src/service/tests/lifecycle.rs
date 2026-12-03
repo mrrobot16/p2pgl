@@ -517,3 +517,202 @@ fn a_quarantined_open_is_not_in_the_chart_of_accounts() {
     }
     remove_ledger_and_journal(&path);
 }
+
+// ── 011 unit 3c: an account opened earlier ───────────────────────────
+
+/// A transaction on `date` from `Assets:Cash` to `Income:Late`, which the
+/// tests open on 2024-06-01 (USD only).
+fn late_income(date: NaiveDate) -> TransactionInput {
+    TransactionInput {
+        date,
+        flag: Flag::Complete,
+        payee: Some("Client".to_owned()),
+        narration: Some("Before the account".to_owned()),
+        tags: vec![],
+        links: vec![],
+        postings: vec![
+            posting_input("Assets:Cash", dec!(100), "USD"),
+            posting_input("Income:Late", dec!(-100), "USD"),
+        ],
+    }
+}
+
+/// `openAccountEarlier` (011 unit 3c): history older than an account is
+/// refused until a second `open`, dated earlier, admits it; that `open`
+/// repeats the first's currencies, survives a restart from the file without
+/// being quarantined, and a peer that receives it admits the same history.
+///
+/// Bug-catch: WU-R184 (the second `open` refused as already open), WU-R185
+/// (the currencies not repeated, so the earlier `open` admits any currency
+/// from its date on).
+#[test]
+fn an_earlier_open_admits_history_older_than_the_account() {
+    let (mut service, path) = setup_with_accounts();
+    service
+        .open_account(
+            "Income:Late".to_owned(),
+            make_date(2024, 6, 1),
+            vec!["USD".to_owned()],
+        )
+        .unwrap();
+    let history = make_date(2024, 3, 1);
+    assert!(matches!(
+        service.append_transaction(late_income(history)),
+        Err(ServiceError::Validation(
+            ValidationError::AccountNotOpen { .. }
+        ))
+    ));
+
+    let earlier = service
+        .open_account_earlier_staged_by(
+            "Income:Late".to_owned(),
+            make_date(2024, 2, 1),
+            Some("u_000000000000000a"),
+            |_, _, _| None,
+        )
+        .expect("an earlier open");
+    service.persist_or_reload().unwrap();
+    let Some(Directive::Open(open)) = service.get_directive(&earlier).cloned() else {
+        panic!("an open");
+    };
+    assert_eq!(open.currencies, ["USD"], "the first open's currencies");
+    assert_eq!(
+        open.metadata.get("entered-by").map(String::as_str),
+        Some("u_000000000000000a")
+    );
+    let summary = |service: &LedgerService| {
+        service
+            .accounts()
+            .summaries()
+            .into_iter()
+            .find(|summary| summary.name == "Income:Late")
+            .expect("listed")
+    };
+    assert_eq!(summary(&service).opened_on, make_date(2024, 2, 1));
+    assert_eq!(summary(&service).currencies, ["USD"]);
+    let mut euros = late_income(history);
+    euros.postings = vec![
+        posting_input("Assets:Foreign", dec!(100), "EUR"),
+        posting_input("Income:Late", dec!(-100), "EUR"),
+    ];
+    service
+        .open_account("Assets:Foreign".to_owned(), make_date(2024, 1, 1), vec![])
+        .unwrap();
+    assert!(
+        matches!(
+            service.append_transaction(euros),
+            Err(ServiceError::Validation(
+                ValidationError::AccountCurrencyMismatch { .. }
+            ))
+        ),
+        "no currency the first open refused"
+    );
+    let booked = service
+        .append_transaction(late_income(history))
+        .expect("history before the first open is admitted")
+        .transaction_identifier;
+    let count = service.directive_count();
+    drop(service);
+
+    let service = LedgerService::boot(path.clone(), "test-peer".to_owned()).expect("reboot");
+    assert_eq!(service.directive_count(), count, "nothing quarantined");
+    assert_eq!(summary(&service).opened_on, make_date(2024, 2, 1));
+    assert!(service.accounts().is_open_at("Income:Late", history));
+
+    let (mut peer, peer_path) = boot_empty();
+    let lamport = |identifier: &String| {
+        let metadata = match service.get_directive(identifier) {
+            Some(Directive::Open(open)) => &open.metadata,
+            Some(Directive::Transaction(transaction)) => &transaction.metadata,
+            other => panic!("an open or a transaction, not {other:?}"),
+        };
+        metadata["openledger-lamport"].parse::<u64>().unwrap()
+    };
+    let mut in_order: Vec<String> = service.all_directive_identifiers().into_iter().collect();
+    in_order.sort_by_key(lamport);
+    for identifier in in_order
+        .iter()
+        .filter(|identifier| **identifier != earlier && **identifier != booked)
+    {
+        peer.insert_remote_directive(service.get_directive(identifier).cloned().unwrap())
+            .unwrap();
+    }
+    assert!(
+        peer.accounts()
+            .check_account_opened_by("Income:Late", history)
+            .is_err(),
+        "the peer refuses the history without the earlier open"
+    );
+    for identifier in [&earlier, &booked] {
+        peer.insert_remote_directive(service.get_directive(identifier).cloned().unwrap())
+            .expect("the peer admits the earlier open, then the history");
+    }
+    assert!(peer.accounts().is_open_at("Income:Late", history));
+    remove_ledger_and_journal(&path);
+    remove_ledger_and_journal(&peer_path);
+}
+
+/// `openAccountEarlier`'s refusals (011 unit 3c) stage nothing and leave the
+/// clock where it was: an account never opened, a name that is not an
+/// account's, a date on or after the first `open`, a `close` (here a peer's)
+/// dated before the first `open`, and a date the file can't hold.
+///
+/// Bug-catch: WU-R186 (a date on or after the first `open` let through),
+/// WU-R187 (a `close` before the first `open` not looked for), WU-R189 (the
+/// name left unchecked, so it answers `NO_SUCH_ACCOUNT`).
+#[test]
+fn an_earlier_open_is_refused_unless_it_is_earlier_and_nothing_closed_before() {
+    let (mut service, path) = setup_with_accounts();
+    service
+        .open_account(
+            "Income:Late".to_owned(),
+            make_date(2024, 6, 1),
+            vec!["USD".to_owned()],
+        )
+        .unwrap();
+    service
+        .open_account("Income:Odd".to_owned(), make_date(2024, 6, 1), vec![])
+        .unwrap();
+    service
+        .insert_remote_directive(remote_close("Income:Odd", make_date(2024, 3, 1), 50))
+        .unwrap();
+    let clock = service.lamport_clock();
+    let count = service.directive_count();
+    let mut refuse = |account: &str, date: NaiveDate| {
+        let error = service
+            .open_account_earlier_staged_by(account.to_owned(), date, None, |_, _, _| None)
+            .unwrap_err();
+        assert_eq!(service.lamport_clock(), clock, "{error}: the clock moved");
+        assert_eq!(service.directive_count(), count, "{error}: a record staged");
+        error
+    };
+    assert!(matches!(
+        refuse("Income:Never", make_date(2024, 1, 1)),
+        ServiceError::NoSuchAccount { .. }
+    ));
+    assert!(matches!(
+        refuse("Income", make_date(2024, 1, 1)),
+        ServiceError::InvalidAccountName { .. }
+    ));
+    for not_earlier in [make_date(2024, 6, 1), make_date(2024, 7, 1)] {
+        let error = refuse("Income:Late", not_earlier);
+        assert_eq!(error.error_code(), "OPEN_NOT_EARLIER", "{error}");
+        assert_eq!(
+            error.to_string(),
+            format!("Account Income:Late is open from 2024-06-01: an earlier opening needs a date before that, not {not_earlier}")
+        );
+    }
+    let error = refuse("Income:Odd", make_date(2024, 1, 1));
+    assert_eq!(error.error_code(), "CLOSED_BEFORE_OPENED", "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("a close dated 2024-03-01, before it was opened on 2024-06-01"),
+        "{error}"
+    );
+    assert!(matches!(
+        refuse("Income:Late", NaiveDate::from_ymd_opt(0, 12, 31).unwrap()),
+        ServiceError::DateOutOfRange { .. }
+    ));
+    remove_ledger_and_journal(&path);
+}

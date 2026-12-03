@@ -321,4 +321,80 @@ mod tests {
             })
         );
     }
+
+    /// 011 unit 3c, as the UI asked (2026-12-02): bank history older than
+    /// an account made today is `ACCOUNT_NOT_OPEN` until a writer's
+    /// `openAccountEarlier` opens it earlier; `openedOn` then gives the new
+    /// date, the account's own keys are kept, and the history books. A
+    /// read key may not; a date on or after the opening is
+    /// `OPEN_NOT_EARLIER`, an account never opened `NO_SUCH_ACCOUNT`.
+    ///
+    /// Bug-catch: WU-R188 (`openAccountEarlier` writing no `entered-by`, so
+    /// the earlier `open` names nobody).
+    #[tokio::test]
+    async fn the_ui_opens_an_account_earlier_for_older_bank_history() {
+        const EARLIER: &str = "mutation($name: String!, $date: Date!) \
+            { openAccountEarlier(name: $name, date: $date) }";
+        const BOOK: &str = r#"mutation { appendTransaction(input: { date: "2026-09-07",
+            narration: "Invoice 12", postings: [
+            { account: "Assets:Bank", amount: { number: "500", currency: "USD" } },
+            { account: "Income:Coding-Services" }] }) { txid } }"#;
+        let node = node(true, None);
+        let account = "Income:Coding-Services";
+        let bank = r#"mutation { openAccount(name: "Assets:Bank", date: "2026-01-01") }"#;
+        assert_eq!(
+            send(&node, OPERATOR, bank, json!({})).await["data"]["openAccount"],
+            true
+        );
+        let today = "mutation($name: String!, $metadata: [MetadataInput!]) \
+            { openAccount(name: $name, date: \"2026-12-02\", metadata: $metadata) }";
+        let opened = send(
+            &node,
+            OPERATOR,
+            today,
+            json!({ "name": account, "metadata": entries(&[("ui-name", "Coding")]) }),
+        )
+        .await;
+        assert_eq!(opened["data"]["openAccount"], true, "{opened}");
+        let refused = send(&node, OPERATOR, BOOK, json!({})).await;
+        assert_eq!(code(&refused), Some("ACCOUNT_NOT_OPEN"), "{refused}");
+
+        let reader = key_for(&node, "Cy", "READ").await;
+        let earlier = json!({ "name": account, "date": "2026-01-01" });
+        let body = send(&node, &reader, EARLIER, earlier.clone()).await;
+        assert_eq!(code(&body), Some("FORBIDDEN"), "{body}");
+        let writer = key_for(&node, "Bea", "WRITE").await;
+        let body = send(&node, &writer, EARLIER, earlier.clone()).await;
+        assert_eq!(body["data"]["openAccountEarlier"], true, "{body}");
+
+        let listed = send(&node, OPERATOR, "{ accounts { name openedOn } }", json!({})).await;
+        let opened_on = listed["data"]["accounts"]
+            .as_array()
+            .unwrap_or_else(|| panic!("accounts: {listed}"))
+            .iter()
+            .find(|entry| entry["name"] == account)
+            .unwrap_or_else(|| panic!("{account}: {listed}"))["openedOn"]
+            .clone();
+        assert_eq!(opened_on, "2026-01-01");
+        // The account's own keys are kept; `entered-by` names who opened it
+        // last, as when another person reopens a closed account.
+        let metadata = metadata_of(&node, account).await;
+        assert_eq!(metadata.len(), 2, "{metadata:?}");
+        assert_eq!(metadata[0].0, "entered-by");
+        assert!(metadata[0].1.starts_with("u_"), "{metadata:?}");
+        assert_eq!(metadata[1], pairs(&[("ui-name", "Coding")])[0]);
+        let booked = send(&node, OPERATOR, BOOK, json!({})).await;
+        assert!(booked["errors"].is_null(), "the history books: {booked}");
+
+        for (variables, expected_code) in [
+            (earlier, "OPEN_NOT_EARLIER"),
+            (
+                json!({ "name": "Income:Nowhere", "date": "2026-01-01" }),
+                "NO_SUCH_ACCOUNT",
+            ),
+        ] {
+            let body = send(&node, &writer, EARLIER, variables.clone()).await;
+            assert_eq!(code(&body), Some(expected_code), "{variables}: {body}");
+        }
+    }
 }

@@ -47,7 +47,7 @@ You'll see:
 ```
 INFO  loading configuration path=gl-node.config.json
 INFO  generated a new API key; clients send the file's contents as the X-Api-Key header (H-01) path=./data/api.key
-INFO  gl-node starting address=127.0.0.1:4000 version=0.7.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
+INFO  gl-node starting address=127.0.0.1:4000 version=0.8.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
 ```
 
 Every `/graphql` request needs that key in an `X-Api-Key` header — see [Using Auth](#using-auth). The first boot writes it to `./data/api.key` (readable by your account only); later boots read it back.
@@ -155,7 +155,7 @@ version, and nothing else (011 unit 8c):
 ```json
 {
   "status": "ok",
-  "version": "0.7.0"
+  "version": "0.8.0"
 }
 ```
 
@@ -169,7 +169,7 @@ curl -s -H "X-Api-Key: $GL_NODE_API_KEY" http://127.0.0.1:4000/health | jq .
   "status": "ok",
   "heads": 0,
   "peers": 0,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "startAt": "2026-12-02T18:01:07.412Z",
   "finishedAt": "2026-12-02T18:01:09.880Z"
 }
@@ -377,6 +377,41 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 ```
 
 **Customize it:** Change `name` to any open account and `date` to the closing date. The account must have no transactions after the close date.
+
+---
+
+#### Open an Account Earlier
+
+An account takes entries only from its opening date, so history older than
+the account — a bank feed's, say — is refused (`ACCOUNT_NOT_OPEN`).
+`openAccountEarlier` lets the account take entries from an earlier date:
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "mutation { openAccountEarlier(name: \"Income:Consulting\", date: \"2024-01-01\") }"
+  }'
+```
+
+Nothing written before is changed. The node writes a second `open` of the
+account, dated `date`, with the currencies the first one allows, and every
+node of the mesh, any release, accepts it like any other `open`. The
+account's `openedOn` becomes `date`. Its metadata keeps its own keys, while
+`entered-by` names whoever opened it earlier, as when someone reopens a
+closed account. The ledger file then holds two `open` lines for the account.
+
+Refused, with nothing written:
+
+- `NO_SUCH_ACCOUNT`: the account was never opened.
+- `OPEN_NOT_EARLIER`: `date` is on or after its opening date.
+- `INVALID_ACCOUNT_NAME`: `name` is not an account name.
+- `CLOSED_BEFORE_OPENED`: a `close` of it is dated before it was opened
+  (a peer's, or a `closeAccount` dated before the opening), so an earlier
+  `open` would leave it closed inside its history.
+
+It needs a write key, as `openAccount` does.
 
 ---
 
@@ -947,7 +982,7 @@ signing node without it refuses to boot, and the refusal names that remedy.
 | `http.maxRequestsPerLedger` | `64` | GraphQL requests one ledger serves at once; past it the ledger answers `503 LEDGER_BUSY` with `Retry-After`, and the node's other ledgers are unaffected. Counted after the key check, so only callers the ledger accepts take a slot. Each request runs on a thread of the runtime's blocking pool, at most 256 at once on the node (half the pool, which commits and the `.bean` poller also use); past that a request waits its turn, holding no thread. So a long report on one ledger does not hold up the requests of another. `1`–`65536` |
 | `http.rateLimit.perKey` | `120` | GraphQL requests a minute one caller with a key a ledger accepts may make on that ledger: a person (by user id, so a replaced key keeps the budget) or the operator key, whatever address it comes from, so people behind one office address each have their own. Each ledger counts its own; the node endpoint, `/node/graphql`, counts the operator key on its own too. Past it: `429` with `RATE_LIMITED`. `10`–`6000` |
 | `http.rateLimit.perAddress` | `60` | GraphQL requests a minute from one client address (an IPv4 address or an IPv6 /64, behind `trustedProxies` the forwarded one) without a key a ledger accepts: no key, a wrong key, a name not served, all of them on one count whatever ledger name they use. On a node with auth off (no keys to tell callers apart by) every caller is counted this way, on each ledger. `/health` keeps its own 120 a minute. `10`–`6000` |
-| `http.healthShowsVersion` | `true` | Whether `/health` tells a caller without a key the node's `version`, beside `"status":"ok"` (011 unit 8b; on by default since 8c), on any node; `heads`, `peers`, `startAt` and `finishedAt` need a key (except on a node with auth off, which tells everyone everything). `false` brings back L-09's bare `{"status":"ok"}`: a version names the advisories that apply to the build. A node older than the release that adds this key refuses a config that has it |
+| `http.healthShowsVersion` | `true` | Whether `/health` tells a caller without a key the node's `version`, beside `"status":"ok"` (011 unit 8b; on by default since 8c), on any node; `heads`, `peers`, `startAt` and `finishedAt` need a key (except on a node with auth off, which tells everyone everything). `false` brings back L-09's bare `{"status":"ok"}`: a version names the advisories that apply to the build. A node older than 0.8.0 refuses a config that has it |
 | `signing.enabled` | `false` | Sign transactions with Ed25519. Forced on when `p2p.enabled`. When on, the node's author id is its key's public half, P2P on or off |
 | `signing.allowWritesWhenEverySignatureFails` | `false` | Accept API writes even when every signature in the history failed at boot (a wrong `meshId` or key); by default they are refused with `EVERY_SIGNATURE_FAILED` (§Mesh identity) |
 | `p2p.enabled` | `false` | Enable Iroh mesh replication |

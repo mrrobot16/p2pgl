@@ -403,6 +403,40 @@ Roll back every node of the mesh, as you upgraded every node.
 Every release rehearses this upgrade and rollback from the previous release's
 binary, on one machine (`docs/RELEASE.md`).
 
+### To 0.8.0 (from 0.7.0)
+
+- **An installed server:** `openledger upgrade --version 0.8.0`. The upgrade
+  runs the 0.8.0 installer, fetched from the release, whose checks of
+  `/health` through Caddy accept the status with or without the version.
+  Nothing to do first. `--binary` alone runs the 0.7.0 installer already on
+  the server, whose last check wants exactly `{"status":"ok"}`. A 0.8.0
+  node also tells its version, so that upgrade stops at that check, with
+  the node already on 0.8.0. Add `--installer` with 0.8.0's `install.sh`.
+  A server stopped that way is put right by the same command, or by
+  `--version 0.8.0`.
+- **One config key is added,** `http.healthShowsVersion`, on by default:
+  `/health` now tells a caller without a key the node's version. To keep
+  the bare `{"status":"ok"}`, set `"http": { "healthShowsVersion": false }`
+  once the node runs 0.8.0; 0.7.0 refuses a config that has the key.
+- **Monitors:** `/health` without a key now answers with the status and
+  the version alone, a loopback node's too; a node with auth off still
+  tells everyone everything. A monitor that reads `heads` or
+  `peers` must send `X-Api-Key`. A request past `http.requestTimeoutSeconds`
+  is answered `504`, coded `REQUEST_TIMEOUT`, where 0.7.0 answered `408`,
+  and its request-log line says `status=504`: an alert or a client that
+  matched `408` or `cut_short=true` must match the new answer.
+- **Records are written as before:** `openAccountEarlier` writes an `open`
+  record, which every release since 0.1.0 accepts, from a peer too, so a
+  mesh can be upgraded one node at a time. A 0.7.0 node only lacks the
+  mutation. An account opened earlier has two `open` lines in the ledger
+  file, and `bean-check` refuses the second, so the file, and a backup of
+  it, no longer passes `bean-check` as it is.
+- **No file of the node's changes format,** the bank node's included.
+- **Rolling back to 0.7.0:** follow *Rolling back* above. 0.7.0 refuses
+  `http.healthShowsVersion`: restoring the backup taken before the upgrade
+  puts back the config without it (`openledger rollback` does), and a
+  config kept instead must have it taken out.
+
 ### To 0.7.0 (from 0.6.0, or from 0.5.0)
 
 0.6.0 was tagged but shipped no files: a server on 0.5.0 goes straight to

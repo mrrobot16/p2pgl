@@ -2600,7 +2600,9 @@ fn intake_refusal_is_permanent(error: &MergeError) -> bool {
 /// * `ServiceError::AccountNotOpen` / `AccountAlreadyOpen` — lifecycle again;
 /// * `NoSuchAccount` (011 unit 3) — this node's own `updateAccount` refusing
 ///   an account never opened, never a peer's record; lifecycle too, since an
-///   `open` may still arrive;
+///   `open` may still arrive; `OpenNotEarlier` and `ClosedBeforeOpened`
+///   (011 unit 3c), `openAccountEarlier`'s refusals, likewise only this
+///   node's own;
 /// * `Dag` — a cycle verdict depends on a DAG that is still growing, and L-40
 ///   shows one that clears once another transaction lands; a missing parent is
 ///   an orphan and is buffered before staging is ever tried;
@@ -2647,6 +2649,8 @@ fn stage_refusal_is_permanent(error: &ServiceError) -> bool {
         ServiceError::AccountNotOpen { .. }
         | ServiceError::AccountAlreadyOpen { .. }
         | ServiceError::NoSuchAccount { .. }
+        | ServiceError::OpenNotEarlier { .. }
+        | ServiceError::ClosedBeforeOpened { .. }
         | ServiceError::Dag(_)
         | ServiceError::LamportCeiling { .. }
         | ServiceError::LamportAdvance { .. }

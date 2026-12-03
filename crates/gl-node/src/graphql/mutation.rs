@@ -14,7 +14,7 @@ use crate::ledger_commit::{
     LocalWrite,
 };
 
-use ledger::model::{Amount, CostSpecification, Flag, PriceSpecification};
+use ledger::model::{Amount, CostSpecification, Flag, Metadata, PriceSpecification};
 use ledger::service::{EntryMetadata, PostingInput, ServiceError, TransactionInput};
 use security::signing::{SignableMessage, SignatureProvider};
 
@@ -193,6 +193,80 @@ impl MutationRoot {
         // and the mutation's `Boolean` payload, which is an API change rather
         // than hygiene; see `duplicate_reopen_is_still_re_gossiped` for the
         // pinned current behaviour.
+        let to_gossip = service.get_directive(&directive_identifier).cloned();
+        drop(service);
+        commit_pending(ledger, pending, permit)
+            .await
+            .map_err(service_error_to_graphql)?;
+        gossip_after_unlock(context, to_gossip).await;
+        Ok(true)
+    }
+
+    /// Open an account earlier than it was (011 unit 3c), so that it takes
+    /// entries from `date` on — bank history older than the account, say.
+    /// Writes a second `open` of the account dated `date`, with the
+    /// currencies of its first; nothing written before is changed, and the
+    /// account's `openedOn` becomes `date`. Refused with `NO_SUCH_ACCOUNT`
+    /// for an account never opened, `OPEN_NOT_EARLIER` for a date on or
+    /// after its first opening, and `CLOSED_BEFORE_OPENED` when a close of
+    /// it is dated before that opening.
+    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    async fn open_account_earlier(
+        &self,
+        context: &Context<'_>,
+        name: String,
+        date: DateScalar,
+    ) -> Result<bool> {
+        let ledger = context.data::<SharedLedger>().map_err(|_| {
+            async_graphql::Error::new("Ledger service not initialized")
+                .extend_with(|_, extension| extension.set("code", "INTERNAL"))
+        })?;
+
+        let permit = acquire_write_permit(ledger).await;
+        let mut service = ledger.write().await;
+        let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
+        let entered_by = entered_by(context);
+        // T77 / L-71: see `append_transaction`. An account never opened has
+        // nothing to measure; the service refuses it below.
+        if let Some((_, currencies)) = service.accounts().first_opening(&name) {
+            if let Err(error) = refuse_if_local_write_cannot_fit(
+                &service,
+                LocalWrite::Open {
+                    account: &name,
+                    date: date.0,
+                    currencies: &currencies,
+                    metadata: &Metadata::new(),
+                },
+                entered_by.as_deref(),
+                signer.as_deref(),
+            ) {
+                drop(service);
+                drop(permit);
+                return Err(service_error_to_graphql(error));
+            }
+        }
+        let directive_identifier = service
+            .open_account_earlier_staged_by(
+                name,
+                date.0,
+                entered_by.as_deref(),
+                |identifier, parents, lamport| {
+                    signer.as_ref().and_then(|provider| {
+                        provider.sign(&SignableMessage {
+                            content_identifier: identifier,
+                            is_transaction: false,
+                            parents,
+                            lamport,
+                        })
+                    })
+                },
+            )
+            .map_err(service_error_to_graphql)?;
+        // M-39: see `append_transaction`.
+        let (service, pending, permit) = prepare_or_recover(ledger, service, false, permit)
+            .await
+            .map_err(service_error_to_graphql)?;
+        // L-18: gossip after the lock is dropped, as `openAccount` does.
         let to_gossip = service.get_directive(&directive_identifier).cloned();
         drop(service);
         commit_pending(ledger, pending, permit)

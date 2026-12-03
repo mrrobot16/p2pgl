@@ -389,7 +389,67 @@ impl LedgerService {
                 account: account.clone(),
             });
         }
+        self.stage_open(account, date, currencies, metadata, sign)
+    }
 
+    /// A second `open` of `account`, dated `date`, before its first (011 unit
+    /// 3c): the account then takes entries from `date` on. Nothing held is
+    /// rewritten — the account's `open`s are a set (M-09), and a peer's
+    /// second `open` already joins it on every release — and nothing held
+    /// changes meaning: the account held nothing before its first `open`, and
+    /// this one repeats that `open`'s currencies, so every verdict from that
+    /// date on is the one it was.
+    ///
+    /// Refused, with nothing staged and the clock unmoved, when the account
+    /// was never opened (`NoSuchAccount`), when `date` is not before its first
+    /// `open` (`OpenNotEarlier`), and when a `close` of it is dated before its
+    /// first `open` (`ClosedBeforeOpened`: the new `open` would leave a closed
+    /// stretch inside its history). Memory only, as
+    /// [`Self::open_account_staged_by`].
+    pub fn open_account_earlier_staged_by(
+        &mut self,
+        account: String,
+        date: NaiveDate,
+        entered_by: Option<&str>,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Result<String, ServiceError> {
+        validate_account_name(&account).map_err(|_| ServiceError::InvalidAccountName {
+            account: account.clone(),
+        })?;
+        let metadata = entered_by_metadata(entered_by)?;
+        let Some((opened_on, currencies)) = self.accounts.first_opening(&account) else {
+            return Err(ServiceError::NoSuchAccount { account });
+        };
+        if let Some(closed_on) = self.accounts.closed_before_first_open(&account) {
+            return Err(ServiceError::ClosedBeforeOpened {
+                account,
+                closed_on,
+                opened_on,
+            });
+        }
+        if date >= opened_on {
+            return Err(ServiceError::OpenNotEarlier {
+                account,
+                opened_on,
+                date,
+            });
+        }
+        // H-04: refuse an unrepresentable date before any state change.
+        validate_ledger_date(date)?;
+        self.stage_open(account, date, currencies, metadata, sign)
+    }
+
+    /// Stage an `open` whose account, date, currencies and metadata the caller
+    /// has checked: the body and size rules, then the envelope, the signature,
+    /// the DAG and the account's lifecycle.
+    fn stage_open(
+        &mut self,
+        account: String,
+        date: NaiveDate,
+        currencies: Vec<String>,
+        metadata: Metadata,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Result<String, ServiceError> {
         // Build the Open directive with an EMPTY envelope so the size checks
         // below can run before `stamp_directive_envelope` moves the Lamport
         // clock — a refused write must leave the clock exactly where it was

@@ -2647,5 +2647,91 @@
         "a_timed_out_request_is_answered_504_a_browser_can_read"
       ]
     ]
+  },
+  "WU-R184-earlier-open-refused-as-open": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        let metadata = entered_by_metadata(entered_by)?;\n        let Some((opened_on, currencies)) = self.accounts.first_opening(&account) else {\n",
+    "new": "        let metadata = entered_by_metadata(entered_by)?;\n        if self.accounts.is_open(&account) {\n            return Err(ServiceError::AccountAlreadyOpen { account });\n        }\n        let Some((opened_on, currencies)) = self.accounts.first_opening(&account) else {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_earlier_open_admits_history_older_than_the_account"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_ui_opens_an_account_earlier_for_older_bank_history"
+      ]
+    ]
+  },
+  "WU-R185-earlier-open-any-currency": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        validate_ledger_date(date)?;\n        self.stage_open(account, date, currencies, metadata, sign)\n",
+    "new": "        validate_ledger_date(date)?;\n        let _ = currencies;\n        self.stage_open(account, date, Vec::new(), metadata, sign)\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_earlier_open_admits_history_older_than_the_account"
+      ]
+    ]
+  },
+  "WU-R186-earlier-open-not-earlier": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        if date >= opened_on {\n",
+    "new": "        if date > opened_on {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_earlier_open_is_refused_unless_it_is_earlier_and_nothing_closed_before"
+      ]
+    ]
+  },
+  "WU-R187-close-before-open-not-looked-for": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        if let Some(closed_on) = self.accounts.closed_before_first_open(&account) {\n",
+    "new": "        if let Some(closed_on) = None::<NaiveDate> {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_earlier_open_is_refused_unless_it_is_earlier_and_nothing_closed_before"
+      ]
+    ]
+  },
+  "WU-R188-earlier-open-names-nobody": {
+    "file": "crates/gl-node/src/graphql/mutation.rs",
+    "old": "            .open_account_earlier_staged_by(\n                name,\n                date.0,\n                entered_by.as_deref(),\n",
+    "new": "            .open_account_earlier_staged_by(\n                name,\n                date.0,\n                None,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_ui_opens_an_account_earlier_for_older_bank_history"
+      ]
+    ]
+  },
+  "WU-R189-earlier-open-name-unchecked": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        validate_account_name(&account).map_err(|_| ServiceError::InvalidAccountName {\n            account: account.clone(),\n        })?;\n        let metadata = entered_by_metadata(entered_by)?;\n        let Some((opened_on, currencies))",
+    "new": "        let metadata = entered_by_metadata(entered_by)?;\n        let Some((opened_on, currencies))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_earlier_open_is_refused_unless_it_is_earlier_and_nothing_closed_before"
+      ]
+    ]
   }
 }

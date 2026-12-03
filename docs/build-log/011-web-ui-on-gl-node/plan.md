@@ -1322,6 +1322,100 @@ immediate retry, the one 0.7.0 asks clients not to make.
   says `status=408`; the stalled-body test on `serve_hardened` runs on a
   router with the timeout.
 
+## Unit 3c: an account opened earlier (the UI's question, 2026-12-02)
+
+Asked by the UI (2026-12-02): a bank transaction of 2026-09-07 can't be
+booked to `Income:Coding-Services`, opened 2026-12-02 (`ACCOUNT_NOT_OPEN`),
+and nothing moves an account's open date. `updateAccount` changes metadata
+only, and `openAccount` on a name in use is `ACCOUNT_ALREADY_OPEN`. The
+bank feed brings history older than the accounts people make for it. The
+UI will open new income and expense accounts on 1970-01-01, which doesn't
+help the accounts already made.
+
+- **Decisions (maintainer, 2026-12-02):** a new mutation,
+  `openAccountEarlier(name: String!, date: Date!): Boolean!`. `openAccount`
+  keeps refusing a name in use. Any account with an `open` qualifies,
+  closed or not, unless one of its `close`s is dated before its first
+  `open`. This unit runs before 12/7.
+- **The mechanism:** nothing is rewritten, because records are signed and
+  only added. The mutation writes a second `open` of the account dated
+  `date`, signed, with `entered-by`, and gossiped as `openAccount`'s is.
+  The ledger already holds such an `open`: since M-09 an account's `open`s
+  and `close`s are a set, and a peer's second `open` joins it, at its
+  own position (T91 and L-121, in every release since 0.1.0). So no node
+  of the mesh, older or newer, needs a change to accept it. Only this
+  node's API refused to write one.
+- **Nothing held changes meaning:**
+  - **Its currencies are the first `open`'s:** the union a transaction
+    dated on the first `open`'s date may use. From that date on, the
+    union over every `open` is the same as before.
+  - **Before the first `open`, the account served nothing:** no entry,
+    balance assertion or pad. Only a `close` can sit there (a peer's, or
+    a `closeAccount` dated before the opening, which this node accepts),
+    which is why that case is refused: the new `open` would leave a
+    closed stretch inside the history.
+  - **`openedOn` gives the new date:** it already reports the earliest
+    `open`.
+  - **The account's own keys are unchanged:** the new `open` carries none
+    of its own.
+  - **Records waiting on the account are admitted:** a peer's
+    transaction in the orphan buffer that waited for an `open` is
+    admitted at the next drain, as with any `open`. So is a record the
+    file holds but doesn't serve, for want of an `open` (a full-envelope
+    transaction or `balance` held by H-23 / L-126), at the next boot;
+    every replica that receives the `open` does the same.
+- **Refusals:**
+  - `NO_SUCH_ACCOUNT`: the account was never opened.
+  - `OPEN_NOT_EARLIER`: the date is on or after the first `open`.
+  - `INVALID_ACCOUNT_NAME`: not an account name, as `openAccount`
+    refuses it.
+  - `CLOSED_BEFORE_OPENED`: a `close` is dated before the first `open`.
+  - `DATE_OUT_OF_RANGE`: the date is outside the file's range.
+  - The size checks every write has.
+- **For step 8:** the ledger file holds two `open` lines for the account,
+  and `bean-check` refuses a second `open` of a name. The downloads must
+  write each account's earliest `open` only. A peer's second `open` can
+  already put one there.
+- **Decided while building (2026-12-02):** `accounts { metadata }` shows
+  every key of an account's `open`s, `entered-by` among them, with the
+  latest `open` winning (unit 3). So after `openAccountEarlier`,
+  `entered-by` names the person who opened the account earlier, as it does
+  when another person reopens a closed account. It is kept that way, not
+  special-cased: the new `open` is that person's write.
+- **Proof:**
+  - **On the service:** a transaction dated between the two `open`s is
+    refused before and admitted after. The currencies are the first
+    `open`'s. Each refusal changes nothing, and the clock doesn't move.
+  - **After a restart from the file:** the account still opens on the
+    new date.
+  - **On a peer:** the peer that receives the `open` admits the same
+    transaction.
+  - **Through GraphQL:** the mutation and `accounts { openedOn }`; a read
+    key is refused.
+
+## 0.8.0: the release preparation
+
+Decided (maintainer, 2026-12-03): release 0.8.0 from main before items 12
+and 7, so the UI gets `openAccountEarlier` and the `504` in a release. It
+holds units 8, 8b, 8c, 21, 20 and 3c. Steps 2 to 4 of `docs/RELEASE.md`:
+
+- **Version** 0.8.0 in `[workspace.package]` and `Cargo.lock`, and the
+  installer's `RELEASE_VERSION`; the README's version samples.
+- **CHANGELOG:** *Unreleased* becomes `[0.8.0] — 2026-12-03`, with a
+  summary, its status (pilot; the two *Breaking* items are the exceptions
+  to additive), how to upgrade, and its known limits (a ledger file with
+  an account opened earlier no longer passes `bean-check`); a new empty
+  *Unreleased* above it.
+- **`docs/OPERATIONS.md`:** *To 0.8.0*, from 0.7.0. It covers:
+  - the new config key, `http.healthShowsVersion`;
+  - the installer's checks of `/health`;
+  - what monitors and clients must change: `/health` without a key, and
+    the `504`;
+  - records and files: no new kind, no format changes;
+  - rolling back, with the key taken out first.
+- **Proof:** the gate here; `release.sh`'s own checks (version, installer,
+  image) and the upgrade rehearsal from 0.7.0, run by the maintainer.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

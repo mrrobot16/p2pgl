@@ -512,6 +512,36 @@ impl AccountState {
         self.currency_index.contains_key(account)
     }
 
+    /// The account's first `open`, as an earlier one repeats it (011 unit
+    /// 3c): its date, and the currencies a transaction dated that day may use
+    /// (the union over every `open` of that date; empty = any currency).
+    /// `None` when the account was never opened.
+    ///
+    /// An `open` dated earlier with these currencies changes no verdict from
+    /// that date on: the union over every `open` there already holds them.
+    pub fn first_opening(&self, account: &str) -> Option<(NaiveDate, Vec<String>)> {
+        let index = self.currency_index.get(account)?;
+        let first = index.first_open.as_ref()?;
+        Some((
+            first.date,
+            index.union_below(&LifecycleKey::transaction_bound(first.date)),
+        ))
+    }
+
+    /// The date of the account's earliest `close` that sorts before its first
+    /// `open`, or `None`: a peer's, or this node's own `closeAccount` dated
+    /// before an `open` dated later (it judges only whether the account is
+    /// open now). An earlier `open` would turn such a `close` into a closed
+    /// stretch inside the account's history (011 unit 3c).
+    pub fn closed_before_first_open(&self, account: &str) -> Option<NaiveDate> {
+        let first = self.currency_index.get(account)?.first_open.as_ref()?;
+        self.events
+            .get(account)?
+            .range(..first.clone())
+            .find(|(_, event)| matches!(event, LifecycleEvent::Close))
+            .map(|(key, _)| key.date)
+    }
+
     /// The currency constraint a transaction dated after every `open` of the
     /// account faces: the union over all of them (empty = any currency). See
     /// [`Self::currencies_at`]. `None` when the account was never opened.

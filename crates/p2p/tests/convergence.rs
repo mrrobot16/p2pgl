@@ -302,6 +302,8 @@ fn stage_refusal_is_permanent(error: &ServiceError) -> bool {
         ServiceError::AccountNotOpen { .. }
         | ServiceError::AccountAlreadyOpen { .. }
         | ServiceError::NoSuchAccount { .. }
+        | ServiceError::OpenNotEarlier { .. }
+        | ServiceError::ClosedBeforeOpened { .. }
         | ServiceError::Dag(_)
         | ServiceError::LamportCeiling { .. }
         | ServiceError::LamportAdvance { .. }

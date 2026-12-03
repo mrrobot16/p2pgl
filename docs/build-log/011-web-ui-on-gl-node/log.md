@@ -1416,4 +1416,142 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Gate:** `scripts/gate.sh` — 1,863 passed, 0 failed, 0 ignored, after
   the review's changes (the first gate, on the 408 version before the
   review: the same).
+- **Commit:** aaeb76c (on 812b555).
+
+## 2026-12-02 — Unit 3c: an account opened earlier (the UI's question)
+
+- **Asked by:** the UI. A bank transaction of 2026-09-07 couldn't be booked
+  to `Income:Coding-Services`, opened 2026-12-02 (`ACCOUNT_NOT_OPEN`), and
+  nothing could move an account's open date. The UI listed it in its
+  api-gaps as "needs a decision".
+- **Decisions (maintainer, 2026-12-02):** a new mutation,
+  `openAccountEarlier(name, date)`, with `openAccount` unchanged. It is
+  open to any account with an `open`, closed or not, unless a `close` of
+  it is dated before its first `open`. It runs before 12/7.
+- **What was built:**
+  - **In the ledger:** `AccountState::first_opening`, the first `open`'s
+    date and the currencies a transaction that day may use, and
+    `AccountState::closed_before_first_open`.
+  - **In the service:** `open_account_earlier_staged_by`, which checks the
+    account, writes no `open` of its own, and shares `stage_open` with
+    `open_account_staged_by` (the write, split out unchanged).
+  - **Two new refusals:** `ServiceError::OpenNotEarlier`
+    (`OPEN_NOT_EARLIER`) and `ClosedBeforeOpened` (`CLOSED_BEFORE_OPENED`).
+    Both are classed as not permanent in anti-entropy's
+    `stage_refusal_is_permanent`, and in the p2p convergence test's copy
+    of it: only this node's API gives them.
+  - **In GraphQL:** the `openAccountEarlier` mutation, written like
+    `openAccount`: the size check (on the first `open`'s currencies), the
+    signature, `entered-by`, the commit, then the gossip.
+- **Why a second `open`:** records are signed and only added, so none is
+  rewritten. An account's `open`s have been a set since M-09, and since
+  T91 (both before 0.1.0) a peer's second `open` joins it. So every
+  release accepts the record, and only the API's `ACCOUNT_ALREADY_OPEN`
+  refused it.
+- **Tests:**
+  - `an_earlier_open_admits_history_older_than_the_account` (ledger):
+    - Before the earlier `open`, history is refused; after it, it is
+      admitted.
+    - The new `open` holds the first one's currencies, and a euro entry
+      is still refused.
+    - `openedOn` moves to the new date.
+    - After a restart from the file, nothing is quarantined and the date
+      holds.
+    - A peer refuses the history until it receives the earlier `open`.
+  - `an_earlier_open_is_refused_unless_it_is_earlier_and_nothing_closed_before`
+    (ledger): `NO_SUCH_ACCOUNT`, `INVALID_ACCOUNT_NAME`, `OPEN_NOT_EARLIER`
+    (same date and later), `CLOSED_BEFORE_OPENED` (a peer's `close`) and
+    `DATE_OUT_OF_RANGE`,
+    each with nothing staged and the clock unmoved.
+  - `the_ui_opens_an_account_earlier_for_older_bank_history` (GraphQL):
+    - `ACCOUNT_NOT_OPEN`, then a writer's `openAccountEarlier`.
+    - `openedOn`, the account's own key kept, and `entered-by` the
+      writer's.
+    - The history books.
+    - Refusals: a read key's (`FORBIDDEN`), `OPEN_NOT_EARLIER` and
+      `NO_SUCH_ACCOUNT`.
+- **Revert checks:** in `scripts/revert_specs/web_ui_api.json`, all six
+  bite:
+  - WU-R184: the second `open` refused as already open.
+  - WU-R185: no currencies repeated, so any currency is allowed.
+  - WU-R186: the same date let through.
+  - WU-R187: a `close` before the first `open` not looked for.
+  - WU-R188: no `entered-by`.
+  - WU-R189: the name left unchecked.
+
+  The resolver's size check (`LocalWrite::Open` with the first `open`'s
+  currencies) is not pinned by a test: it matters only at the size cap,
+  and `prepare_or_recover` still refuses past it.
+- **Docs:**
+  - README *Open an Account Earlier*.
+  - CHANGELOG *Added*.
+  - The published schema, `docs/api/curl/entries.md`, and the Insomnia
+    collection ("Open an account earlier").
+  - plan *Unit 3c*, with the note for step 8: `bean-check` refuses a
+    second `open`, so the downloads must write the earliest one.
+- **Review:** nothing Important. From its nits:
+  - **The `close` before the first `open`:** it is not only a peer's.
+    `closeAccount` checks only that the account is open now, so this node
+    can write one too. The wording is fixed in `accounts.rs`, the README
+    and the plan. Making `closeAccount` refuse such a date is left as a
+    follow-up.
+  - **Records the file holds but doesn't serve:** a full-envelope record
+    held for want of an `open` is served from the next boot. The plan now
+    says so.
+  - **The name is checked first:** `INVALID_ACCOUNT_NAME`, as
+    `openAccount`.
+  - **`late_income`'s doc:** corrected.
+  - **Left as noted:** the size check is unpinned.
+- **Departures from the plan:** `entered-by`. The plan said the account's
+  metadata was unchanged, but `accounts { metadata }` shows an `open`'s
+  `entered-by`, the latest `open`'s winning. It now names who opened the
+  account earlier, as on a reopen, and that was kept (plan, *Decided
+  while building*).
+- **Gate:** `scripts/gate.sh`: 1,866 passed, 0 failed, 0 ignored, after
+  the review's fixes. The first gate, before them, gave the same.
+- **Commit:** a135d30 (on aaeb76c).
+
+## 2026-12-03 — 0.8.0: the release preparation
+
+- **What changed:** version 0.8.0 in `Cargo.toml` (`Cargo.lock` follows:
+  the five crates' versions alone) and the installer's `RELEASE_VERSION`,
+  and the README's version samples. CHANGELOG: *Unreleased* became
+  `[0.8.0] — 2026-12-03`, with its summary, status (pilot; two exceptions
+  to additive: the `504`, and `/health` without a key), how to upgrade and
+  its known limits; a new empty *Unreleased*. `docs/OPERATIONS.md`: *To
+  0.8.0*, from 0.7.0. Also here: a135d30 recorded for unit 3c.
+- **Decided (maintainer, 2026-12-03):** 0.8.0 is cut from main now, before
+  items 12 and 7, so the UI can build on `openAccountEarlier` and the
+  `504`.
+- **Checked here:** since afad5b7 (v0.7.0), what changed in `deploy/` is
+  the installer's `health_answer_ok`, in both the installer and the
+  `openledger` command it writes. `openledger upgrade --version` fetches and
+  runs the release's own installer, so a 0.7.0 server's upgrade uses the
+  new check. `--binary` alone runs the 0.7.0 installer on the server, which
+  wants exactly `{"status":"ok"}`, and stops at it (review, below).
+  The one config key added is `http.healthShowsVersion`; the only serde
+  changes are that key and `/health`'s `startAt` and `finishedAt`, so no
+  stored file changes format. `deploy/gl-node.production.json` sets no
+  `http` key and needs none.
+- **For the release (maintainer):** `scripts/release.sh --previous
+  target/release-dist/0.7.0/gl-node-0.7.0-darwin-arm64` from the main
+  folder, on the commit of this step.
+- **Review:** one finding, fixed. `openledger upgrade --binary FILE` from
+  0.7.0 runs the 0.7.0 installer on the server. Its last check wants
+  exactly `{"status":"ok"}` (afad5b7, `install.sh`), and a 0.8.0 node also
+  tells its version, by default and with no way to turn that off in
+  advance: 0.7.0 refuses the key. So that upgrade stops with the node
+  already on 0.8.0. *To 0.8.0* and the CHANGELOG now say to add
+  `--installer` with 0.8.0's `install.sh`, as *To 0.5.0* says for its
+  image. Nits fixed:
+  - a node with auth off still tells everyone everything;
+  - *To 0.8.0* names the `bean-check` limit;
+  - the rollback bullet says the restored backup puts the old config back;
+  - the README and CHANGELOG name 0.8.0 as the release adding the key.
+
+  Left as noted: the upgrade rehearsal does not have 0.7.0 read a file with
+  an account opened earlier. That it does rests on the code: an `open` with
+  its envelope is accepted from a peer, and L-77 refuses only an unsigned
+  second `open`.
+- **Gate:** pending.
 - **Commit:** pending.
