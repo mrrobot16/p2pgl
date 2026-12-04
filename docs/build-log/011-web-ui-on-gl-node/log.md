@@ -1509,7 +1509,8 @@ to commit. The commit hash is filled in once the maintainer has committed.
   while building*).
 - **Gate:** `scripts/gate.sh`: 1,866 passed, 0 failed, 0 ignored, after
   the review's fixes. The first gate, before them, gave the same.
-- **Commit:** a135d30 (on aaeb76c).
+- **Commit:** f1f562e (on aaeb76c), with the 0.8.0 release preparation:
+  the maintainer amended a135d30. Released as `v0.8.0`.
 
 ## 2026-12-03 — 0.8.0: the release preparation
 
@@ -1553,5 +1554,15 @@ to commit. The commit hash is filled in once the maintainer has committed.
   an account opened earlier. That it does rests on the code: an `open` with
   its envelope is accepted from a peer, and L-77 refuses only an unsigned
   second `open`.
-- **Gate:** pending.
-- **Commit:** pending.
+- **Gate:** `scripts/gate.sh`: 1,866 passed, 0 failed, 0 ignored, on the
+  final state. A first run passed too, but files changed while it ran, so
+  only the second was recorded for `release.sh`, which then skipped its
+  gate.
+- **Commit:** f1f562e (on aaeb76c), with unit 3c. **Released** as
+  `v0.8.0` (tag on f1f562e, 2026-12-04). The first `release.sh` run
+  stopped fetching `debian:bookworm-slim`: the Colima VM could not look up
+  Docker Hub, a passing network fault. The second passed: the shipped-binary
+  tests, 13 of 13, with the upgrade and rollback rehearsal from 0.7.0, the
+  Docker image, and linux-amd64 booted under emulation. Published on GitHub
+  with its six files. `SHA256SUMS` matches through the installer's own
+  address, `accounting-app/p2pgl`, which redirects to `mrrobot16/p2pgl`.

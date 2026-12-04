@@ -103,9 +103,12 @@ are this entry's; the rest are entries of their own or units after them.
 5. **Ledger records and dimensions** — fixes `custom` or `event`.
 6. **`register`**, with metadata filters.
 7. **Reports:** the fiscal year start and the Net Income split, P&L detail,
-   aging, by payee, then grouping by metadata.
+   several periods from one read (items 12 and 7), then the statement of
+   cash flows (0.9.0), aging, by payee, then grouping by metadata.
 8. **The ledger file:** both downloads (`bean-check` decided here), then
-   adding entries from a file.
+   adding entries from a file. In 0.10.0, beside it: a QuickBooks Online
+   chart of accounts, imported (from its CSV export, then its API; see
+   *Planned for 0.10.0* below).
 9. **Entry 014, corrections**, then reconciliation; then the ledger file
    screen's editing, versions and restore as corrections.
 10. **Entry 015, the store**, then one unit per area: drafts, customers and
@@ -753,6 +756,35 @@ and `balanceSheet(dates:)`, every column from one snapshot, so a write
 between requests cannot make the columns disagree. The UI subtracts
 figures from one response with a decimal library, never JavaScript
 numbers. Its schema is written here before its code, as for every unit.
+
+## Planned for 0.9.0, after items 12 and 7: the statement of cash flows
+
+Decided (maintainer, 2026-12-05): gl-node adds a statement of cash flows,
+the unit after items 12 and 7, in 0.9.0. It is a new report, not a gap
+in the old app's: the old app had the Profit and Loss, the Balance Sheet
+and the Trial Balance only, so neither the UI's `docs/api-gaps.md` nor its
+parity checklists list it. QuickBooks has one among its standard reports
+(*Statement of Cash Flows*).
+
+Known now, to start the design from:
+
+- **The indirect method:** net income for the period, adjusted by the
+  change in each balance sheet account other than cash, grouped into
+  operating, investing and financing; then cash at the start and end of
+  the period, and the check that the net change equals their difference.
+- **One snapshot:** it reads the same snapshot as items 12 and 7's
+  `incomeStatement(periods:)` and `balanceSheet(dates:)`, so its figures
+  agree with theirs, and it can take several periods the same way.
+- **The decision it needs first:** how each account is sorted into cash,
+  operating, investing or financing. A `ui-` key on the account, a rule
+  from the account's QuickBooks type and detail type (the UI already
+  writes them as `ui-type` and `ui-detail-type` on the `open`), or both, with a default for an account that has neither.
+
+Asked at the unit's design questions: the sorting above and its default;
+which accounts count as cash; the query's shape and its periods; amounts
+per currency, as the other reports give them; how an account opened,
+closed or with no activity in the period shows; and the UI's own item
+for it in `docs/api-gaps.md`, which the UI session adds.
 
 ## Unit 14: compressed answers (the UI's api-gaps item 14)
 
@@ -1415,6 +1447,48 @@ holds units 8, 8b, 8c, 21, 20 and 3c. Steps 2 to 4 of `docs/RELEASE.md`:
   - rolling back, with the key taken out first.
 - **Proof:** the gate here; `release.sh`'s own checks (version, installer,
   image) and the upgrade rehearsal from 0.7.0, run by the maintainer.
+
+## Planned for 0.10.0: a QuickBooks Online chart of accounts, imported
+
+Decided (maintainer, 2026-12-05): a company moving from QuickBooks Online
+brings its chart of accounts. It goes in 0.10.0, beside step 8's adding
+entries from a file, not in 0.9.0. Two units, in this order:
+
+1. **From QuickBooks Online's CSV export** (*Settings › Chart of accounts ›
+   Run report*, exported): each row's account, type, detail type,
+   description and balance; a sub-account is written `Parent:Child`.
+2. **Then from the QuickBooks Online API** (Intuit's Accounting API, the
+   `Account` entity: name, full name, `AccountType`, `AccountSubType`,
+   parent, currency, active, current balance). It needs an Intuit
+   developer app and an OAuth connection, as Plaid does.
+
+QuickBooks Desktop (its IIF export) is not planned.
+
+Known now, to start the design from:
+
+- **Type to root:** QuickBooks' 15 account types map to Beancount's
+  roots as the UI's *New account* panel already maps them
+  (`openledger-v0-ui/docs/parity/chart-of-accounts.md`): Bank to `Assets`,
+  Credit Card to `Liabilities`, Cost of Goods Sold to `Expenses`, and so
+  on.
+- **Names:** `Parent:Child` becomes `<Root>:Parent:Child`, cleaned as the
+  panel cleans a name (accents dropped, each run of other characters a
+  hyphen, the first letter a capital).
+- **Detail type, description, account number:** `ui-` metadata on the
+  `open`.
+- **Opening dates:** income and expense accounts open on 1970-01-01, as
+  the panel opens them; balance sheet accounts on the date the balances
+  are taken.
+- **Today's way, and why not:** the UI could call `openAccount` once per
+  row, with no node change. But that is one signed write per account, and
+  a failure halfway leaves half a chart. Wanted instead: one mutation that
+  checks every row first and writes all of them or none.
+
+Asked at the unit's design questions: the mutation's shape (rows parsed
+by the UI, or the file sent to the node); two names equal once cleaned;
+inactive accounts (left out, or opened and closed); balances as
+opening-balance entries against equity, and on which date; accounts the
+books already have; a currency per account; QuickBooks account numbers.
 
 ## Risks
 
