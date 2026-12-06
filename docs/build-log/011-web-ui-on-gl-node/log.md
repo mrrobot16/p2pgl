@@ -1566,3 +1566,111 @@ to commit. The commit hash is filled in once the maintainer has committed.
   Docker image, and linux-amd64 booted under emulation. Published on GitHub
   with its six files. `SHA256SUMS` matches through the installer's own
   address, `accounting-app/p2pgl`, which redirects to `mrrobot16/p2pgl`.
+
+## 2026-12-05 — Unit 12: several periods from one read (the UI's items 12 and 7)
+
+- **Asked by:** the UI. *Display columns by* and *Compare to* need a column
+  per period, and aliased fields each read the books on their own, so a
+  write could make two columns disagree; only about seven fit the
+  complexity budget. Ruled 2026-11-30; the first unit of 0.9.0.
+- **Decisions (maintainer, 2026-12-05):**
+  - two new fields, `incomeStatements(periods:)` and
+    `balanceSheets(dates:)`, the existing ones unchanged: the ruled
+    `incomeStatement(periods:)` would return a list from a field typed
+    as one report;
+  - at most 120 periods or dates, `TOO_MANY_PERIODS` past it;
+  - no `trialBalances`;
+  - a figure out of range refuses the whole field.
+- **What was built:**
+  - **In the ledger:**
+    - `ExactSum::merge`: adds another sum's partials and counts, with the
+      out-of-range verdict adding one by one would reach.
+    - `IntervalSums`: one pass of the postings, cut at the dates the
+      periods need, each posting summed into its interval; the intervals
+      are the leaves of a segment tree (after the review, below).
+    - `try_income_statements` and `try_balance_sheets_from`: each period's
+      sums merged from at most two nodes a level, then built by the same
+      code as the single report. The balance sheet's and income statement's
+      bodies moved, unchanged, into `balance_sheet_of` and
+      `income_statement_of`, which both paths call; the single reports
+      still sum with `sums_where`. `closed_earnings` now takes its sums.
+    - The two report types derive `PartialEq`, for the tests.
+  - **In GraphQL:** `PeriodInput`, and the two fields: each checks the
+    limit before reading, takes the read lock once, and weighs
+    `REPORT_PERIODS_COMPLEXITY`, half the budget (after the review,
+    below). `balanceSheets` takes each date's fiscal year start as
+    `balanceSheet` does. A figure out of
+    range is logged with its period and answered `internal error`, as the
+    single reports answer it.
+- **Tests:**
+  - `several_income_statements_equal_their_single_calls` (ledger): two
+    currencies, several scales, two entries on one day. Months, a quarter,
+    everything (`NaiveDate::MIN` to `MAX`), a day, across a year end,
+    before the first entry, a duplicate, out of order and inverted; each
+    equal to `try_income_statement`; an empty list answers an empty list.
+  - `several_balance_sheets_equal_their_single_calls` (ledger): dates
+    before the first entry, on an entry's day, `NaiveDate::MAX`, and a
+    fiscal year start before, on and after its date; each equal to
+    `try_balance_sheet_from`.
+  - `a_period_out_of_range_refuses_the_call_and_is_named` (ledger): the
+    second of three months, and the second of two dates.
+  - `merging_sums_is_adding_one_by_one` (ledger): every split of seven
+    amounts of four scales, and the count verdict against a limit of 3.
+  - `each_column_is_what_the_single_report_answers` (GraphQL, a read key):
+    three periods and three dates, each column equal to the aliased single
+    field in the same request, with a fiscal year start set.
+  - `more_than_120_periods_are_refused` (GraphQL): 120 answer, 121 are
+    `TOO_MANY_PERIODS`, for both fields.
+  - `a_period_merges_at_most_two_nodes_a_level` (ledger): with 240 cuts,
+    every run of intervals is covered exactly, each once, by at most 16
+    nodes.
+  - `two_fields_of_several_periods_fit_a_request_and_three_do_not`
+    (GraphQL): one of each is admitted, a third refused on complexity.
+  - `test_all_query_fields_present` lists the two fields.
+- **Revert checks:** in `scripts/revert_specs/web_ui_api.json`, all
+  thirteen bite:
+  - WU-R190: an interval counted from its cut's left.
+  - WU-R191: a period's last day left out.
+  - WU-R192: a merge that ignores the count limit.
+  - WU-R193: a fiscal year start after its date kept.
+  - WU-R194: the refusal names the first period.
+  - WU-R195: `balanceSheets` without the fiscal year start.
+  - WU-R196: 121 let through.
+  - WU-R197: `balanceSheets` without the limit.
+  - WU-R198: `incomeStatements` without the limit.
+  - WU-R199: the refusal names the first date.
+  - WU-R200: a merged sum's own verdict dropped.
+  - WU-R201: a period merged interval by interval.
+  - WU-R202: the fields weighed as one report.
+
+  WU-R88's anchor moved with the code it reverts (the Retained Earnings
+  period, now in `balance_sheet_checked`); it still bites. It reverts the
+  single report only: the batched `before` is pinned through its equality
+  with the single call. That the field
+  reads once is by construction, not pinned by a test: one read lock and
+  one call into the read model.
+- **Docs:**
+  - README *Several periods at once*.
+  - CHANGELOG *Added*, under *Unreleased*.
+  - The published schema, `docs/api/curl/reports.md`, and the Insomnia
+    collection ("Income statements, several periods", "Balance sheets,
+    several dates").
+  - plan *Unit 12*.
+- **Review:** one finding, fixed.
+  - **Important, the cost.** Merged interval by interval, 120 nested
+    periods over 241 intervals merged about 14,400 intervals' sums, yet
+    each field weighed one scan, so eight fit a request. Fixed two ways:
+    - the intervals became a segment tree, so a period merges at most 16
+      nodes;
+    - the fields weigh half the budget, rationed as `verify` is, from a
+      measurement in release on 120,000 transactions over 500 accounts:
+      one `incomeStatement` 20 ms; 120 nested periods 821 ms before the
+      tree, 203 ms after; 120 balance sheets with a fiscal year start
+      842 ms, then 169 ms. The numbers are in `REPORT_PERIODS_COMPLEXITY`'s
+      comment; the measurement was a temporary test, not kept.
+  - **Nits fixed:** the three reverts it named have specs (WU-R198 to
+    WU-R200); `sums_between` checks in debug builds that its bounds are
+    cuts; the plan notes the answer's size; this entry says what WU-R88
+    pins now.
+- **Gate:** `scripts/gate.sh`: 1,874 passed, 0 failed, 0 ignored, on the
+  final code. A first run, before the review's fixes, passed with 1,872.

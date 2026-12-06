@@ -67,6 +67,43 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Several periods at once
+
+Each column is what the single report answers for its period or date, all
+from one read of the books. At most 120 (`TOO_MANY_PERIODS`).
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($periods: [PeriodInput!]!) { incomeStatements(periods: $periods) { from to exact net { number currency } income { account balances { number currency } } expenses { account balances { number currency } } } }",
+  "variables": {
+    "periods": [
+      { "from": "2026-01-01", "to": "2026-03-31" },
+      { "from": "2026-04-01", "to": "2026-06-30" },
+      { "from": "2026-01-01", "to": "2026-06-30" }
+    ]
+  }
+}
+JSON
+```
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($dates: [Date!]!) { balanceSheets(dates: $dates) { at exact assets { account balances { number currency } } liabilities { account balances { number currency } } equity { account balances { number currency } } } }",
+  "variables": {
+    "dates": ["2026-03-31", "2026-06-30"]
+  }
+}
+JSON
+```
+
 ## Journal
 
 ```bash

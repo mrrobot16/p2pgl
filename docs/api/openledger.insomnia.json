@@ -207,6 +207,56 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_income_statements",
+      "_type": "request",
+      "parentId": "fld_reports",
+      "name": "Income statements, several periods",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query IncomeStatements($periods: [PeriodInput!]!) { incomeStatements(periods: $periods) { from to exact net { number currency } income { account balances { number currency } } expenses { account balances { number currency } } } }\",\"variables\":{\"periods\":[{\"from\":\"2026-01-01\",\"to\":\"2026-03-31\"},{\"from\":\"2026-04-01\",\"to\":\"2026-06-30\"},{\"from\":\"2026-01-01\",\"to\":\"2026-06-30\"}]},\"operationName\":\"IncomeStatements\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_balance_sheets",
+      "_type": "request",
+      "parentId": "fld_reports",
+      "name": "Balance sheets, several dates",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query BalanceSheets($dates: [Date!]!) { balanceSheets(dates: $dates) { at exact assets { account balances { number currency } } liabilities { account balances { number currency } } equity { account balances { number currency } } } }\",\"variables\":{\"dates\":[\"2026-03-31\",\"2026-06-30\"]},\"operationName\":\"BalanceSheets\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_journal",
       "_type": "request",
       "parentId": "fld_reports",

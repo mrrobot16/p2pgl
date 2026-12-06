@@ -961,6 +961,14 @@ type Peer {
 }
 
 """
+A report period, both days included (011 unit 12).
+"""
+input PeriodInput {
+	from: Date!
+	to: Date!
+}
+
+"""
 One person on the access list.
 """
 type PersonAccess {
@@ -1033,6 +1041,20 @@ type QueryRoot {
 	Income statement for a date range (FR-2 AC3).
 	"""
 	incomeStatement(from: Date!, to: Date!): IncomeStatement!
+	"""
+	An income statement for each period, both days included, in the order
+	asked, all from one read of the books (011 unit 12): each is what
+	`incomeStatement` answers for its period, and a write cannot land
+	between them. At most 120 periods (`TOO_MANY_PERIODS`).
+	"""
+	incomeStatements(periods: [PeriodInput!]!): [IncomeStatement!]!
+	"""
+	A balance sheet at each date, in the order asked, all from one read of
+	the books (011 unit 12): each is what `balanceSheet` answers at its
+	date, its fiscal year split included, and a write cannot land between
+	them. At most 120 dates (`TOO_MANY_PERIODS`).
+	"""
+	balanceSheets(dates: [Date!]!): [BalanceSheet!]!
 	"""
 	Journal of transactions, optionally filtered (FR-2 AC4). `link`: only
 	the entries carrying that link, written with or without its `^` (011

@@ -1278,8 +1278,8 @@
   },
   "WU-R88-fiscal-first-day-in-retained-earnings": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "                        self.closed_earnings(|date| date < start),\n",
-    "new": "                        self.closed_earnings(|date| date <= start),\n",
+    "old": "            before: self.sums_where(None, |date| date < start),\n",
+    "new": "            before: self.sums_where(None, |date| date <= start),\n",
     "runs": [
       [
         "-p",
@@ -2731,6 +2731,180 @@
         "ledger",
         "--lib",
         "an_earlier_open_is_refused_unless_it_is_earlier_and_nothing_closed_before"
+      ]
+    ]
+  },
+  "WU-R190-interval-counted-from-the-left": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        self.cuts.partition_point(|each| *each < cut) + 1\n",
+    "new": "        self.cuts.partition_point(|each| *each < cut)\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "several_income_statements_equal_their_single_calls"
+      ]
+    ]
+  },
+  "WU-R191-period-last-day-left-out": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                let sums = split.sums_between(Some(from), to.succ_opt());",
+    "new": "                let sums = split.sums_between(Some(from), Some(to));",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "several_income_statements_equal_their_single_calls"
+      ]
+    ]
+  },
+  "WU-R192-merge-ignores-count-limit": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                        .checked_add(partial.count)\n                        .filter(|count| *count <= limit);",
+    "new": "                        .checked_add(partial.count);",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "merging_sums_is_adding_one_by_one"
+      ]
+    ]
+  },
+  "WU-R193-year-start-after-date-kept": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            .map(|&(at, year_start)| (at, year_start.filter(|start| *start <= at)))",
+    "new": "            .map(|&(at, year_start)| (at, year_start))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "several_balance_sheets_equal_their_single_calls"
+      ]
+    ]
+  },
+  "WU-R194-out-of-range-names-the-first-period": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                in_range(income_statement_of(from, to, &sums)).map_err(|error| (index, error))",
+    "new": "                in_range(income_statement_of(from, to, &sums)).map_err(|error| (0, error))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_period_out_of_range_refuses_the_call_and_is_named"
+      ]
+    ]
+  },
+  "WU-R195-balance-sheets-without-fiscal-year": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "                    .and_then(|start| crate::fiscal_year::year_start(start, at.0));",
+    "new": "                    .and_then(|_| None::<NaiveDate>);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_column_is_what_the_single_report_answers"
+      ]
+    ]
+  },
+  "WU-R196-one-period-too-many-let-through": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "    if asked <= MAXIMUM_REPORT_PERIODS {",
+    "new": "    if asked <= MAXIMUM_REPORT_PERIODS + 1 {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "more_than_120_periods_are_refused"
+      ]
+    ]
+  },
+  "WU-R197-balance-sheets-unlimited": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        refuse_too_many_periods(dates.len())?;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "more_than_120_periods_are_refused"
+      ]
+    ]
+  },
+  "WU-R198-income-statements-unlimited": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        refuse_too_many_periods(periods.len())?;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "more_than_120_periods_are_refused"
+      ]
+    ]
+  },
+  "WU-R199-sheet-out-of-range-names-the-first-date": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    .map_err(|error| (index, error))\n",
+    "new": "                    .map_err(|error| (0, error))\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_period_out_of_range_refuses_the_call_and_is_named"
+      ]
+    ]
+  },
+  "WU-R200-merged-verdict-dropped": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        self.out_of_range |= other.out_of_range;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "merging_sums_is_adding_one_by_one"
+      ]
+    ]
+  },
+  "WU-R201-period-merged-interval-by-interval": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        let (mut left, mut right) = (first + self.width, end + self.width);\n        while left < right {",
+    "new": "        let (mut left, mut right) = (first + self.width, end + self.width);\n        covering.extend(left..right);\n        while false && left < right {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_period_merges_at_most_two_nodes_a_level"
+      ]
+    ]
+  },
+  "WU-R202-several-periods-weighed-as-one-report": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "    /// them. At most 120 dates (`TOO_MANY_PERIODS`).\n    #[graphql(complexity = \"REPORT_PERIODS_COMPLEXITY\")]",
+    "new": "    /// them. At most 120 dates (`TOO_MANY_PERIODS`).\n    #[graphql(complexity = \"HEAVY_RESOLVER_COMPLEXITY\")]",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "two_fields_of_several_periods_fit_a_request_and_three_do_not"
       ]
     ]
   }

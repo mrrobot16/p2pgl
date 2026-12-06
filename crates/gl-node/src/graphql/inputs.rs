@@ -46,3 +46,10 @@ pub struct TransactionInput {
     #[graphql(default)]
     pub metadata: Vec<MetadataEntryInput>,
 }
+
+/// A report period, both days included (011 unit 12).
+#[derive(InputObject, Debug, Clone)]
+pub struct PeriodInput {
+    pub from: DateScalar,
+    pub to: DateScalar,
+}

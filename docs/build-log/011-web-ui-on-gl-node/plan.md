@@ -1448,6 +1448,89 @@ holds units 8, 8b, 8c, 21, 20 and 3c. Steps 2 to 4 of `docs/RELEASE.md`:
 - **Proof:** the gate here; `release.sh`'s own checks (version, installer,
   image) and the upgrade rehearsal from 0.7.0, run by the maintainer.
 
+## Unit 12: several periods from one read (the UI's items 12 and 7)
+
+The first unit of 0.9.0, as ruled on 2026-11-30 (*Ruled, a unit after
+0.6.0*, above). *Display columns by* shows a column per week, month,
+quarter or year, and *Compare to* puts another period beside each. Today
+each column is its own aliased field: each takes its own `ledger.read()`,
+so a write between two of them can make the columns disagree, and the
+complexity budget (eight heavy fields) admits about seven.
+
+- **Decisions (maintainer, 2026-12-05):**
+  - **Two new fields; the existing ones are unchanged.** The ruled
+    `incomeStatement(periods:)` would have to return a list from a field
+    that returns one report, which breaks the type. So:
+    `incomeStatements(periods: [PeriodInput!]!): [IncomeStatement!]!`,
+    with `input PeriodInput { from: Date!, to: Date! }`, and
+    `balanceSheets(dates: [Date!]!): [BalanceSheet!]!`. Each element is
+    today's type.
+  - **At most 120 periods or dates.** That covers a week per column over a
+    year or a month over five years, each with *Compare to* and a total.
+    Over 120 is refused, `TOO_MANY_PERIODS`, before the books are read.
+  - **No `trialBalances`:** the Trial Balance shows one date. It can be
+    added the same way if asked.
+  - **A figure out of range refuses the whole field**, as the single call
+    does (T76; unreachable inside the amount cap). The node's log names
+    the period. A report with a column missing could be misread as zero.
+- **What each element is:** exactly the single call's answer for that
+  period or date, read from the one snapshot: `incomeStatements`' element
+  *i* equals `incomeStatement(from: periods[i].from, to:
+  periods[i].to)`, and `balanceSheets`' element *i* equals
+  `balanceSheet(at: dates[i])`, its fiscal year split included (unit 7a:
+  each date its own year start). Elements come in the order asked;
+  duplicates and overlapping periods are answered as asked; an empty list
+  answers an empty list; a period whose `from` is after its `to` answers
+  what the single call does (no rows, `net` empty).
+- **One read, one pass:** the field takes the read lock once and walks
+  the postings once. The dates asked cut the calendar into intervals;
+  each posting is added to its interval's sums (a binary search over the
+  cuts), and each period's (or each date's) sums are the merge of its
+  intervals'. `ExactSum` is exact and order-free (T76): a partial is an
+  `i128` sum of mantissas per scale, with its count, so merging two adds
+  their sums and counts, and the out-of-range verdict, a verdict on the
+  count, is the same as adding one by one. So every element is equal,
+  digit for digit, to the single call's. One pass of the postings
+  whatever the number of periods.
+- **The merges are bounded (from the review, 2026-12-05):** merged
+  interval by interval, 120 nested periods over 241 intervals merged
+  about 14,400 intervals' sums. So the intervals are the leaves of a
+  segment tree, each node the merge of its two children, and a period is
+  the merge of at most two nodes a level: 16 at most for 120 periods.
+  Measured in release, 120,000 transactions over 500 accounts: one
+  `incomeStatement` 20 ms; 120 nested periods 821 ms interval by
+  interval, 203 ms with the tree; 120 balance sheets with a fiscal year
+  start 842 ms, then 169 ms.
+- **Complexity:** so a field of 120 periods is up to about ten reports'
+  work, not one, and the two fields don't weigh
+  `HEAVY_RESOLVER_COMPLEXITY` (one scan). The budget is rationed, as M-23
+  does for `verify`: each weighs half of it, so a request holds one
+  `incomeStatements` and one `balanceSheets` and nothing heavy beside them,
+  about 0.4 s at that shape.
+- **The answer's size** grows with periods × accounts: 120 columns of a
+  500-account chart is 60,000 rows. Bounded by the 120, and the HTTP
+  answer is compressed (unit 14).
+- **Two fields in one request are two reads**, as any two fields are
+  today. A screen that needs both kinds in one snapshot is not asked for;
+  the cash flow statement (next) reads its own.
+- **Proof:**
+  - **On the read model:** for ledgers of several accounts, currencies
+    and scales, every element of both equals the single call, including
+    overlapping, duplicated, unordered and inverted periods, a date
+    before the first entry, and a fiscal year start falling inside a
+    period. `ExactSum`'s merge equals adding one by one, its out-of-range
+    verdict included.
+    A period merges at most two nodes a level, covering its intervals
+    exactly.
+  - **Through GraphQL:** both fields' answers equal aliased single calls;
+    121 is refused with `TOO_MANY_PERIODS` and 120 answers; a read key may
+    ask; the published schema carries them. One of each fits a request;
+    a third such field is refused on complexity.
+  - **One read:** by construction, not by a test. Each field takes the
+    read lock once and makes one call into the read model, which answers
+    every column; no write can take the lock in between. A test racing a
+    write against it could not fail reliably without the mechanism.
+
 ## Planned for 0.10.0: a QuickBooks Online chart of accounts, imported
 
 Decided (maintainer, 2026-12-05): a company moving from QuickBooks Online

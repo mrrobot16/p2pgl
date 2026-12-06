@@ -535,6 +535,37 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 
 ---
 
+#### Several periods at once
+
+A column per month or quarter, or a period beside the one before it: ask
+for every column in one field, and every column comes from the same state
+of the books. A write cannot land between two columns, as it can between
+two aliased `incomeStatement` fields, which each read the books on their
+own.
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "{ incomeStatements(periods: [{from: \"2024-01-01\", to: \"2024-01-31\"}, {from: \"2024-02-01\", to: \"2024-02-29\"}, {from: \"2024-01-01\", to: \"2024-02-29\"}]) { from to net { number currency } } balanceSheets(dates: [\"2024-01-31\", \"2024-02-29\"]) { at equity { account balances { number currency } } } }"
+  }'
+```
+
+- **Each column is what the single field answers** for its period or date
+  (`incomeStatement`, or `balanceSheet` with its fiscal year split), in
+  the order asked. A total is one more period.
+- **At most 120 periods or dates** in one call; more is refused with
+  `TOO_MANY_PERIODS`.
+- **Each field reads the books once.** The two fields in one request are
+  two reads, as any two fields are.
+- **One of each per request.** Each field weighs half the request's
+  complexity budget, since 120 periods can be several reports' work: a
+  request may hold one `incomeStatements` and one `balanceSheets`, and
+  nothing heavy beside them.
+
+---
+
 #### Journal (Transaction Log)
 
 List transactions with optional filters.

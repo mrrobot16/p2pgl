@@ -91,7 +91,7 @@ pub struct TrialBalanceReport {
 }
 
 /// Balance sheet report (§3.7.1).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BalanceSheetReport {
     pub at: NaiveDate,
     pub assets: Vec<AccountBalanceEntry>,
@@ -102,7 +102,7 @@ pub struct BalanceSheetReport {
 }
 
 /// Income statement report.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IncomeStatementReport {
     pub from: NaiveDate,
     pub to: NaiveDate,
@@ -287,6 +287,48 @@ impl ExactSum {
                     sum: mantissa,
                 },
             ),
+        }
+    }
+
+    /// Add every amount `other` holds, as if each were added here one by one
+    /// (011 unit 12): the partials' sums and counts add, and the out-of-range
+    /// verdict, a verdict on a scale's count, is the one adding them one by
+    /// one would reach, in any order.
+    fn merge(&mut self, other: &ExactSum) {
+        self.merge_bounded(other, PARTIAL_POSTING_LIMIT);
+    }
+
+    /// [`Self::merge`] with the per-partial posting limit as a parameter, as
+    /// [`Self::add_bounded`].
+    fn merge_bounded(&mut self, other: &ExactSum, limit: u32) {
+        self.out_of_range |= other.out_of_range;
+        if self.out_of_range {
+            return;
+        }
+        for partial in &other.partials {
+            match self
+                .partials
+                .binary_search_by_key(&partial.scale, |own| own.scale)
+            {
+                Ok(index) => {
+                    let own = &mut self.partials[index];
+                    let count = own
+                        .count
+                        .checked_add(partial.count)
+                        .filter(|count| *count <= limit);
+                    match (count, own.sum.checked_add(partial.sum)) {
+                        (Some(count), Some(sum)) => {
+                            own.count = count;
+                            own.sum = sum;
+                        }
+                        _ => {
+                            self.out_of_range = true;
+                            return;
+                        }
+                    }
+                }
+                Err(index) => self.partials.insert(index, *partial),
+            }
         }
     }
 
@@ -593,6 +635,179 @@ fn in_range<T>((report, out_of_range): (T, bool)) -> Result<T, OutOfRange> {
     } else {
         Ok(report)
     }
+}
+
+/// Every account's sums, per currency, over the dates a report keeps.
+type AccountSums<'a> = HashMap<&'a str, ExactBalances>;
+
+/// A balance sheet's sums on either side of its fiscal year start (011 unit
+/// 7a): before it, and from it to the sheet's date.
+struct FiscalYearSums<'a> {
+    before: AccountSums<'a>,
+    during: AccountSums<'a>,
+}
+
+/// Income less expenses in `sums`, per currency, in the equity sign, exactly:
+/// what a closing line carries. The books hold income negative and expenses
+/// positive, so their plain sum is already in that sign.
+fn closed_earnings(sums: &AccountSums<'_>) -> BTreeMap<String, ExactAmount> {
+    // In account order, as the balance sheet folds: an exact sum's
+    // spelling can depend on the order of its additions (T76).
+    let mut accounts: Vec<&str> = sums.keys().copied().collect();
+    accounts.sort();
+    let mut earnings: BTreeMap<String, ExactAmount> = BTreeMap::new();
+    for account in accounts {
+        if !matches!(account_root(account), "Income" | "Expenses") {
+            continue;
+        }
+        for (currency, amount) in exact_balances(&sums[account]) {
+            let running = earnings.entry(currency).or_insert(ExactAmount::ZERO);
+            *running = running.plus(amount);
+        }
+    }
+    earnings
+}
+
+/// The balance sheet at `at` from `sums`, every posting dated on or before
+/// it, and with a fiscal year start, its two periods' sums (011 unit 7a).
+/// Also returns whether a figure was out of range.
+fn balance_sheet_of(
+    at: NaiveDate,
+    sums: &AccountSums<'_>,
+    fiscal_year: Option<&FiscalYearSums<'_>>,
+) -> (BalanceSheetReport, bool) {
+    let mut out_of_range = false;
+
+    let mut assets = Vec::new();
+    let mut liabilities = Vec::new();
+    let mut equity = Vec::new();
+
+    // Collect Net-Income (Income − Expenses) for the closing rule.
+    let mut net_income: BTreeMap<String, ExactAmount> = BTreeMap::new();
+
+    let mut sorted_accounts: Vec<&str> = sums.keys().copied().collect();
+    sorted_accounts.sort();
+
+    for account in sorted_accounts {
+        let exact_sums = exact_balances(&sums[account]);
+        match account_root(account) {
+            "Assets" => assets.push(balance_entry(account, exact_sums, &mut out_of_range)),
+            "Liabilities" => {
+                liabilities.push(balance_entry(account, exact_sums, &mut out_of_range))
+            }
+            "Equity" => equity.push(balance_entry(account, exact_sums, &mut out_of_range)),
+            // Income is stored as negative (credit) and expenses as
+            // positive (debit): both are negated into net income.
+            "Income" | "Expenses" => {
+                for (currency, amount) in exact_sums {
+                    let running = net_income.entry(currency).or_insert(ExactAmount::ZERO);
+                    *running = running.plus(amount.negated());
+                }
+            }
+            _ => {} // Other account types are not included in balance sheet.
+        }
+    }
+
+    match fiscal_year {
+        // §3.7.1: Add net_income as Equity:Net-Income (negated to credit/equity sign).
+        None => {
+            let equity_sums = net_income
+                .into_iter()
+                .map(|(currency, amount)| (currency, amount.negated()))
+                .collect();
+            add_closing_line(
+                &mut equity,
+                "Equity:Net-Income",
+                equity_sums,
+                &mut out_of_range,
+            );
+        }
+        // 011 unit 7a: the fiscal year start splits it, each period its
+        // own exact sum. Income is negative and expenses positive in the
+        // books, so the sum of both is already in the equity sign.
+        Some(fiscal_year) => {
+            for (line, earnings) in [
+                (
+                    "Equity:Retained-Earnings",
+                    closed_earnings(&fiscal_year.before),
+                ),
+                ("Equity:Net-Income", closed_earnings(&fiscal_year.during)),
+            ] {
+                add_closing_line(&mut equity, line, earnings, &mut out_of_range);
+            }
+        }
+    }
+
+    let exact = assets
+        .iter()
+        .chain(&liabilities)
+        .chain(&equity)
+        .all(|entry| entry.exact);
+    let report = BalanceSheetReport {
+        at,
+        assets,
+        liabilities,
+        equity,
+        exact,
+    };
+    (report, out_of_range)
+}
+
+/// The income statement from `from` to `to` from `sums`, every posting dated
+/// in that range. Also returns whether a figure was out of range.
+fn income_statement_of(
+    from: NaiveDate,
+    to: NaiveDate,
+    sums: &AccountSums<'_>,
+) -> (IncomeStatementReport, bool) {
+    let mut out_of_range = false;
+
+    let mut income = Vec::new();
+    let mut expenses = Vec::new();
+    let mut net: BTreeMap<String, ExactAmount> = BTreeMap::new();
+
+    let mut sorted_accounts: Vec<&str> = sums.keys().copied().collect();
+    sorted_accounts.sort();
+
+    for account in sorted_accounts {
+        let root = account_root(account);
+        if root != "Income" && root != "Expenses" {
+            continue; // Other types not included in income statement.
+        }
+        let exact_sums = exact_balances(&sums[account]);
+        // Income is negative (credit), expenses positive (debit): both
+        // are negated into net.
+        for (currency, amount) in &exact_sums {
+            let running = net.entry(currency.clone()).or_insert(ExactAmount::ZERO);
+            *running = running.plus(amount.negated());
+        }
+        let entry = balance_entry(account, exact_sums, &mut out_of_range);
+        if root == "Income" {
+            income.push(entry);
+        } else {
+            expenses.push(entry);
+        }
+    }
+
+    let mut exact = income.iter().chain(&expenses).all(|entry| entry.exact);
+    let net = net
+        .into_iter()
+        .map(|(currency, amount)| {
+            let figure = amount.figure(&mut out_of_range);
+            exact &= figure.exact;
+            (currency, figure.value)
+        })
+        .collect();
+
+    let report = IncomeStatementReport {
+        from,
+        to,
+        income,
+        expenses,
+        net,
+        exact,
+    };
+    (report, out_of_range)
 }
 // ─── Read model ──────────────────────────────────────────────────────────────
 
@@ -938,116 +1153,53 @@ impl ReadModel {
         in_range(self.balance_sheet_checked(at, year_start.filter(|start| *start <= at)))
     }
 
-    /// Income less expenses over the dates `include` keeps, per currency, in
-    /// the equity sign, exactly: what a closing line carries. The books hold
-    /// income negative and expenses positive, so their plain sum is already
-    /// in that sign.
-    fn closed_earnings(
-        &self,
-        include: impl Fn(NaiveDate) -> bool,
-    ) -> BTreeMap<String, ExactAmount> {
-        let sums = self.sums_where(None, include);
-        // In account order, as the balance sheet folds: an exact sum's
-        // spelling can depend on the order of its additions (T76).
-        let mut accounts: Vec<&str> = sums.keys().copied().collect();
-        accounts.sort();
-        let mut earnings: BTreeMap<String, ExactAmount> = BTreeMap::new();
-        for account in accounts {
-            if !matches!(account_root(account), "Income" | "Expenses") {
-                continue;
-            }
-            for (currency, amount) in exact_balances(&sums[account]) {
-                let running = earnings.entry(currency).or_insert(ExactAmount::ZERO);
-                *running = running.plus(amount);
-            }
-        }
-        earnings
-    }
-
     fn balance_sheet_checked(
         &self,
         at: NaiveDate,
         year_start: Option<NaiveDate>,
     ) -> (BalanceSheetReport, bool) {
         let sums = self.sums_where(None, |date| date <= at);
-        let mut out_of_range = false;
+        // 011 unit 7a: the fiscal year start splits income less expenses.
+        let split = year_start.map(|start| FiscalYearSums {
+            before: self.sums_where(None, |date| date < start),
+            during: self.sums_where(None, |date| start <= date && date <= at),
+        });
+        balance_sheet_of(at, &sums, split.as_ref())
+    }
 
-        let mut assets = Vec::new();
-        let mut liabilities = Vec::new();
-        let mut equity = Vec::new();
-
-        // Collect Net-Income (Income − Expenses) for the closing rule.
-        let mut net_income: BTreeMap<String, ExactAmount> = BTreeMap::new();
-
-        let mut sorted_accounts: Vec<&str> = sums.keys().copied().collect();
-        sorted_accounts.sort();
-
-        for account in sorted_accounts {
-            let exact_sums = exact_balances(&sums[account]);
-            match account_root(account) {
-                "Assets" => assets.push(balance_entry(account, exact_sums, &mut out_of_range)),
-                "Liabilities" => {
-                    liabilities.push(balance_entry(account, exact_sums, &mut out_of_range))
-                }
-                "Equity" => equity.push(balance_entry(account, exact_sums, &mut out_of_range)),
-                // Income is stored as negative (credit) and expenses as
-                // positive (debit): both are negated into net income.
-                "Income" | "Expenses" => {
-                    for (currency, amount) in exact_sums {
-                        let running = net_income.entry(currency).or_insert(ExactAmount::ZERO);
-                        *running = running.plus(amount.negated());
-                    }
-                }
-                _ => {} // Other account types are not included in balance sheet.
-            }
-        }
-
-        match year_start {
-            // §3.7.1: Add net_income as Equity:Net-Income (negated to credit/equity sign).
-            None => {
-                let equity_sums = net_income
-                    .into_iter()
-                    .map(|(currency, amount)| (currency, amount.negated()))
-                    .collect();
-                add_closing_line(
-                    &mut equity,
-                    "Equity:Net-Income",
-                    equity_sums,
-                    &mut out_of_range,
-                );
-            }
-            // 011 unit 7a: the fiscal year start splits it, each period its
-            // own exact sum. Income is negative and expenses positive in the
-            // books, so the sum of both is already in the equity sign.
-            Some(start) => {
-                for (line, earnings) in [
-                    (
-                        "Equity:Retained-Earnings",
-                        self.closed_earnings(|date| date < start),
-                    ),
-                    (
-                        "Equity:Net-Income",
-                        self.closed_earnings(|date| start <= date && date <= at),
-                    ),
-                ] {
-                    add_closing_line(&mut equity, line, earnings, &mut out_of_range);
-                }
-            }
-        }
-
-        let exact = assets
+    /// Balance sheets at several dates from one pass of the books (011 unit
+    /// 12), each with the fiscal year start of its own date as
+    /// [`Self::try_balance_sheet_from`] takes it, and each equal to what
+    /// that call answers for it. Refused with the index of the first date
+    /// whose sheet has a figure out of range.
+    pub fn try_balance_sheets_from(
+        &self,
+        dates: &[(NaiveDate, Option<NaiveDate>)],
+    ) -> Result<Vec<BalanceSheetReport>, (usize, OutOfRange)> {
+        let dates: Vec<(NaiveDate, Option<NaiveDate>)> = dates
             .iter()
-            .chain(&liabilities)
-            .chain(&equity)
-            .all(|entry| entry.exact);
-        let report = BalanceSheetReport {
-            at,
-            assets,
-            liabilities,
-            equity,
-            exact,
-        };
-        (report, out_of_range)
+            .map(|&(at, year_start)| (at, year_start.filter(|start| *start <= at)))
+            .collect();
+        let cuts = dates
+            .iter()
+            .flat_map(|&(at, year_start)| [at.succ_opt(), year_start])
+            .flatten()
+            .collect();
+        let split = self.interval_sums(cuts);
+        dates
+            .iter()
+            .enumerate()
+            .map(|(index, &(at, year_start))| {
+                let after = at.succ_opt();
+                let sums = split.sums_between(None, after);
+                let fiscal_year = year_start.map(|start| FiscalYearSums {
+                    before: split.sums_between(None, Some(start)),
+                    during: split.sums_between(Some(start), after),
+                });
+                in_range(balance_sheet_of(at, &sums, fiscal_year.as_ref()))
+                    .map_err(|error| (index, error))
+            })
+            .collect()
     }
 
     /// Income statement for a date range (FR-2 AC3).
@@ -1065,60 +1217,38 @@ impl ReadModel {
         in_range(self.income_statement_checked(from, to))
     }
 
+    /// Income statements for several periods `(from, to)` from one pass of
+    /// the books (011 unit 12), each equal to what
+    /// [`Self::try_income_statement`] answers for it, in the order given.
+    /// Refused with the index of the first period whose statement has a
+    /// figure out of range.
+    pub fn try_income_statements(
+        &self,
+        periods: &[(NaiveDate, NaiveDate)],
+    ) -> Result<Vec<IncomeStatementReport>, (usize, OutOfRange)> {
+        let cuts = periods
+            .iter()
+            .flat_map(|&(from, to)| [Some(from), to.succ_opt()])
+            .flatten()
+            .collect();
+        let split = self.interval_sums(cuts);
+        periods
+            .iter()
+            .enumerate()
+            .map(|(index, &(from, to))| {
+                let sums = split.sums_between(Some(from), to.succ_opt());
+                in_range(income_statement_of(from, to, &sums)).map_err(|error| (index, error))
+            })
+            .collect()
+    }
+
     fn income_statement_checked(
         &self,
         from: NaiveDate,
         to: NaiveDate,
     ) -> (IncomeStatementReport, bool) {
         let sums = self.sums_where(None, |date| from <= date && date <= to);
-        let mut out_of_range = false;
-
-        let mut income = Vec::new();
-        let mut expenses = Vec::new();
-        let mut net: BTreeMap<String, ExactAmount> = BTreeMap::new();
-
-        let mut sorted_accounts: Vec<&str> = sums.keys().copied().collect();
-        sorted_accounts.sort();
-
-        for account in sorted_accounts {
-            let root = account_root(account);
-            if root != "Income" && root != "Expenses" {
-                continue; // Other types not included in income statement.
-            }
-            let exact_sums = exact_balances(&sums[account]);
-            // Income is negative (credit), expenses positive (debit): both
-            // are negated into net.
-            for (currency, amount) in &exact_sums {
-                let running = net.entry(currency.clone()).or_insert(ExactAmount::ZERO);
-                *running = running.plus(amount.negated());
-            }
-            let entry = balance_entry(account, exact_sums, &mut out_of_range);
-            if root == "Income" {
-                income.push(entry);
-            } else {
-                expenses.push(entry);
-            }
-        }
-
-        let mut exact = income.iter().chain(&expenses).all(|entry| entry.exact);
-        let net = net
-            .into_iter()
-            .map(|(currency, amount)| {
-                let figure = amount.figure(&mut out_of_range);
-                exact &= figure.exact;
-                (currency, figure.value)
-            })
-            .collect();
-
-        let report = IncomeStatementReport {
-            from,
-            to,
-            income,
-            expenses,
-            net,
-            exact,
-        };
-        (report, out_of_range)
+        income_statement_of(from, to, &sums)
     }
 
     /// Journal of transactions, optionally filtered (FR-2 AC4).
@@ -1628,6 +1758,115 @@ impl ReadModel {
             }
         }
         sums
+    }
+
+    /// Every posting's sums per account, split at `cuts` in one pass (011
+    /// unit 12), and kept as a segment tree over the intervals.
+    fn interval_sums(&self, mut cuts: Vec<NaiveDate>) -> IntervalSums<'_> {
+        cuts.sort_unstable();
+        cuts.dedup();
+        let width = (cuts.len() + 1).next_power_of_two();
+        let mut nodes: Vec<AccountSums<'_>> = vec![HashMap::new(); 2 * width];
+        for indexed in &self.transactions {
+            let date = indexed.transaction.date;
+            let leaf = &mut nodes[width + cuts.partition_point(|cut| *cut <= date)];
+            for posting in &indexed.transaction.postings {
+                if let Some(ref amount) = posting.amount {
+                    add_to(leaf.entry(posting.account.as_str()).or_default(), amount);
+                }
+            }
+        }
+        for node in (1..width).rev() {
+            let mut merged = nodes[2 * node].clone();
+            merge_sums(&mut merged, &nodes[2 * node + 1]);
+            nodes[node] = merged;
+        }
+        IntervalSums { cuts, width, nodes }
+    }
+}
+
+/// The books' postings summed per account between dates, from one pass (011
+/// unit 12): what the reports of several periods take each period from.
+///
+/// The cuts make intervals: interval `k` holds the dates on or after
+/// `cuts[k - 1]` (no lower bound for the first) and before `cuts[k]` (no
+/// upper bound for the last). They are the leaves of a segment tree, each
+/// node the merge of its two children, so a run of intervals is the merge of
+/// at most two nodes a level: a period costs `2 × log2(width)` merges at
+/// most, not one per interval it spans (the unit's review: 120 nested
+/// periods over 241 intervals merged about 14,400 intervals' sums).
+struct IntervalSums<'a> {
+    /// Ascending, each once.
+    cuts: Vec<NaiveDate>,
+    /// The leaves: the intervals (one more than the cuts), padded with empty
+    /// ones to a power of two.
+    width: usize,
+    /// `nodes[width + k]` is interval `k`; `nodes[node]` merges
+    /// `nodes[2 × node]` and `nodes[2 × node + 1]`; `nodes[0]` is unused.
+    nodes: Vec<AccountSums<'a>>,
+}
+
+impl<'a> IntervalSums<'a> {
+    /// The sums of the postings dated on or after `from` and before `before`,
+    /// each `None` for no bound, and each one of the cuts: exactly what
+    /// [`ReadModel::sums_where`] sums over those dates (T76: merging adds as
+    /// adding one by one does, in any grouping).
+    fn sums_between(&self, from: Option<NaiveDate>, before: Option<NaiveDate>) -> AccountSums<'a> {
+        debug_assert!(
+            [from, before]
+                .into_iter()
+                .flatten()
+                .all(|cut| self.cuts.binary_search(&cut).is_ok()),
+            "a bound must be one of the cuts"
+        );
+        let first = from.map_or(0, |cut| self.interval_starting(cut));
+        let end = before.map_or(self.cuts.len() + 1, |cut| self.interval_starting(cut));
+        let mut sums: AccountSums<'a> = HashMap::new();
+        for node in self.nodes_covering(first, end) {
+            merge_sums(&mut sums, &self.nodes[node]);
+        }
+        sums
+    }
+
+    /// The fewest nodes whose leaves are exactly the intervals `first` to
+    /// `end`, `end` not included: at most two a level. None when `first` is
+    /// not before `end`.
+    fn nodes_covering(&self, first: usize, end: usize) -> Vec<usize> {
+        let mut covering = Vec::new();
+        let (mut left, mut right) = (first + self.width, end + self.width);
+        while left < right {
+            if left % 2 == 1 {
+                covering.push(left);
+                left += 1;
+            }
+            if right % 2 == 1 {
+                right -= 1;
+                covering.push(right);
+            }
+            left /= 2;
+            right /= 2;
+        }
+        covering
+    }
+
+    /// The interval whose dates start on `cut`, one of the cuts.
+    fn interval_starting(&self, cut: NaiveDate) -> usize {
+        self.cuts.partition_point(|each| *each < cut) + 1
+    }
+}
+
+/// Merge every account's sums in `from` into `into` (011 unit 12).
+fn merge_sums<'a>(into: &mut AccountSums<'a>, from: &AccountSums<'a>) {
+    for (account, balances) in from {
+        let sums = into.entry(*account).or_default();
+        for (currency, sum) in balances {
+            match sums.get_mut(currency) {
+                Some(running) => running.merge(sum),
+                None => {
+                    sums.insert(currency.clone(), sum.clone());
+                }
+            }
+        }
     }
 }
 
@@ -3365,5 +3604,287 @@ mod tests {
         let batched = model.balances_at_dates(&[]);
         assert!(batched.entries.is_empty());
         assert_eq!(batched.postings_visited, 0);
+    }
+
+    // ── Several periods from one read (011 unit 12) ──────────────────────
+
+    /// Books of several accounts, two currencies and several scales, with two
+    /// entries on one day and entries either side of a year end.
+    fn several_period_directives() -> Vec<Directive> {
+        let entry = |date: NaiveDate, from: &str, to: &str, number: Decimal, currency: &str| {
+            make_transaction(
+                date,
+                to,
+                vec![(to, number, currency), (from, -number, currency)],
+            )
+        };
+        vec![
+            entry(
+                make_date(2024, 1, 15),
+                "Equity:Opening",
+                "Assets:Cash",
+                dec!(1000.00),
+                "USD",
+            ),
+            entry(
+                make_date(2024, 1, 31),
+                "Income:Sales",
+                "Assets:Cash",
+                dec!(120.5),
+                "USD",
+            ),
+            entry(
+                make_date(2024, 2, 1),
+                "Assets:Cash",
+                "Expenses:Rent",
+                dec!(500),
+                "USD",
+            ),
+            entry(
+                make_date(2024, 2, 29),
+                "Income:Sales",
+                "Assets:Euro",
+                dec!(7.125),
+                "EUR",
+            ),
+            entry(
+                make_date(2024, 3, 1),
+                "Assets:Cash",
+                "Expenses:Food",
+                dec!(200.00),
+                "USD",
+            ),
+            entry(
+                make_date(2024, 3, 1),
+                "Income:Sales",
+                "Assets:Cash",
+                dec!(0.10),
+                "USD",
+            ),
+            entry(
+                make_date(2024, 12, 31),
+                "Liabilities:Card",
+                "Expenses:Rent",
+                dec!(300),
+                "EUR",
+            ),
+            entry(
+                make_date(2025, 1, 1),
+                "Income:Sales",
+                "Assets:Cash",
+                dec!(50),
+                "USD",
+            ),
+        ]
+    }
+
+    /// 011 unit 12: each income statement of `try_income_statements` is the
+    /// one `try_income_statement` answers for its period, from one pass:
+    /// months, a quarter, everything, a single day, periods across a year
+    /// end, before the first entry, duplicated, out of order and inverted.
+    ///
+    /// Bug-catch: WU-R190 (an interval counted from its cut's left, so each
+    /// period takes the interval before it), WU-R191 (a period's last day
+    /// left out).
+    #[test]
+    fn several_income_statements_equal_their_single_calls() {
+        let model = ReadModel::build(&several_period_directives());
+        let day = |year, month, day| make_date(year, month, day);
+        let periods = [
+            (day(2024, 1, 1), day(2024, 1, 31)),
+            (day(2024, 2, 1), day(2024, 2, 29)),
+            (day(2024, 3, 1), day(2024, 3, 31)),
+            (day(2024, 1, 1), day(2024, 3, 31)),
+            (NaiveDate::MIN, NaiveDate::MAX),
+            (day(2024, 3, 1), day(2024, 3, 1)),
+            (day(2024, 12, 31), day(2025, 1, 1)),
+            (day(2023, 1, 1), day(2023, 12, 31)),
+            (day(2024, 2, 1), day(2024, 2, 29)),
+            (day(2025, 1, 1), day(2025, 12, 31)),
+            (day(2024, 3, 31), day(2024, 3, 1)),
+            (NaiveDate::MIN, day(2024, 1, 31)),
+        ];
+        let several = model.try_income_statements(&periods).expect("in range");
+        assert_eq!(several.len(), periods.len());
+        for (index, (&(from, to), report)) in periods.iter().zip(&several).enumerate() {
+            assert_eq!(
+                Ok(report),
+                model.try_income_statement(from, to).as_ref(),
+                "period {index}, {from} to {to}"
+            );
+        }
+        assert_eq!(several[0].net["USD"], dec!(120.5), "not vacuous");
+        assert!(
+            several[10].income.is_empty(),
+            "an inverted period has no rows"
+        );
+        assert_eq!(model.try_income_statements(&[]), Ok(Vec::new()));
+    }
+
+    /// 011 unit 12: each balance sheet of `try_balance_sheets_from` is the one
+    /// `try_balance_sheet_from` answers for its date and fiscal year start:
+    /// before the first entry, on an entry's day, the last date there is,
+    /// and a start before the date, on it, and after it.
+    ///
+    /// Bug-catch: WU-R193 (a fiscal year start after its date kept, so the
+    /// sheet splits at a start it hasn't reached).
+    #[test]
+    fn several_balance_sheets_equal_their_single_calls() {
+        let model = ReadModel::build(&several_period_directives());
+        let day = |year, month, day| make_date(year, month, day);
+        let dates = [
+            (day(2023, 6, 30), None),
+            (day(2024, 1, 31), None),
+            (day(2024, 3, 1), Some(day(2024, 1, 1))),
+            (day(2024, 3, 1), Some(day(2024, 3, 1))),
+            (day(2024, 6, 30), Some(day(2025, 1, 1))),
+            (day(2025, 6, 30), Some(day(2024, 7, 1))),
+            (NaiveDate::MAX, Some(day(2025, 1, 1))),
+            (day(2024, 1, 15), None),
+            (day(2024, 1, 31), None),
+        ];
+        let several = model.try_balance_sheets_from(&dates).expect("in range");
+        assert_eq!(several.len(), dates.len());
+        for (index, (&(at, year_start), report)) in dates.iter().zip(&several).enumerate() {
+            assert_eq!(
+                Ok(report),
+                model.try_balance_sheet_from(at, year_start).as_ref(),
+                "date {index}, {at} from {year_start:?}"
+            );
+        }
+        assert!(
+            several[5]
+                .equity
+                .iter()
+                .any(|entry| entry.account == "Equity:Retained-Earnings"),
+            "not vacuous: a start splits the line"
+        );
+        assert_eq!(model.try_balance_sheets_from(&[]), Ok(Vec::new()));
+    }
+
+    /// 011 unit 12: a period with a figure out of range refuses the whole
+    /// call, naming that period; the periods without one answer on their own.
+    ///
+    /// Bug-catch: WU-R194 (the refusal names the first period, not the one
+    /// out of range), WU-R199 (the same for a date).
+    #[test]
+    fn a_period_out_of_range_refuses_the_call_and_is_named() {
+        let mut directives = several_period_directives();
+        for day in [10, 11] {
+            directives.push(make_transaction(
+                make_date(2024, 2, day),
+                "over",
+                vec![
+                    ("Income:Over", Decimal::MAX, "USD"),
+                    ("Assets:Over", Decimal::MIN, "USD"),
+                ],
+            ));
+        }
+        let model = ReadModel::build(&directives);
+        let day = |year, month, day| make_date(year, month, day);
+        let months = [
+            (day(2024, 1, 1), day(2024, 1, 31)),
+            (day(2024, 2, 1), day(2024, 2, 29)),
+            (day(2024, 3, 1), day(2024, 3, 31)),
+        ];
+        assert_eq!(
+            model.try_income_statements(&months).err(),
+            Some((1, OutOfRange))
+        );
+        assert!(model.try_income_statements(&months[..1]).is_ok());
+        assert_eq!(
+            model
+                .try_balance_sheets_from(&[(day(2024, 1, 31), None), (day(2024, 2, 29), None)])
+                .err(),
+            Some((1, OutOfRange))
+        );
+    }
+
+    /// 011 unit 12: merging two sums is adding the second's amounts one by
+    /// one, at every split of a list of several scales; and the out-of-range
+    /// verdict, on a scale's count, is the same.
+    ///
+    /// Bug-catch: WU-R192 (a merge that ignores the count limit, so a
+    /// period's sum is exact where adding one by one is out of range),
+    /// WU-R200 (a merged sum's own verdict dropped).
+    #[test]
+    fn merging_sums_is_adding_one_by_one() {
+        let amounts = [
+            dec!(1.5),
+            dec!(2),
+            dec!(-0.25),
+            dec!(3.125),
+            dec!(7),
+            dec!(-2),
+            dec!(0.10),
+        ];
+        let mut all = ExactSum::default();
+        for amount in amounts {
+            all.add(amount);
+        }
+        for split in 0..=amounts.len() {
+            let (mut left, mut right) = (ExactSum::default(), ExactSum::default());
+            amounts[..split].iter().for_each(|amount| left.add(*amount));
+            amounts[split..]
+                .iter()
+                .for_each(|amount| right.add(*amount));
+            left.merge(&right);
+            assert_eq!(left, all, "split at {split}");
+        }
+
+        let counted = |count: usize, limit: u32| {
+            let mut sum = ExactSum::default();
+            (0..count).for_each(|_| sum.add_bounded(dec!(1), limit));
+            sum
+        };
+        for (left, right) in [(2, 2), (3, 1), (2, 1), (0, 3), (3, 0)] {
+            let mut merged = counted(left, 3);
+            merged.merge_bounded(&counted(right, 3), 3);
+            assert_eq!(
+                merged.out_of_range,
+                counted(left + right, 3).out_of_range,
+                "{left} and {right} against a limit of 3"
+            );
+        }
+        let mut merged = ExactSum::default();
+        merged.merge(&counted(4, 3));
+        assert!(merged.out_of_range, "a merged sum's verdict carries over");
+    }
+
+    /// 011 unit 12's review: a period is the merge of at most two nodes a
+    /// level of the segment tree, whatever the run of intervals it spans,
+    /// and those nodes cover exactly that run, each interval once. With 240
+    /// cuts (120 periods' worth), every run is at most 16 merges, not up to
+    /// 241.
+    ///
+    /// Bug-catch: WU-R201 (a period merged interval by interval).
+    #[test]
+    fn a_period_merges_at_most_two_nodes_a_level() {
+        let model = ReadModel::build(&several_period_directives());
+        let cuts: Vec<NaiveDate> = (0..240)
+            .map(|day| make_date(2024, 1, 1) + chrono::Days::new(day))
+            .collect();
+        let split = model.interval_sums(cuts);
+        assert_eq!(split.width, 256);
+        let levels = split.width.trailing_zeros() as usize;
+        let leaves_under = |node: usize| -> std::ops::Range<usize> {
+            let depth = levels - node.ilog2() as usize;
+            let first = (node << depth) - split.width;
+            first..first + (1 << depth)
+        };
+        let intervals = 241;
+        for first in 0..=intervals {
+            for end in first..=intervals {
+                let covering = split.nodes_covering(first, end);
+                assert!(
+                    covering.len() <= 2 * levels,
+                    "{first} to {end}: {} merges",
+                    covering.len()
+                );
+                let mut leaves: Vec<usize> = covering.into_iter().flat_map(leaves_under).collect();
+                leaves.sort_unstable();
+                assert_eq!(leaves, (first..end).collect::<Vec<_>>(), "{first} to {end}");
+            }
+        }
     }
 }

@@ -1,6 +1,8 @@
-use async_graphql::{Context, Object};
+use async_graphql::{Context, ErrorExtensions, Object};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
+use super::inputs::PeriodInput;
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 use super::types::{
     Account, AccountBalance, Amount, BalanceAssertionFailure, BalanceAssertionReport, BalanceSheet,
@@ -65,6 +67,31 @@ pub(crate) const MAXIMUM_LISTED_QUARANTINED: usize = 1_000;
 /// [`tests::test_verify_complexity_matches_measured_cost_model`], not by this
 /// comment.
 pub(crate) const VERIFY_COMPLEXITY: usize = GRAPHQL_MAXIMUM_COMPLEXITY / MAXIMUM_VERIFY_PER_REQUEST;
+
+/// Fields of several periods (`incomeStatements`, `balanceSheets`) a single
+/// request may ask (011 unit 12): one of each, all a screen needs.
+pub(crate) const MAXIMUM_REPORT_PERIOD_FIELDS_PER_REQUEST: usize = 2;
+
+/// Complexity weight for `incomeStatements` and `balanceSheets` (011 unit 12).
+///
+/// Not [`HEAVY_RESOLVER_COMPLEXITY`], which is one scan: the postings are
+/// walked once, but each period then merges up to `2 × log2(intervals)` nodes
+/// of sums (`IntervalSums`), so 120 periods cost several scans. Measured in
+/// release on 120,000 transactions over 500 accounts (2026-12-05):
+///
+/// ```text
+/// one incomeStatement                    20 ms
+/// one balanceSheet, fiscal year start    30 ms
+/// 120 nested periods                    203 ms   (~10 single reports)
+/// 120 adjacent periods                  100 ms
+/// 120 balance sheets, fiscal year start 169 ms
+/// ```
+///
+/// So the budget is rationed, as for `verify`: at most
+/// [`MAXIMUM_REPORT_PERIOD_FIELDS_PER_REQUEST`] such fields, about 0.4 s at
+/// that shape, and nothing heavy beside them.
+pub(crate) const REPORT_PERIODS_COMPLEXITY: usize =
+    GRAPHQL_MAXIMUM_COMPLEXITY / MAXIMUM_REPORT_PERIOD_FIELDS_PER_REQUEST;
 
 /// GraphQL query root. Resolvers pull from `SharedLedger` when available,
 /// fall back to empty defaults for introspection-only schemas.
@@ -190,6 +217,105 @@ impl QueryRoot {
                 exact: true,
             })
         }
+    }
+
+    /// An income statement for each period, both days included, in the order
+    /// asked, all from one read of the books (011 unit 12): each is what
+    /// `incomeStatement` answers for its period, and a write cannot land
+    /// between them. At most 120 periods (`TOO_MANY_PERIODS`).
+    #[graphql(complexity = "REPORT_PERIODS_COMPLEXITY")]
+    async fn income_statements(
+        &self,
+        context: &Context<'_>,
+        periods: Vec<PeriodInput>,
+    ) -> async_graphql::Result<Vec<IncomeStatement>> {
+        refuse_too_many_periods(periods.len())?;
+        let periods: Vec<(NaiveDate, NaiveDate)> = periods
+            .iter()
+            .map(|period| (period.from.0, period.to.0))
+            .collect();
+        let Ok(ledger) = context.data::<SharedLedger>() else {
+            return Ok(periods
+                .iter()
+                .map(|&(from, to)| IncomeStatement {
+                    from: DateScalar(from),
+                    to: DateScalar(to),
+                    income: Vec::new(),
+                    expenses: Vec::new(),
+                    net: Vec::new(),
+                    exact: true,
+                })
+                .collect());
+        };
+        let service = ledger.read().await;
+        let reports = service
+            .read_model()
+            .try_income_statements(&periods)
+            .map_err(|(index, error)| {
+                period_out_of_range_error("incomeStatements", index, error)
+            })?;
+        Ok(reports
+            .into_iter()
+            .map(|report| IncomeStatement {
+                from: DateScalar(report.from),
+                to: DateScalar(report.to),
+                income: account_balances_to_graphql(&report.income),
+                expenses: account_balances_to_graphql(&report.expenses),
+                net: amounts_to_graphql(&report.net),
+                exact: report.exact,
+            })
+            .collect())
+    }
+
+    /// A balance sheet at each date, in the order asked, all from one read of
+    /// the books (011 unit 12): each is what `balanceSheet` answers at its
+    /// date, its fiscal year split included, and a write cannot land between
+    /// them. At most 120 dates (`TOO_MANY_PERIODS`).
+    #[graphql(complexity = "REPORT_PERIODS_COMPLEXITY")]
+    async fn balance_sheets(
+        &self,
+        context: &Context<'_>,
+        dates: Vec<DateScalar>,
+    ) -> async_graphql::Result<Vec<BalanceSheet>> {
+        refuse_too_many_periods(dates.len())?;
+        let Ok(ledger) = context.data::<SharedLedger>() else {
+            return Ok(dates
+                .into_iter()
+                .map(|at| BalanceSheet {
+                    at,
+                    assets: Vec::new(),
+                    liabilities: Vec::new(),
+                    equity: Vec::new(),
+                    exact: true,
+                })
+                .collect());
+        };
+        let service = ledger.read().await;
+        // 011 unit 7a: each date's own fiscal year start, as `balanceSheet`.
+        let fiscal_year_start = crate::fiscal_year::current(service.dag().fiscal_year_records());
+        let dates: Vec<(NaiveDate, Option<NaiveDate>)> = dates
+            .iter()
+            .map(|at| {
+                let year_start = fiscal_year_start
+                    .as_ref()
+                    .and_then(|start| crate::fiscal_year::year_start(start, at.0));
+                (at.0, year_start)
+            })
+            .collect();
+        let reports = service
+            .read_model()
+            .try_balance_sheets_from(&dates)
+            .map_err(|(index, error)| period_out_of_range_error("balanceSheets", index, error))?;
+        Ok(reports
+            .into_iter()
+            .map(|report| BalanceSheet {
+                at: DateScalar(report.at),
+                assets: account_balances_to_graphql(&report.assets),
+                liabilities: account_balances_to_graphql(&report.liabilities),
+                equity: account_balances_to_graphql(&report.equity),
+                exact: report.exact,
+            })
+            .collect())
     }
 
     /// Journal of transactions, optionally filtered (FR-2 AC4). `link`: only
@@ -638,6 +764,40 @@ pub(super) fn out_of_range_error(
     async_graphql::Error::new("internal error")
 }
 
+/// The most periods or dates one `incomeStatements` or `balanceSheets` takes
+/// (011 unit 12): a week per column over a year, or a month over five years,
+/// each with *Compare to* and a total.
+pub(crate) const MAXIMUM_REPORT_PERIODS: usize = 120;
+
+/// `TOO_MANY_PERIODS` for a call asking more than [`MAXIMUM_REPORT_PERIODS`],
+/// before the books are read.
+fn refuse_too_many_periods(asked: usize) -> async_graphql::Result<()> {
+    if asked <= MAXIMUM_REPORT_PERIODS {
+        return Ok(());
+    }
+    Err(async_graphql::Error::new(format!(
+        "at most {MAXIMUM_REPORT_PERIODS} periods or dates in one call; this asked for {asked}"
+    ))
+    .extend_with(|_, extension| extension.set("code", "TOO_MANY_PERIODS")))
+}
+
+/// [`out_of_range_error`] for one of several periods (011 unit 12): the whole
+/// field is refused, and the log names the period.
+fn period_out_of_range_error(
+    resolver: &'static str,
+    period: usize,
+    error: ledger::read_model::OutOfRange,
+) -> async_graphql::Error {
+    tracing::error!(
+        resolver,
+        period,
+        %error,
+        "a report figure is out of range for any Decimal; this should be unreachable \
+         inside the amount cap (T76)"
+    );
+    async_graphql::Error::new("internal error")
+}
+
 /// A currency → figure map as GraphQL amounts.
 pub(super) fn amounts_to_graphql(balances: &ledger::read_model::CurrencyBalances) -> Vec<Amount> {
     balances
@@ -1039,6 +1199,46 @@ mod tests {
                 .any(|error| error.message.to_lowercase().contains("complex")),
             "{} verify calls must be rejected on complexity, got: {rejected:?}",
             MAXIMUM_VERIFY_PER_REQUEST + 1
+        );
+    }
+
+    /// 011 unit 12's review: a field of several periods costs several scans,
+    /// so the budget admits one `incomeStatements` and one `balanceSheets` in
+    /// a request, and refuses a third such field, as for `verify`.
+    ///
+    /// Bug-catch: WU-R202 (the fields weighed as one report, so eight of them,
+    /// each up to ten reports' work, fit one request).
+    #[tokio::test]
+    async fn two_fields_of_several_periods_fit_a_request_and_three_do_not() {
+        const {
+            assert!(
+                REPORT_PERIODS_COMPLEXITY * MAXIMUM_REPORT_PERIOD_FIELDS_PER_REQUEST
+                    <= GRAPHQL_MAXIMUM_COMPLEXITY
+            );
+            assert!(
+                REPORT_PERIODS_COMPLEXITY * (MAXIMUM_REPORT_PERIOD_FIELDS_PER_REQUEST + 1)
+                    > GRAPHQL_MAXIMUM_COMPLEXITY
+            );
+        }
+        let schema = crate::graphql::build_schema();
+        let statements = r#"incomeStatements(periods: [{ from: "2024-01-01", to: "2024-12-31" }]) { net { currency } }"#;
+        let sheets = r#"balanceSheets(dates: ["2024-12-31"]) { at }"#;
+
+        let both = schema
+            .execute_as_operator(format!("{{ {statements} {sheets} }}"))
+            .await;
+        assert!(both.errors.is_empty(), "one of each: {:?}", both.errors);
+
+        let three = schema
+            .execute_as_operator(format!("{{ {statements} {sheets} again: {sheets} }}"))
+            .await;
+        assert!(
+            three
+                .errors
+                .iter()
+                .any(|error| error.message.to_lowercase().contains("complex")),
+            "a third must be refused on complexity, got: {:?}",
+            three.errors
         );
     }
 

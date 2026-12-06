@@ -15,6 +15,8 @@ mod published_schema;
 pub mod query;
 pub mod record;
 pub mod register;
+#[cfg(test)]
+mod report_periods_tests;
 pub mod scalars;
 pub mod subscription;
 pub mod types;
@@ -762,6 +764,8 @@ mod tests {
             "trialBalance",
             "balanceSheet",
             "incomeStatement",
+            "incomeStatements",
+            "balanceSheets",
             "journal",
             "transaction",
             "account",

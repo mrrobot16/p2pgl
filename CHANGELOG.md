@@ -7,6 +7,19 @@ break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- **Several periods from one read of the books** (011 unit 12):
+  `incomeStatements(periods: [PeriodInput!]!)` and `balanceSheets(dates:
+  [Date!]!)`. Each answers a report per period or date, in the order
+  asked, each the one `incomeStatement` or `balanceSheet` answers for it
+  (the fiscal year split included), all from one state of the books, so
+  a write can't make two columns disagree. At most 120 in one call,
+  refused with `TOO_MANY_PERIODS` past that. A read key may ask. One pass
+  of the postings serves every period. Each field weighs half the
+  complexity budget: a request holds one of each and nothing heavy beside
+  them. The existing fields are unchanged.
+
 ## [0.8.0] — 2026-12-03
 
 What a web UI asked for after 0.7.0. An account can be opened earlier, for
