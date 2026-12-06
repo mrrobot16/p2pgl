@@ -320,6 +320,41 @@ pub struct IncomeStatement {
     pub exact: bool,
 }
 
+/// Statement of cash flows for a date range, by the indirect method (011 unit
+/// 12b). Each balance sheet account is in one section: its `ui-cash-flow`
+/// (`cash`, `operating`, `investing`, `financing`), else QuickBooks' rule for
+/// its `ui-type`, else the kind of the bank account mapped to it on this node,
+/// else its root (Equity financing, Assets and Liabilities operating).
+#[derive(SimpleObject, Debug, Clone)]
+pub struct CashFlowStatement {
+    pub from: DateScalar,
+    pub to: DateScalar,
+    /// Income less expenses in the period, as `incomeStatement`'s `net`.
+    pub net_income: Vec<Amount>,
+    /// Each operating account with postings in the period, and the cash its
+    /// change brought in: minus its change (an asset that grew took cash, a
+    /// liability that grew gave it).
+    pub operating: Vec<AccountBalance>,
+    /// Net income and every operating row.
+    pub operating_total: Vec<Amount>,
+    pub investing: Vec<AccountBalance>,
+    pub investing_total: Vec<Amount>,
+    pub financing: Vec<AccountBalance>,
+    pub financing_total: Vec<Amount>,
+    /// Each cash account with postings in the period, and its change.
+    pub cash: Vec<AccountBalance>,
+    /// The cash rows' total. In books of one currency, the three totals add
+    /// up to it.
+    pub net_change: Vec<Amount>,
+    /// The cash accounts' balance at the end of the day before `from`.
+    pub cash_at_start: Vec<Amount>,
+    /// The cash accounts' balance at the end of `to`: `cashAtStart` and
+    /// `netChange`.
+    pub cash_at_end: Vec<Amount>,
+    /// `true` when every figure in the report is exact (T76).
+    pub exact: bool,
+}
+
 /// A `balance` assertion that did not hold (§3.6, M-08).
 #[derive(SimpleObject, Debug, Clone)]
 pub struct BalanceAssertionFailure {

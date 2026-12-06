@@ -3,6 +3,8 @@ pub mod account;
 pub mod bank_inbox;
 pub mod broadcast;
 #[cfg(test)]
+mod cash_flow_tests;
+#[cfg(test)]
 mod entry_tests;
 #[cfg(test)]
 mod fiscal_year_tests;
@@ -766,6 +768,7 @@ mod tests {
             "incomeStatement",
             "incomeStatements",
             "balanceSheets",
+            "cashFlowStatements",
             "journal",
             "transaction",
             "account",

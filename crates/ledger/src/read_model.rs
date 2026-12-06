@@ -114,6 +114,47 @@ pub struct IncomeStatementReport {
     pub exact: bool,
 }
 
+/// A balance sheet account's section of the statement of cash flows (011
+/// unit 12b). The ledger doesn't decide it: the caller sorts each account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CashFlowGroup {
+    Cash,
+    Operating,
+    Investing,
+    Financing,
+}
+
+/// Statement of cash flows for a date range, by the indirect method (011
+/// unit 12b). Every row and total is per currency, as the other reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CashFlowReport {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    /// Income less expenses in the period: the income statement's `net`.
+    pub net_income: CurrencyBalances,
+    /// Each operating account with postings in the period, the cash its
+    /// change brought in: minus the sum of its postings (an asset that grew
+    /// took cash; a liability that grew gave it).
+    pub operating: Vec<AccountBalanceEntry>,
+    /// Net income and every operating row.
+    pub operating_total: CurrencyBalances,
+    pub investing: Vec<AccountBalanceEntry>,
+    pub investing_total: CurrencyBalances,
+    pub financing: Vec<AccountBalanceEntry>,
+    pub financing_total: CurrencyBalances,
+    /// Each cash account with postings in the period, its change.
+    pub cash: Vec<AccountBalanceEntry>,
+    /// The cash rows' total. In books of one currency, the three totals add
+    /// up to it.
+    pub net_change: CurrencyBalances,
+    /// The cash accounts' balance at the end of the day before `from`.
+    pub cash_at_start: CurrencyBalances,
+    /// The cash accounts' balance at the end of `to`.
+    pub cash_at_end: CurrencyBalances,
+    /// Whether every figure in the report equals its exact sum (T76).
+    pub exact: bool,
+}
+
 /// Result of one batched balances-at-date sweep ([`ReadModel::balances_at_dates`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchedBalances {
@@ -753,6 +794,135 @@ fn balance_sheet_of(
     (report, out_of_range)
 }
 
+/// Add every amount of `amounts` into `totals`, per currency, exactly.
+fn add_amounts(
+    totals: &mut BTreeMap<String, ExactAmount>,
+    amounts: &BTreeMap<String, ExactAmount>,
+) {
+    for (currency, amount) in amounts {
+        let total = totals.entry(currency.clone()).or_insert(ExactAmount::ZERO);
+        *total = total.plus(*amount);
+    }
+}
+
+/// Per-currency exact totals as reported figures, clearing `exact` when one
+/// was rounded.
+fn reported_totals(
+    totals: BTreeMap<String, ExactAmount>,
+    exact: &mut bool,
+    out_of_range: &mut bool,
+) -> CurrencyBalances {
+    totals
+        .into_iter()
+        .map(|(currency, total)| {
+            let figure = total.figure(out_of_range);
+            *exact &= figure.exact;
+            (currency, figure.value)
+        })
+        .collect()
+}
+
+/// The statement of cash flows from `from` to `to` (011 unit 12b): `during`
+/// is every posting dated in that range, `before` every posting before
+/// `from`. Also returns whether a figure was out of range.
+fn cash_flow_of(
+    from: NaiveDate,
+    to: NaiveDate,
+    during: &AccountSums<'_>,
+    before: &AccountSums<'_>,
+    group_of: &impl Fn(&str) -> CashFlowGroup,
+) -> (CashFlowReport, bool) {
+    let mut out_of_range = false;
+    let mut net_income: BTreeMap<String, ExactAmount> = BTreeMap::new();
+    let mut sections: [(Vec<AccountBalanceEntry>, BTreeMap<String, ExactAmount>); 4] =
+        Default::default();
+    let section = |group: CashFlowGroup| match group {
+        CashFlowGroup::Operating => 0,
+        CashFlowGroup::Investing => 1,
+        CashFlowGroup::Financing => 2,
+        CashFlowGroup::Cash => 3,
+    };
+
+    // In account order, as every report folds (T76).
+    let mut accounts: Vec<&str> = during.keys().copied().collect();
+    accounts.sort();
+    for account in accounts {
+        let change = exact_balances(&during[account]);
+        match account_root(account) {
+            // Income is negative and expenses positive in the books: both
+            // are negated into net income, as the income statement does.
+            "Income" | "Expenses" => {
+                let negated = change
+                    .into_iter()
+                    .map(|(currency, amount)| (currency, amount.negated()))
+                    .collect();
+                add_amounts(&mut net_income, &negated);
+            }
+            "Assets" | "Liabilities" | "Equity" => {
+                let group = group_of(account);
+                // A cash account's row is its change; any other account's
+                // is the cash its change brought in, the change negated.
+                let row: BTreeMap<String, ExactAmount> = if group == CashFlowGroup::Cash {
+                    change
+                } else {
+                    change
+                        .into_iter()
+                        .map(|(currency, amount)| (currency, amount.negated()))
+                        .collect()
+                };
+                let (rows, total) = &mut sections[section(group)];
+                add_amounts(total, &row);
+                rows.push(balance_entry(account, row, &mut out_of_range));
+            }
+            _ => {}
+        }
+    }
+
+    let mut start: BTreeMap<String, ExactAmount> = BTreeMap::new();
+    let mut cash_accounts: Vec<&str> = before
+        .keys()
+        .copied()
+        .filter(|account| {
+            matches!(account_root(account), "Assets" | "Liabilities" | "Equity")
+                && group_of(account) == CashFlowGroup::Cash
+        })
+        .collect();
+    cash_accounts.sort();
+    for account in cash_accounts {
+        add_amounts(&mut start, &exact_balances(&before[account]));
+    }
+
+    let [(operating, mut operating_total), (investing, investing_total), (financing, financing_total), (cash, net_change)] =
+        sections;
+    add_amounts(&mut operating_total, &net_income);
+    let mut end = start.clone();
+    add_amounts(&mut end, &net_change);
+
+    let mut exact = operating
+        .iter()
+        .chain(&investing)
+        .chain(&financing)
+        .chain(&cash)
+        .all(|entry| entry.exact);
+    let report = CashFlowReport {
+        from,
+        to,
+        net_income: reported_totals(net_income, &mut exact, &mut out_of_range),
+        operating,
+        operating_total: reported_totals(operating_total, &mut exact, &mut out_of_range),
+        investing,
+        investing_total: reported_totals(investing_total, &mut exact, &mut out_of_range),
+        financing,
+        financing_total: reported_totals(financing_total, &mut exact, &mut out_of_range),
+        cash,
+        net_change: reported_totals(net_change, &mut exact, &mut out_of_range),
+        cash_at_start: reported_totals(start, &mut exact, &mut out_of_range),
+        cash_at_end: reported_totals(end, &mut exact, &mut out_of_range),
+        exact,
+    };
+    (report, out_of_range)
+}
+
 /// The income statement from `from` to `to` from `sums`, every posting dated
 /// in that range. Also returns whether a figure was out of range.
 fn income_statement_of(
@@ -1238,6 +1408,36 @@ impl ReadModel {
             .map(|(index, &(from, to))| {
                 let sums = split.sums_between(Some(from), to.succ_opt());
                 in_range(income_statement_of(from, to, &sums)).map_err(|error| (index, error))
+            })
+            .collect()
+    }
+
+    /// Statements of cash flows for several periods `(from, to)` from one
+    /// pass of the books (011 unit 12b), in the order given. `group_of` sorts
+    /// each Assets, Liabilities and Equity account; Income and Expenses are
+    /// net income. Refused with the index of the first period whose
+    /// statement has a figure out of range. A period whose `from` is after its
+    /// `to` has no postings, and its cash at the end is its cash at the start;
+    /// the API refuses one (`INVALID_PERIOD`).
+    pub fn try_cash_flow_statements(
+        &self,
+        periods: &[(NaiveDate, NaiveDate)],
+        group_of: impl Fn(&str) -> CashFlowGroup,
+    ) -> Result<Vec<CashFlowReport>, (usize, OutOfRange)> {
+        let cuts = periods
+            .iter()
+            .flat_map(|&(from, to)| [Some(from), to.succ_opt()])
+            .flatten()
+            .collect();
+        let split = self.interval_sums(cuts);
+        periods
+            .iter()
+            .enumerate()
+            .map(|(index, &(from, to))| {
+                let during = split.sums_between(Some(from), to.succ_opt());
+                let before = split.sums_between(None, Some(from));
+                in_range(cash_flow_of(from, to, &during, &before, &group_of))
+                    .map_err(|error| (index, error))
             })
             .collect()
     }
@@ -3886,5 +4086,179 @@ mod tests {
                 assert_eq!(leaves, (first..end).collect::<Vec<_>>(), "{first} to {end}");
             }
         }
+    }
+
+    // ── The statement of cash flows (011 unit 12b) ────────────────────────
+
+    /// A small company's January, and 700 of the owner's money before it.
+    fn small_company_directives() -> Vec<Directive> {
+        let entry = |day: u32, to: &str, from: &str, number: Decimal| {
+            let date = if day == 0 {
+                make_date(2025, 12, 31)
+            } else {
+                make_date(2026, 1, day)
+            };
+            make_transaction(date, to, vec![(to, number, "USD"), (from, -number, "USD")])
+        };
+        vec![
+            entry(0, "Assets:Bank", "Equity:Owner", dec!(700)),
+            entry(2, "Assets:Bank", "Equity:Owner", dec!(10000)),
+            entry(5, "Assets:Receivable", "Income:Sales", dec!(3000)),
+            entry(10, "Assets:Bank", "Assets:Receivable", dec!(2000)),
+            entry(12, "Expenses:Rent", "Liabilities:Card", dec!(500)),
+            entry(20, "Liabilities:Card", "Assets:Bank", dec!(300)),
+            entry(25, "Assets:Equipment", "Assets:Bank", dec!(4000)),
+            entry(28, "Assets:Bank", "Liabilities:Loan", dec!(5000)),
+            entry(30, "Liabilities:Loan", "Assets:Bank", dec!(1000)),
+        ]
+    }
+
+    /// Bank is cash, Equipment investing, Loan and Owner financing, the rest
+    /// operating.
+    fn small_company_group(account: &str) -> CashFlowGroup {
+        match account {
+            "Assets:Bank" => CashFlowGroup::Cash,
+            "Assets:Equipment" => CashFlowGroup::Investing,
+            "Liabilities:Loan" | "Equity:Owner" => CashFlowGroup::Financing,
+            _ => CashFlowGroup::Operating,
+        }
+    }
+
+    fn rows(entries: &[AccountBalanceEntry]) -> Vec<(&str, Decimal)> {
+        entries
+            .iter()
+            .map(|entry| (entry.account.as_str(), entry.balances["USD"]))
+            .collect()
+    }
+
+    /// 011 unit 12b: a small company's January, worked by hand. Net income
+    /// 2,500 (3,000 of sales less 500 of rent). Operating: the receivable
+    /// grew by 1,000 (−1,000) and the card by 200 (+200), so 1,700.
+    /// Investing: 4,000 of equipment (−4,000). Financing: a loan of 5,000
+    /// less 1,000 repaid, and 10,000 from the owner (+14,000). Cash grew by
+    /// 11,700, from 700 to 12,400; and 1,700 − 4,000 + 14,000 is 11,700.
+    ///
+    /// Bug-catch: WU-R203 (a non-cash row not negated), WU-R204 (net income
+    /// left out of operating), WU-R205 (cash at the start counting every
+    /// account).
+    #[test]
+    fn a_small_companys_cash_flow_is_as_worked_by_hand() {
+        let model = ReadModel::build(&small_company_directives());
+        let january = (make_date(2026, 1, 1), make_date(2026, 1, 31));
+        let reports = model
+            .try_cash_flow_statements(&[january], small_company_group)
+            .expect("in range");
+        let report = &reports[0];
+        assert_eq!(report.net_income["USD"], dec!(2500));
+        assert_eq!(
+            rows(&report.operating),
+            [
+                ("Assets:Receivable", dec!(-1000)),
+                ("Liabilities:Card", dec!(200))
+            ]
+        );
+        assert_eq!(report.operating_total["USD"], dec!(1700));
+        assert_eq!(rows(&report.investing), [("Assets:Equipment", dec!(-4000))]);
+        assert_eq!(report.investing_total["USD"], dec!(-4000));
+        assert_eq!(
+            rows(&report.financing),
+            [
+                ("Equity:Owner", dec!(10000)),
+                ("Liabilities:Loan", dec!(4000))
+            ]
+        );
+        assert_eq!(report.financing_total["USD"], dec!(14000));
+        assert_eq!(rows(&report.cash), [("Assets:Bank", dec!(11700))]);
+        assert_eq!(report.net_change["USD"], dec!(11700));
+        assert_eq!(report.cash_at_start["USD"], dec!(700));
+        assert_eq!(report.cash_at_end["USD"], dec!(12400));
+        assert!(report.exact);
+    }
+
+    /// The cash accounts' balance on `at` by the balance sheet, `None` for
+    /// none (the day before the first date there is).
+    fn cash_on(model: &ReadModel, at: Option<NaiveDate>) -> Decimal {
+        at.map_or(Decimal::ZERO, |at| {
+            model
+                .try_balance_sheet(at)
+                .expect("in range")
+                .assets
+                .iter()
+                .filter(|entry| small_company_group(&entry.account) == CashFlowGroup::Cash)
+                .map(|entry| entry.balances["USD"])
+                .sum()
+        })
+    }
+
+    /// 011 unit 12b: for every period of a list (overlapping, out of order,
+    /// a single day, before the first entry, everything), the three totals
+    /// add up to the net change in cash, and the cash at the start and end is
+    /// the balance sheet's cash the day before `from` and on `to`.
+    ///
+    /// Bug-catch: WU-R206 (a period's last day left out).
+    #[test]
+    fn cash_flow_totals_add_up_and_cash_matches_the_balance_sheet() {
+        let model = ReadModel::build(&small_company_directives());
+        let day = |year, month, day| make_date(year, month, day);
+        let periods = [
+            (day(2026, 1, 1), day(2026, 1, 30)),
+            (day(2026, 1, 16), day(2026, 1, 31)),
+            (day(2026, 1, 1), day(2026, 1, 15)),
+            (day(2026, 1, 10), day(2026, 1, 10)),
+            (day(2025, 1, 1), day(2025, 6, 30)),
+            (day(2025, 12, 31), day(2026, 1, 28)),
+            (NaiveDate::MIN, NaiveDate::MAX),
+        ];
+        let reports = model
+            .try_cash_flow_statements(&periods, small_company_group)
+            .expect("in range");
+        let usd = |totals: &CurrencyBalances| totals.get("USD").copied().unwrap_or_default();
+        for (&(from, to), report) in periods.iter().zip(&reports) {
+            assert_eq!(
+                usd(&report.operating_total)
+                    + usd(&report.investing_total)
+                    + usd(&report.financing_total),
+                usd(&report.net_change),
+                "{from} to {to}"
+            );
+            assert_eq!(
+                usd(&report.cash_at_start),
+                cash_on(&model, from.pred_opt()),
+                "start, {from} to {to}"
+            );
+            assert_eq!(
+                usd(&report.cash_at_end),
+                cash_on(&model, Some(to)),
+                "end, {from} to {to}"
+            );
+        }
+        assert_eq!(usd(&reports[0].cash_at_end), dec!(12400), "not vacuous");
+    }
+
+    /// 011 unit 12b's review: the statement's net income is the income
+    /// statement's `net`, digit for digit, with amounts of several scales.
+    #[test]
+    fn cash_flow_net_income_is_the_income_statements_net() {
+        let entry = |day: u32, to: &str, from: &str, number: Decimal| {
+            make_transaction(
+                make_date(2026, 3, day),
+                to,
+                vec![(to, number, "USD"), (from, -number, "USD")],
+            )
+        };
+        let model = ReadModel::build(&[
+            entry(1, "Assets:Bank", "Income:Sales", dec!(1.50)),
+            entry(2, "Assets:Bank", "Income:Fees", dec!(2.5)),
+            entry(3, "Expenses:Bank", "Assets:Bank", dec!(0.10)),
+            entry(4, "Expenses:Rent", "Assets:Bank", dec!(3)),
+        ]);
+        let march = [(make_date(2026, 3, 1), make_date(2026, 3, 31))];
+        let cash_flow = model
+            .try_cash_flow_statements(&march, |_| CashFlowGroup::Cash)
+            .expect("in range");
+        let income = model.try_income_statements(&march).expect("in range");
+        let spelled = |balances: &CurrencyBalances| balances["USD"].to_string();
+        assert_eq!(spelled(&cash_flow[0].net_income), spelled(&income[0].net));
+        assert_eq!(spelled(&cash_flow[0].net_income), "0.90");
     }
 }

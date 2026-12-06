@@ -104,6 +104,28 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Statement of cash flows
+
+Net income, a row per account in operating, investing and financing, each
+cash account's change, and the cash at the start and end. At most 120
+periods (`TOO_MANY_PERIODS`).
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($periods: [PeriodInput!]!) { cashFlowStatements(periods: $periods) { from to exact netIncome { number currency } operating { account balances { number currency } } operatingTotal { number currency } investing { account balances { number currency } } investingTotal { number currency } financing { account balances { number currency } } financingTotal { number currency } cash { account balances { number currency } } netChange { number currency } cashAtStart { number currency } cashAtEnd { number currency } } }",
+  "variables": {
+    "periods": [
+      { "from": "2026-01-01", "to": "2026-12-31" }
+    ]
+  }
+}
+JSON
+```
+
 ## Journal
 
 ```bash

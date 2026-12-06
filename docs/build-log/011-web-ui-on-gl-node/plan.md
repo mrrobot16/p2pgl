@@ -1531,6 +1531,175 @@ complexity budget (eight heavy fields) admits about seven.
     every column; no write can take the lock in between. A test racing a
     write against it could not fail reliably without the mechanism.
 
+## Unit 12b: the statement of cash flows
+
+The second unit of 0.9.0 (*Planned for 0.9.0, after items 12 and 7*,
+above). A new report: the old app had none, and QuickBooks has one.
+
+- **Decisions (maintainer, 2026-12-06):**
+  - **Each account's group comes from QuickBooks' rule** applied to the
+    `ui-type` the UI already writes on an account's `open`, and a new
+    `ui-cash-flow` key overrides it per account (`cash`, `operating`,
+    `investing` or `financing`, set with `updateAccount`). No new mutation.
+    The node starts reading these two of the UI's `ui-` keys, which it has
+    treated as opaque until now.
+  - **An account with neither** takes its group from its bank mapping (a
+    ledger account mapped to a Plaid account: `depository` is cash,
+    `credit` operating, `loan` financing, `investment` investing), then
+    from its root: Assets and Liabilities operating, Equity financing.
+  - **Several periods only:** `cashFlowStatements(periods:
+    [PeriodInput!]!): [CashFlowStatement!]!`, as unit 12's fields: one
+    period is a list of one; at most 120 (`TOO_MANY_PERIODS`); one read;
+    the same one-pass engine.
+  - **A row per account**, as the Profit and Loss lists its accounts:
+    every section (Operating, Investing, Financing, and Cash) lists each of
+    its accounts with postings in the period, with the section's total.
+  - **One currency (the MVP has no company with several):** amounts are
+    per currency, as every report gives them, and no conversions line. In
+    books with a currency conversion, a currency's sections need not add
+    up to its change in cash; a known limit, written down.
+  - **Decided from the review (2026-12-06):** a period whose `from` is
+    after its `to` is refused, `INVALID_PERIOD`: its cash at the end would
+    be a later day's. A ledger account that two bank accounts of different
+    kinds are mapped to goes by its root.
+- **QuickBooks' rule** (`ui-type` → group): `bank` is cash;
+  `accounts-receivable`, `other-current-asset`, `credit-card`,
+  `accounts-payable` and `other-current-liability` operating; `fixed-asset`
+  and `other-asset` investing; `long-term-liability` and `equity`
+  financing. In order, the first that applies: `ui-cash-flow`, `ui-type`,
+  the bank mapping, the root. A value none of these knows (a typo, an
+  income type on an asset) is passed over to the next. Only Assets,
+  Liabilities and Equity accounts are sorted; Income and Expenses are net
+  income.
+- **What it answers, for each period (indirect method):**
+  - `netIncome`: income less expenses in the period, as `incomeStatement`'s
+    `net`.
+  - `operating`, `investing`, `financing`: a row per account of the group
+    with postings in the period, its change taken away (the books hold an
+    asset's increase positive, and an increase uses cash: so each row is
+    minus the sum of the account's postings in the period); and each
+    group's total, `operating`'s with net income in it.
+  - `cash`: a row per cash account, its change in the period; `netChange`,
+    their total; `cashAtStart`, the cash accounts' balance the day before
+    `from`; `cashAtEnd`, at `to`.
+  - `exact`, as every report has it.
+  - In books of one currency the three totals add up to `netChange`
+    exactly: every entry balances, so a period's postings sum to zero.
+- **The engine:** unit 12's `IntervalSums`, cut at each period's `from`
+  and the day after its `to`. Each period is two merges of the tree: the
+  period's postings, and everything before `from` (the cash at the start).
+  The ledger crate takes the grouping as a function from an account to its
+  group and doesn't read `ui-` keys; gl-node builds that function from
+  the accounts' metadata (read under the same read lock) and the bank
+  mappings (read first, from the Plaid service; none when the company has
+  no Plaid, or its store can't be read, which is logged).
+- **Weight:** `REPORT_PERIODS_COMPLEXITY`, as unit 12's fields; a request
+  holds two of the three such fields.
+- **Known limits, written in the README:** the bank mapping is this
+  node's, not the books', so a server of the company without the Plaid
+  connection sorts a mapped account by its root unless it has a `ui-type`.
+  A closing entry booked in the period into a real
+  `Equity:Retained-Earnings` (a company that came from QuickBooks) shows as
+  financing; `ui-cash-flow: operating` on that account sorts it back.
+- **Proof:**
+  - **On the read model:** a small company's books, worked by hand: sales
+    on credit, a receivable paid, a card bill, equipment bought, a loan
+    taken and paid, an owner's investment. Each row, total, `netChange`,
+    `cashAtStart` and `cashAtEnd` are as worked out. The three totals add
+    up to `netChange`, and the cash at the start and end equals the
+    balance sheet's cash accounts the day before and on the date, for
+    every period of a list (overlapping, out of order, before the first
+    entry).
+  - **The grouping:** each rule in its order, and each value passed over.
+  - **Through GraphQL:** a read key; `ui-type` and `ui-cash-flow` written
+    with `updateAccount` and followed; a mapped bank account sorted by its
+    kind; 121 periods refused.
+
+## Unit 4b: splitting a bank transaction (the UI's item 4)
+
+The third unit of 0.9.0. The old app's *Split* books one bank line against
+several accounts, each with its own amount and memo. Today
+`classifyBankTransactions` books a waiting transaction against one
+account: the entry has the bank side's posting (the inbox amount, money
+out negative) and the category's, left for the ledger to fill.
+
+- **Decisions (maintainer, 2026-12-06):**
+  - **`lines` on `ClassifyInput`.** `ClassifyInput` gains
+    `lines: [SplitLineInput!]`, and `account` becomes optional: exactly one
+    of the two. The same mutation, batch and per-transaction results.
+  - **Lines in the bank's sign, adding up exactly.** The lines add up to
+    the bank amount as the inbox gives it: a −120 card charge splits into
+    −80 and −40. The node negates each into its posting. A line may have
+    the other sign (a refund inside a purchase).
+  - **A line's memo in its `metadata`**, under 0.6.0's rule for a line's
+    keys (`ui-` keys); the UI keeps its memo in a key of its own. The node
+    adds no field and no key.
+  - **Every account not open, named.** Before writing, the node checks the
+    bank side's account and every line's (or the one `account`) against
+    the transaction's date. The refusal, `ACCOUNT_NOT_OPEN`, lists each
+    one not open yet, so the UI's *Open earlier?* dialog can offer them
+    all at once.
+- **The schema:**
+
+  ```graphql
+  input SplitLineInput {
+    account: String!
+    amount: Decimal!            # the bank's sign
+    metadata: [MetadataInput!]! = []
+  }
+  input ClassifyInput {
+    transactionId: String!
+    account: String             # was String!; exactly one of account, lines
+    lines: [SplitLineInput!]
+    payee: String
+    narration: String
+  }
+  type BankBooking {
+    ...                         # as before
+    notOpen: [AccountOpening!]! # empty unless code is ACCOUNT_NOT_OPEN
+  }
+  type AccountOpening {
+    account: String!
+    openedOn: Date              # its first open; null when never opened
+  }
+  ```
+
+  `account` going from required to optional is additive: every call that
+  gives it still reads the same.
+- **The entry:** the bank side's posting, then one posting per line in the
+  order given, each with the line's amount negated, in the bank's
+  currency, with the line's metadata. The link, payee and narration as
+  today. With `account`, the entry is as today.
+- **Refusals, each for its transaction only, none writing anything:**
+  - `INVALID_INPUT`: both `account` and `lines`, or neither; no lines; more
+    than 100 lines; a line of zero; a line on the bank side's own account;
+    lines that don't add up to the bank amount (the message gives both
+    sums and the difference); a line's metadata the line rule refuses.
+  - `ACCOUNT_NOT_OPEN`: one or more accounts not open yet on the date
+    (never opened, or first opened after it), all in `notOpen`, the bank
+    side's first.
+  - **Decided from the review (2026-12-06):** an account closed by then is
+    not named; the ledger decides it, as before (`ACCOUNT_CLOSED`). Its
+    own-write rule passes over a `close` whose interval already holds a
+    posting (decision 54), which a check of `is_open_at` would not, and
+    would so refuse an entry the ledger takes. Opening a closed account
+    earlier wouldn't help anyway.
+  - The rest as today (`NOT_IN_INBOX`, `ALREADY_BOOKED`,
+    `ACCOUNT_NOT_MAPPED`, the ledger's own refusals).
+- **Defaults chosen here, not asked:** at most 100 lines (the ledger's cap
+  is 1,000 postings an entry); one account may be on two lines, as
+  Beancount allows; a zero line is refused, since it books nothing.
+- **Proof:**
+  - **A split books one entry:** postings, signs, the order, each line's
+    metadata, the inbox emptied; with a refund line.
+  - **Each refusal** writes nothing and leaves the transaction waiting.
+  - **Not open:** a split whose bank side and two lines aren't open lists
+    all three, with their `openedOn`; after `openAccountEarlier` on each,
+    it books. The one-account path lists both sides too. A closed
+    account is `ACCOUNT_CLOSED`, with nothing named.
+  - **A read key** is refused, as for booking today: the existing booking
+    test covers it, the split adding no new path.
+
 ## Planned for 0.10.0: a QuickBooks Online chart of accounts, imported
 
 Decided (maintainer, 2026-12-05): a company moving from QuickBooks Online

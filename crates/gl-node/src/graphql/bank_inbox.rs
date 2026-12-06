@@ -6,8 +6,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use async_graphql::{Context, InputObject, Result, SimpleObject};
+use ledger::model::Metadata;
 use ledger::model::{Amount as LedgerAmount, Flag};
-use ledger::service::{PostingInput, TransactionInput};
+use ledger::service::{EntryMetadata, PostingInput, TransactionInput};
+use ledger::validate::ValidationError;
 
 use super::plaid::{
     client_user_identifier, failed, held_imports, import_link, ledger, refused, service,
@@ -16,6 +18,7 @@ use super::plaid::{
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 use super::types::Amount;
 use super::SharedLedger;
+use crate::account_metadata::Clearing;
 use crate::bank_inbox::{IgnoredTransaction, InboxTransaction};
 
 /// What one `fetchBankTransactions` did.
@@ -626,15 +629,41 @@ pub(super) async fn restore_bank_transactions(
 }
 
 /// One transaction to book: the account it goes to (the other side of the
-/// bank's), and the payee and narration when not Plaid's (an empty one
-/// leaves it out).
+/// bank's), or its split into `lines` (011 unit 4b), exactly one of the two;
+/// and the payee and narration when not Plaid's (an empty one leaves it
+/// out).
 #[derive(InputObject, Debug, Clone)]
 pub struct ClassifyInput {
     #[graphql(name = "transactionId")]
     pub transaction_identifier: String,
-    pub account: String,
+    pub account: Option<String>,
+    /// The split (011 unit 4b): at most 100 lines, in the bank's sign,
+    /// adding up exactly to the bank amount.
+    pub lines: Option<Vec<SplitLineInput>>,
     pub payee: Option<String>,
     pub narration: Option<String>,
+}
+
+/// One line of a split bank transaction (011 unit 4b): its account, its
+/// amount in the bank's sign (money out negative, as the inbox gives it),
+/// and its own metadata under the rule a line's keys follow (`ui-` keys).
+#[derive(InputObject, Debug, Clone)]
+pub struct SplitLineInput {
+    pub account: String,
+    pub amount: DecimalScalar,
+    #[graphql(default)]
+    pub metadata: Vec<super::types::MetadataEntryInput>,
+}
+
+/// An account a booking needs that isn't open yet on the transaction's date
+/// (011 unit 4b): never opened, or first opened after it.
+#[derive(SimpleObject, Debug, Clone, PartialEq, Eq)]
+pub struct AccountOpening {
+    pub account: String,
+    /// Its first `open`, after the transaction's date; null when it was never
+    /// opened.
+    #[graphql(name = "openedOn")]
+    pub opened_on: Option<DateScalar>,
 }
 
 /// One transaction to ignore, and why.
@@ -661,6 +690,12 @@ pub struct BankBooking {
     /// ledger's refusal of the entry (`ACCOUNT_NOT_OPEN`, …).
     pub code: Option<String>,
     pub message: Option<String>,
+    /// With `ACCOUNT_NOT_OPEN` from the node's own check (011 unit 4b), every
+    /// account not open yet on the transaction's date, the bank side's first;
+    /// empty otherwise. An account closed by then is the ledger's to refuse,
+    /// `ACCOUNT_CLOSED`, as before.
+    #[graphql(name = "notOpen")]
+    pub not_open: Vec<AccountOpening>,
 }
 
 /// The most transactions one call books or ignores.
@@ -677,6 +712,7 @@ impl BankBooking {
             entry_identifier,
             code: None,
             message: None,
+            not_open: Vec::new(),
         }
     }
 
@@ -687,6 +723,7 @@ impl BankBooking {
             entry_identifier: None,
             code: Some(code.to_owned()),
             message: Some(message.into()),
+            not_open: Vec::new(),
         }
     }
 
@@ -715,7 +752,8 @@ fn too_many(count: usize) -> Result<()> {
 }
 
 /// Book transactions from the inbox (008): each one entry — the bank's
-/// mapped ledger account with the amount, `account` balancing it — flag `*`,
+/// mapped ledger account with the amount, `account` balancing it, or a
+/// posting for each line of its split (011 unit 4b) — flag `*`,
 /// link `^plaid-<transaction id>`, entered by the caller, through
 /// `appendTransaction`'s path; then it leaves the inbox. Each transaction is
 /// booked or refused on its own.
@@ -848,18 +886,61 @@ async fn classify_one(
             "its bank account is not mapped to a ledger account now (mapBankAccount)",
         );
     };
-    if item.account == *bank_account {
-        return BankBooking::refused(
-            identifier,
-            "INVALID_INPUT",
-            format!("{bank_account} is the bank's own account: book it to another"),
-        );
+    // 011 unit 4b: one account, or the split's lines, opposite the bank.
+    let other_side = match other_side(item.account, item.lines, bank_account, waiting.amount) {
+        Ok(other_side) => other_side,
+        Err(message) => return BankBooking::refused(identifier, "INVALID_INPUT", message),
+    };
+    // Every account the entry needs, checked before writing, so one refusal
+    // names each that isn't open on the date.
+    let mut needed = vec![bank_account.as_str()];
+    needed.extend(other_side.iter().map(|line| line.account.as_str()));
+    let not_open = accounts_not_open(ledger, waiting.date, &needed).await;
+    if !not_open.is_empty() {
+        let named: Vec<String> = not_open
+            .iter()
+            .map(|opening| match &opening.opened_on {
+                Some(opened_on) => format!("{} (opened {})", opening.account, opened_on.0),
+                None => format!("{} (never opened)", opening.account),
+            })
+            .collect();
+        return BankBooking {
+            not_open,
+            ..BankBooking::refused(
+                identifier,
+                "ACCOUNT_NOT_OPEN",
+                format!("not open on {}: {}", waiting.date, named.join(", ")),
+            )
+        };
     }
     let given = |text: Option<String>, plaid: Option<String>| match text {
         Some(text) if text.trim().is_empty() => None,
         Some(text) => Some(text),
         None => plaid,
     };
+    let split = other_side.iter().any(|line| line.amount.is_some());
+    let mut postings = vec![PostingInput {
+        account: bank_account.clone(),
+        amount: Some(LedgerAmount {
+            number: waiting.amount,
+            currency: waiting.currency.clone(),
+        }),
+        cost: None,
+        price: None,
+    }];
+    let mut posting_metadata = vec![Metadata::new()];
+    for line in other_side {
+        postings.push(PostingInput {
+            account: line.account,
+            amount: line.amount.map(|number| LedgerAmount {
+                number,
+                currency: waiting.currency.clone(),
+            }),
+            cost: None,
+            price: None,
+        });
+        posting_metadata.push(line.metadata);
+    }
     let entry = TransactionInput {
         date: waiting.date,
         flag: Flag::Complete,
@@ -867,27 +948,18 @@ async fn classify_one(
         narration: given(item.narration, waiting.description),
         tags: Vec::new(),
         links: vec![import_link(identifier)],
-        postings: vec![
-            PostingInput {
-                account: bank_account.clone(),
-                amount: Some(LedgerAmount {
-                    number: waiting.amount,
-                    currency: waiting.currency.clone(),
-                }),
-                cost: None,
-                price: None,
-            },
-            PostingInput {
-                account: item.account,
-                amount: None,
-                cost: None,
-                price: None,
-            },
-        ],
+        postings,
     };
-    match super::mutation::append_transaction_input(context, ledger, entry, Default::default())
-        .await
-    {
+    // One account writes no metadata, as before; a split writes each line's.
+    let own = if split {
+        EntryMetadata {
+            entry: Metadata::new(),
+            postings: posting_metadata,
+        }
+    } else {
+        EntryMetadata::default()
+    };
+    match super::mutation::append_transaction_input(context, ledger, entry, own).await {
         Ok(appended) => {
             inbox.note_booked(identifier);
             leave(identifier);
@@ -910,6 +982,120 @@ async fn classify_one(
         }
         Err(error) => BankBooking::failed(identifier, &error),
     }
+}
+
+/// The most lines one split takes (011 unit 4b).
+const MAXIMUM_SPLIT_LINES: usize = 100;
+
+/// One posting opposite the bank's: with an amount for a split's line (its
+/// amount negated, in the bank's currency), none for the one account, whose
+/// amount the ledger fills in.
+struct OtherSide {
+    account: String,
+    amount: Option<rust_decimal::Decimal>,
+    metadata: Metadata,
+}
+
+/// The postings opposite the bank's (011 unit 4b): `account`, or the split's
+/// `lines`, exactly one of the two. A split's lines are in the bank's sign and
+/// add up to `bank_amount` exactly; none is zero or on `bank_account`; each
+/// line's metadata follows the rule a line's keys do. `Err` says what's wrong,
+/// for `INVALID_INPUT`.
+fn other_side(
+    account: Option<String>,
+    lines: Option<Vec<SplitLineInput>>,
+    bank_account: &str,
+    bank_amount: rust_decimal::Decimal,
+) -> std::result::Result<Vec<OtherSide>, String> {
+    let own_account =
+        |account: &str| format!("{account} is the bank's own account: book it to another");
+    let lines = match (account, lines) {
+        (Some(account), None) => {
+            if account == bank_account {
+                return Err(own_account(&account));
+            }
+            return Ok(vec![OtherSide {
+                account,
+                amount: None,
+                metadata: Metadata::new(),
+            }]);
+        }
+        (None, Some(lines)) => lines,
+        (Some(_), Some(_)) => {
+            return Err("give either an account or the split's lines, not both".to_owned())
+        }
+        (None, None) => return Err("give an account, or the split's lines".to_owned()),
+    };
+    if lines.is_empty() || lines.len() > MAXIMUM_SPLIT_LINES {
+        return Err(format!(
+            "a split has 1 to {MAXIMUM_SPLIT_LINES} lines; this one has {}",
+            lines.len()
+        ));
+    }
+    let mut total = rust_decimal::Decimal::ZERO;
+    let mut other_side = Vec::with_capacity(lines.len());
+    for (index, line) in lines.into_iter().enumerate() {
+        let number = index + 1;
+        let amount = line.amount.0;
+        if amount.is_zero() {
+            return Err(format!("line {number} is zero: it would book nothing"));
+        }
+        if line.account == bank_account {
+            return Err(format!("line {number}: {}", own_account(&line.account)));
+        }
+        let metadata = super::account::requested(line.metadata, Clearing::Refused)
+            .map_err(|error| format!("line {number}: {}", error.message))?;
+        total = total
+            .checked_add(amount)
+            .ok_or_else(|| "the lines add up past any amount".to_owned())?;
+        other_side.push(OtherSide {
+            account: line.account,
+            amount: Some(-amount),
+            metadata,
+        });
+    }
+    if total != bank_amount {
+        return Err(format!(
+            "the lines add up to {total}; the bank amount is {bank_amount}, a difference of {}",
+            bank_amount - total
+        ));
+    }
+    Ok(other_side)
+}
+
+/// Each of `accounts` not yet open on `date` (never opened, or first opened
+/// after it), in order, each once, with its first `open` (011 unit 4b): what
+/// opening it earlier would let book.
+///
+/// An account closed by then is not named: the ledger decides it, as before
+/// (`ACCOUNT_CLOSED`), since its own-write rule passes over a `close` whose
+/// interval already holds a posting (decision 54), which this check would
+/// not know to do. A not-yet-open account the ledger always refuses, so this
+/// never refuses an entry the ledger would take (the unit's review).
+async fn accounts_not_open(
+    ledger: &SharedLedger,
+    date: chrono::NaiveDate,
+    accounts: &[&str],
+) -> Vec<AccountOpening> {
+    let service = ledger.read().await;
+    let state = service.accounts();
+    let mut not_open: Vec<AccountOpening> = Vec::new();
+    for account in accounts {
+        let not_yet_open = matches!(
+            state.check_account_open(account, date),
+            Err(ValidationError::AccountNotOpen { .. })
+        );
+        if !not_yet_open || not_open.iter().any(|known| known.account == *account) {
+            continue;
+        }
+        not_open.push(AccountOpening {
+            account: (*account).to_owned(),
+            opened_on: state
+                .first_opening(account)
+                .map(|(opened_on, _)| DateScalar(opened_on)),
+        });
+    }
+    not_open
 }
 
 /// Ignore transactions waiting in the inbox (008): each leaves it with the
@@ -2483,5 +2669,268 @@ mod tests {
             "it is listed by its bank"
         );
         assert_eq!(ignored("first: 200").await.1, 2);
+    }
+
+    // ── Splitting a bank transaction (011 unit 4b) ────────────────────────
+
+    fn split(items: &str) -> String {
+        format!(
+            "mutation {{ classifyBankTransactions(items: [{items}]) {{ transactionId ok txid code message notOpen {{ account openedOn }} }} }}"
+        )
+    }
+
+    async fn open_on(fixture: &crate::graphql::plaid::tests::Fixture, account: &str, date: &str) {
+        let body = operator(
+            &fixture.schema,
+            &format!(r#"mutation {{ openAccount(name: "{account}", date: "{date}") }}"#),
+        )
+        .await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+
+    const SPLIT_BOOKED: &str = "{ journal { links narration postings { account amount { number currency } metadata { key value } } } }";
+
+    /// 011 unit 4b: a split books one entry: the bank's posting, then a
+    /// posting a line, in the order given, each line's amount (the bank's
+    /// sign) negated, with its own metadata; a refund line and one account on
+    /// two lines are fine; the transaction leaves the inbox.
+    ///
+    /// Bug-catch: WU-R213 (a line's amount not negated, so the entry doesn't
+    /// balance and nothing books), WU-R214 (a line's metadata dropped).
+    #[tokio::test]
+    async fn a_split_books_one_entry_with_a_posting_a_line() {
+        let fixture = waiting().await;
+        open_on(&fixture, "Expenses:Meals", "2026-01-01").await;
+        let body = run(
+            &fixture.schema,
+            Role::Write,
+            &split(
+                r#"{ transactionId: "t1", narration: "Paper and lunch", lines: [
+                    { account: "Expenses:Office", amount: "-10.00", metadata: [{ key: "ui-memo", value: "paper" }] },
+                    { account: "Expenses:Meals", amount: "-3.34" },
+                    { account: "Expenses:Office", amount: "1.00" }
+                ] }"#,
+            ),
+        )
+        .await;
+        assert!(body["errors"].is_null(), "{body}");
+        assert_eq!(
+            body["data"]["classifyBankTransactions"][0]["ok"], true,
+            "{body}"
+        );
+
+        let journal = operator(&fixture.schema, SPLIT_BOOKED).await;
+        let entries = booked(&journal, "t1");
+        assert_eq!(entries.len(), 1, "{journal}");
+        assert_eq!(entries[0]["narration"], "Paper and lunch", "{journal}");
+        let postings: Vec<(String, String, Value)> = entries[0]["postings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|posting| {
+                (
+                    posting["account"].as_str().unwrap().to_owned(),
+                    posting["amount"]["number"].as_str().unwrap().to_owned(),
+                    posting["metadata"].clone(),
+                )
+            })
+            .collect();
+        let none = json!([]);
+        assert_eq!(
+            postings,
+            [
+                (
+                    "Assets:Bank:Checking".to_owned(),
+                    "-12.34".to_owned(),
+                    none.clone()
+                ),
+                (
+                    "Expenses:Office".to_owned(),
+                    "10.00".to_owned(),
+                    json!([{ "key": "ui-memo", "value": "paper" }])
+                ),
+                ("Expenses:Meals".to_owned(), "3.34".to_owned(), none.clone()),
+                ("Expenses:Office".to_owned(), "-1.00".to_owned(), none),
+            ],
+            "{journal}"
+        );
+        let inbox = run(&fixture.schema, Role::Write, INBOX).await;
+        assert_eq!(inbox["data"]["bankInbox"]["total"], 1, "{inbox}");
+    }
+
+    /// 011 unit 4b: a split that is malformed or doesn't add up is refused,
+    /// `INVALID_INPUT`, and writes nothing: both an account and lines, or
+    /// neither; no lines; 101 lines; a zero line; a line on the bank's own
+    /// account; a line's key the line rule refuses; lines a cent short (the
+    /// message gives the difference). The transaction still waits.
+    ///
+    /// Bug-catch: WU-R215 (lines that don't add up let through, so the
+    /// ledger's elision or balance check decides), WU-R216 (a zero line
+    /// booked), WU-R217 (more than 100 lines taken), WU-R220 (a line on the
+    /// bank's own account booked), WU-R221 (a line's keys not checked).
+    #[tokio::test]
+    async fn a_split_that_is_wrong_writes_nothing() {
+        let fixture = waiting().await;
+        // 101 lines that add up, so only the count refuses them.
+        let mut many: Vec<String> = (0..100)
+            .map(|_| r#"{ account: "Expenses:Office", amount: "-0.12" }"#.to_owned())
+            .collect();
+        many.push(r#"{ account: "Expenses:Office", amount: "-0.34" }"#.to_owned());
+        let cases = [
+            (
+                r#"account: "Expenses:Office", lines: [{ account: "Expenses:Office", amount: "-12.34" }]"#
+                    .to_owned(),
+                "not both",
+            ),
+            (String::new(), "an account"),
+            ("lines: []".to_owned(), "1 to 100 lines"),
+            (format!("lines: [{}]", many.join(", ")), "1 to 100 lines"),
+            (
+                r#"lines: [{ account: "Expenses:Office", amount: "-12.34" }, { account: "Expenses:Office", amount: "0" }]"#
+                    .to_owned(),
+                "zero",
+            ),
+            (
+                r#"lines: [{ account: "Assets:Bank:Checking", amount: "-12.34" }]"#.to_owned(),
+                "the bank's own account",
+            ),
+            (
+                r#"lines: [{ account: "Expenses:Office", amount: "-12.34", metadata: [{ key: "memo", value: "x" }] }]"#
+                    .to_owned(),
+                "line 1",
+            ),
+            (
+                r#"lines: [{ account: "Expenses:Office", amount: "-12.33" }]"#.to_owned(),
+                "a difference of -0.01",
+            ),
+        ];
+        for (fields, says) in cases {
+            let separator = if fields.is_empty() { "" } else { ", " };
+            let body = run(
+                &fixture.schema,
+                Role::Write,
+                &split(&format!(r#"{{ transactionId: "t1"{separator}{fields} }}"#)),
+            )
+            .await;
+            assert!(body["errors"].is_null(), "{body}");
+            let result = &body["data"]["classifyBankTransactions"][0];
+            assert_eq!(result["code"], "INVALID_INPUT", "{fields}: {body}");
+            assert!(
+                result["message"].as_str().unwrap().contains(says),
+                "{fields}: {body}"
+            );
+        }
+        assert!(booked(&operator(&fixture.schema, BOOKED).await, "t1").is_empty());
+        let inbox = run(&fixture.schema, Role::Write, INBOX).await;
+        assert_eq!(inbox["data"]["bankInbox"]["total"], 2, "{inbox}");
+    }
+
+    /// 011 unit 4b: one refusal names every account not open yet on the
+    /// transaction's date, the bank side's first, each once, with its first
+    /// `open` (null for one never opened); once each is opened earlier, the
+    /// split books. The one-account booking names both its sides the same
+    /// way. An account closed by then is not named: the ledger refuses it,
+    /// `ACCOUNT_CLOSED`, as before.
+    ///
+    /// Bug-catch: WU-R218 (the bank side left out of the check, so the
+    /// ledger refuses it with nothing named), WU-R219 (a closed account named
+    /// as not open, though the ledger may take it), WU-R222 (an account on two
+    /// lines named twice).
+    #[tokio::test]
+    async fn every_account_not_open_is_named_at_once() {
+        let fixture = waiting().await;
+        // History older than the bank side's account: imported from before it
+        // opened, as a bank feed's often is.
+        let body = operator(
+            &fixture.schema,
+            &format!(
+                r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1", ledgerAccount: "Assets:Bank:Checking", importFrom: "2025-12-01") {{ itemId }} }}"#
+            ),
+        )
+        .await;
+        assert!(body["errors"].is_null(), "{body}");
+        fixture.mock.synchronize_page(page(
+            vec![mock::synchronize_transaction(
+                "t9",
+                "acc1",
+                12.34,
+                "2025-12-15",
+                false,
+            )],
+            vec![],
+            vec![],
+        ));
+        let body = operator(&fixture.schema, &fetch()).await;
+        assert_eq!(body["data"]["fetchBankTransactions"]["added"], 1, "{body}");
+        open_on(&fixture, "Expenses:Late", "2026-12-01").await;
+
+        let lines = r#"{ transactionId: "t9", lines: [
+            { account: "Expenses:Late", amount: "-2" },
+            { account: "Expenses:Nowhere", amount: "-7.34" },
+            { account: "Expenses:Late", amount: "-3" }
+        ] }"#;
+        let body = run(&fixture.schema, Role::Write, &split(lines)).await;
+        let result = &body["data"]["classifyBankTransactions"][0];
+        assert_eq!(result["code"], "ACCOUNT_NOT_OPEN", "{body}");
+        assert_eq!(
+            result["notOpen"],
+            json!([
+                { "account": "Assets:Bank:Checking", "openedOn": "2026-01-01" },
+                { "account": "Expenses:Late", "openedOn": "2026-12-01" },
+                { "account": "Expenses:Nowhere", "openedOn": null },
+            ]),
+            "{body}"
+        );
+
+        let one = run(
+            &fixture.schema,
+            Role::Write,
+            &split(r#"{ transactionId: "t9", account: "Expenses:Late" }"#),
+        )
+        .await;
+        assert_eq!(
+            one["data"]["classifyBankTransactions"][0]["notOpen"],
+            json!([
+                { "account": "Assets:Bank:Checking", "openedOn": "2026-01-01" },
+                { "account": "Expenses:Late", "openedOn": "2026-12-01" },
+            ]),
+            "the one-account booking names both sides: {one}"
+        );
+
+        // A closed account is the ledger's to refuse, as before: not named,
+        // since opening it earlier wouldn't help.
+        open_on(&fixture, "Expenses:Shut", "2026-01-01").await;
+        let body = operator(
+            &fixture.schema,
+            r#"mutation { closeAccount(name: "Expenses:Shut", date: "2026-06-01") }"#,
+        )
+        .await;
+        assert!(body["errors"].is_null(), "{body}");
+        let closed = run(
+            &fixture.schema,
+            Role::Write,
+            &split(r#"{ transactionId: "t1", account: "Expenses:Shut" }"#),
+        )
+        .await;
+        let result = &closed["data"]["classifyBankTransactions"][0];
+        assert_eq!(result["code"], "ACCOUNT_CLOSED", "{closed}");
+        assert_eq!(result["notOpen"], json!([]), "{closed}");
+
+        for account in ["Assets:Bank:Checking", "Expenses:Late"] {
+            let body = operator(
+                &fixture.schema,
+                &format!(
+                    r#"mutation {{ openAccountEarlier(name: "{account}", date: "2025-12-01") }}"#
+                ),
+            )
+            .await;
+            assert_eq!(body["data"]["openAccountEarlier"], true, "{body}");
+        }
+        open_on(&fixture, "Expenses:Nowhere", "2025-12-01").await;
+        let body = run(&fixture.schema, Role::Write, &split(lines)).await;
+        assert_eq!(
+            body["data"]["classifyBankTransactions"][0]["ok"], true,
+            "{body}"
+        );
     }
 }

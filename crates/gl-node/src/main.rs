@@ -4,6 +4,7 @@ mod account_metadata;
 mod anti_entropy_alpn;
 mod auth;
 mod bank_inbox;
+mod cash_flow;
 mod company_label;
 mod config;
 mod connection_limiter;

@@ -257,6 +257,31 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_cash_flow_statements",
+      "_type": "request",
+      "parentId": "fld_reports",
+      "name": "Statement of cash flows",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query CashFlowStatements($periods: [PeriodInput!]!) { cashFlowStatements(periods: $periods) { from to exact netIncome { number currency } operating { account balances { number currency } } operatingTotal { number currency } investing { account balances { number currency } } investingTotal { number currency } financing { account balances { number currency } } financingTotal { number currency } cash { account balances { number currency } } netChange { number currency } cashAtStart { number currency } cashAtEnd { number currency } } }\",\"variables\":{\"periods\":[{\"from\":\"2026-01-01\",\"to\":\"2026-12-31\"}]},\"operationName\":\"CashFlowStatements\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_journal",
       "_type": "request",
       "parentId": "fld_reports",
@@ -1541,6 +1566,32 @@
       "body": {
         "mimeType": "application/graphql",
         "text": "{\"query\":\"mutation ClassifyBankTransactions($items: [ClassifyInput!]!) { classifyBankTransactions(items: $items) { transactionId ok txid code message } }\",\"variables\":{\"items\":[{\"transactionId\":\"{{ _.transaction_id }}\",\"account\":\"Expenses:Office\",\"payee\":null,\"narration\":\"Printer paper\"}]},\"operationName\":\"ClassifyBankTransactions\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_inbox_split",
+      "_type": "request",
+      "parentId": "fld_inbox",
+      "name": "Split a transaction",
+      "description": "lines in place of account: each line's amount in the bank's sign (money out negative), adding up exactly to the bank amount; at most 100. ACCOUNT_NOT_OPEN lists every account not open on the date in notOpen.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation SplitBankTransaction($items: [ClassifyInput!]!) { classifyBankTransactions(items: $items) { transactionId ok txid code message notOpen { account openedOn } } }\",\"variables\":{\"items\":[{\"transactionId\":\"{{ _.transaction_id }}\",\"lines\":[{\"account\":\"Expenses:Supplies\",\"amount\":\"-80\"},{\"account\":\"Expenses:Meals\",\"amount\":\"-40\",\"metadata\":[{\"key\":\"ui-memo\",\"value\":\"team lunch\"}]}]}]},\"operationName\":\"SplitBankTransaction\"}"
       },
       "headers": [
         {

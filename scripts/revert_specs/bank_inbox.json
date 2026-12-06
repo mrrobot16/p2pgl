@@ -121,8 +121,8 @@
   },
   "BI-R20-booked-to-the-banks-own-account": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "    if item.account == *bank_account {",
-    "new": "    if false && item.account == *bank_account {",
+    "old": "            if account == bank_account {",
+    "new": "            if false && account == bank_account {",
     "runs": [["-p", "gl-node", "--bin", "gl-node", "a_bad_item_does_not_stop_the_others"]]
   },
   "BI-R21-an-ignored-transaction-left-waiting": {

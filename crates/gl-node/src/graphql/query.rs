@@ -1,4 +1,6 @@
 use async_graphql::{Context, ErrorExtensions, Object};
+use std::collections::HashMap;
+
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
@@ -6,8 +8,8 @@ use super::inputs::PeriodInput;
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 use super::types::{
     Account, AccountBalance, Amount, BalanceAssertionFailure, BalanceAssertionReport, BalanceSheet,
-    HealthStatus, IncomeStatement, MetadataEntry, Peer, Posting, Transaction, TrialBalance,
-    TrialBalanceRow, VerifyResult,
+    CashFlowStatement, HealthStatus, IncomeStatement, MetadataEntry, Peer, Posting, Transaction,
+    TrialBalance, TrialBalanceRow, VerifyResult,
 };
 use super::SharedLedger;
 
@@ -68,11 +70,13 @@ pub(crate) const MAXIMUM_LISTED_QUARANTINED: usize = 1_000;
 /// comment.
 pub(crate) const VERIFY_COMPLEXITY: usize = GRAPHQL_MAXIMUM_COMPLEXITY / MAXIMUM_VERIFY_PER_REQUEST;
 
-/// Fields of several periods (`incomeStatements`, `balanceSheets`) a single
-/// request may ask (011 unit 12): one of each, all a screen needs.
+/// Fields of several periods (`incomeStatements`, `balanceSheets`,
+/// `cashFlowStatements`) a single request may ask (011 units 12 and 12b): any
+/// two of them; a screen needs one or two.
 pub(crate) const MAXIMUM_REPORT_PERIOD_FIELDS_PER_REQUEST: usize = 2;
 
-/// Complexity weight for `incomeStatements` and `balanceSheets` (011 unit 12).
+/// Complexity weight for `incomeStatements`, `balanceSheets` and
+/// `cashFlowStatements` (011 units 12 and 12b).
 ///
 /// Not [`HEAVY_RESOLVER_COMPLEXITY`], which is one scan: the postings are
 /// walked once, but each period then merges up to `2 × log2(intervals)` nodes
@@ -85,6 +89,15 @@ pub(crate) const MAXIMUM_REPORT_PERIOD_FIELDS_PER_REQUEST: usize = 2;
 /// 120 nested periods                    203 ms   (~10 single reports)
 /// 120 adjacent periods                  100 ms
 /// 120 balance sheets, fiscal year start 169 ms
+/// ```
+///
+/// `cashFlowStatements` (unit 12b) merges two runs of the tree a period (the
+/// period, and everything before it), and sorts each account. Measured the
+/// same way (2026-12-06; one `incomeStatement` 17 ms that run):
+///
+/// ```text
+/// 120 nested cash flow periods          231 ms
+/// 120 adjacent cash flow periods        151 ms
 /// ```
 ///
 /// So the budget is rationed, as for `verify`: at most
@@ -313,6 +326,77 @@ impl QueryRoot {
                 assets: account_balances_to_graphql(&report.assets),
                 liabilities: account_balances_to_graphql(&report.liabilities),
                 equity: account_balances_to_graphql(&report.equity),
+                exact: report.exact,
+            })
+            .collect())
+    }
+
+    /// A statement of cash flows for each period, both days included, in the
+    /// order asked, all from one read of the books (011 unit 12b), by the
+    /// indirect method. At most 120 periods (`TOO_MANY_PERIODS`).
+    #[graphql(complexity = "REPORT_PERIODS_COMPLEXITY")]
+    async fn cash_flow_statements(
+        &self,
+        context: &Context<'_>,
+        periods: Vec<PeriodInput>,
+    ) -> async_graphql::Result<Vec<CashFlowStatement>> {
+        refuse_too_many_periods(periods.len())?;
+        refuse_inverted_periods(&periods)?;
+        let periods: Vec<(NaiveDate, NaiveDate)> = periods
+            .iter()
+            .map(|period| (period.from.0, period.to.0))
+            .collect();
+        let Ok(ledger) = context.data::<SharedLedger>() else {
+            return Ok(periods
+                .iter()
+                .map(|&(from, to)| CashFlowStatement {
+                    from: DateScalar(from),
+                    to: DateScalar(to),
+                    net_income: Vec::new(),
+                    operating: Vec::new(),
+                    operating_total: Vec::new(),
+                    investing: Vec::new(),
+                    investing_total: Vec::new(),
+                    financing: Vec::new(),
+                    financing_total: Vec::new(),
+                    cash: Vec::new(),
+                    net_change: Vec::new(),
+                    cash_at_start: Vec::new(),
+                    cash_at_end: Vec::new(),
+                    exact: true,
+                })
+                .collect());
+        };
+        // This node's bank mappings, read before the books: they are not
+        // in them. None without Plaid, or when its store can't be read.
+        let bank_kinds = mapped_bank_kinds(context).await;
+        let service = ledger.read().await;
+        let groups = crate::cash_flow::CashFlowGroups::new(
+            crate::account_metadata::current(service.dag().account_metadata_records()),
+            bank_kinds,
+        );
+        let reports = service
+            .read_model()
+            .try_cash_flow_statements(&periods, |account| groups.group_of(account))
+            .map_err(|(index, error)| {
+                period_out_of_range_error("cashFlowStatements", index, error)
+            })?;
+        Ok(reports
+            .into_iter()
+            .map(|report| CashFlowStatement {
+                from: DateScalar(report.from),
+                to: DateScalar(report.to),
+                net_income: amounts_to_graphql(&report.net_income),
+                operating: account_balances_to_graphql(&report.operating),
+                operating_total: amounts_to_graphql(&report.operating_total),
+                investing: account_balances_to_graphql(&report.investing),
+                investing_total: amounts_to_graphql(&report.investing_total),
+                financing: account_balances_to_graphql(&report.financing),
+                financing_total: amounts_to_graphql(&report.financing_total),
+                cash: account_balances_to_graphql(&report.cash),
+                net_change: amounts_to_graphql(&report.net_change),
+                cash_at_start: amounts_to_graphql(&report.cash_at_start),
+                cash_at_end: amounts_to_graphql(&report.cash_at_end),
                 exact: report.exact,
             })
             .collect())
@@ -769,6 +853,25 @@ pub(super) fn out_of_range_error(
 /// each with *Compare to* and a total.
 pub(crate) const MAXIMUM_REPORT_PERIODS: usize = 120;
 
+/// `INVALID_PERIOD` for a period whose `from` is after its `to`, before the
+/// books are read (011 unit 12b's review): a statement of cash flows has
+/// no answer for one. Its cash at the end would be the balance the day before
+/// `from`, a later day than `to`.
+fn refuse_inverted_periods(periods: &[PeriodInput]) -> async_graphql::Result<()> {
+    let Some((index, period)) = periods
+        .iter()
+        .enumerate()
+        .find(|(_, period)| period.from.0 > period.to.0)
+    else {
+        return Ok(());
+    };
+    Err(async_graphql::Error::new(format!(
+        "period {index} ends before it starts: {} to {}",
+        period.from.0, period.to.0
+    ))
+    .extend_with(|_, extension| extension.set("code", "INVALID_PERIOD")))
+}
+
 /// `TOO_MANY_PERIODS` for a call asking more than [`MAXIMUM_REPORT_PERIODS`],
 /// before the books are read.
 fn refuse_too_many_periods(asked: usize) -> async_graphql::Result<()> {
@@ -779,6 +882,28 @@ fn refuse_too_many_periods(asked: usize) -> async_graphql::Result<()> {
         "at most {MAXIMUM_REPORT_PERIODS} periods or dates in one call; this asked for {asked}"
     ))
     .extend_with(|_, extension| extension.set("code", "TOO_MANY_PERIODS")))
+}
+
+/// Each ledger account a bank account is mapped to on this node, and that
+/// bank account's Plaid kind (`depository`, `credit`, …), for the statement
+/// of cash flows (011 unit 12b). Empty without Plaid; a store that can't be
+/// read is logged and treated as no mapping, so the report still answers.
+async fn mapped_bank_kinds(context: &Context<'_>) -> HashMap<String, String> {
+    let Some(plaid) = context.data_opt::<std::sync::Arc<crate::plaid::PlaidService>>() else {
+        return HashMap::new();
+    };
+    match plaid.connections().await {
+        Ok(connections) => crate::cash_flow::bank_kinds(
+            connections
+                .into_iter()
+                .flat_map(|connection| connection.accounts)
+                .filter_map(|account| Some((account.ledger_account?, account.kind))),
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "the bank mappings don't read: the statement of cash flows sorts without them");
+            HashMap::new()
+        }
+    }
 }
 
 /// [`out_of_range_error`] for one of several periods (011 unit 12): the whole

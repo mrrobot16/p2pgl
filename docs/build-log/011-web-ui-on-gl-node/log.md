@@ -1674,3 +1674,192 @@ to commit. The commit hash is filled in once the maintainer has committed.
     pins now.
 - **Gate:** `scripts/gate.sh`: 1,874 passed, 0 failed, 0 ignored, on the
   final code. A first run, before the review's fixes, passed with 1,872.
+- **Commit:** da4bbd1 (on d7b89f6).
+
+## 2026-12-06 — Unit 12b: the statement of cash flows
+
+- **Asked by:** the maintainer (2026-12-05), as the unit after items 12
+  and 7. A new report: the old app had none.
+- **Decisions (maintainer, 2026-12-06):**
+  - each account's section from QuickBooks' rule for its `ui-type`, with
+    a `ui-cash-flow` key that overrides it, set with `updateAccount`;
+  - an account with neither by its bank mapping, then its root;
+  - several periods only, `cashFlowStatements(periods:)`;
+  - a row per account in every section, as the Profit and Loss lists its
+    accounts, Cash included;
+  - one currency: the MVP has no company with several, so no line for
+    currency conversions.
+- **What was built:**
+  - **In the ledger:** `CashFlowGroup`, `CashFlowReport`,
+    `try_cash_flow_statements` (unit 12's `IntervalSums`, two runs of the
+    tree a period: the period, and everything before it) and
+    `cash_flow_of`. The ledger takes the sorting as a function and reads
+    no `ui-` key. Net income is folded as the income statement folds its
+    `net`.
+  - **In gl-node:** `cash_flow.rs`, `CashFlowGroups`: the rules in their
+    order, a value a rule doesn't know passed over. `cashFlowStatements`
+    reads this node's bank mappings first (`mapped_bank_kinds`: none
+    without Plaid, or when its store doesn't read, which is logged), then
+    takes the read lock once for the metadata and the report. It weighs
+    `REPORT_PERIODS_COMPLEXITY`, as unit 12's fields; its comment notes
+    that a period merges two runs of the tree, fewer than a balance
+    sheet's three.
+- **Tests:**
+  - `a_small_companys_cash_flow_is_as_worked_by_hand` (ledger): every row
+    and total of a January with sales on credit, a receivable paid, a
+    card bill, equipment, a loan taken and partly repaid, and an owner's
+    money, with cash at the start from December.
+  - `cash_flow_totals_add_up_and_cash_matches_the_balance_sheet` (ledger):
+    for seven periods (overlapping, out of order, a day, before the first
+    entry, everything), the totals add up to the change in cash, and the
+    cash at the start and end equals the balance sheet's.
+  - `the_first_rule_that_knows_an_account_sorts_it` (gl-node): each rule,
+    its order, each Plaid kind, and values passed over.
+  - `each_account_is_sorted_as_the_ui_and_the_bank_say` (GraphQL, a read
+    key, a mock Plaid connection): a mapped depository account and a
+    `ui-cash-flow: cash` set with `updateAccount` are cash; a fixed asset
+    investing; a long-term liability financing; an untyped account by its
+    root; the totals; 121 periods refused.
+  - `a_ledger_account_two_kinds_are_mapped_to_is_left_out` (gl-node), and
+    `cash_flow_net_income_is_the_income_statements_net` (ledger), from the
+    review (below).
+  - `test_all_query_fields_present` lists the field.
+- **Revert checks:** in `scripts/revert_specs/web_ui_api.json`, all ten
+  bite:
+  - WU-R203: the rows' signs swapped.
+  - WU-R204: net income left out of operating.
+  - WU-R205: cash at the start counting every account.
+  - WU-R206: a period's last day left out.
+  - WU-R207: `ui-type` before the account's own choice.
+  - WU-R208: the bank mapping not read.
+  - WU-R209: the field without the bank mappings.
+  - WU-R210: the field without the limit.
+  - WU-R211: the last bank's kind kept for a ledger account two kinds are
+    mapped to.
+  - WU-R212: an inverted period answered.
+
+  WU-R198's and WU-R199's anchors were made longer, since the lines they
+  revert now occur twice; both still bite.
+- **Docs:**
+  - README *Statement of Cash Flows* (the sections, the sorting, the
+    limits), and *Several periods at once* (two such fields a request).
+  - CHANGELOG *Added*, and unit 12's entry on the weight.
+  - The published schema, `docs/api/curl/reports.md`, and the Insomnia
+    collection ("Statement of cash flows").
+  - plan *Unit 12b*.
+- **Review:** one finding, fixed.
+  - **Important, an inverted period.** For a period whose `from` is after
+    its `to`, `cashAtEnd` was the balance the day before `from`, a later
+    day than `to`: a figure misstated without an error. `cashFlowStatements`
+    now refuses one before reading (`INVALID_PERIOD`); the ledger
+    function's comment says what it answers for one.
+    `incomeStatements` keeps answering an empty statement, as
+    `incomeStatement` does.
+  - **Nits fixed:**
+    - two bank accounts of different kinds mapped to one ledger account
+      leave it to its root (`cash_flow::bank_kinds`), not to whichever
+      bank came last; Plaid's legacy `brokerage` kind is investing;
+    - `cash_flow_net_income_is_the_income_statements_net`: net income
+      spelled as the income statement's `net`, with amounts of several
+      scales (no revert spec: the exact sums are order-free, and no
+      one-line change to the fold changes their spelling);
+    - the GraphQL test asserts `cashAtStart`;
+    - the README names postings at a cost or price, and a real
+      `Equity:Net-Income`, among the limits; the CHANGELOG says bank
+      mappings are each server's own;
+    - the field's cost, measured rather than reasoned, in release on
+      unit 12's 120,000 transactions: 120 nested periods 231 ms, 120
+      adjacent 151 ms (one `incomeStatement` 17 ms that run), in line with
+      unit 12's fields; written in `REPORT_PERIODS_COMPLEXITY`'s comment.
+      The measurement was a temporary test, not kept.
+- **Gate:** `scripts/gate.sh`: 1,880 passed, 0 failed, 0 ignored, on the
+  final code. A first run, before the review's fixes, passed with 1,878.
+- **Commit:** d8d99ec (on da4bbd1).
+
+## 2026-12-06 — Unit 4b: splitting a bank transaction (the UI's item 4)
+
+- **Asked by:** the UI (item 4): the old app's *Split*, one bank line
+  booked against several accounts with their own amounts and memos.
+- **Decisions (maintainer, 2026-12-06):**
+  - `lines` on `ClassifyInput`, `account` now optional, exactly one of the
+    two;
+  - the lines in the bank's sign, adding up exactly to the bank amount;
+  - a line's memo in its own `metadata` (`ui-` keys), no node field;
+  - every account not open on the date named in one refusal.
+  Chosen here, not asked: at most 100 lines; one account may be on two
+  lines; a zero line is refused.
+- **What was built (in `graphql/bank_inbox.rs`):**
+  - `SplitLineInput`, `AccountOpening`, and `BankBooking.notOpen`;
+    `ClassifyInput.account` optional, and `lines`.
+  - `other_side`: one account, or the split's lines checked (count, zero,
+    the bank's own account, each line's keys by the entry-line rule, the
+    exact sum, with `checked_add`), each line's amount negated.
+  - `accounts_not_open`: the bank side and every account named, under one
+    read lock, each once, with `first_opening`'s date: those
+    `check_account_open` finds not open yet (`AccountNotOpen`); a closed
+    one is left to the ledger (the review, below). It runs for the
+    one-account path too, so that path's `ACCOUNT_NOT_OPEN` now comes from
+    the node, with `notOpen`; the ledger's own check stays behind it.
+  - The entry: the bank's posting, then a posting a line, with each line's
+    metadata (`EntryMetadata.postings`); one account writes no metadata, as
+    before.
+- **Tests (GraphQL, the mock Plaid fixture):**
+  - `a_split_books_one_entry_with_a_posting_a_line`: three lines, one a
+    refund and two on one account; the postings in order, negated, with a
+    line's `ui-memo`; the inbox emptied.
+  - `a_split_that_is_wrong_writes_nothing`: eight refusals, each
+    `INVALID_INPUT` with its reason; nothing booked; both transactions
+    still waiting.
+  - `every_account_not_open_is_named_at_once`: history imported from
+    before the bank side opened; a split whose bank side, a line opened
+    later (on two lines) and a line never opened are each in `notOpen`
+    once, with their dates; the one-account path names both its sides; a
+    closed account is `ACCOUNT_CLOSED`, nothing named; after
+    `openAccountEarlier` and `openAccount`, the split books.
+  - The 23 booking tests before this unit pass unchanged.
+- **Revert checks:** in `scripts/revert_specs/web_ui_api.json`, all ten
+  bite:
+  - WU-R213: a line's amount not negated.
+  - WU-R214: a line's metadata dropped.
+  - WU-R215: lines that don't add up let through.
+  - WU-R216: a zero line booked.
+  - WU-R217: more than 100 lines taken.
+  - WU-R218: the bank side left out of the check.
+  - WU-R219: a closed account named as not open.
+  - WU-R220: a line on the bank's own account booked.
+  - WU-R221: a line's keys not checked.
+  - WU-R222: an account on two lines named twice.
+
+  BI-R20's anchor (`bank_inbox.json`) moved with the check it reverts (the
+  bank's own account, now in `other_side`); it still bites.
+- **Docs:**
+  - README *Splitting a transaction* and *Accounts not open*, under
+    *Booking from the inbox*.
+  - CHANGELOG *Added* (two entries).
+  - The published schema, and the Insomnia collection ("Split a
+    transaction"). `docs/api/curl/` has no bank inbox file.
+  - plan *Unit 4b*.
+- **Review:** two findings, fixed.
+  - **Important, a check stricter than the ledger.** `accounts_not_open`
+    used `is_open_at`, where every `close` counts; the ledger's own-write
+    rule passes over a `close` whose interval already holds a posting
+    (decision 54, `validate_transaction_as_author`). So the node refused,
+    on both paths, entries the ledger would take: the M-09 write-DoS
+    again, through the inbox. The check now names only the accounts not
+    open yet (`AccountNotOpen`: never opened, or opened after the date),
+    which the ledger always refuses; a closed one is left to the ledger.
+  - **Important, a code changed.** A closed account on the one-account
+    path came back `ACCOUNT_NOT_OPEN` instead of the ledger's
+    `ACCOUNT_CLOSED`. The same fix keeps `ACCOUNT_CLOSED`, now pinned by
+    the test.
+  - **Nits fixed:** revert specs for a line on the bank's own account, a
+    line's keys and the "each once" (WU-R220 to WU-R222), with a line on
+    the same not-open account twice; the 101 lines now add up, so only
+    the count refuses them; the one-account path is tested with both
+    sides not open; a split sets and checks a narration; the plan says
+    the read-key case is the existing booking test's.
+- **Gate:** `scripts/gate.sh`: 1,883 passed, 0 failed, 0 ignored, on the
+  final code. A first run, started before the review, was stopped: the
+  review's fixes were being built beside it, against the rule that
+  nothing builds while the gate runs, and its tree was no longer the
+  final one.

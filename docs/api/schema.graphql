@@ -70,6 +70,19 @@ type AccountBalance {
 }
 
 """
+An account a booking needs that isn't open yet on the transaction's date
+(011 unit 4b): never opened, or first opened after it.
+"""
+type AccountOpening {
+	account: String!
+	"""
+	Its first `open`, after the transaction's date; null when it was never
+	opened.
+	"""
+	openedOn: Date
+}
+
+"""
 A decimal amount with a currency (e.g., `1000.00 USD`).
 """
 type Amount {
@@ -298,6 +311,13 @@ type BankBooking {
 	"""
 	code: String
 	message: String
+	"""
+	With `ACCOUNT_NOT_OPEN` from the node's own check (011 unit 4b), every
+	account not open yet on the transaction's date, the bank side's first;
+	empty otherwise. An account closed by then is the ledger's to refuse,
+	`ACCOUNT_CLOSED`, as before.
+	"""
+	notOpen: [AccountOpening!]!
 }
 
 """
@@ -445,13 +465,71 @@ enum CallerRole {
 }
 
 """
+Statement of cash flows for a date range, by the indirect method (011 unit
+12b). Each balance sheet account is in one section: its `ui-cash-flow`
+(`cash`, `operating`, `investing`, `financing`), else QuickBooks' rule for
+its `ui-type`, else the kind of the bank account mapped to it on this node,
+else its root (Equity financing, Assets and Liabilities operating).
+"""
+type CashFlowStatement {
+	from: Date!
+	to: Date!
+	"""
+	Income less expenses in the period, as `incomeStatement`'s `net`.
+	"""
+	netIncome: [Amount!]!
+	"""
+	Each operating account with postings in the period, and the cash its
+	change brought in: minus its change (an asset that grew took cash, a
+	liability that grew gave it).
+	"""
+	operating: [AccountBalance!]!
+	"""
+	Net income and every operating row.
+	"""
+	operatingTotal: [Amount!]!
+	investing: [AccountBalance!]!
+	investingTotal: [Amount!]!
+	financing: [AccountBalance!]!
+	financingTotal: [Amount!]!
+	"""
+	Each cash account with postings in the period, and its change.
+	"""
+	cash: [AccountBalance!]!
+	"""
+	The cash rows' total. In books of one currency, the three totals add
+	up to it.
+	"""
+	netChange: [Amount!]!
+	"""
+	The cash accounts' balance at the end of the day before `from`.
+	"""
+	cashAtStart: [Amount!]!
+	"""
+	The cash accounts' balance at the end of `to`: `cashAtStart` and
+	`netChange`.
+	"""
+	cashAtEnd: [Amount!]!
+	"""
+	`true` when every figure in the report is exact (T76).
+	"""
+	exact: Boolean!
+}
+
+"""
 One transaction to book: the account it goes to (the other side of the
-bank's), and the payee and narration when not Plaid's (an empty one
-leaves it out).
+bank's), or its split into `lines` (011 unit 4b), exactly one of the two;
+and the payee and narration when not Plaid's (an empty one leaves it
+out).
 """
 input ClassifyInput {
 	transactionId: String!
-	account: String!
+	account: String
+	"""
+	The split (011 unit 4b): at most 100 lines, in the bank's sign,
+	adding up exactly to the bank amount.
+	"""
+	lines: [SplitLineInput!]
 	payee: String
 	narration: String
 }
@@ -1056,6 +1134,12 @@ type QueryRoot {
 	"""
 	balanceSheets(dates: [Date!]!): [BalanceSheet!]!
 	"""
+	A statement of cash flows for each period, both days included, in the
+	order asked, all from one read of the books (011 unit 12b), by the
+	indirect method. At most 120 periods (`TOO_MANY_PERIODS`).
+	"""
+	cashFlowStatements(periods: [PeriodInput!]!): [CashFlowStatement!]!
+	"""
 	Journal of transactions, optionally filtered (FR-2 AC4). `link`: only
 	the entries carrying that link, written with or without its `^` (011
 	unit 4: an invoice and its payments share one). `linkPrefix`: only the
@@ -1260,6 +1344,17 @@ type RegisterRow {
 	This line's metadata, as on `Posting`.
 	"""
 	lineMetadata: [Metadata!]!
+}
+
+"""
+One line of a split bank transaction (011 unit 4b): its account, its
+amount in the bank's sign (money out negative, as the inbox gives it),
+and its own metadata under the rule a line's keys follow (`ui-` keys).
+"""
+input SplitLineInput {
+	account: String!
+	amount: Decimal!
+	metadata: [MetadataInput!]! = []
 }
 
 type SubscriptionRoot {

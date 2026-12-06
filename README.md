@@ -559,10 +559,67 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   `TOO_MANY_PERIODS`.
 - **Each field reads the books once.** The two fields in one request are
   two reads, as any two fields are.
-- **One of each per request.** Each field weighs half the request's
+- **Two such fields per request.** Each field weighs half the request's
   complexity budget, since 120 periods can be several reports' work: a
-  request may hold one `incomeStatements` and one `balanceSheets`, and
-  nothing heavy beside them.
+  request may hold two of `incomeStatements`, `balanceSheets` and
+  `cashFlowStatements`, and nothing heavy beside them.
+
+---
+
+#### Statement of Cash Flows
+
+Where cash came from and went in each period, by the indirect method: net
+income, then the change in every other balance sheet account, in three
+sections, then the change in cash.
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "{ cashFlowStatements(periods: [{from: \"2024-01-01\", to: \"2024-12-31\"}]) { netIncome { number currency } operating { account balances { number currency } } operatingTotal { number currency } investing { account balances { number currency } } investingTotal { number currency } financing { account balances { number currency } } financingTotal { number currency } cash { account balances { number currency } } netChange { number currency } cashAtStart { number currency } cashAtEnd { number currency } } }"
+  }'
+```
+
+- **The sections.** `operating` lists each operating account with
+  postings in the period, and the cash its change brought in: minus its
+  change, since an asset that grew took cash and a liability that grew
+  gave it. `operatingTotal` adds net income. `investing` and `financing`
+  are the same, and `cash` lists each cash account's change, with
+  `netChange` their total. `cashAtStart` is the cash on the day before
+  `from`, and `cashAtEnd` on `to`. In books of one currency the three
+  totals add up to `netChange`.
+- **Which section an account is in.** The first of these that knows it:
+  - its `ui-cash-flow` key: `cash`, `operating`, `investing` or
+    `financing` (set it with `updateAccount`);
+  - QuickBooks' rule for its `ui-type`: `bank` is cash;
+    `accounts-receivable`, `other-current-asset`, `credit-card`,
+    `accounts-payable` and `other-current-liability` operating;
+    `fixed-asset` and `other-asset` investing; `long-term-liability` and
+    `equity` financing;
+  - the bank account mapped to it on this node: `depository` is cash,
+    `credit` operating, `loan` financing, `investment` investing;
+  - its root: Equity is financing, Assets and Liabilities operating.
+
+  A value none of them knows is passed over to the next.
+- **Several periods,** as `incomeStatements`: at most 120, from one read
+  of the books.
+- **Limits.**
+  - **One currency.** In books with a currency conversion, or postings at
+    a cost or a price (`{…}`, `@`, such as securities bought), a
+    currency's sections need not add up to its change in cash.
+  - **Periods run forward.** A period whose `from` is after its `to` is
+    refused with `INVALID_PERIOD`.
+  - **Bank mappings are this node's.** They aren't in the books, so a
+    server of the company without the bank connection sorts a mapped
+    account by its root, unless the account has a `ui-type`.
+  - **Closing entries.** A closing entry booked in the period into a real
+    `Equity:Retained-Earnings` or `Equity:Net-Income` (a company that came
+    from QuickBooks keeps them) takes the income out of `netIncome` and
+    shows it as financing; `ui-cash-flow: operating` on that account
+    sorts it back.
+  - **Two bank accounts of different kinds mapped to one ledger account**
+    (a checking and a card): that account goes by its root.
 
 ---
 
@@ -1893,6 +1950,41 @@ refused whole (`INVALID_INPUT`). A call holds the inbox while it runs, so
 bookkeepers' calls, fetches and syncs take turns; a call cut short (the
 request timeout) may have booked some of its list, which the next call finds
 in the books.
+
+**Splitting a transaction** (011, the UI's *Split*). In place of `account`,
+give `lines`: each line's account, its amount in the bank's sign (money out
+negative, as the inbox shows it), and its own `metadata` (the `ui-` keys an
+entry line takes, such as a memo):
+
+```graphql
+mutation {
+  classifyBankTransactions(items: [
+    { transactionId: "t1", lines: [
+      { account: "Expenses:Supplies", amount: "-80" }
+      { account: "Expenses:Meals", amount: "-40", metadata: [{ key: "ui-memo", value: "team lunch" }] }
+    ] }
+  ]) { transactionId ok txid code message notOpen { account openedOn } }
+}
+```
+
+The entry is the bank's posting, then one posting a line in the order given,
+each with the line's amount negated and its metadata. The lines must add up
+exactly to the bank amount; one may have the other sign (a refund inside a
+purchase), and one account may be on two lines. Refused with
+`INVALID_INPUT`, writing nothing: both `account` and `lines`, or neither;
+no lines or more than 100; a line of zero; a line on the bank's own account;
+a line's key the entry-line rule refuses; lines that don't add up (the
+message gives both sums and the difference).
+
+**Accounts not open yet.** Before writing, the node checks the bank side's
+account and every account the booking names (`account`, or each line's)
+against the transaction's date. If any isn't open yet (never opened, or
+first opened after the date), the refusal is `ACCOUNT_NOT_OPEN` and
+`notOpen` lists each one, the bank side's first, with its first `open`
+(`openedOn`, null for an account never opened), so a client can open them
+all earlier (`openAccountEarlier`) in one go. An account closed by then is
+left to the ledger, as before: `ACCOUNT_CLOSED`, unless the ledger already
+holds a posting after that `close` (decision 54), and then it books.
 
 What was ignored can be listed and put back (011, the UI's Excluded tab):
 

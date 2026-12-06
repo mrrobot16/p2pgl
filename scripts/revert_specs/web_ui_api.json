@@ -2843,8 +2843,8 @@
   },
   "WU-R198-income-statements-unlimited": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "        refuse_too_many_periods(periods.len())?;\n",
-    "new": "",
+    "old": "    ) -> async_graphql::Result<Vec<IncomeStatement>> {\n        refuse_too_many_periods(periods.len())?;\n",
+    "new": "    ) -> async_graphql::Result<Vec<IncomeStatement>> {\n",
     "runs": [
       [
         "-p",
@@ -2857,8 +2857,8 @@
   },
   "WU-R199-sheet-out-of-range-names-the-first-date": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "                    .map_err(|error| (index, error))\n",
-    "new": "                    .map_err(|error| (0, error))\n",
+    "old": "                in_range(balance_sheet_of(at, &sums, fiscal_year.as_ref()))\n                    .map_err(|error| (index, error))\n",
+    "new": "                in_range(balance_sheet_of(at, &sums, fiscal_year.as_ref()))\n                    .map_err(|error| (0, error))\n",
     "runs": [
       [
         "-p",
@@ -2905,6 +2905,282 @@
         "--bin",
         "gl-node",
         "two_fields_of_several_periods_fit_a_request_and_three_do_not"
+      ]
+    ]
+  },
+  "WU-R203-cash-flow-row-not-negated": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                let row: BTreeMap<String, ExactAmount> = if group == CashFlowGroup::Cash {",
+    "new": "                let row: BTreeMap<String, ExactAmount> = if group != CashFlowGroup::Financing {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_small_companys_cash_flow_is_as_worked_by_hand"
+      ]
+    ]
+  },
+  "WU-R204-net-income-left-out-of-operating": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "    add_amounts(&mut operating_total, &net_income);\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_small_companys_cash_flow_is_as_worked_by_hand"
+      ]
+    ]
+  },
+  "WU-R205-cash-at-start-counts-every-account": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                && group_of(account) == CashFlowGroup::Cash\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_small_companys_cash_flow_is_as_worked_by_hand"
+      ]
+    ]
+  },
+  "WU-R206-cash-flow-last-day-left-out": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                let during = split.sums_between(Some(from), to.succ_opt());",
+    "new": "                let during = split.sums_between(Some(from), Some(to));",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "cash_flow_totals_add_up_and_cash_matches_the_balance_sheet"
+      ]
+    ]
+  },
+  "WU-R207-ui-type-before-own-choice": {
+    "file": "crates/gl-node/src/cash_flow.rs",
+    "old": "        value(CASH_FLOW_KEY)\n            .and_then(|chosen| by_name(chosen))\n            .or_else(|| value(ACCOUNT_TYPE_KEY).and_then(|kind| by_account_type(kind)))",
+    "new": "        value(ACCOUNT_TYPE_KEY)\n            .and_then(|kind| by_account_type(kind))\n            .or_else(|| value(CASH_FLOW_KEY).and_then(|chosen| by_name(chosen)))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_first_rule_that_knows_an_account_sorts_it"
+      ]
+    ]
+  },
+  "WU-R208-bank-mapping-not-read": {
+    "file": "crates/gl-node/src/cash_flow.rs",
+    "old": "                    .and_then(|kind| by_bank_kind(kind))",
+    "new": "                    .and_then(|kind| by_bank_kind(kind).filter(|_| false))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_first_rule_that_knows_an_account_sorts_it"
+      ]
+    ]
+  },
+  "WU-R209-cash-flow-without-bank-mappings": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        let bank_kinds = mapped_bank_kinds(context).await;",
+    "new": "        let bank_kinds = mapped_bank_kinds(context).await;\n        let bank_kinds: HashMap<String, String> = bank_kinds.into_iter().take(0).collect();",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_account_is_sorted_as_the_ui_and_the_bank_say"
+      ]
+    ]
+  },
+  "WU-R210-cash-flow-unlimited": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "    ) -> async_graphql::Result<Vec<CashFlowStatement>> {\n        refuse_too_many_periods(periods.len())?;\n",
+    "new": "    ) -> async_graphql::Result<Vec<CashFlowStatement>> {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_account_is_sorted_as_the_ui_and_the_bank_say"
+      ]
+    ]
+  },
+  "WU-R211-last-bank-kind-kept": {
+    "file": "crates/gl-node/src/cash_flow.rs",
+    "old": "                    *known = None;\n",
+    "new": "                    *known = Some(kind.clone());\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_ledger_account_two_kinds_are_mapped_to_is_left_out"
+      ]
+    ]
+  },
+  "WU-R212-inverted-period-answered": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        refuse_inverted_periods(&periods)?;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_account_is_sorted_as_the_ui_and_the_bank_say"
+      ]
+    ]
+  },
+  "WU-R213-split-line-not-negated": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "            amount: Some(-amount),",
+    "new": "            amount: Some(amount),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_split_books_one_entry_with_a_posting_a_line"
+      ]
+    ]
+  },
+  "WU-R214-split-line-metadata-dropped": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "        posting_metadata.push(line.metadata);",
+    "new": "        posting_metadata.push(Metadata::new());",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_split_books_one_entry_with_a_posting_a_line"
+      ]
+    ]
+  },
+  "WU-R215-split-not-adding-up-let-through": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    if total != bank_amount {",
+    "new": "    if false && total != bank_amount {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_split_that_is_wrong_writes_nothing"
+      ]
+    ]
+  },
+  "WU-R216-zero-split-line-booked": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "        if amount.is_zero() {",
+    "new": "        if false && amount.is_zero() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_split_that_is_wrong_writes_nothing"
+      ]
+    ]
+  },
+  "WU-R217-split-lines-unlimited": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    if lines.is_empty() || lines.len() > MAXIMUM_SPLIT_LINES {",
+    "new": "    if lines.is_empty() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_split_that_is_wrong_writes_nothing"
+      ]
+    ]
+  },
+  "WU-R218-bank-side-not-checked": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let mut needed = vec![bank_account.as_str()];",
+    "new": "    let mut needed: Vec<&str> = Vec::new();",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_account_not_open_is_named_at_once"
+      ]
+    ]
+  },
+  "WU-R219-closed-account-named-not-open": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "            Err(ValidationError::AccountNotOpen { .. })",
+    "new": "            Err(_)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_account_not_open_is_named_at_once"
+      ]
+    ]
+  },
+  "WU-R220-split-line-on-the-banks-own-account": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "        if line.account == bank_account {",
+    "new": "        if false && line.account == bank_account {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_split_that_is_wrong_writes_nothing"
+      ]
+    ]
+  },
+  "WU-R221-split-line-metadata-unchecked": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "        let metadata = super::account::requested(line.metadata, Clearing::Refused)",
+    "new": "        let metadata = super::account::requested(Vec::new(), Clearing::Refused)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_split_that_is_wrong_writes_nothing"
+      ]
+    ]
+  },
+  "WU-R222-an-account-named-twice": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "        if !not_yet_open || not_open.iter().any(|known| known.account == *account) {",
+    "new": "        if !not_yet_open {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_account_not_open_is_named_at_once"
       ]
     ]
   }

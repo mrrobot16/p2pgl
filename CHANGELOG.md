@@ -17,8 +17,35 @@ break compatibility.
   a write can't make two columns disagree. At most 120 in one call,
   refused with `TOO_MANY_PERIODS` past that. A read key may ask. One pass
   of the postings serves every period. Each field weighs half the
-  complexity budget: a request holds one of each and nothing heavy beside
-  them. The existing fields are unchanged.
+  complexity budget: a request holds two such fields and nothing heavy
+  beside them. The existing fields are unchanged.
+- **The statement of cash flows** (011 unit 12b):
+  `cashFlowStatements(periods: [PeriodInput!]!)`, by the indirect method.
+  It gives net income, a row per account in operating, investing and
+  financing with each section's total, each cash account's change, and the
+  cash at the start and end. Each balance sheet account is sorted by its
+  own `ui-cash-flow` key, else QuickBooks' rule for its `ui-type`, else the
+  kind of the bank account mapped to it, else its root. Several periods
+  from one read, at most 120, weighed as the other two; a period whose
+  `from` is after its `to` is refused, `INVALID_PERIOD`. One currency: in
+  books with a currency conversion or postings at a cost or price, the
+  sections need not add up to the change in cash. Bank mappings are each
+  server's own, not the books', so two servers of a company can sort a
+  mapped account without a `ui-type` differently.
+- **Splitting a bank transaction** (011 unit 4b, the UI's item 4):
+  `ClassifyInput` takes `lines` (each an account, an amount in the bank's
+  sign, and its own `metadata`) in place of `account`, which is now
+  optional: exactly one of the two. The lines must add up exactly to the
+  bank amount; at most 100; refused with `INVALID_INPUT` otherwise, writing
+  nothing. Calls that give `account` read as before.
+- **Every account not open yet, named at once** (011 unit 4b): booking
+  from the bank inbox checks the bank side's account and every account it
+  names against the transaction's date before writing. For any not open
+  yet (never opened, or opened after the date), `ACCOUNT_NOT_OPEN` comes
+  with `BankBooking.notOpen`, each such account and its first `open` (null
+  when never opened), so a client can open them all earlier in one go.
+  Before, the ledger refused at the first one, with only a message. A
+  closed account is refused by the ledger as before, `ACCOUNT_CLOSED`.
 
 ## [0.8.0] — 2026-12-03
 
