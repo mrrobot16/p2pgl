@@ -3170,6 +3170,204 @@
       ]
     ]
   },
+  "WU-R223-download-outside-the-key-check": {
+    "file": "crates/gl-node/src/ledgers.rs",
+    "old": "        .merge(download)\n        .layer(middleware::from_fn_with_state(slots, take_a_slot))\n        .layer(middleware::from_fn_with_state(\n            authentication,\n            auth::authentication_middleware,\n        ))\n",
+    "new": "        .layer(middleware::from_fn_with_state(slots, take_a_slot))\n        .layer(middleware::from_fn_with_state(\n            authentication,\n            auth::authentication_middleware,\n        ))\n        .merge(download)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_read_key_downloads_its_companys_clean_file"
+      ]
+    ]
+  },
+  "WU-R224-the-nodes-own-file-served": {
+    "file": "crates/gl-node/src/ledgers.rs",
+    "old": "        ledger::serialize::clean_file_serialize(&references, &metadata)",
+    "new": "        ledger::serialize::full_file_serialize(&directives, &[]) + if metadata.is_empty() { \"\" } else { \"\" }",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_read_key_downloads_its_companys_clean_file"
+      ]
+    ]
+  },
+  "WU-R225-every-open-kept": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "                if !opened.insert(open.account.as_str()) {",
+    "new": "                if !opened.insert(open.account.as_str()) && false {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R226-an-opens-own-currencies": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "                        let mut currencies = lifecycle.currencies.clone().unwrap_or_default();",
+    "new": "                        let mut currencies = open.currencies.clone();",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R227-inert-close-kept": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "            *close > self.last_open && self.last_use.is_none_or(|used| used <= *close)",
+    "new": "            *close > self.last_open && self.last_use.is_none_or(|_| true)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R228-close-kept-across-a-reopening": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "            *close > self.last_open && self.last_use",
+    "new": "            *close > self.first_open && self.last_use",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R229-access-records-kept": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "                if event.event_type == crate::access_record::ACCESS_EVENT_TYPE\n                    || ",
+    "new": "                if (false && event.event_type == crate::access_record::ACCESS_EVENT_TYPE)\n                    || ",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R230-documents-kept": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "            Directive::Document(_) => {}\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R231-metadata-not-folded": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "                    metadata: account_metadata\n                        .get(&open.account)\n                        .cloned()\n                        .unwrap_or_default(),",
+    "new": "                    metadata: account_metadata\n                        .get(\"\")\n                        .cloned()\n                        .unwrap_or_default(),",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R232-account-records-kept": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "                    || event.event_type == crate::account_record::ACCOUNT_EVENT_TYPE => {}",
+    "new": "                    || (false && event.event_type == crate::account_record::ACCOUNT_EVENT_TYPE) => {}",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R233-any-currency-outvoted": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "                    lifecycle.currencies = None;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R234-posting-on-the-close-date-drops-it": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "self.last_use.is_none_or(|used| used <= *close)",
+    "new": "self.last_use.is_none_or(|used| used < *close)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R235-note-after-close-not-counted": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "                Directive::Note(note) => used(&mut by_account, &note.account, note.date),\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R236-every-commodity-kept": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "            Directive::Commodity(commodity) => declared.insert(commodity.currency.as_str()),\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_keeps_to_bean_checks_rules"
+      ]
+    ]
+  },
+  "WU-R237-download-logged-as-no-company": {
+    "file": "crates/gl-node/src/request_log.rs",
+    "old": "        \"/graphql\" | \"/health\" | \"/plaid/webhook\" | \"/ledger.bean\"",
+    "new": "        \"/graphql\" | \"/health\" | \"/plaid/webhook\"",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_download_logs_its_company"
+      ]
+    ]
+  },
   "WU-R222-an-account-named-twice": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
     "old": "        if !not_yet_open || not_open.iter().any(|known| known.account == *account) {",

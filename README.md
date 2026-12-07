@@ -2345,6 +2345,59 @@ Behind the installer's HTTPS proxy it is off until the operator turns it
 on (`openledger node-endpoint on`, optionally `--from` addresses only;
 OPERATIONS, *The node endpoint in a browser*).
 
+### Downloading the books as a Beancount file
+
+`GET /ledgers/<name>/ledger.bean` answers a company's books as a clean
+Beancount file, for an accountant or for Beancount's own tools (`bean-check`,
+Fava). Any key the company accepts may download it, a read key included,
+since it can already read every entry. It comes as an attachment named
+`<name>.bean`:
+
+```bash
+curl -fsS -H "X-Api-Key: $GL_NODE_API_KEY" -OJ \
+  https://ledger.example.com/ledgers/acme/ledger.bean
+```
+
+The `default` company's is also at `/ledger.bean` on the node itself. Behind
+the installer's HTTPS proxy, which forwards `/ledgers/*`, use
+`/ledgers/default/ledger.bean`.
+
+It isn't the node's own file. It's made from the books as the node serves
+them (nothing quarantined), in the same order, and:
+
+- **without the node's envelope metadata** (the `openledger-*` keys:
+  signatures, authors, Lamport times);
+- **with one `open` per account,** at its earliest date, allowing every
+  currency any of its `open`s allowed, and carrying the account's current
+  metadata (`updateAccount`'s), so an account opened earlier
+  (`openAccountEarlier`) or with its metadata changed reads as one `open`;
+- **with at most one `close` per account,** kept only when the account is
+  closed now and nothing uses it after (a posting, a `note`, a `pad`, a
+  `balance`): Beancount has no reopening, and a `close` with postings
+  after it is one the ledger passes over;
+- **with one `commodity` per currency,** the earliest;
+- **without the access records** (who may use the API: not books), the
+  account-metadata records (folded into the `open`s), or `document`
+  directives (the files they name aren't in the download).
+
+The label, the fiscal year start and the UI's records stay, as plain
+Beancount `event`s. What `bean-check` may still refuse, because the books
+hold it:
+
+- a `balance` assertion that fails in the books (`verify` reports it):
+  that's the check doing its job;
+- a `pad` with no `balance` after it;
+- a sale at cost that matches no lot Beancount holds (the node books costs
+  without lots);
+- a `note`, `pad` or `balance` on an account never opened, or dated before
+  its `open` (only a file typed by hand, or a peer's, can hold one).
+
+A cross-origin page can't read the file's name from `Content-Disposition`;
+it names the file itself.
+Downloading reads the books once, under the same rate limit and request
+slots as `/graphql`. The full signed journal isn't downloadable; it's what
+`openledger backup` keeps.
+
 ### Editing the `.bean` file by hand
 
 **Editing a `.bean` file while the node that owns it is running is not

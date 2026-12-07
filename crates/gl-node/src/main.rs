@@ -848,6 +848,12 @@ pub(crate) fn application_routes(
     let graphql_routes = Router::new()
         .route("/graphql", default_graphql)
         .route("/ledgers/{name}/graphql", post(ledgers::named_graphql))
+        // 011 unit 8a: the books as a clean Beancount file.
+        .route("/ledger.bean", get(ledgers::default_ledger_file))
+        .route(
+            "/ledgers/{name}/ledger.bean",
+            get(ledgers::named_ledger_file),
+        )
         .with_state(ledgers.clone())
         .layer(graphql_compression())
         .layer(middleware::from_fn_with_state(

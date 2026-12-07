@@ -116,6 +116,7 @@ pub(crate) struct Ledgers {
 /// can neither fill a ledger's slots nor tell a busy ledger from no ledger),
 /// and `/health`.
 pub(crate) fn ledger_router(
+    name: &str,
     schema: ApplicationSchema,
     authentication: AuthenticationState,
     health: HealthState,
@@ -127,8 +128,17 @@ pub(crate) fn ledger_router(
     } else {
         Router::new().route("/graphql", post(graphql_handler))
     };
+    // 011 unit 8a: the books as a clean Beancount file, behind the same key
+    // check and slots as `/graphql`.
+    let download = Router::new()
+        .route("/ledger.bean", get(ledger_file))
+        .with_state(LedgerDownload {
+            ledger: health.ledger.clone(),
+            name: name.to_owned(),
+        });
     graphql
         .with_state(schema)
+        .merge(download)
         .layer(middleware::from_fn_with_state(slots, take_a_slot))
         .layer(middleware::from_fn_with_state(
             authentication,
@@ -139,6 +149,50 @@ pub(crate) fn ledger_router(
                 .route("/health", get(health_handler))
                 .with_state(health),
         )
+}
+
+/// What `/ledger.bean` reads: the company's books, and its name for the file.
+#[derive(Clone)]
+struct LedgerDownload {
+    ledger: crate::graphql::SharedLedger,
+    name: String,
+}
+
+/// `GET /ledger.bean` (011 unit 8a): the books as a clean Beancount file
+/// ([`ledger::serialize::clean_file_serialize`]), to any key the company
+/// accepts: one `open` per account with its metadata, no envelope, no access
+/// record. The served records and the metadata are copied under the read
+/// lock, which is then let go; the file is written on a blocking thread, so
+/// a large ledger's writing holds up neither writers nor the async workers.
+async fn ledger_file(State(file): State<LedgerDownload>) -> Response {
+    let (directives, metadata) = {
+        let service = file.ledger.read().await;
+        let directives: Vec<ledger::model::Directive> =
+            service.dag().directives().into_iter().cloned().collect();
+        let metadata = crate::account_metadata::current(service.dag().account_metadata_records());
+        (directives, metadata)
+    };
+    let written = tokio::task::spawn_blocking(move || {
+        let references: Vec<&ledger::model::Directive> = directives.iter().collect();
+        ledger::serialize::clean_file_serialize(&references, &metadata)
+    })
+    .await;
+    let Ok(text) = written else {
+        warn!("the clean ledger file could not be written");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let disposition = format!("attachment; filename=\"{}.bean\"", file.name);
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8".to_owned(),
+            ),
+            (axum::http::header::CONTENT_DISPOSITION, disposition),
+        ],
+        text,
+    )
+        .into_response()
 }
 
 /// Serve the request in one of the ledger's slots, or answer 503
@@ -227,6 +281,7 @@ impl Ledgers {
         }
         let slots = self.slots();
         let router = ledger_router(
+            name,
             running.schema.clone(),
             running.authentication.clone(),
             running.health.clone(),
@@ -262,6 +317,7 @@ impl Ledgers {
         let health_ledger = health.ledger.clone();
         let served = Served::Running {
             router: ledger_router(
+                name,
                 schema,
                 authentication.clone(),
                 health,
@@ -673,6 +729,27 @@ pub(crate) async fn named_graphql(
     request: Request<Body>,
 ) -> Response {
     ledgers.dispatch(&name, "/graphql", request, false).await
+}
+
+/// `/ledger.bean`: the `default` ledger's clean file (011 unit 8a).
+pub(crate) async fn default_ledger_file(
+    State(ledgers): State<Ledgers>,
+    request: Request,
+) -> Response {
+    ledgers
+        .dispatch(DEFAULT_LEDGER, "/ledger.bean", request, false)
+        .await
+}
+
+/// `/ledgers/<name>/ledger.bean` (011 unit 8a).
+pub(crate) async fn named_ledger_file(
+    State(ledgers): State<Ledgers>,
+    Path(name): Path<String>,
+    request: Request<Body>,
+) -> Response {
+    ledgers
+        .dispatch(&name, "/ledger.bean", request, false)
+        .await
 }
 
 /// `/plaid/webhook`: the `default` ledger's Plaid webhooks.
@@ -1443,5 +1520,137 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = send(&application, "GET", "/health", None, "").await;
         assert_eq!(status, StatusCode::OK, "/health stays open");
+    }
+
+    /// `GET path` with `key`: the status, the two headers a download carries,
+    /// and the body as text.
+    async fn download(
+        application: &Router,
+        path: &str,
+        key: Option<&str>,
+    ) -> (StatusCode, Option<String>, Option<String>, String) {
+        let mut request = Request::builder()
+            .method("GET")
+            .uri(path)
+            .header("host", "127.0.0.1");
+        if let Some(key) = key {
+            request = request.header("x-api-key", key);
+        }
+        let response = application
+            .clone()
+            .oneshot(request.body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        let status = response.status();
+        let header = |name: axum::http::HeaderName| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let content_type = header(axum::http::header::CONTENT_TYPE);
+        let disposition = header(axum::http::header::CONTENT_DISPOSITION);
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (
+            status,
+            content_type,
+            disposition,
+            String::from_utf8(bytes.to_vec()).expect("utf-8"),
+        )
+    }
+
+    /// 011 unit 8a: a read key downloads its company's books as a clean
+    /// Beancount file at `/ledgers/<name>/ledger.bean`, as an attachment
+    /// named after the company: an account opened earlier has one `open`,
+    /// at the earlier date, with the metadata `updateAccount` gave it; no
+    /// envelope key and no access record. No key, a wrong key and another
+    /// company's key are refused (401) with nothing of the file; the
+    /// `default` company's is at `/ledger.bean`.
+    ///
+    /// Bug-catch: WU-R223 (the download outside the company's key check),
+    /// WU-R224 (the node's own file served, envelopes and both `open`s in it).
+    #[tokio::test]
+    async fn a_read_key_downloads_its_companys_clean_file() {
+        let (_directory, application, _default, _acme, _ledgers) = node();
+        for query in [
+            r#"mutation { openAccount(name: "Assets:Bank", date: "2026-02-01") }"#,
+            r#"mutation { openAccount(name: "Income:Sales", date: "2026-01-01") }"#,
+            r#"mutation { openAccountEarlier(name: "Assets:Bank", date: "2026-01-01") }"#,
+            r#"mutation { updateAccount(name: "Assets:Bank", metadata: [{ key: "ui-type", value: "bank" }]) }"#,
+            r#"mutation { appendTransaction(input: { date: "2026-01-15", narration: "Sale", postings: [
+                { account: "Assets:Bank", amount: { number: "10", currency: "USD" } },
+                { account: "Income:Sales", amount: { number: "-10", currency: "USD" } } ] }) { txid } }"#,
+        ] {
+            let (status, body) =
+                post(&application, "/ledgers/acme/graphql", Some(OPERATOR), query).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(body["errors"].is_null(), "{body}");
+        }
+        let (_, body) = post(
+            &application,
+            "/ledgers/acme/graphql",
+            Some(OPERATOR),
+            r#"mutation { grantAccess(name: "viewer", role: READ) { key } }"#,
+        )
+        .await;
+        let read_key = body["data"]["grantAccess"]["key"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a read key: {body}"))
+            .to_owned();
+
+        let (status, content_type, disposition, text) =
+            download(&application, "/ledgers/acme/ledger.bean", Some(&read_key)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(content_type.as_deref(), Some("text/plain; charset=utf-8"));
+        assert_eq!(
+            disposition.as_deref(),
+            Some(r#"attachment; filename="acme.bean""#)
+        );
+        let opens: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains(" open Assets:Bank"))
+            .collect();
+        assert_eq!(opens, ["2026-01-01 open Assets:Bank"], "{text}");
+        assert!(text.contains(r#"ui-type: "bank""#), "{text}");
+        assert!(text.contains("Sale"), "{text}");
+        assert!(
+            !text.contains("openledger-"),
+            "no envelope, no node record: {text}"
+        );
+
+        for key in [None, Some("not-a-key")] {
+            let (status, _, _, text) =
+                download(&application, "/ledgers/acme/ledger.bean", key).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{key:?}");
+            assert!(!text.contains("Assets:Bank"), "{key:?}: {text}");
+        }
+        let (status, _, _, _) = download(&application, "/ledger.bean", Some(&read_key)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "acme's key, default's file"
+        );
+
+        let (status, _, disposition, _) =
+            download(&application, "/ledger.bean", Some(OPERATOR)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            disposition.as_deref(),
+            Some(r#"attachment; filename="default.bean""#)
+        );
+        // Behind the installer's proxy, which forwards `/ledgers/*` only.
+        let (status, _, disposition, _) =
+            download(&application, "/ledgers/default/ledger.bean", Some(OPERATOR)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            disposition.as_deref(),
+            Some(r#"attachment; filename="default.bean""#)
+        );
     }
 }

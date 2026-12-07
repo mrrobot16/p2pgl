@@ -1774,7 +1774,8 @@ to commit. The commit hash is filled in once the maintainer has committed.
       The measurement was a temporary test, not kept.
 - **Gate:** `scripts/gate.sh`: 1,880 passed, 0 failed, 0 ignored, on the
   final code. A first run, before the review's fixes, passed with 1,878.
-- **Commit:** d8d99ec (on da4bbd1).
+- **Commit:** e0d477d (on da4bbd1), with unit 4b: the maintainer amended
+  d8d99ec, its first commit, into the next unit's.
 
 ## 2026-12-06 — Unit 4b: splitting a bank transaction (the UI's item 4)
 
@@ -1863,3 +1864,96 @@ to commit. The commit hash is filled in once the maintainer has committed.
   review's fixes were being built beside it, against the rule that
   nothing builds while the gate runs, and its tree was no longer the
   final one.
+- **Commit:** e0d477d (on da4bbd1), with unit 12b (the maintainer amended
+  12b's d8d99ec with it).
+
+## 2026-12-06 — Unit 8a: the ledger file, downloaded clean (step 8)
+
+- **Asked by:** step 8 of this entry; since 0.8.0 (unit 3c) an account
+  opened earlier makes the ledger file one `bean-check` refuses.
+- **Decisions (maintainer, 2026-12-06):** the clean download only, for
+  now; `GET /ledgers/<name>/ledger.bean` for any key the company accepts;
+  access records left out and account metadata folded into the `open`s;
+  `bean-check` proven by a Rust test of its rules, and by the maintainer
+  running it on a real company's download before tagging 0.9.0.
+- **What was built:**
+  - **In the ledger:** `serialize::clean_file_serialize`, from the served
+    directives and each account's current metadata: one `open` an account
+    (earliest date, the sorted union of currencies, none if one allows
+    any, the folded metadata); at most one `close` (`Lifecycle::kept_close`:
+    the last lifecycle event, after every `open`, with no posting after
+    it); no access record, account-metadata record or `document`; no
+    envelope key; the canonical order.
+  - **In gl-node:** `/ledger.bean` on each company's router, beside
+    `/graphql`, behind its key check and request slots (`ledger_router`
+    now takes the company's name, for the file's name); the routes
+    `/ledger.bean` and `/ledgers/{name}/ledger.bean`, dispatched as
+    `/graphql` is (its rate limit); `text/plain; charset=utf-8` and
+    `Content-Disposition: attachment; filename="<name>.bean"`. The request
+    log names the `default` company for `/ledger.bean`.
+- **Tests:**
+  - `the_clean_file_keeps_to_bean_checks_rules` (ledger): books with an
+    account opened earlier in a second currency, one closed and reopened,
+    one with an inert `close`, one closed for good, envelope keys, an
+    access record, an account-metadata record, a document and a label. A
+    checker of `bean-check`'s rules finds breaks in the books and none in
+    the clean file read back by the node's parser; the kept `open`, its
+    currencies and metadata, and the one `close` kept, are as expected.
+  - `a_read_key_downloads_its_companys_clean_file` (HTTP, the routing test
+    node): an account opened earlier and given metadata, a read key's
+    download with its headers, one `open` at the earlier date, the
+    metadata, no `openledger-`; 401 for no key, a wrong key and another
+    company's key, with nothing of the file; the `default` company's file.
+- **Revert checks:** in `scripts/revert_specs/web_ui_api.json`, all fifteen
+  bite:
+  - WU-R223: the download outside the company's key check.
+  - WU-R224: the node's own file served.
+  - WU-R225: every `open` kept.
+  - WU-R226: an `open`'s own currencies, not the union.
+  - WU-R227: an inert `close` kept.
+  - WU-R228: a `close` kept across a reopening.
+  - WU-R229: access records kept.
+  - WU-R230: documents kept.
+  - WU-R231: the metadata not folded in.
+  - WU-R232: account-metadata records kept.
+  - WU-R233: an `open` allowing any currency outvoted.
+  - WU-R234: a posting on the close date dropping the `close`.
+  - WU-R235: a `note` after a `close` not counted.
+  - WU-R236: every `commodity` kept.
+  - WU-R237: `/ledger.bean` logged as no company.
+- **For the release:** the maintainer runs `bean-check` on a real
+  company's download before tagging 0.9.0; the result goes here.
+- **Docs:**
+  - README *Downloading the books as a Beancount file* (behind the proxy,
+    `/ledgers/default/ledger.bean` for the `default` company).
+  - CHANGELOG *Added*.
+  - `docs/api/curl/reports.md`, and the Insomnia collection ("The books
+    as a Beancount file").
+  - plan *Unit 8a*.
+- **Review:** nothing Important; the nits fixed:
+  - **More of `bean-check`'s rules:** a `note`, `pad` (either side) or
+    `balance` after a `close` now keeps the `close` out, as a posting does
+    (`Lifecycle::last_use`); one `commodity` per currency, the earliest.
+    The fixture gained an `open` allowing any currency beside a
+    constrained one, a posting on a close date, a `note` after a `close`, a
+    `pad` and a `balance`, two `commodity`s of one currency, a `price`, a
+    posting at cost, a fiscal-year event and a UI record; the checker
+    knows the new rules.
+  - **The same file on every replica:** of several `close`s on the kept
+    date, or several `commodity`s, the one written is the first in the
+    canonical order (date, then content id), not the first to arrive.
+  - **The handler** copies the served records and the metadata under the
+    read lock, lets it go, and writes the file on a blocking thread;
+    `LedgerFile` became `LedgerDownload` (config has a `LedgerFile`).
+  - **Tests and specs** for the request log's company field
+    (`a_download_logs_its_company`) and the gaps above (WU-R232 to
+    WU-R237); the HTTP test downloads `/ledgers/default/ledger.bean`, the
+    proxy's path for the `default` company.
+  - **Docs:** the README names what `bean-check` may still refuse (an
+    unused `pad`, a sale at cost matching no lot, records typed on an
+    account never opened) and that a cross-origin page names the file
+    itself (`Content-Disposition` isn't exposed); the curl example says
+    how to reach the `default` company behind the proxy; the plan says
+    "nothing of the file", not "without a body".
+- **Gate:** `scripts/gate.sh`: 1,886 passed, 0 failed, 0 ignored, on the
+  final code. A first run, before the review's fixes, passed with 1,885.

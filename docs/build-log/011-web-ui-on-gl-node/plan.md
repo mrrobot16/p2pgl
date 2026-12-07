@@ -1700,6 +1700,65 @@ out negative) and the category's, left for the ledger to fill.
   - **A read key** is refused, as for booking today: the existing booking
     test covers it, the split adding no new path.
 
+## Unit 8a: the ledger file, downloaded clean (step 8)
+
+The fourth unit of 0.9.0. Step 8 planned two downloads, a full one and a
+clean one. Since 0.8.0 an account opened earlier has two `open` lines in
+the file, which Beancount's `bean-check` refuses (unit 3c's note for this
+step).
+
+- **Decisions (maintainer, 2026-12-06):**
+  - **The clean download only, for now.** The full signed journal is what
+    `openledger backup` keeps; a full download can come later if asked.
+  - **`GET /ledgers/<name>/ledger.bean`** (and `GET /ledger.bean` for the
+    `default` company), with the key in `X-Api-Key`, answered as a file:
+    `text/plain; charset=utf-8`, `Content-Disposition: attachment;
+    filename="<name>.bean"`. Any key the company accepts may download it,
+    a read key included: it can already read every entry through
+    `journal`. Behind the company's key check, its request slots and the
+    GraphQL rate limit, as `/graphql` is; the installer's proxy forwards
+    `/ledgers/*` already.
+  - **Access records left out, account metadata folded in.** The access
+    records (who may use the API, and their keys' fingerprints) aren't
+    books. Each account's current metadata (from `updateAccount`'s
+    records) is folded into its one `open`, and those records left out.
+    The label, the fiscal year start and the UI's records stay, as plain
+    Beancount `event`s.
+  - **Proof of `bean-check`:** a Rust test of the rules it enforces on
+    such a file, and the maintainer runs `bean-check` on a real company's
+    download once before tagging 0.9.0, recorded in the log.
+- **The clean file**, from the served directives (the DAG; quarantined
+  records are not in it), in the canonical order the node's own file
+  uses, without envelope metadata (`openledger-*` keys):
+  - **One `open` per account:** the earliest's date, with the union of
+    every `open`'s currencies (none, meaning any, if one of them allows
+    any), so no posting a later `open` admitted is refused; and the
+    account's current metadata.
+  - **At most one `close` per account:** its last lifecycle event, when
+    that is a `close` and no posting of the account is dated after it.
+    Beancount has no reopening: a `close` followed by another `open` is
+    left out, as is one the ledger holds postings after (an inert one,
+    decision 54).
+  - **Left out:** access records, account-metadata records, and
+    `document` directives (they name files under `documents/`, which the
+    download doesn't carry, and `bean-check` would look for them).
+  - **Kept as they are:** transactions, `balance`, `pad`, `note`, `price`,
+    `commodity`, and every other `event`.
+- **Known limit:** a `balance` assertion that fails in the books (`verify`
+  reports it) fails `bean-check` too; that is the check doing its job.
+- **Proof:**
+  - **The clean file of a ledger with every kind of record**, read back by
+    the node's parser, has one `open` per account at the earliest date
+    with every currency used, at most one `close`, after its `open`, and
+    with no posting after it; no posting before its account's `open`; no
+    envelope key; no access record or account-metadata record; the
+    metadata folded in.
+  - **An account opened earlier, closed and reopened:** one `open`, at the
+    earliest date, no `close`.
+  - **Through HTTP:** a read key downloads it, with the headers; no key or
+    a wrong one is refused (401) with nothing of the file; another company's name
+    answers its own file; the `default` company's at `/ledger.bean`.
+
 ## Planned for 0.10.0: a QuickBooks Online chart of accounts, imported
 
 Decided (maintainer, 2026-12-05): a company moving from QuickBooks Online

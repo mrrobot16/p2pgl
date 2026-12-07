@@ -46,6 +46,13 @@ break compatibility.
   when never opened), so a client can open them all earlier in one go.
   Before, the ledger refused at the first one, with only a message. A
   closed account is refused by the ledger as before, `ACCOUNT_CLOSED`.
+- **The books as a Beancount file** (011 unit 8a): `GET
+  /ledgers/<name>/ledger.bean` (and `/ledger.bean` for the `default`
+  company), for any key the company accepts, answers a clean Beancount
+  file as an attachment: no envelope metadata, one `open` per account (an
+  account opened earlier no longer makes a file `bean-check` refuses), at
+  most one `close`, the account metadata folded into the `open`s, and no
+  access records or `document`s.
 
 ## [0.8.0] — 2026-12-03
 

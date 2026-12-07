@@ -55,6 +55,194 @@ pub fn full_file_serialize(directives: &[Directive], leading_comments: &[String]
     output
 }
 
+/// The books as a clean Beancount file (011 unit 8a): what an accountant or
+/// Beancount's `bean-check` reads, from `directives` (the served set).
+///
+/// In the canonical order, without envelope metadata (`openledger-*` keys),
+/// and with what Beancount refuses or the books don't need taken out:
+///
+/// - **One `open` per account,** at its earliest `open`'s date, with the
+///   union of every `open`'s currencies (none, meaning any, if one allows
+///   any) and `account_metadata[account]` as its metadata: the account's
+///   current keys, folded from its `open`s and `updateAccount`'s records.
+/// - **At most one `close`,** the account's last lifecycle event when that is
+///   a `close` dated after every `open` and nothing uses the account after
+///   it (a posting, a `note`, a `pad`, a `balance`). Beancount has no
+///   reopening, and a `close` the ledger holds postings after is inert
+///   (decision 54). Of several on that date, the first in canonical order.
+/// - **One `commodity` per currency,** the first in canonical order (the
+///   earliest).
+/// - **Left out:** access records (not books), account-metadata records
+///   (folded in above), and `document` directives (they name files the
+///   download doesn't carry).
+pub fn clean_file_serialize(
+    directives: &[&Directive],
+    account_metadata: &std::collections::BTreeMap<String, Metadata>,
+) -> String {
+    let lifecycles = Lifecycles::of(directives);
+    let mut opened: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut kept: Vec<Directive> = Vec::with_capacity(directives.len());
+    for directive in directives {
+        match directive {
+            Directive::Open(open) => {
+                if !opened.insert(open.account.as_str()) {
+                    continue;
+                }
+                let lifecycle = &lifecycles.by_account[open.account.as_str()];
+                kept.push(Directive::Open(Open {
+                    date: lifecycle.first_open,
+                    account: open.account.clone(),
+                    // Sorted: the union follows the order the directives came in,
+                    // which replicas need not share.
+                    currencies: {
+                        let mut currencies = lifecycle.currencies.clone().unwrap_or_default();
+                        currencies.sort();
+                        currencies
+                    },
+                    metadata: account_metadata
+                        .get(&open.account)
+                        .cloned()
+                        .unwrap_or_default(),
+                }));
+            }
+            Directive::Close(close) => {
+                let Some(lifecycle) = lifecycles.by_account.get(close.account.as_str()) else {
+                    continue;
+                };
+                // Every `close` on the kept date: the one written is the first in
+                // the canonical order, below, the same on every replica.
+                if lifecycle.kept_close() == Some(close.date) {
+                    kept.push(Directive::Close(Close {
+                        date: close.date,
+                        account: close.account.clone(),
+                        metadata: close.metadata.clone(),
+                    }));
+                }
+            }
+            Directive::Event(event)
+                if event.event_type == crate::access_record::ACCESS_EVENT_TYPE
+                    || event.event_type == crate::account_record::ACCOUNT_EVENT_TYPE => {}
+            Directive::Document(_) => {}
+            other => kept.push((*other).clone()),
+        }
+    }
+    // One `close` an account and one `commodity` a currency (`bean-check`
+    // refuses a second of either): the first in the canonical order, by date
+    // then content id, so every replica writes the same file.
+    let mut closed: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut declared: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut output = String::new();
+    for directive_index in canonical_order(&kept) {
+        let directive = &kept[directive_index];
+        let first = match directive {
+            Directive::Close(close) => closed.insert(close.account.as_str()),
+            Directive::Commodity(commodity) => declared.insert(commodity.currency.as_str()),
+            _ => true,
+        };
+        if !first {
+            continue;
+        }
+        if !output.is_empty() {
+            output.push('\n');
+        }
+        serialize_directive(&mut output, directive, false);
+    }
+    output
+}
+
+/// Each account's `open`s, `close`s and postings, as the clean file needs
+/// them (011 unit 8a).
+struct Lifecycles<'a> {
+    by_account: std::collections::HashMap<&'a str, Lifecycle>,
+}
+
+struct Lifecycle {
+    first_open: NaiveDate,
+    last_open: NaiveDate,
+    /// The union of every `open`'s currencies; `None` once one allows any.
+    currencies: Option<Vec<String>>,
+    last_close: Option<NaiveDate>,
+    /// The last date the account is used: a posting, a `note`, a `pad` (either
+    /// side) or a `balance`. `bean-check` refuses any of them after a `close`.
+    last_use: Option<NaiveDate>,
+}
+
+impl Lifecycle {
+    /// The date of the one `close` the clean file keeps, if any.
+    fn kept_close(&self) -> Option<NaiveDate> {
+        self.last_close.filter(|close| {
+            *close > self.last_open && self.last_use.is_none_or(|used| used <= *close)
+        })
+    }
+}
+
+impl<'a> Lifecycles<'a> {
+    fn of(directives: &[&'a Directive]) -> Self {
+        let mut by_account: std::collections::HashMap<&'a str, Lifecycle> =
+            std::collections::HashMap::new();
+        for directive in directives {
+            if let Directive::Open(open) = directive {
+                let lifecycle =
+                    by_account
+                        .entry(open.account.as_str())
+                        .or_insert_with(|| Lifecycle {
+                            first_open: open.date,
+                            last_open: open.date,
+                            currencies: Some(Vec::new()),
+                            last_close: None,
+                            last_use: None,
+                        });
+                lifecycle.first_open = lifecycle.first_open.min(open.date);
+                lifecycle.last_open = lifecycle.last_open.max(open.date);
+                if open.currencies.is_empty() {
+                    lifecycle.currencies = None;
+                } else if let Some(currencies) = &mut lifecycle.currencies {
+                    for currency in &open.currencies {
+                        if !currencies.contains(currency) {
+                            currencies.push(currency.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for directive in directives {
+            match directive {
+                Directive::Close(close) => {
+                    if let Some(lifecycle) = by_account.get_mut(close.account.as_str()) {
+                        lifecycle.last_close = lifecycle.last_close.max(Some(close.date));
+                    }
+                }
+                Directive::Transaction(transaction) => {
+                    for posting in &transaction.postings {
+                        used(&mut by_account, &posting.account, transaction.date);
+                    }
+                }
+                Directive::Note(note) => used(&mut by_account, &note.account, note.date),
+                Directive::Balance(balance) => {
+                    used(&mut by_account, &balance.account, balance.date)
+                }
+                Directive::Pad(pad) => {
+                    used(&mut by_account, &pad.account, pad.date);
+                    used(&mut by_account, &pad.source_account, pad.date);
+                }
+                _ => {}
+            }
+        }
+        Self { by_account }
+    }
+}
+
+/// Note that `account` is used on `date`, if it has an `open`.
+fn used(
+    by_account: &mut std::collections::HashMap<&str, Lifecycle>,
+    account: &str,
+    date: NaiveDate,
+) {
+    if let Some(lifecycle) = by_account.get_mut(account) {
+        lifecycle.last_use = lifecycle.last_use.max(Some(date));
+    }
+}
+
 // ─── Canonical order (§3.3.2 + M-24) ─────────────────────────────────────────
 
 /// One directive decorated with its §3.3.2 sort position.
@@ -1639,4 +1827,310 @@ mod tests {
 
 2024-12-31 close Expenses:Food
 "#;
+
+    // ── The clean file (011 unit 8a) ──────────────────────────────────────
+
+    /// What `bean-check` refuses in a file like ours: a second `open` or
+    /// `close` of an account; a `close` before its `open`; a posting before
+    /// its account's `open`, after its `close`, or in a currency its `open`
+    /// doesn't allow; a metadata key Beancount can't read or the node's
+    /// envelope; a `document` (its file isn't in the download); the node's
+    /// access and account-metadata records.
+    fn beancount_rule_breaks(directives: &[Directive]) -> Vec<String> {
+        let mut breaks = Vec::new();
+        let mut opens: BTreeMap<&str, Vec<&Open>> = BTreeMap::new();
+        let mut closes: BTreeMap<&str, Vec<NaiveDate>> = BTreeMap::new();
+        for directive in directives {
+            match directive {
+                Directive::Open(open) => opens.entry(&open.account).or_default().push(open),
+                Directive::Close(close) => {
+                    closes.entry(&close.account).or_default().push(close.date)
+                }
+                Directive::Document(document) => {
+                    breaks.push(format!("a document of {}", document.account))
+                }
+                Directive::Event(event)
+                    if event.event_type.starts_with("openledger-access")
+                        || event.event_type == "openledger-account" =>
+                {
+                    breaks.push(format!("a node record: {}", event.event_type))
+                }
+                _ => {}
+            }
+        }
+        for (account, list) in &opens {
+            if list.len() > 1 {
+                breaks.push(format!("{account} opened {} times", list.len()));
+            }
+        }
+        for (account, list) in &closes {
+            if list.len() > 1 {
+                breaks.push(format!("{account} closed {} times", list.len()));
+            }
+            match opens.get(account) {
+                Some(open) if open[0].date <= list[0] => {}
+                _ => breaks.push(format!("{account} closed before it opens")),
+            }
+        }
+        let metadata_breaks = |metadata: &Metadata, breaks: &mut Vec<String>| {
+            for key in metadata.keys() {
+                let readable = key
+                    .chars()
+                    .next()
+                    .is_some_and(|first| first.is_ascii_lowercase())
+                    && key
+                        .chars()
+                        .all(|each| each.is_ascii_alphanumeric() || each == '-' || each == '_');
+                if key.starts_with("openledger-") || !readable {
+                    breaks.push(format!("metadata key {key}"));
+                }
+            }
+        };
+        for directive in directives {
+            match directive {
+                Directive::Open(open) => metadata_breaks(&open.metadata, &mut breaks),
+                Directive::Transaction(transaction) => {
+                    metadata_breaks(&transaction.metadata, &mut breaks);
+                    for posting in &transaction.postings {
+                        let account = posting.account.as_str();
+                        let Some(open) = opens.get(account).map(|list| list[0]) else {
+                            breaks.push(format!("{account} never opened"));
+                            continue;
+                        };
+                        if transaction.date < open.date {
+                            breaks.push(format!("{account} used before it opens"));
+                        }
+                        if closes
+                            .get(account)
+                            .is_some_and(|list| list.iter().any(|close| *close < transaction.date))
+                        {
+                            breaks.push(format!("{account} used after it closes"));
+                        }
+                        if let Some(amount) = &posting.amount {
+                            if !open.currencies.is_empty()
+                                && !open.currencies.contains(&amount.currency)
+                            {
+                                breaks.push(format!("{account} in {}", amount.currency));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A `note`, `pad` or `balance` is a use of its account too, inside its
+        // `open` and `close`; and a currency is declared once.
+        let mut used = Vec::new();
+        let mut declared: BTreeMap<&str, usize> = BTreeMap::new();
+        for directive in directives {
+            match directive {
+                Directive::Note(note) => used.push((note.account.as_str(), note.date)),
+                Directive::Balance(balance) => used.push((balance.account.as_str(), balance.date)),
+                Directive::Pad(pad) => {
+                    used.push((pad.account.as_str(), pad.date));
+                    used.push((pad.source_account.as_str(), pad.date));
+                }
+                Directive::Commodity(commodity) => {
+                    *declared.entry(commodity.currency.as_str()).or_default() += 1;
+                }
+                _ => {}
+            }
+        }
+        for (account, date) in used {
+            match opens.get(account) {
+                Some(open) if open[0].date <= date => {}
+                _ => breaks.push(format!("{account} used on {date} before it opens")),
+            }
+            if closes
+                .get(account)
+                .is_some_and(|list| list.iter().any(|close| *close < date))
+            {
+                breaks.push(format!("{account} used on {date} after it closes"));
+            }
+        }
+        for (currency, count) in declared {
+            if count > 1 {
+                breaks.push(format!("{currency} declared {count} times"));
+            }
+        }
+        breaks
+    }
+
+    /// A company's books as the node keeps them: an account opened earlier
+    /// with a second currency; one closed and opened again; one closed with a
+    /// posting after (an inert `close`); one closed for good; envelope keys;
+    /// an access record, an account-metadata record, a document, a label.
+    const KEPT_BY_THE_NODE: &str = r#"2025-01-01 open Assets:Bank USD
+  openledger-author: "node-1"
+
+2025-03-01 open Assets:Bank EUR
+
+2024-06-01 open Assets:Bank USD
+
+2024-06-01 open Income:Sales
+
+2025-01-01 open Assets:Old
+
+2025-04-01 close Assets:Old
+
+2025-05-01 open Assets:Old
+
+2025-01-01 open Assets:Inert
+
+2025-02-01 close Assets:Inert
+
+2025-01-01 open Assets:Gone
+
+2025-06-01 close Assets:Gone
+
+2025-01-01 event "openledger-access" "grant"
+  record: "0123456789abcdef0123456789abcdef"
+
+2025-01-02 event "openledger-account" "Assets:Bank"
+  ui-type: "bank"
+
+2025-01-01 event "openledger-label" "Acme"
+
+2025-01-01 document Assets:Bank "documents/statement.pdf"
+
+2024-07-01 * "Sale"
+  openledger-lamport: "3"
+  Assets:Bank  10 USD
+  Income:Sales  -10 USD
+
+2025-03-05 * "Sale in euros"
+  Assets:Bank  5 EUR
+  Income:Sales  -5 EUR
+
+2025-03-01 * "After an inert close"
+  Assets:Inert  1 USD
+  Income:Sales  -1 USD
+
+2025-06-01 * "On the day it closed"
+  Assets:Gone  2 USD
+  Income:Sales  -2 USD
+
+2024-12-01 open Assets:Any
+
+2025-01-01 open Assets:Any USD
+
+2025-02-01 * "In pounds, to the account any currency may use"
+  Assets:Any  3 GBP
+  Income:Sales  -3 GBP
+
+2025-01-01 open Assets:Noted
+
+2025-03-01 close Assets:Noted
+
+2025-04-01 note Assets:Noted "Still in use"
+
+2024-06-01 open Equity:Opening
+
+2025-02-01 pad Assets:Bank Equity:Opening
+
+2025-02-02 balance Assets:Bank 10 USD
+
+2025-01-01 commodity USD
+
+2024-01-01 commodity USD
+
+2025-01-01 price STK 10 USD
+
+2025-01-01 open Assets:Stock
+
+2025-03-10 * "Shares bought"
+  Assets:Stock  1 STK {10 USD}
+  Assets:Bank  -10 USD
+
+2025-01-01 event "openledger-fiscal-year" "07-01"
+
+2025-01-01 event "ui-invoice" "INV-1"
+"#;
+
+    /// 011 unit 8a: the clean file of the books above, read back by the
+    /// node's parser, breaks none of `bean-check`'s rules (the books
+    /// themselves break several), and keeps what it should: one `open` an
+    /// account, at the earliest date, with every currency and the folded
+    /// metadata; no `close` for the account opened again or the inert one;
+    /// the `close` of the one closed for good; the label.
+    ///
+    /// Bug-catch: WU-R225 (every `open` kept), WU-R226 (an `open`'s own
+    /// currencies, not the union), WU-R227 (an inert `close` kept), WU-R228
+    /// (a `close` kept across a reopening), WU-R229 (access records kept),
+    /// WU-R230 (documents kept), WU-R231 (the metadata not folded in),
+    /// WU-R232 (account-metadata records kept), WU-R233 (an `open` allowing
+    /// any currency outvoted), WU-R234 (a posting on the close date dropping
+    /// the `close`), WU-R235 (a `note` after a `close` not counted),
+    /// WU-R236 (every `commodity` kept).
+    #[test]
+    fn the_clean_file_keeps_to_bean_checks_rules() {
+        let kept = parse_file(KEPT_BY_THE_NODE).expect("the books parse");
+        assert!(!beancount_rule_breaks(&kept).is_empty(), "not vacuous");
+        let mut metadata = BTreeMap::new();
+        metadata.insert(
+            "Assets:Bank".to_owned(),
+            BTreeMap::from([("ui-type".to_owned(), "bank".to_owned())]),
+        );
+        let references: Vec<&Directive> = kept.iter().collect();
+        let text = clean_file_serialize(&references, &metadata);
+        let clean = parse_file(&text).expect("the clean file parses");
+        assert_eq!(
+            beancount_rule_breaks(&clean),
+            Vec::<String>::new(),
+            "{text}"
+        );
+
+        let open = |account: &str| -> Option<&Open> {
+            clean.iter().find_map(|directive| match directive {
+                Directive::Open(open) if open.account == account => Some(open),
+                _ => None,
+            })
+        };
+        let bank = open("Assets:Bank").expect("an open");
+        assert_eq!(bank.date, make_date(2024, 6, 1));
+        assert_eq!(bank.currencies, ["EUR", "USD"]);
+        assert_eq!(
+            bank.metadata.get("ui-type").map(String::as_str),
+            Some("bank")
+        );
+        assert_eq!(
+            open("Assets:Old").map(|open| open.date),
+            Some(make_date(2025, 1, 1))
+        );
+        let closed: Vec<(&str, NaiveDate)> = clean
+            .iter()
+            .filter_map(|directive| match directive {
+                Directive::Close(close) => Some((close.account.as_str(), close.date)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closed, [("Assets:Gone", make_date(2025, 6, 1))], "{text}");
+        assert!(
+            text.contains(r#"event "openledger-label" "Acme""#),
+            "{text}"
+        );
+        assert_eq!(
+            open("Assets:Any").map(|open| open.currencies.len()),
+            Some(0),
+            "an `open` allowing any currency wins: {text}"
+        );
+        let commodities: Vec<NaiveDate> = clean
+            .iter()
+            .filter_map(|directive| match directive {
+                Directive::Commodity(commodity) => Some(commodity.date),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(commodities, [make_date(2024, 1, 1)], "the earliest: {text}");
+        for kept in [
+            r#"event "openledger-fiscal-year" "07-01""#,
+            r#"event "ui-invoice" "INV-1""#,
+            "price STK",
+            "{10 USD}",
+            "pad Assets:Bank Equity:Opening",
+            "note Assets:Noted",
+        ] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
+    }
 }

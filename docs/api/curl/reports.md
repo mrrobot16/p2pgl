@@ -229,3 +229,17 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 }
 JSON
 ```
+
+## The books as a Beancount file
+
+A clean file for an accountant or `bean-check`: no envelope metadata, one
+`open` per account, no access records. Any key the company accepts. Behind
+the installer's HTTPS proxy, set `GRAPHQL_PATH=/ledgers/default/graphql`
+for the `default` company: the proxy forwards `/ledgers/*`, not
+`/ledger.bean`.
+
+```bash
+curl -fsS "$OPENLEDGER_URL${GRAPHQL_PATH%/graphql}/ledger.bean" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -OJ
+```

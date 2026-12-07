@@ -282,6 +282,25 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_ledger_file",
+      "_type": "request",
+      "parentId": "fld_reports",
+      "name": "The books as a Beancount file",
+      "description": "GET, any key the company accepts: a clean .bean (no envelope metadata, one open per account, no access records), as an attachment.",
+      "method": "GET",
+      "url": "{{ _.base_url }}/ledgers/{{ _.ledger }}/ledger.bean",
+      "body": {},
+      "headers": [
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_journal",
       "_type": "request",
       "parentId": "fld_reports",

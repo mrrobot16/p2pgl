@@ -496,7 +496,10 @@ fn fields_field(fields: Option<&FieldList>, room: usize) -> String {
 /// decodes it** when it is a valid ledger name — so `/ledgers/acm%65/graphql`,
 /// which serves `acme`, logs `acme` — and `-` otherwise.
 fn ledger_field(path: &str) -> String {
-    if matches!(path, "/graphql" | "/health" | "/plaid/webhook") {
+    if matches!(
+        path,
+        "/graphql" | "/health" | "/plaid/webhook" | "/ledger.bean"
+    ) {
         return DEFAULT_LEDGER.to_owned();
     }
     let Some(rest) = path.strip_prefix("/ledgers/") else {
@@ -1504,5 +1507,15 @@ mod tests {
 
         let ((), logged) = capture_logs("info,http=off", both()).await;
         assert!(http_lines(&logged).is_empty(), "{logged}");
+    }
+
+    /// 011 unit 8a: the `default` company's download at `/ledger.bean` logs
+    /// its company, as `/graphql` does; a named company's logs its name.
+    ///
+    /// Bug-catch: WU-R237 (`/ledger.bean` logged as no company).
+    #[test]
+    fn a_download_logs_its_company() {
+        assert_eq!(super::ledger_field("/ledger.bean"), "default");
+        assert_eq!(super::ledger_field("/ledgers/acme/ledger.bean"), "acme");
     }
 }
