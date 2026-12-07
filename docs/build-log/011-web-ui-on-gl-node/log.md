@@ -1921,8 +1921,18 @@ to commit. The commit hash is filled in once the maintainer has committed.
   - WU-R235: a `note` after a `close` not counted.
   - WU-R236: every `commodity` kept.
   - WU-R237: `/ledger.bean` logged as no company.
-- **For the release:** the maintainer runs `bean-check` on a real
-  company's download before tagging 0.9.0; the result goes here.
+- **For the release:** `bean-check` on a real company's download, before
+  tagging 0.9.0. Run 2026-12-07 on the maintainer's local node
+  (`run_local_node.sh --source`, at 30c6370) for one of its companies:
+  - **The node's own `ledger.bean`:** three errors, each a "Duplicate open
+    directive", for `Equity:Shareholder-contribution` (two later `open`s:
+    the UI's, then one opened earlier) and `Income:Coding-Services` (the
+    UI's `open`), all left by `openAccountEarlier`.
+  - **The download** (`/ledgers/<name>/ledger.bean`): `bean-check`
+    finds nothing (exit 0). `text/plain; charset=utf-8`,
+    `filename="<name>.bean"`; 271 lines, no `openledger-` key; the 39
+    transactions of the node's file; each account a single `open`, at
+    2026-09-07, with its `ui-type`, `ui-id` and `ui-detail-type`.
 - **Docs:**
   - README *Downloading the books as a Beancount file* (behind the proxy,
     `/ledgers/default/ledger.bean` for the `default` company).
@@ -1957,3 +1967,95 @@ to commit. The commit hash is filled in once the maintainer has committed.
     "nothing of the file", not "without a body".
 - **Gate:** `scripts/gate.sh`: 1,886 passed, 0 failed, 0 ignored, on the
   final code. A first run, before the review's fixes, passed with 1,885.
+- **Commit:** 30c6370 (on e0d477d).
+
+## 2026-12-07 — 0.9.0: the release preparation
+
+- **What changed:** version 0.9.0 in `Cargo.toml` (`Cargo.lock` follows:
+  the five crates' versions alone) and the installer's `RELEASE_VERSION`,
+  and the README's version samples. CHANGELOG: *Unreleased* became
+  `[0.9.0] — 2026-12-07`, with its summary, status (pilot; additive, nothing
+  under *Breaking*), how to upgrade and its known limits; a new empty
+  *Unreleased*. `docs/OPERATIONS.md`: *To 0.9.0*, from 0.8.0. The
+  build-log index names units 12, 12b, 4b and 8a. Also here: 30c6370
+  recorded for unit 8a, and its `bean-check` result.
+- **Decided (maintainer, 2026-12-07):** a check in `run_local_node.sh` for a
+  `GL_NODE_SECRETS_KEY` that changes at each load of `.env` is dropped, not
+  built. The maintainer changed the key on purpose to see the node's
+  answer: it refused the company, "the value … does not open with this key
+  — GL_NODE_SECRETS_KEY is not the key it was written with, or the value
+  was moved or altered", and served it again, bank connection intact, once
+  the key was put back. The installer writes the key once as a plain
+  value, so only that script could load a changing one.
+- **Checked here:** since f1f562e (v0.8.0), nothing changed in `deploy/`
+  but `RELEASE_VERSION`, and no config key or serde type changed, so no
+  stored file changes format. A split is one entry with a posting a line,
+  its metadata posting metadata, which every release since 0.6.0 accepts
+  from a peer. `deploy/gl-node.production.json` needs nothing.
+- **For the release (maintainer):** `scripts/release.sh --previous
+  target/release-dist/0.8.0/gl-node-0.8.0-darwin-arm64` from the main
+  folder, on the commit of this step.
+- **Review:** one Important finding, fixed in code; four nits, fixed.
+  - **Unit 4b changed the code of the ledger's other refusals.** Its check
+    of the accounts open ran before the ledger's own checks of the entry,
+    and took any name without an `open` for one never opened. So a
+    malformed name (`expenses:office`) came back `ACCOUNT_NOT_OPEN`, with
+    `notOpen` naming it, where 0.8.0 answered `INVALID_ACCOUNT_NAME`, and
+    `openAccount` would then refuse it. A payee's control character
+    (`INVALID_INPUT`) beside an account not open came back the same way.
+    Now the ledger decides first. The node names each account not open
+    only once the ledger has refused `ACCOUNT_NOT_OPEN`, and every other
+    refusal keeps its code. This is the same order the 0.8.0 review set
+    for `openAccountEarlier`.
+    - New test: `the_ledgers_own_refusals_keep_their_codes` (a malformed
+      name alone and in a split line, a control character in the payee,
+      then the account not open still named). Revert check WU-R238 bites.
+    - `every_account_not_open_is_named_at_once` gained a split with a
+      closed account beside one not open. Only the latter is named. Since
+      a closed account alone now stops at the ledger's `ACCOUNT_CLOSED`,
+      WU-R219 no longer bit without this case; with it, it bites.
+    - WU-R218's anchor follows the moved line. All 23 of
+      `web_ui_api.json`'s checks on `bank_inbox.rs` bite, and all 30 of
+      `bank_inbox.json`'s.
+    - `notOpen`'s doc and the schema, the README (*Accounts not open yet*)
+      and the CHANGELOG entry say the new order.
+  - **Nits:**
+    - the CHANGELOG's limits of the download now match the README's;
+    - its cash flow limits add the closing entry and the two bank kinds;
+    - this entry has its review, gate and commit lines;
+    - the `bean-check` result above names no company.
+- **Gate:** `scripts/gate.sh`: 1,887 passed, 0 failed, 0 ignored, on the
+  final state, run again once this line was written, so `release.sh` finds
+  its fingerprint. A first run, before the review's fix, was stopped.
+- **Commit:** pending.
+
+## 2026-12-07 — 0.9.0: the audit's serde_json advisories
+
+- **What happened:** `scripts/release.sh` on f27b2f2 (the release
+  preparation) skipped the gate, which had passed on that tree, and stopped
+  at `cargo audit`. RUSTSEC-2026-0650 (parsing a JSON value from untrusted
+  input can overflow the stack) and RUSTSEC-2026-0649 (a `RawValue`
+  deserialized from a map skips JSON validation), both in `serde_json`
+  1.0.151, published 2026-12-06, fixed in >= 1.0.157. Not one to ignore
+  under `.cargo/audit.toml`'s rule: the node parses JSON from outside with
+  it (async-graphql's and axum's request bodies, `p2p`'s peer messages,
+  reqwest's answers from Plaid).
+- **What changed:** `Cargo.lock`, by the maintainer
+  (`cargo update -p serde_json -p pin-project-lite -p rustix@1.1.4`,
+  amended into the release preparation, eaa525c): `serde_json` 1.0.151
+  to 1.0.157 (it now also uses `foldhash`, already in the lock file),
+  `rustix` 1.1.4 to 1.1.6 and `pin-project-lite` 0.2.17 to 0.2.19, patch
+  versions; the `windows-sys` lines move for Windows targets only. CHANGELOG
+  `[0.9.0]`, *Security*. No revert check: no mechanism of ours to undo,
+  as for curve25519-dalek in 0.7.0.
+- **`cargo audit` then:** no vulnerability. The `rustix` "unsound"
+  warning (RUSTSEC-2026-0486) and the yanked `pin-project-lite` are gone;
+  two allowed warnings remain. `chrono` is unmaintained
+  (RUSTSEC-2026-0543): every crate uses it directly, so replacing it is a
+  migration of its own, a follow-up after 0.10.0. `paste` is unmaintained
+  (RUSTSEC-2024-0436): a compile-time macro through iroh's `netwatch`
+  (`netdev`, `netlink-packet-core`), gone when iroh drops it.
+- **Gate:** `scripts/gate.sh`: 1,887 passed, 0 failed, 0 ignored, on the
+  final state, run once this entry was written, so `release.sh` finds its
+  fingerprint.
+- **Commit:** pending, with the release preparation.

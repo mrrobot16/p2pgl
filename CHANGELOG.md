@@ -7,6 +7,48 @@ break compatibility.
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-07
+
+What a web UI asked for after 0.8.0. Income statements and balance sheets
+for many periods from one read of the books, and a statement of cash flows.
+A bank transaction split across several accounts, with every account not
+open yet on its date named at once. The books downloaded as a clean
+Beancount file that `bean-check` accepts.
+
+**Status: pilot,** as 0.8.0. Every change is additive for clients: new
+queries, a new route, and `ClassifyInput.account` now optional beside the
+new `lines`. Nothing is under *Breaking*.
+
+**Upgrading:** from 0.8.0, `docs/OPERATIONS.md`, *To 0.9.0*. With the
+installer, `openledger upgrade --version 0.9.0`. No config key is added and
+the installer is unchanged, so `--binary` alone works too.
+
+**Known limits.**
+
+- The 0.8.0 limits stand (below), with one change: the node's own ledger
+  file still fails `bean-check` when an account was opened earlier, but
+  the download (`/ledgers/<name>/ledger.bean`) is a file that passes it.
+- **The download** may still fail `bean-check` on what the books themselves
+  hold: a `balance` assertion that fails (`verify` reports it), a `pad` with
+  no `balance` after it, a sale at cost matching no lot, or a `note`, `pad`
+  or `balance` on an account never opened or dated before its `open`, as a
+  file typed by hand or a peer could hold. README *Downloading the books as
+  a Beancount file*. Behind the
+  installer's proxy, the `default` company's file is at
+  `/ledgers/default/ledger.bean`; `/ledger.bean` answers on the node
+  itself only. A browser page on another origin can't read the file name
+  the node sends, and names the file itself.
+- **The statement of cash flows** is for books in one currency: with a
+  currency conversion, or postings at a cost or a price, its sections need
+  not add up to the change in cash. Bank mappings are each server's own,
+  so two servers of a company can sort a mapped account that has no
+  `ui-type` differently. A closing entry booked in the period into a real
+  `Equity:Retained-Earnings` or `Equity:Net-Income`, as a company from
+  QuickBooks keeps, takes the income out of `netIncome` and shows it as
+  financing (`ui-cash-flow: operating` on that account sorts it back). Two
+  bank accounts of different kinds mapped to one ledger account sort it by
+  its root. README *Statement of Cash Flows*.
+
 ### Added
 
 - **Several periods from one read of the books** (011 unit 12):
@@ -38,13 +80,14 @@ break compatibility.
   optional: exactly one of the two. The lines must add up exactly to the
   bank amount; at most 100; refused with `INVALID_INPUT` otherwise, writing
   nothing. Calls that give `account` read as before.
-- **Every account not open yet, named at once** (011 unit 4b): booking
-  from the bank inbox checks the bank side's account and every account it
-  names against the transaction's date before writing. For any not open
-  yet (never opened, or opened after the date), `ACCOUNT_NOT_OPEN` comes
-  with `BankBooking.notOpen`, each such account and its first `open` (null
-  when never opened), so a client can open them all earlier in one go.
-  Before, the ledger refused at the first one, with only a message. A
+- **Every account not open yet, named at once** (011 unit 4b): when the
+  ledger refuses a booking from the bank inbox `ACCOUNT_NOT_OPEN`, the
+  node checks the bank side's account and every account the booking names
+  against the transaction's date, and `BankBooking.notOpen` lists each not
+  open yet (never opened, or opened after the date) with its first `open`
+  (null when never opened), so a client can open them all earlier in one
+  go. Before, the refusal named only the first, in its message. Every other
+  refusal keeps its code (a malformed name, `INVALID_ACCOUNT_NAME`); a
   closed account is refused by the ledger as before, `ACCOUNT_CLOSED`.
 - **The books as a Beancount file** (011 unit 8a): `GET
   /ledgers/<name>/ledger.bean` (and `/ledger.bean` for the `default`
@@ -53,6 +96,20 @@ break compatibility.
   account opened earlier no longer makes a file `bean-check` refuses), at
   most one `close`, the account metadata folded into the `open`s, and no
   access records or `document`s.
+
+### Security
+
+- Dependencies (`Cargo.lock` only): `serde_json` 1.0.151 to 1.0.157, for
+  RUSTSEC-2026-0650 (parsing a JSON value from untrusted input can overflow
+  the stack) and RUSTSEC-2026-0649 (a `RawValue` deserialized from a map
+  skips JSON validation), both published 2026-12-06 and caught by the
+  release's audit. The node parses JSON from outside with it: request
+  bodies, peers' messages and Plaid's answers. In the same update, two of
+  0.7.0's allowed warnings go: `rustix` 1.1.4 to 1.1.6 (RUSTSEC-2026-0486,
+  unsound) and `pin-project-lite` 0.2.17 to 0.2.19 (yanked). `cargo audit`
+  then finds no vulnerability; two allowed warnings remain, `chrono`
+  unmaintained (RUSTSEC-2026-0543) and `paste` unmaintained
+  (RUSTSEC-2024-0436, a compile-time macro through iroh).
 
 ## [0.8.0] — 2026-12-03
 

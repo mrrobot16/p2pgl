@@ -47,7 +47,7 @@ You'll see:
 ```
 INFO  loading configuration path=gl-node.config.json
 INFO  generated a new API key; clients send the file's contents as the X-Api-Key header (H-01) path=./data/api.key
-INFO  gl-node starting address=127.0.0.1:4000 version=0.8.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
+INFO  gl-node starting address=127.0.0.1:4000 version=0.9.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
 ```
 
 Every `/graphql` request needs that key in an `X-Api-Key` header — see [Using Auth](#using-auth). The first boot writes it to `./data/api.key` (readable by your account only); later boots read it back.
@@ -155,7 +155,7 @@ version, and nothing else (011 unit 8c):
 ```json
 {
   "status": "ok",
-  "version": "0.8.0"
+  "version": "0.9.0"
 }
 ```
 
@@ -169,7 +169,7 @@ curl -s -H "X-Api-Key: $GL_NODE_API_KEY" http://127.0.0.1:4000/health | jq .
   "status": "ok",
   "heads": 0,
   "peers": 0,
-  "version": "0.8.0",
+  "version": "0.9.0",
   "startAt": "2026-12-02T18:01:07.412Z",
   "finishedAt": "2026-12-02T18:01:09.880Z"
 }
@@ -1976,15 +1976,18 @@ no lines or more than 100; a line of zero; a line on the bank's own account;
 a line's key the entry-line rule refuses; lines that don't add up (the
 message gives both sums and the difference).
 
-**Accounts not open yet.** Before writing, the node checks the bank side's
-account and every account the booking names (`account`, or each line's)
-against the transaction's date. If any isn't open yet (never opened, or
-first opened after the date), the refusal is `ACCOUNT_NOT_OPEN` and
-`notOpen` lists each one, the bank side's first, with its first `open`
+**Accounts not open yet.** When the ledger refuses a booking because an
+account isn't open yet on the transaction's date (never opened, or first
+opened after it), the refusal is `ACCOUNT_NOT_OPEN`, and the node checks the
+bank side's account and every account the booking names (`account`, or each
+line's): `notOpen` lists each one not open, the bank side's first, with its first `open`
 (`openedOn`, null for an account never opened), so a client can open them
-all earlier (`openAccountEarlier`) in one go. An account closed by then is
-left to the ledger, as before: `ACCOUNT_CLOSED`, unless the ledger already
-holds a posting after that `close` (decision 54), and then it books.
+all earlier (`openAccountEarlier`) in one go. The ledger's other checks come
+first and keep their codes: a malformed account name is
+`INVALID_ACCOUNT_NAME`, a control character in the payee `INVALID_INPUT`. An
+account closed by then is left to the ledger, as before: `ACCOUNT_CLOSED`,
+unless the ledger already holds a posting after that `close` (decision 54),
+and then it books.
 
 What was ignored can be listed and put back (011, the UI's Excluded tab):
 

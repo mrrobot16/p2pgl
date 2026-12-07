@@ -3116,8 +3116,8 @@
   },
   "WU-R218-bank-side-not-checked": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "    let mut needed = vec![bank_account.as_str()];",
-    "new": "    let mut needed: Vec<&str> = Vec::new();",
+    "old": "    let mut needed = vec![bank_account.clone()];",
+    "new": "    let mut needed: Vec<String> = Vec::new();",
     "runs": [
       [
         "-p",
@@ -3379,6 +3379,20 @@
         "--bin",
         "gl-node",
         "every_account_not_open_is_named_at_once"
+      ]
+    ]
+  },
+  "WU-R238-not-open-named-before-the-ledgers-checks": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "            if booking.code.as_deref() != Some(\"ACCOUNT_NOT_OPEN\") {",
+    "new": "            if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_ledgers_own_refusals_keep_their_codes"
       ]
     ]
   }

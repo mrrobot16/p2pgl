@@ -690,10 +690,10 @@ pub struct BankBooking {
     /// ledger's refusal of the entry (`ACCOUNT_NOT_OPEN`, …).
     pub code: Option<String>,
     pub message: Option<String>,
-    /// With `ACCOUNT_NOT_OPEN` from the node's own check (011 unit 4b), every
-    /// account not open yet on the transaction's date, the bank side's first;
-    /// empty otherwise. An account closed by then is the ledger's to refuse,
-    /// `ACCOUNT_CLOSED`, as before.
+    /// With `ACCOUNT_NOT_OPEN` (011 unit 4b), every account not open yet on the
+    /// transaction's date, the bank side's first; empty otherwise. The
+    /// ledger's other refusals come first, with their own codes; an account
+    /// closed by then is the ledger's to refuse, `ACCOUNT_CLOSED`, as before.
     #[graphql(name = "notOpen")]
     pub not_open: Vec<AccountOpening>,
 }
@@ -891,28 +891,10 @@ async fn classify_one(
         Ok(other_side) => other_side,
         Err(message) => return BankBooking::refused(identifier, "INVALID_INPUT", message),
     };
-    // Every account the entry needs, checked before writing, so one refusal
-    // names each that isn't open on the date.
-    let mut needed = vec![bank_account.as_str()];
-    needed.extend(other_side.iter().map(|line| line.account.as_str()));
-    let not_open = accounts_not_open(ledger, waiting.date, &needed).await;
-    if !not_open.is_empty() {
-        let named: Vec<String> = not_open
-            .iter()
-            .map(|opening| match &opening.opened_on {
-                Some(opened_on) => format!("{} (opened {})", opening.account, opened_on.0),
-                None => format!("{} (never opened)", opening.account),
-            })
-            .collect();
-        return BankBooking {
-            not_open,
-            ..BankBooking::refused(
-                identifier,
-                "ACCOUNT_NOT_OPEN",
-                format!("not open on {}: {}", waiting.date, named.join(", ")),
-            )
-        };
-    }
+    // Every account the entry needs, for a refusal that names each not open.
+    let date = waiting.date;
+    let mut needed = vec![bank_account.clone()];
+    needed.extend(other_side.iter().map(|line| line.account.clone()));
     let given = |text: Option<String>, plaid: Option<String>| match text {
         Some(text) if text.trim().is_empty() => None,
         Some(text) => Some(text),
@@ -980,7 +962,36 @@ async fn classify_one(
                 Some(appended.transaction.transaction_identifier),
             )
         }
-        Err(error) => BankBooking::failed(identifier, &error),
+        Err(error) => {
+            let booking = BankBooking::failed(identifier, &error);
+            // The ledger's own checks come first, so every other refusal (a
+            // malformed name, `INVALID_ACCOUNT_NAME`; a payee's control
+            // character, `INVALID_INPUT`) keeps its code (the 0.9.0 review).
+            // It stops at the first account not open; name each (011 unit 4b).
+            if booking.code.as_deref() != Some("ACCOUNT_NOT_OPEN") {
+                return booking;
+            }
+            let needed: Vec<&str> = needed.iter().map(String::as_str).collect();
+            let not_open = accounts_not_open(ledger, date, &needed).await;
+            if not_open.is_empty() {
+                return booking;
+            }
+            let named: Vec<String> = not_open
+                .iter()
+                .map(|opening| match &opening.opened_on {
+                    Some(opened_on) => format!("{} (opened {})", opening.account, opened_on.0),
+                    None => format!("{} (never opened)", opening.account),
+                })
+                .collect();
+            BankBooking {
+                not_open,
+                ..BankBooking::refused(
+                    identifier,
+                    "ACCOUNT_NOT_OPEN",
+                    format!("not open on {date}: {}", named.join(", ")),
+                )
+            }
+        }
     }
 }
 
@@ -1067,11 +1078,11 @@ fn other_side(
 /// after it), in order, each once, with its first `open` (011 unit 4b): what
 /// opening it earlier would let book.
 ///
-/// An account closed by then is not named: the ledger decides it, as before
-/// (`ACCOUNT_CLOSED`), since its own-write rule passes over a `close` whose
-/// interval already holds a posting (decision 54), which this check would
-/// not know to do. A not-yet-open account the ledger always refuses, so this
-/// never refuses an entry the ledger would take (the unit's review).
+/// Asked only once the ledger has refused the entry `ACCOUNT_NOT_OPEN`, so
+/// it never refuses one by itself, and every other refusal keeps the
+/// ledger's code (the 0.9.0 review). An account closed by then is not named:
+/// the ledger decides it (`ACCOUNT_CLOSED`), since its own-write rule passes
+/// over a `close` whose interval already holds a posting (decision 54).
 async fn accounts_not_open(
     ledger: &SharedLedger,
     date: chrono::NaiveDate,
@@ -2915,6 +2926,25 @@ mod tests {
         let result = &closed["data"]["classifyBankTransactions"][0];
         assert_eq!(result["code"], "ACCOUNT_CLOSED", "{closed}");
         assert_eq!(result["notOpen"], json!([]), "{closed}");
+        // Beside an account not open, a closed one is still not named.
+        let both = run(
+            &fixture.schema,
+            Role::Write,
+            &split(
+                r#"{ transactionId: "t1", lines: [
+                    { account: "Expenses:Nowhere", amount: "-2" },
+                    { account: "Expenses:Shut", amount: "-10.34" }
+                ] }"#,
+            ),
+        )
+        .await;
+        let result = &both["data"]["classifyBankTransactions"][0];
+        assert_eq!(result["code"], "ACCOUNT_NOT_OPEN", "{both}");
+        assert_eq!(
+            result["notOpen"],
+            json!([{ "account": "Expenses:Nowhere", "openedOn": null }]),
+            "{both}"
+        );
 
         for account in ["Assets:Bank:Checking", "Expenses:Late"] {
             let body = operator(
@@ -2930,6 +2960,58 @@ mod tests {
         let body = run(&fixture.schema, Role::Write, &split(lines)).await;
         assert_eq!(
             body["data"]["classifyBankTransactions"][0]["ok"], true,
+            "{body}"
+        );
+    }
+
+    /// The 0.9.0 review: naming the accounts not open must not come before
+    /// the ledger's own checks of what a client sent. A malformed name is
+    /// `INVALID_ACCOUNT_NAME`, as in 0.8.0, not an account "never opened"
+    /// that `openAccount` would then refuse; a payee's control character is
+    /// `INVALID_INPUT` beside an account not open. Each names no account and
+    /// books nothing.
+    ///
+    /// Bug-catch: checking the accounts open before the ledger answers
+    /// `ACCOUNT_NOT_OPEN` for each.
+    #[tokio::test]
+    async fn the_ledgers_own_refusals_keep_their_codes() {
+        let fixture = waiting().await;
+        let cases = [
+            (
+                r#"{ transactionId: "t1", account: "expenses:office" }"#,
+                "INVALID_ACCOUNT_NAME",
+            ),
+            (
+                r#"{ transactionId: "t1", lines: [
+                    { account: "Expenses:Nowhere", amount: "-2" },
+                    { account: "expenses:office", amount: "-10.34" }
+                ] }"#,
+                "INVALID_ACCOUNT_NAME",
+            ),
+            (
+                r#"{ transactionId: "t1", account: "Expenses:Nowhere", payee: "Bad\u0007Payee" }"#,
+                "INVALID_INPUT",
+            ),
+        ];
+        for (item, code) in cases {
+            let body = run(&fixture.schema, Role::Write, &split(item)).await;
+            let result = &body["data"]["classifyBankTransactions"][0];
+            assert_eq!(result["code"], code, "{item}: {body}");
+            assert_eq!(result["notOpen"], json!([]), "{item}: {body}");
+        }
+        // The account not open is still named once the rest is well formed,
+        // and the transaction still waits.
+        let body = run(
+            &fixture.schema,
+            Role::Write,
+            &split(r#"{ transactionId: "t1", account: "Expenses:Nowhere" }"#),
+        )
+        .await;
+        let result = &body["data"]["classifyBankTransactions"][0];
+        assert_eq!(result["code"], "ACCOUNT_NOT_OPEN", "{body}");
+        assert_eq!(
+            result["notOpen"],
+            json!([{ "account": "Expenses:Nowhere", "openedOn": null }]),
             "{body}"
         );
     }

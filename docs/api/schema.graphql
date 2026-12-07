@@ -312,10 +312,10 @@ type BankBooking {
 	code: String
 	message: String
 	"""
-	With `ACCOUNT_NOT_OPEN` from the node's own check (011 unit 4b), every
-	account not open yet on the transaction's date, the bank side's first;
-	empty otherwise. An account closed by then is the ledger's to refuse,
-	`ACCOUNT_CLOSED`, as before.
+	With `ACCOUNT_NOT_OPEN` (011 unit 4b), every account not open yet on the
+	transaction's date, the bank side's first; empty otherwise. The
+	ledger's other refusals come first, with their own codes; an account
+	closed by then is the ledger's to refuse, `ACCOUNT_CLOSED`, as before.
 	"""
 	notOpen: [AccountOpening!]!
 }

@@ -1759,6 +1759,40 @@ step).
     a wrong one is refused (401) with nothing of the file; another company's name
     answers its own file; the `default` company's at `/ledger.bean`.
 
+## 0.9.0: the release preparation
+
+0.9.0 holds units 12, 12b, 4b and 8a. A check in `scripts/run_local_node.sh`
+for a `GL_NODE_SECRETS_KEY` that changes at each load of `.env`, offered as
+a last unit, is dropped (maintainer, 2026-12-07): the node already refuses
+a company whose secrets do not open with the key, naming the file and the
+cause, before anything is used or written, and the installer writes the key
+once as a plain value, so only that script could load a changing one. Steps
+2 to 4 of `docs/RELEASE.md`:
+
+- **Version** 0.9.0 in `[workspace.package]` and `Cargo.lock`, and the
+  installer's `RELEASE_VERSION`; the README's version samples.
+- **CHANGELOG:** *Unreleased* becomes `[0.9.0] — 2026-12-07`, with a
+  summary, its status (pilot; additive for clients, nothing under
+  *Breaking*), how to upgrade, and its known limits (the node's own ledger
+  file still fails `bean-check` with an account opened earlier: the
+  download is the file that passes); a new empty *Unreleased* above it.
+- **`docs/OPERATIONS.md`:** *To 0.9.0*, from 0.8.0: no config key, no
+  installer change, no new record kind or file format; the download behind
+  the proxy; rolling back.
+- **Proof:** the gate here; `bean-check` on a real company's download (unit
+  8a's *For the release*); `release.sh`'s own checks and the upgrade
+  rehearsal from 0.8.0, run by the maintainer.
+- **Fixed from the review:** unit 4b's check of the accounts open runs only
+  once the ledger has refused `ACCOUNT_NOT_OPEN`, so the ledger's other
+  refusals keep their 0.8.0 codes (`INVALID_ACCOUNT_NAME` for a malformed
+  name). Test `the_ledgers_own_refusals_keep_their_codes`, revert check
+  WU-R238.
+- **Fixed from the release's audit:** `serde_json` 1.0.151 to 1.0.157
+  (RUSTSEC-2026-0650 and -0649), with `rustix` 1.1.6 and
+  `pin-project-lite` 0.2.19, in `Cargo.lock` only. **A follow-up after
+  0.10.0:** `chrono` is unmaintained (RUSTSEC-2026-0543, a warning); every
+  crate uses it directly, so moving off it is a unit of its own.
+
 ## Planned for 0.10.0: a QuickBooks Online chart of accounts, imported
 
 Decided (maintainer, 2026-12-05): a company moving from QuickBooks Online

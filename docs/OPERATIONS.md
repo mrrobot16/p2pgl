@@ -403,6 +403,27 @@ Roll back every node of the mesh, as you upgraded every node.
 Every release rehearses this upgrade and rollback from the previous release's
 binary, on one machine (`docs/RELEASE.md`).
 
+### To 0.9.0 (from 0.8.0)
+
+- **An installed server:** `openledger upgrade --version 0.9.0`. The
+  installer is unchanged since 0.8.0, so `--binary` alone works too.
+- **No config key** is added or changed.
+- **Records are written as before:** a split bank transaction is one
+  entry with a posting for each line, and each line's metadata is posting
+  metadata, both of which every release since 0.6.0 accepts, from a peer
+  too. So a mesh can be upgraded one node at a time; a 0.8.0 node only
+  lacks the new queries, `lines` and the download.
+- **No file of the node's changes format,** the bank node's included.
+- **The books as a Beancount file:** `GET /ledgers/<name>/ledger.bean`,
+  through the installer's proxy as it is, which forwards `/ledgers/*`. The
+  `default` company's is at `/ledgers/default/ledger.bean` there;
+  `/ledger.bean` answers on the node itself only. It is the file to give an
+  accountant or to run `bean-check` on: the node's own `ledger.bean`, and a
+  backup of it, still fail `bean-check` when an account was opened earlier
+  (*To 0.8.0*).
+- **Rolling back to 0.8.0:** follow *Rolling back* above. Nothing to undo
+  first: 0.8.0 reads what 0.9.0 wrote, split entries included.
+
 ### To 0.8.0 (from 0.7.0)
 
 - **An installed server:** `openledger upgrade --version 0.8.0`. The upgrade
