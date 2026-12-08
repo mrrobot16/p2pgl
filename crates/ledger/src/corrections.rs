@@ -11,14 +11,16 @@
 //! * for an edit, the **replacement**, the corrected entry, which names the
 //!   version it was made from ([`REPLACES`]).
 //!
-//! The reversal is what makes a change count. A replacement alone counts for
-//! nothing, so nobody sees half an edit. A reversal that isn't exactly the old
-//! version negated changes nothing, and is an ordinary entry.
+//! The reversal is what makes a change count. A replacement without one counts
+//! for nothing beside the version it was made from, so nobody sees half an
+//! edit; where that version isn't held, it is an ordinary entry. A reversal that
+//! isn't exactly the old version negated changes nothing, and is one too.
 //!
-//! A version no reversal names is *live*. Two servers that edited one version
-//! before they synced leave two: the later is current, by the order number its
-//! server signed into it ([`EDIT_ORDER`]), then txid. The next change settles
-//! the other ([`SETTLES`]), so deleting the current one doesn't bring it back.
+//! A version that counts and that no reversal names is *live*. Two servers
+//! that edited one version before they synced leave two: the later is current,
+//! by the order number its server signed into it ([`EDIT_ORDER`]), then
+//! txid. The next change settles the other ([`SETTLES`]), so deleting the
+//! current one doesn't bring it back.
 //!
 //! All of it depends on the bodies of the records held: never on the order
 //! they arrived in, and never on an envelope, which no txid covers, so two
@@ -26,8 +28,9 @@
 //! a record names, so an entry's versions form a tree. A reversal is never a
 //! version: a record that names one is an ordinary entry.
 //!
-//! A record that arrives costs what it names, however large its entry is:
-//! peers send these, and they are worked out under the ledger's write lock.
+//! A record that arrives costs what it names and, once, what already names it,
+//! however large its entry is: peers send these, and they are worked out under
+//! the ledger's write lock.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

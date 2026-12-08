@@ -2491,13 +2491,15 @@ stands. One that isn't exactly the old version negated is an ordinary entry.
 If two servers change one entry before they sync, every server settles on the
 same version: an edit wins over a delete, and of two edits the one with the
 higher `edit-order`. The next change to the entry names the version that lost
-(`settles-txids`), so it doesn't come back. Until then Beancount, reading the
-node's own file, can be off for that entry; the API and the download aren't.
+(`settles-txids`), so it doesn't come back. Nothing reverses the version that
+lost, so Beancount reading the node's own file stays off for that entry; the
+API and the download are right.
 
 Only the node writes these six keys. An entry typed into the `.bean` with one
 is refused, as one with `entered-by` is. So if a repair has you remove an
 entry's `openledger-*` lines, remove these keys too, from the reversal and the
-corrected entry both: as ordinary entries they add up to the same balances.
+corrected entry both: as ordinary entries they add up to the same balances,
+unless two servers had changed that entry at once.
 
 `transactionAppended` sends every record as it arrives, reversals and old
 versions included: take it as a sign to ask for the books again, not as a row

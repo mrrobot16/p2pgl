@@ -523,7 +523,7 @@ proptest! {
     /// (a late old version not looked at), CO-R30 (nor a late replacement).
     #[test]
     fn the_books_depend_on_the_records_and_not_on_their_order(
-        steps in prop::collection::vec((change(), 0u8..8, 0usize..100, 0u64..4), 1..14),
+        steps in prop::collection::vec((change(), 0u8..10, 0usize..100, 0u64..4), 1..14),
         keys in prop::collection::vec(any::<u32>(), 32),
     ) {
         let mut records = vec![changed(0, (0, 10, 0, 2, Some((1000, 2))), 1)];
@@ -544,7 +544,16 @@ proptest! {
                     records.push(both);
                 }
                 _ => {
-                    records.push(reversing(&version, Some(&replacement), &[], lamport));
+                    // Half the edits settle a replacement made before.
+                    let replacements: Vec<Transaction> = records
+                        .iter()
+                        .filter(|record| record.metadata.contains_key(REPLACES))
+                        .cloned()
+                        .collect();
+                    let settled = (kind > 7 && !replacements.is_empty())
+                        .then(|| &replacements[other % replacements.len()]);
+                    let settles: Vec<&Transaction> = settled.into_iter().collect();
+                    records.push(reversing(&version, Some(&replacement), &settles, lamport));
                     records.push(replacement);
                 }
             }
@@ -612,9 +621,11 @@ fn a_correction_does_not_rescan_the_books() {
 
 /// A record that joins an entry costs the same however many the entry has:
 /// peers send these, and they are taken in under the write lock. 20,000 edits
-/// in a row, newest first and oldest first, and 20,000 deletes of one entry.
+/// in a row, newest first and oldest first; 20,000 deletes of one entry; and
+/// 10,000 servers' edits of one version, its older versions arriving after.
 ///
-/// Bug-catch: CO-R31 (each record walking back to the first version).
+/// Bug-catch: CO-R31 (each record walking back to the first version), CO-R32
+/// (the many live versions moved to the few).
 #[test]
 fn a_record_costs_the_same_however_large_its_entry_is() {
     let mut version = lunch("first", dec!(1), 1);
@@ -628,6 +639,17 @@ fn a_record_costs_the_same_however_large_its_entry_is() {
     }
     let mut newest_first = edits.clone();
     newest_first.reverse();
+    // `edits` holds each replacement followed by the reversal bringing it in.
+    let (older, shared) = (&edits[..19_999], &edits[19_999]);
+    let mut many_live: Vec<Transaction> = (0..10_000)
+        .flat_map(|order| {
+            let replacement = replacing(lunch("shared", dec!(3), order), shared);
+            let edit = reversing(shared, Some(&replacement), &[], order);
+            [replacement, edit]
+        })
+        .collect();
+    many_live.extend([edits[20_000].clone(), shared.clone()]);
+    many_live.extend(older.iter().rev().cloned());
     let deletes: Vec<Transaction> = std::iter::once(first.clone())
         .chain((0..20_000).map(|index| {
             let mut delete = reversing(&first, None, &[], 2);
@@ -639,6 +661,7 @@ fn a_record_costs_the_same_however_large_its_entry_is() {
         ("oldest first", edits, 1),
         ("newest first", newest_first, 1),
         ("deletes", deletes, 0),
+        ("many live", many_live, 1),
     ] {
         let records = directives(&records);
         let started = std::time::Instant::now();

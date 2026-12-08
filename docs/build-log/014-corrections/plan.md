@@ -33,7 +33,8 @@ current. An edit against a delete leaves only the edit live, so it wins.
 
 The next change to such an entry lists the other live versions it saw
 (`settles-txids`, at most 64, replacements only), and they stop being live.
-Otherwise deleting the current one would bring the other back.
+Otherwise deleting the current one would bring the other back. Nothing
+reverses the one that lost, so the node's own `.bean` stays off for that entry.
 
 This depends only on the set of records held, so every server agrees whatever
 order they arrive in. **The books are the current versions.** Reports,
@@ -52,7 +53,7 @@ type Mutation {
 }
 input DeleteInput {
   txid: TxId!
-  # A bank transaction: true leaves it out of the inbox for good.
+  # A bank transaction: true leaves it out of the inbox, under Excluded.
   excludeFromInbox: Boolean! = false
 }
 type TransactionDeletion {
@@ -106,7 +107,7 @@ extend type Transaction {
   `alreadyExisted: true` and writes nothing.
 - **Entering a deleted entry again:** `appendTransaction` with the very same
   content, `ui-id` included, is refused (`ENTRY_DELETED`): it is a late retry.
-  Posting a bank transaction again is a new entry, with the node's own mark.
+  Posting a bank transaction again is a new version (below).
 
 | Code | When |
 |---|---|
@@ -129,13 +130,37 @@ and every refusal `appendTransaction` has. `editTransaction` puts the code in
   books: a `plaid-` link whose entry is deleted and not excluded goes back to
   waiting. Its details come from the entry's first version and the account's
   mapping, so entries posted before 0.10.0 work too.
-- **Excluded for good** is written in the reversal, so every server knows, and
+- **Excluded** is written in the reversal, so every server knows, and
   a later fetch doesn't bring it back.
 - **Plaid changed it after it was posted:** from 0.10.0 the bank server keeps
   what Plaid sends for a posted transaction, and puts back that version. One
   Plaid removed doesn't go back.
 - **`BANK_NOT_CONNECTED`** can only be judged on the bank server. Deleted on
   another, with its bank gone, it returns once the account is mapped again.
+
+## What the UI session asked for (2026-12-08)
+- **Costs and prices (step 2):** the API can't tell `@` from `@@`, and has no
+  cost date. A line sent back with the account, amount, cost and price the API
+  gave keeps its original cost and price whole.
+- **An edit that changes nothing (step 2)** writes nothing and answers the
+  same txid, `alreadyExisted: true`.
+- **Closing an account (step 2):** only current entries should count, or one
+  typed 2062 by mistake and corrected blocks the close for good. If the
+  lifecycle rules can't allow it, the refusal gets a code of its own.
+- **Place within a day (step 3):** an edited entry keeps its first version's
+  place in the journal and registers.
+- **`entryHistory` with a reversal's txid (step 3)** answers its entry.
+- **Posted again on one server, edited on another (step 4):** both would be
+  current with one `plaid-` link, counted twice. So posting a deleted bank
+  transaction again continues the same entry: a version that names the delete
+  it follows. One version is current, the later by `edit-order`, as of two
+  edits. Tested across servers.
+- **`TransactionDeletion.bankOutcome` (step 4):** `IN_INBOX`, `EXCLUDED`,
+  `REMOVED_BY_BANK` or `WAITING_FOR_BANK_SERVER`; null for other entries.
+- **`Posting.bankLine` (step 4),** by the rule `BANK_LINE_CHANGED` uses. It
+  must work from the books alone: only the bank's server has the mapping.
+- **Excluded with the delete (step 4):** it shows under Excluded, and
+  `restoreBankTransactions` brings it back.
 
 ## Order of work
 1. **The fold** (`ledger`): which records are corrections, which version is

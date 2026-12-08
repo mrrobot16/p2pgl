@@ -449,5 +449,19 @@
         "a_record_costs_the_same_however_large_its_entry_is"
       ]
     ]
+  },
+  "CO-R32-many-live-versions-moved-to-the-few": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "        if live(&from) > live(&to) {",
+    "new": "        if live(&from) > live(&to) && false {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_record_costs_the_same_however_large_its_entry_is"
+      ]
+    ]
   }
 }
