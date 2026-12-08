@@ -27,8 +27,33 @@ break compatibility.
   expenses and net, the lines with no value last, and the `total`, which is
   `incomeStatement`'s answer, all from one read of the books. Past 1,000
   values or 20,000 account balances it is refused (`TOO_MANY_GROUPS`), never
-  cut short. Weighed like `incomeStatements`, and more when over 63 fields
-  are selected inside it. README *Income Statement by project or payee*.
+  cut short. Weighed like `incomeStatements`. README *Income Statement by project or payee*.
+
+### Breaking
+
+- **Some unusual GraphQL is now refused,** on a company's endpoint and the
+  node's (*Security*, below): `__typename` under an alias, a name over 128
+  bytes, and query text over 256 KiB (send the data as variables). README
+  *What a request may hold* lists every limit. The web UI's queries are all
+  well within them.
+
+### Security
+
+- **A small request could stop a node** (011 unit 7c; every earlier version).
+  Any key was enough, a read key included. A caller with no key could
+  not, unless the node runs without auth.
+  - **Crashes:** a few KB of nested brackets, or a long chain of unused
+    fragments, ran the node out of stack and ended it, every company with it.
+  - **A busy thread:** fragments that each repeat the next, 714 bytes for
+    seconds and ten times longer for each further 93 bytes.
+  - **Memory:** the same rows, `__typename`, a long alias, a large variable or
+    an argument, repeated in one request. A field's selection was not counted
+    in its weight.
+
+  A request is now measured before it is read, and a report, list or mutation
+  weighs more once over 63 fields are selected inside it. No field offers that
+  many, so ordinary requests weigh what they did. The largest reports (120
+  periods over many accounts) can still use a lot of memory.
 
 ## [0.9.0] — 2026-12-07
 

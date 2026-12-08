@@ -7,7 +7,7 @@ use super::inputs;
 use super::query::transaction_to_graphql;
 use super::scalars::DateScalar;
 use super::types::{AppendedTransaction, MetadataEntryInput};
-use super::{GossipSender, SharedLedger, HEAVY_RESOLVER_COMPLEXITY};
+use super::{selection_weight, GossipSender, SharedLedger, HEAVY_RESOLVER_COMPLEXITY};
 use crate::account_metadata::Clearing;
 use crate::ledger_commit::{
     acquire_write_permit, commit_pending, prepare_or_recover, refuse_if_local_write_cannot_fit,
@@ -39,7 +39,7 @@ impl MutationRoot {
     // be budget-limited like the heavy read resolvers (M-1/M-03). T44 made that
     // write O(directive) on a large ledger rather than a whole-file rewrite, but
     // the fsync — which is what the budget is really about — is unchanged.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn append_transaction(
         &self,
         context: &Context<'_>,
@@ -116,7 +116,7 @@ impl MutationRoot {
     // be budget-limited like the heavy read resolvers (M-1/M-03). T44 made that
     // write O(directive) on a large ledger rather than a whole-file rewrite, but
     // the fsync — which is what the budget is really about — is unchanged.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn open_account(
         &self,
         context: &Context<'_>,
@@ -210,7 +210,7 @@ impl MutationRoot {
     /// for an account never opened, `OPEN_NOT_EARLIER` for a date on or
     /// after its first opening, and `CLOSED_BEFORE_OPENED` when a close of
     /// it is dated before that opening.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn open_account_earlier(
         &self,
         context: &Context<'_>,
@@ -282,7 +282,7 @@ impl MutationRoot {
     /// stops working; `name` left out keeps theirs). The payload carries the
     /// key this once: the node keeps only its hash. `expires` is the last day
     /// the key is accepted. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn grant_access(
         &self,
         context: &Context<'_>,
@@ -306,7 +306,7 @@ impl MutationRoot {
 
     /// End a person's access: their key is refused on every node once the
     /// record reaches it. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn revoke_access(
         &self,
         context: &Context<'_>,
@@ -317,7 +317,7 @@ impl MutationRoot {
     }
 
     /// Change a person's name; their role, expiry and key stay. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn rename_user(
         &self,
         context: &Context<'_>,
@@ -340,7 +340,7 @@ impl MutationRoot {
     /// the books, so every server of the company splits its balance sheet
     /// alike; there is no way back to none (`01-01` splits by calendar year).
     /// Refused with `INVALID_INPUT`. Returns the start as kept. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn set_fiscal_year_start(&self, context: &Context<'_>, start: String) -> Result<String> {
         super::me::set_fiscal_year_start(context, start).await
     }
@@ -353,7 +353,7 @@ impl MutationRoot {
     /// id, or `operator`) and a fresh `record` value, so writing the same
     /// record twice is two records. Refused with `INVALID_INPUT`. Returns the
     /// record.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn write_record(
         &self,
         context: &Context<'_>,
@@ -373,7 +373,7 @@ impl MutationRoot {
     /// control character;
     /// `NO_SUCH_ACCOUNT` for an account never opened. A closed account may
     /// change.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn update_account(
         &self,
         context: &Context<'_>,
@@ -388,7 +388,7 @@ impl MutationRoot {
     /// (the rule for a person's name), or `INVALID_INPUT`. A record in the
     /// books, so every server of the company shows it. Returns the label as
     /// kept. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn set_label(&self, context: &Context<'_>, label: String) -> Result<String> {
         super::me::set_label(context, label).await
     }
@@ -400,7 +400,7 @@ impl MutationRoot {
     /// public token Link hands back to `connectBank`, which keeps the bank as
     /// it is and clears its `lastNotice`. Only on the node holding
     /// this ledger's bank connections. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn create_plaid_link_token(
         &self,
         context: &Context<'_>,
@@ -412,7 +412,7 @@ impl MutationRoot {
     /// Connect the bank Plaid Link just linked: `publicToken` is what Link
     /// returned. The node keeps the access token Plaid exchanges it for; this
     /// returns the bank's accounts, never the token. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn connect_bank(
         &self,
         context: &Context<'_>,
@@ -423,7 +423,7 @@ impl MutationRoot {
 
     /// Disconnect a bank: removed at Plaid first, then its token deleted
     /// here. `false` when this ledger has no such bank. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn disconnect_bank(
         &self,
         context: &Context<'_>,
@@ -436,7 +436,7 @@ impl MutationRoot {
     /// account of this ledger, those dated `importFrom` or later (default: the
     /// day the account was opened) (007 step 6). Its earlier transactions
     /// arrive at the next `syncBank`. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn map_bank_account(
         &self,
         context: &Context<'_>,
@@ -458,7 +458,7 @@ impl MutationRoot {
     /// Read a connected bank's accounts from Plaid again: accounts the bank
     /// added since it was connected appear (unmapped), known ones keep their
     /// mappings (007 step 6c). Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn refresh_bank_accounts(
         &self,
         context: &Context<'_>,
@@ -469,7 +469,7 @@ impl MutationRoot {
 
     /// Stop importing a bank account: its mapping cleared (007 step 6c).
     /// Refused while its bank syncs. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn unmap_bank_account(
         &self,
         context: &Context<'_>,
@@ -484,7 +484,7 @@ impl MutationRoot {
     /// (`PLAID_SANDBOX_ONLY`) unless `plaid.environment` is `sandbox`. With a
     /// `plaid.webhookUrl`, the bank is given it as it is made, as a bank
     /// connected through Link is. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn connect_sandbox_bank(
         &self,
         context: &Context<'_>,
@@ -497,7 +497,7 @@ impl MutationRoot {
     /// this ledger holds: those connected before it was set or since it
     /// changed (007 step 6d). New banks get it through their link token. The
     /// number of banks updated. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn update_bank_webhooks(&self, context: &Context<'_>) -> Result<i32> {
         super::plaid::update_bank_webhooks(context).await
     }
@@ -506,7 +506,7 @@ impl MutationRoot {
     /// `SYNC_UPDATES_AVAILABLE`, which has the node fetch it (`plaid.webhookImport`).
     /// Sandbox only. Needs `plaid.webhookUrl` (refused, `PLAID_NO_WEBHOOK_URL`,
     /// without one: the bank would have no webhook). Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn fire_sandbox_webhook(
         &self,
         context: &Context<'_>,
@@ -519,7 +519,7 @@ impl MutationRoot {
     /// Make a sandbox bank need a new login (`ITEM_LOGIN_REQUIRED` at its
     /// next sync), to show logging in again (007 step 6c). Sandbox only.
     /// Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn reset_sandbox_login(
         &self,
         context: &Context<'_>,
@@ -533,7 +533,7 @@ impl MutationRoot {
     /// balancing it — flag `*`, link `^plaid-<id>`, entered by you; it then
     /// leaves the inbox. Each is booked or refused on its own (`ok`, `code`).
     /// A write key.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn classify_bank_transactions(
         &self,
         context: &Context<'_>,
@@ -546,7 +546,7 @@ impl MutationRoot {
     /// — a transfer already entered by hand, a duplicate: each leaves the
     /// inbox with the reason, is never booked and never fetched again. A
     /// write key.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn ignore_bank_transactions(
         &self,
         context: &Context<'_>,
@@ -561,7 +561,7 @@ impl MutationRoot {
     /// node, which kept nothing to put back), `BANK_NOT_CONNECTED` (its bank
     /// was disconnected, so it could never be booked), `BANK_INBOX_FULL`. A write
     /// key.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn restore_bank_transactions(
         &self,
         context: &Context<'_>,
@@ -574,7 +574,7 @@ impl MutationRoot {
     /// writing nothing to the books (008): a bookkeeper books each from there.
     /// Shares the bank's place at Plaid with `syncBank`: each transaction goes
     /// to whichever runs first, never both. Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn fetch_bank_transactions(
         &self,
         context: &Context<'_>,
@@ -587,7 +587,10 @@ impl MutationRoot {
     /// against `plaid.suspenseAccount` (007 step 6). Run it again any time:
     /// what the books hold already is skipped, and so is what the bank inbox
     /// holds (008). Admin only.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY", name = "syncBank")]
+    #[graphql(
+        complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)",
+        name = "syncBank"
+    )]
     async fn synchronize_bank(
         &self,
         context: &Context<'_>,
@@ -601,7 +604,7 @@ impl MutationRoot {
     // be budget-limited like the heavy read resolvers (M-1/M-03). T44 made that
     // write O(directive) on a large ledger rather than a whole-file rewrite, but
     // the fsync — which is what the budget is really about — is unchanged.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn close_account(
         &self,
         context: &Context<'_>,

@@ -17,7 +17,7 @@ use super::SharedLedger;
 /// Maximum `journal` page size accepted from GraphQL (H-2).
 const MAXIMUM_JOURNAL_LIMIT: i32 = 10_000;
 
-use super::{GRAPHQL_MAXIMUM_COMPLEXITY, HEAVY_RESOLVER_COMPLEXITY};
+use super::{selection_weight, GRAPHQL_MAXIMUM_COMPLEXITY, HEAVY_RESOLVER_COMPLEXITY};
 
 /// Ledger passes a single request may buy through `verify` (M-23).
 ///
@@ -120,7 +120,7 @@ pub struct QueryRoot;
 #[Object]
 impl QueryRoot {
     /// Trial balance at a given date (FR-2 AC1).
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn trial_balance(
         &self,
         context: &Context<'_>,
@@ -171,7 +171,7 @@ impl QueryRoot {
     /// `Equity:Retained-Earnings` for the years before the fiscal year
     /// containing `at` and `Equity:Net-Income` for that year up to `at`. A real
     /// account of either name takes its line into its own row.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn balance_sheet(
         &self,
         context: &Context<'_>,
@@ -206,7 +206,7 @@ impl QueryRoot {
     }
 
     /// Income statement for a date range (FR-2 AC3).
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn income_statement(
         &self,
         context: &Context<'_>,
@@ -243,7 +243,7 @@ impl QueryRoot {
     /// asked, all from one read of the books (011 unit 12): each is what
     /// `incomeStatement` answers for its period, and a write cannot land
     /// between them. At most 120 periods (`TOO_MANY_PERIODS`).
-    #[graphql(complexity = "REPORT_PERIODS_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(REPORT_PERIODS_COMPLEXITY, child_complexity)")]
     async fn income_statements(
         &self,
         context: &Context<'_>,
@@ -293,7 +293,7 @@ impl QueryRoot {
     /// `to`; `TOO_MANY_GROUPS` past 1,000 values, or 20,000 account balances
     /// over all groups. Weighed like `incomeStatements`, and more for a
     /// selection of over 63 fields.
-    #[graphql(complexity = "super::grouped_report::complexity(child_complexity)")]
+    #[graphql(complexity = "selection_weight(REPORT_PERIODS_COMPLEXITY, child_complexity)")]
     async fn grouped_income_statement(
         &self,
         context: &Context<'_>,
@@ -308,7 +308,7 @@ impl QueryRoot {
     /// the books (011 unit 12): each is what `balanceSheet` answers at its
     /// date, its fiscal year split included, and a write cannot land between
     /// them. At most 120 dates (`TOO_MANY_PERIODS`).
-    #[graphql(complexity = "REPORT_PERIODS_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(REPORT_PERIODS_COMPLEXITY, child_complexity)")]
     async fn balance_sheets(
         &self,
         context: &Context<'_>,
@@ -358,7 +358,7 @@ impl QueryRoot {
     /// A statement of cash flows for each period, both days included, in the
     /// order asked, all from one read of the books (011 unit 12b), by the
     /// indirect method. At most 120 periods (`TOO_MANY_PERIODS`).
-    #[graphql(complexity = "REPORT_PERIODS_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(REPORT_PERIODS_COMPLEXITY, child_complexity)")]
     async fn cash_flow_statements(
         &self,
         context: &Context<'_>,
@@ -529,7 +529,7 @@ impl QueryRoot {
     /// ledger scan — so it carries the heavy weight in that form only; the
     /// current-balance lookup stays cheap for legitimate multi-account batches.
     #[graphql(
-        complexity = "if at.is_some() { HEAVY_RESOLVER_COMPLEXITY } else { 1 + child_complexity }"
+        complexity = "if at.is_some() { selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity) } else { 1 + child_complexity }"
     )]
     async fn account(
         &self,
@@ -558,7 +558,7 @@ impl QueryRoot {
     ///
     /// Carries the heavy weight like the other reports (M-45): it walks every
     /// account, and the weight rations aliased copies of it per request.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn accounts(&self, context: &Context<'_>) -> Vec<Account> {
         let Ok(ledger) = context.data::<SharedLedger>() else {
             return Vec::new();
@@ -702,7 +702,7 @@ impl QueryRoot {
     /// bank account `accountId` when given (011 unit 2d); oldest first,
     /// `first` of them (at most 1000) from `offset`; with how many wait in
     /// each account (`waitingByAccount`), whatever `accountId`. A write key.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn bank_inbox(
         &self,
         context: &Context<'_>,
@@ -727,7 +727,7 @@ impl QueryRoot {
     /// account, and is listed only without it); the latest ignored first,
     /// `first` of them (at most 1000) from `offset`, each with who ignored it,
     /// when and why, and the transaction as it waited. A write key.
-    #[graphql(complexity = "HEAVY_RESOLVER_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn ignored_bank_transactions(
         &self,
         context: &Context<'_>,
@@ -759,7 +759,7 @@ impl QueryRoot {
     /// Carries [`VERIFY_COMPLEXITY`] rather than the flat heavy-resolver weight
     /// (M-23): it hashes every directive and sweeps every posting, which is
     /// tens of ordinary ledger scans even now that it is linear again.
-    #[graphql(complexity = "VERIFY_COMPLEXITY")]
+    #[graphql(complexity = "selection_weight(VERIFY_COMPLEXITY, child_complexity)")]
     async fn verify(&self, context: &Context<'_>) -> VerifyResult {
         if let Ok(ledger) = context.data::<SharedLedger>() {
             // Still computed under the read guard, deliberately (M-23, residual).
@@ -1541,6 +1541,191 @@ mod tests {
                 "{} × {field} must be refused on complexity, got: {refused:?}",
                 per_request + 1
             );
+        }
+    }
+
+    /// A field of the query or mutation root that answers objects.
+    struct RootField {
+        operation: &'static str,
+        name: String,
+        /// `name` and type.
+        required_arguments: Vec<(String, String)>,
+        /// A field of its answer that holds no other.
+        leaf: String,
+        /// How many fields it offers in all.
+        offers: usize,
+    }
+
+    async fn root_fields() -> Vec<RootField> {
+        use serde_json::Value;
+        fn named(of: &Value) -> &str {
+            match of["name"].as_str() {
+                Some(name) => name,
+                None => named(&of["ofType"]),
+            }
+        }
+        fn written(of: &Value) -> String {
+            match of["kind"].as_str() {
+                Some("NON_NULL") => format!("{}!", written(&of["ofType"])),
+                Some("LIST") => format!("[{}]", written(&of["ofType"])),
+                _ => named(of).to_owned(),
+            }
+        }
+        fn offered(types: &HashMap<&str, &Value>, name: &str) -> usize {
+            types[name]["fields"].as_array().map_or(0, |fields| {
+                let inside = |field: &Value| 1 + offered(types, named(&field["type"]));
+                fields.iter().map(inside).sum::<usize>()
+            })
+        }
+        const TYPE: &str =
+            "{ kind name ofType { kind name ofType { kind name ofType { kind name } } } }";
+        let query = format!(
+            "{{ __schema {{ types {{ name fields {{ name type {TYPE} \
+             args {{ name defaultValue type {TYPE} }} }} }} }} }}"
+        );
+        let response = crate::graphql::build_schema()
+            .execute_as_operator(query)
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().expect("JSON");
+        let types: HashMap<&str, &Value> = data["__schema"]["types"]
+            .as_array()
+            .expect("types")
+            .iter()
+            .map(|of| (of["name"].as_str().expect("a name"), of))
+            .collect();
+        let mut found = Vec::new();
+        for (operation, root) in [("query", "QueryRoot"), ("mutation", "MutationRoot")] {
+            for field in types[root]["fields"].as_array().expect("fields") {
+                let offers = offered(&types, named(&field["type"]));
+                if offers == 0 {
+                    continue;
+                }
+                let required = field["args"]
+                    .as_array()
+                    .expect("arguments")
+                    .iter()
+                    .filter(|argument| {
+                        argument["type"]["kind"] == "NON_NULL" && argument["defaultValue"].is_null()
+                    })
+                    .map(|argument| {
+                        (
+                            argument["name"].as_str().expect("a name").to_owned(),
+                            written(&argument["type"]),
+                        )
+                    })
+                    .collect();
+                let leaf = types[named(&field["type"])]["fields"]
+                    .as_array()
+                    .expect("fields")
+                    .iter()
+                    .find(|inside| offered(&types, named(&inside["type"])) == 0)
+                    .expect("a field that holds no other");
+                found.push(RootField {
+                    operation,
+                    name: field["name"].as_str().expect("a name").to_owned(),
+                    required_arguments: required,
+                    leaf: leaf["name"].as_str().expect("a name").to_owned(),
+                    offers,
+                });
+            }
+        }
+        found
+    }
+
+    /// 011 unit 7c: no heavy field takes its selection for free. Each query and
+    /// mutation that answers objects is refused with 600 fields selected, but
+    /// for those named here: the light ones weigh one for each field, and the
+    /// paged lists that for each hundred rows (M-45). The arguments are
+    /// variables with no value: the weight is judged before they are read.
+    ///
+    /// Bug-catch: WU-R268 (a report's weight a constant again), WU-R269 (a
+    /// mutation's), WU-R273 (`account`'s with a date).
+    #[tokio::test]
+    async fn no_heavy_field_takes_its_selection_for_free() {
+        const CHARGED_BY_THE_FIELD: [&str; 13] = [
+            "accessList",
+            "account",
+            "connectedBanks",
+            "health",
+            "journal",
+            "journalPage",
+            "me",
+            "meshPeers",
+            "peers",
+            "records",
+            "register",
+            "registerPage",
+            "transaction",
+        ];
+        let repeated = |field: &str| -> String {
+            (0..600)
+                .map(|alias| format!("a{alias}: {field} "))
+                .collect()
+        };
+        let refused = async |query: String| {
+            let response = crate::graphql::build_schema()
+                .execute_as_operator(query)
+                .await;
+            refused_on_complexity(&response.errors)
+        };
+        let mut by_the_field = Vec::new();
+        for field in root_fields().await {
+            let (mut variables, mut arguments) = (String::new(), String::new());
+            for (argument, of) in &field.required_arguments {
+                variables.push_str(&format!("${argument}: {of} "));
+                arguments.push_str(&format!("{argument}: ${argument} "));
+            }
+            if !arguments.is_empty() {
+                variables = format!("({variables})");
+                arguments = format!("({arguments})");
+            }
+            let (operation, name, selection) =
+                (field.operation, &field.name, repeated(&field.leaf));
+            let query = format!("{operation}{variables} {{ {name}{arguments} {{ {selection} }} }}");
+            if !refused(query).await {
+                by_the_field.push(field.name);
+            }
+        }
+        by_the_field.sort();
+        assert_eq!(by_the_field, CHARGED_BY_THE_FIELD);
+
+        let at = r#"account(name: "Assets:Bank", at: "2024-12-31")"#;
+        let selection = repeated("account");
+        assert!(refused(format!("{{ {at} {{ {selection} }} }}")).await);
+    }
+
+    /// 011 unit 7c: an ordinary request weighs what it did. A heavy field's
+    /// weight covers 63 selected fields, more than any field offers; the 64th
+    /// weighs a 64th more.
+    ///
+    /// Bug-catch: WU-R270 (a selection charged from half as many fields).
+    #[tokio::test]
+    async fn everything_a_field_offers_fits_its_weight() {
+        for field in root_fields().await {
+            let (name, offers) = (field.name, field.offers);
+            assert!(offers < super::super::SELECTION_SHARES, "{name}: {offers}");
+        }
+        for (field, weight) in [
+            (
+                r#"trialBalance(at: "2024-12-31")"#,
+                HEAVY_RESOLVER_COMPLEXITY,
+            ),
+            (
+                r#"balanceSheets(dates: ["2024-12-31"])"#,
+                REPORT_PERIODS_COMPLEXITY,
+            ),
+        ] {
+            for (selected, expected) in [(63, weight), (64, weight + weight / 64)] {
+                let selection: String = (0..selected)
+                    .map(|alias| format!("a{alias}: at "))
+                    .collect();
+                assert_eq!(
+                    measured_complexity(&format!("{{ {field} {{ {selection} }} }}")).await,
+                    Some(expected as u64),
+                    "{field} with {selected} fields"
+                );
+            }
         }
     }
 

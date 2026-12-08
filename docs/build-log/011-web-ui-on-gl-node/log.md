@@ -2139,4 +2139,46 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Revert checks:** WU-R256 to WU-R267, 12 in all, each bites.
 - **Gate:** `scripts/gate.sh` passed on the final state, run once this entry
   was written.
+- **Commit:** 912301b (on fb38928).
+
+## 2026-12-08 — Unit 7c: every heavy field charged for what it selects
+
+- **Built:** as the plan's *Unit 7c*. `selection_weight` (`graphql/mod.rs`)
+  is the weight of every heavy query and mutation;
+  `crates/gl-node/src/graphql/request_shape.rs` (new) measures a request
+  before async-graphql walks it.
+- **Found while building:** the test that repeated `__typename` was not
+  refused. async-graphql 7.2.1 leaves `__typename` and fragments out of the
+  complexity, and its recursion check and rules follow a fragment again at
+  each spread. Timed in a debug build: 528 bytes 0.1 s, 621 bytes 0.9 s, 714
+  bytes 8.8 s. Weights alone would have left both open.
+- **Review (subagent):** the weights and the fragment limit were right, and
+  the same key could still stop the node in other ways. Two were reproduced
+  in throwaway processes (debug builds): 2,000 `[` and a chain of 20,000
+  unused fragments each ended the process with a stack overflow. Also found,
+  by reading: repeated arguments and operations whose errors multiply, a
+  large variable copied at each use, and a long alias written in every row.
+  All are now refused (the plan's table). Left as it is, and said in the
+  plan: the memory of the largest reports.
+- **Second review,** of those fixes: no crash left that it could find, and
+  four small requests that still cost seconds or gigabytes, by its estimate.
+  A limit of 64 `__typename`s for each object could be repeated with the
+  object, so it is now for each field of the root. A variable's default
+  value, arguments and directives inside a fragment, and long names in error
+  messages were not counted; they are now.
+- **A new direct dependency,** `async-graphql-value`: the type of a value in a
+  parsed query, which async-graphql does not re-export. It was in the build
+  already.
+- **In the request log,** a request this check refuses shows no fields, since
+  it is refused before they are read.
+- **The UI's own queries** (read in its repo) keep their weights: none
+  selects 63 fields inside a heavy field, and none gives `__typename` an
+  alias.
+- **Tests:** `no_heavy_field_takes_its_selection_for_free` and
+  `everything_a_field_offers_fits_its_weight` read the schema itself, so a
+  field added later is checked too; five in `request_shape.rs`.
+- **Revert checks:** WU-R268 to WU-R289, 22 in all, each bites; so do
+  WU-R202, WU-R265, WU-R267, LA-R4 and NL-R24, whose anchors moved.
+- **Gate:** `scripts/gate.sh` passed on the final state, run once this entry
+  was written.
 - **Commit:** pending.

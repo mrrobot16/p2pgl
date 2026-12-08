@@ -569,9 +569,7 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   shorter period.
   `INVALID_PERIOD`: `from` is after `to`. `INVALID_INPUT`: both of `key` and
   `payee`, neither, or a key the report can't use.
-- **Weight:** as `incomeStatements` (*Several periods at once*), and more
-  when over 63 fields are selected inside it. Everything it offers is fewer;
-  the same rows asked for again under aliases are not.
+- **Weight:** as `incomeStatements` (*Several periods at once*).
 
 ---
 
@@ -604,6 +602,7 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   request may hold two of `incomeStatements`, `balanceSheets`,
   `cashFlowStatements` and `groupedIncomeStatement`, and nothing heavy beside
   them.
+- **What a field selects counts too** (*What a request may hold*).
 
 ---
 
@@ -1018,6 +1017,27 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 mesh that can be fewer than the servers in sync.
 
 ---
+
+#### What a request may hold
+
+A request that asks for too much is refused whole, before anything is read or
+written. The message says which limit it passed; there is no `code`.
+
+- **Weight: 4,096 for a request** to a company (1,000 on the node endpoint,
+  where a change weighs 600). A report, `accounts`, the bank inbox or a
+  mutation weighs 512, so eight fit; `verify` and the fields of several
+  periods weigh 2,048. A long `journal` page weighs more. Past 63 fields
+  selected inside one of them, it weighs more too. None offers that many: it takes aliases, or fragments that
+  repeat the same fields.
+- **Fields:** 4,096, each fragment counted wherever it is used.
+- **`__typename` and fragments:** 64 inside each top-level field, and 4,096 in
+  all, counted the same way. `__typename` can't be given an alias.
+- **Nesting:** 16 fields deep; with fragments, 32; brackets of any kind, 64.
+- **Names and aliases:** 128 bytes each.
+- **Query text:** 256 KiB, not counting variables. Send large data as
+  variables. A large one used many times is refused.
+- **Also:** 32 operations, 256 declared variables, 32 arguments for a field,
+  and no fragment left unused.
 
 ## Configuration
 

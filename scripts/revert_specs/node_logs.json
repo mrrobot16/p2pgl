@@ -358,8 +358,8 @@
   },
   "NL-R24-node-schema-logs-no-fields": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "        .limit_complexity(NODE_MAXIMUM_COMPLEXITY)\n        .extension(crate::request_log::LogFields);",
-    "new": "        .limit_complexity(NODE_MAXIMUM_COMPLEXITY);",
+    "old": "        .extension(crate::graphql::request_shape::RequestShape)\n        .extension(crate::request_log::LogFields);",
+    "new": "        .extension(crate::graphql::request_shape::RequestShape);",
     "runs": [
       [
         "-p",

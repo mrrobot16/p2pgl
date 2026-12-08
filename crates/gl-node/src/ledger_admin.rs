@@ -1315,6 +1315,7 @@ pub(crate) fn node_schema_builder(
     let builder = Schema::build(NodeQuery, NodeMutation, EmptySubscription)
         .limit_depth(crate::graphql::GRAPHQL_MAXIMUM_DEPTH)
         .limit_complexity(NODE_MAXIMUM_COMPLEXITY)
+        .extension(crate::graphql::request_shape::RequestShape)
         .extension(crate::request_log::LogFields);
     if introspection {
         builder

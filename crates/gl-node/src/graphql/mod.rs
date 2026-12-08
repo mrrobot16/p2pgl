@@ -20,6 +20,7 @@ pub mod record;
 pub mod register;
 #[cfg(test)]
 mod report_periods_tests;
+pub(crate) mod request_shape;
 pub mod scalars;
 pub mod subscription;
 pub mod types;
@@ -65,6 +66,21 @@ pub const GRAPHQL_MAXIMUM_COMPLEXITY: usize = 4096;
 /// leaving room for one of every report in a dashboard call.
 pub(crate) const HEAVY_RESOLVER_COMPLEXITY: usize = 512;
 
+/// A heavy field's weight covers a selection of one field fewer than this.
+const SELECTION_SHARES: usize = 64;
+
+/// A heavy field's complexity: `weight`, or more for a selection of over 63
+/// fields, each then a 64th of `weight` (011 unit 7c; M-45's rule for
+/// `journal`).
+///
+/// A constant complexity replaces its children's, so the selection is free: one
+/// request repeats a report's rows under aliases until the node is out of
+/// memory. No field offers more than 63 fields, so an ordinary
+/// request weighs `weight`.
+pub(crate) fn selection_weight(weight: usize, child_complexity: usize) -> usize {
+    weight.max((weight / SELECTION_SHARES).saturating_mul(child_complexity.saturating_add(1)))
+}
+
 /// A ledger endpoint's schema before its data: what every ledger serves, and
 /// what `docs/api/schema.graphql` publishes (011, `published_schema`).
 fn schema_builder(
@@ -75,6 +91,8 @@ fn schema_builder(
     let mut builder = Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
         .limit_depth(GRAPHQL_MAXIMUM_DEPTH)
         .limit_complexity(GRAPHQL_MAXIMUM_COMPLEXITY)
+        // Before the others, which read the request it passes (011 unit 7c).
+        .extension(request_shape::RequestShape)
         .extension(crate::access_control::AccessControl)
         // After AccessControl: it reads what a request runs before the role
         // is judged, so a refused request's line says what it asked (010).

@@ -40,7 +40,7 @@
   },
   "LA-R4-accounts-unrationed": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "    #[graphql(complexity = \"HEAVY_RESOLVER_COMPLEXITY\")]\n    async fn accounts(",
+    "old": "    #[graphql(complexity = \"selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)\")]\n    async fn accounts(",
     "new": "    async fn accounts(",
     "runs": [
       [

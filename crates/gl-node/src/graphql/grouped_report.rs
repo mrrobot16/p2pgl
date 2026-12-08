@@ -13,26 +13,11 @@ use super::SharedLedger;
 
 /// The largest grouped answer: past either limit it is refused, never cut
 /// short. 1,000 values (the maintainer's choice); and 20,000 account balances
-/// over all groups, which [`complexity`] counts on.
+/// over all groups, since each selected field may be answered once for each.
 const LIMITS: GroupLimits = GroupLimits {
     groups: 1_000,
     rows: 20_000,
 };
-
-/// What each field selected inside `groupedIncomeStatement` weighs once the
-/// selection is past an ordinary one. Everything the field offers, with a
-/// client's `__typename` in each object, is about 60 fields: under 64, so two
-/// such fields fit a request.
-const SELECTED_FIELD_COMPLEXITY: usize = 32;
-
-/// `groupedIncomeStatement`'s weight: `incomeStatements`', or more for a
-/// selection past 63 fields (M-45's rule for `journal`). Each selected field
-/// may be answered once for each of 20,000 balances, and a constant weight
-/// takes its selection for free, however many times it is aliased.
-pub(super) fn complexity(child_complexity: usize) -> usize {
-    super::query::REPORT_PERIODS_COMPLEXITY
-        .max(SELECTED_FIELD_COMPLEXITY.saturating_mul(child_complexity.saturating_add(1)))
-}
 
 /// What to group a report by: exactly one of the two (011 unit 7b).
 #[derive(InputObject, Debug, Clone)]

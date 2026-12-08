@@ -106,9 +106,9 @@ are this entry's; the rest are entries of their own or units after them.
    several periods from one read (items 12 and 7), then the statement of
    cash flows (0.9.0), aging, by payee, then grouping by metadata.
 8. **The ledger file:** both downloads (`bean-check` decided here), then
-   adding entries from a file. In 0.10.0, beside it: a QuickBooks Online
+   adding entries from a file. In 0.11.0, beside it: a QuickBooks Online
    chart of accounts, imported (from its CSV export, then its API; see
-   *Planned for 0.10.0* below).
+   *Planned for 0.11.0* below).
 9. **Entry 014, corrections**, then reconciliation; then the ledger file
    screen's editing, versions and restore as corrections.
 10. **Entry 015, the store**, then one unit per area: drafts, customers and
@@ -1910,10 +1910,64 @@ today.
 - **Proof:** unit tests of the fold and its limits; the API as a UI calls it,
   with a read key; each refusal.
 
-## Planned for 0.10.0: a QuickBooks Online chart of accounts, imported
+## Unit 7c: every heavy field charged for what it selects
+
+Unit 7b's review found it, in released versions too. A field with a constant
+weight takes its selection for free: one request could ask `trialBalance` for
+the same rows under thousands of aliases, until the node ran out of memory.
+Any key that reads the company was enough, a read key included.
+
+- **One rule** (`selection_weight`), for every such field of a company's
+  endpoint: the reports, `accounts`, `account(at:)`, the bank inbox and its
+  excluded list, `verify`, and the mutations. A field's weight covers 63
+  selected fields; past that, each weighs a 64th of it (8, or 32 where the
+  field takes half a request). `groupedIncomeStatement` uses it too, with
+  the same figures as before.
+- **Nothing changes for an ordinary request:** no field offers more than 63
+  fields. A test keeps that true for a field added later.
+- **Requests that cost before they are weighed, found while building and in
+  review.** async-graphql judges the weight last, and leaves `__typename`,
+  fragments and an alias's length out of it. A new check
+  (`request_shape.rs`) measures a request first, each fragment once, on a
+  company's endpoint and the node's. The limits:
+
+  | Refused | Without it |
+  |---|---|
+  | brackets nested over 64 deep | 2 KB of `[` ends the process (a debug build): the parser runs out of stack |
+  | a fragment no operation uses | a long chain of them ends the process too |
+  | over 4,096 fields, once every fragment is written out | 714 bytes of fragments hold a thread for 9 s (a debug build), ten times longer for each further 93 bytes |
+  | over 64 `__typename`s and fragments inside one field of the root, or 4,096 in all | the same; and each is worked out in every row |
+  | `__typename` under an alias; a name or alias over 128 bytes | the answer repeats an alias in every row, and errors repeat a name |
+  | over 32 operations, 32 arguments of a field, 256 declared variables, or 65,536 uses of variables (for each operation) | their errors multiply |
+  | arguments of over 256 KiB, once every fragment is written out, past one use of each variable | each use is a copy |
+  | over 256 KiB of query text, variables aside | what is left grows with it |
+
+- **Left as it is:** the largest reports. A request may still select 126
+  fields over the rows of 120 periods; at 500 accounts that is by estimate 1
+  to 2 GB. Less needs the answer sent as it is made.
+- **`journal`, `register` and `records`** already charge their selection
+  (M-45).
+- **Proof:** every heavy query and mutation refused with 600 fields selected;
+  the weights as async-graphql counts them; each limit above, and
+  what clients send still answered.
+
+## What 0.10.0 holds (maintainer, 2026-12-08)
+
+Peer details (unit 15), the grouped income statement (7b), unit 7c, and the
+first part of corrections (entry 014): edit, delete, history, and a posted
+bank transaction's *Undo*. The UI asked for corrections ahead of more
+reports. Adding entries from a file and the QuickBooks imports move to
+0.11.0, after a way to take a bad import back out.
+
+Decided with it: where two servers change one entry before they sync, the
+API and the clean download count one change, and the node's own `.bean` may
+be off for that entry. It is the one exception to 2026-11-24's rule that
+plain Beancount adds up to the corrected books.
+
+## Planned for 0.11.0: a QuickBooks Online chart of accounts, imported
 
 Decided (maintainer, 2026-12-05): a company moving from QuickBooks Online
-brings its chart of accounts. It goes in 0.10.0, beside step 8's adding
+brings its chart of accounts. It goes in 0.11.0 (0.10.0 until 2026-12-08), beside step 8's adding
 entries from a file, not in 0.9.0. Two units, in this order:
 
 1. **From QuickBooks Online's CSV export** (*Settings › Chart of accounts ›

@@ -2896,8 +2896,8 @@
   },
   "WU-R202-several-periods-weighed-as-one-report": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "    /// them. At most 120 dates (`TOO_MANY_PERIODS`).\n    #[graphql(complexity = \"REPORT_PERIODS_COMPLEXITY\")]",
-    "new": "    /// them. At most 120 dates (`TOO_MANY_PERIODS`).\n    #[graphql(complexity = \"HEAVY_RESOLVER_COMPLEXITY\")]",
+    "old": "    /// them. At most 120 dates (`TOO_MANY_PERIODS`).\n    #[graphql(complexity = \"selection_weight(REPORT_PERIODS_COMPLEXITY, child_complexity)\")]",
+    "new": "    /// them. At most 120 dates (`TOO_MANY_PERIODS`).\n    #[graphql(complexity = \"selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)\")]",
     "runs": [
       [
         "-p",
@@ -3756,8 +3756,8 @@
   },
   "WU-R265-a-grouped-statement-weighed-as-one-report": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "    #[graphql(complexity = \"super::grouped_report::complexity(child_complexity)\")]\n    async fn grouped_income_statement(",
-    "new": "    #[graphql(complexity = \"HEAVY_RESOLVER_COMPLEXITY\")]\n    async fn grouped_income_statement(",
+    "old": "    #[graphql(complexity = \"selection_weight(REPORT_PERIODS_COMPLEXITY, child_complexity)\")]\n    async fn grouped_income_statement(",
+    "new": "    #[graphql(complexity = \"selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)\")]\n    async fn grouped_income_statement(",
     "runs": [
       [
         "-p",
@@ -3782,9 +3782,9 @@
     ]
   },
   "WU-R267-a-grouped-statements-selection-free": {
-    "file": "crates/gl-node/src/graphql/grouped_report.rs",
-    "old": "const SELECTED_FIELD_COMPLEXITY: usize = 32;",
-    "new": "const SELECTED_FIELD_COMPLEXITY: usize = 0;",
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "    #[graphql(complexity = \"selection_weight(REPORT_PERIODS_COMPLEXITY, child_complexity)\")]\n    async fn grouped_income_statement(",
+    "new": "    #[graphql(complexity = \"REPORT_PERIODS_COMPLEXITY\")]\n    async fn grouped_income_statement(",
     "runs": [
       [
         "-p",
@@ -3792,6 +3792,314 @@
         "--bin",
         "gl-node",
         "two_grouped_statements_fit_a_request_and_three_do_not"
+      ]
+    ]
+  },
+  "WU-R268-a-reports-selection-free": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "    #[graphql(complexity = \"selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)\")]\n    async fn trial_balance(",
+    "new": "    #[graphql(complexity = \"HEAVY_RESOLVER_COMPLEXITY\")]\n    async fn trial_balance(",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "no_heavy_field_takes_its_selection_for_free"
+      ]
+    ]
+  },
+  "WU-R269-a-mutations-selection-free": {
+    "file": "crates/gl-node/src/graphql/mutation.rs",
+    "old": "    #[graphql(complexity = \"selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)\")]\n    async fn append_transaction(",
+    "new": "    #[graphql(complexity = \"HEAVY_RESOLVER_COMPLEXITY\")]\n    async fn append_transaction(",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "no_heavy_field_takes_its_selection_for_free"
+      ]
+    ]
+  },
+  "WU-R270-a-selection-charged-from-half-as-many": {
+    "file": "crates/gl-node/src/graphql/mod.rs",
+    "old": "const SELECTION_SHARES: usize = 64;",
+    "new": "const SELECTION_SHARES: usize = 32;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "everything_a_field_offers_fits_its_weight"
+      ]
+    ]
+  },
+  "WU-R271-fragments-without-a-limit": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "const MAXIMUM_UNWEIGHED_PER_ROOT_FIELD: usize = 64;",
+    "new": "const MAXIMUM_UNWEIGHED_PER_ROOT_FIELD: usize = usize::MAX;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "fragments_are_measured_before_they_are_written_out"
+      ]
+    ]
+  },
+  "WU-R272-typename-under-an-alias": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "                    if typename && field.alias.is_some() {",
+    "new": "                    if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "typename_is_answered_but_not_under_an_alias"
+      ]
+    ]
+  },
+  "WU-R273-an-accounts-selection-free-at-a-date": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "if at.is_some() { selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity) }",
+    "new": "if at.is_some() { HEAVY_RESOLVER_COMPLEXITY }",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "no_heavy_field_takes_its_selection_for_free"
+      ]
+    ]
+  },
+  "WU-R274-the-nodes-endpoint-unmeasured": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        .extension(crate::graphql::request_shape::RequestShape)\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "typename_is_answered_but_not_under_an_alias"
+      ]
+    ]
+  },
+  "WU-R275-fields-written-out-without-a-limit": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "        if self.fields > GRAPHQL_MAXIMUM_COMPLEXITY {",
+    "new": "        if self.fields == usize::MAX {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "fragments_are_measured_before_they_are_written_out"
+      ]
+    ]
+  },
+  "WU-R276-selections-nested-twice-as-deep": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "        if nesting > MAXIMUM_NESTING {",
+    "new": "        if nesting > 2 * MAXIMUM_NESTING {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "fragments_are_measured_before_they_are_written_out"
+      ]
+    ]
+  },
+  "WU-R277-an-unused-fragment-left-to-the-rules": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "    if measuring.fragments.len() < document.fragments.len() {",
+    "new": "    if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "fragments_are_measured_before_they_are_written_out"
+      ]
+    ]
+  },
+  "WU-R278-brackets-without-a-limit": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "                if open > MAXIMUM_BRACKETS {",
+    "new": "                if open == usize::MAX {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "brackets_are_counted_outside_strings_and_comments"
+      ]
+    ]
+  },
+  "WU-R279-a-strings-brackets-counted": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "            b'\"' => {\n                at = after_string",
+    "new": "            b'\"' if false => {\n                at = after_string",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "brackets_are_counted_outside_strings_and_comments"
+      ]
+    ]
+  },
+  "WU-R280-repeated-arguments-taken": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "        if arguments.len() > MAXIMUM_ARGUMENTS {",
+    "new": "        if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_a_request_multiplies_is_limited"
+      ]
+    ]
+  },
+  "WU-R281-operations-without-a-limit": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "    if operations > MAXIMUM_OPERATIONS {",
+    "new": "    if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_a_request_multiplies_is_limited"
+      ]
+    ]
+  },
+  "WU-R282-a-large-value-copied-at-each-use": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "    if total.values > once.saturating_add(MAXIMUM_VALUES)",
+    "new": "    if false",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_a_request_multiplies_is_limited"
+      ]
+    ]
+  },
+  "WU-R283-a-name-of-any-length": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "        if name > MAXIMUM_NAME_BYTES {",
+    "new": "        if name == usize::MAX {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "brackets_are_counted_outside_strings_and_comments"
+      ]
+    ]
+  },
+  "WU-R284-declarations-without-a-limit": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "        if definitions.len() > MAXIMUM_VARIABLES {",
+    "new": "        if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_a_request_multiplies_is_limited"
+      ]
+    ]
+  },
+  "WU-R285-unweighed-without-a-limit-in-all": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "const MAXIMUM_UNWEIGHED: usize = GRAPHQL_MAXIMUM_COMPLEXITY;",
+    "new": "const MAXIMUM_UNWEIGHED: usize = usize::MAX;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "fragments_are_measured_before_they_are_written_out"
+      ]
+    ]
+  },
+  "WU-R286-unweighed-limited-for-each-object": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "                    if root {",
+    "new": "                    if true {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "fragments_are_measured_before_they_are_written_out"
+      ]
+    ]
+  },
+  "WU-R287-a-default-not-counted": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "            *size = default.max(*size);",
+    "new": "            let _ = (size, default);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_a_request_multiplies_is_limited"
+      ]
+    ]
+  },
+  "WU-R288-variable-uses-without-a-limit": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "const MAXIMUM_VARIABLE_USES: usize = 65_536;",
+    "new": "const MAXIMUM_VARIABLE_USES: usize = usize::MAX;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_a_request_multiplies_is_limited"
+      ]
+    ]
+  },
+  "WU-R289-text-of-any-length": {
+    "file": "crates/gl-node/src/graphql/request_shape.rs",
+    "old": "    if text.len() > MAXIMUM_TEXT_BYTES {",
+    "new": "    if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "brackets_are_counted_outside_strings_and_comments"
       ]
     ]
   }

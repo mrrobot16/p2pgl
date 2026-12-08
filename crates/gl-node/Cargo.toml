@@ -21,6 +21,8 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 async-graphql = { workspace = true }
+# The type of a value in a parsed query, which async-graphql does not re-export (011 unit 7c).
+async-graphql-value = "7"
 async-graphql-axum = "7"
 chrono = { workspace = true }
 tokio-stream = { workspace = true, features = ["sync"] }
