@@ -535,6 +535,46 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 
 ---
 
+#### Income Statement by project or payee
+
+`groupedIncomeStatement` splits an income statement by a metadata key (Profit
+and Loss by project) or by payee (expenses by vendor, income by customer):
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "{ groupedIncomeStatement(from: \"2024-01-01\", to: \"2024-12-31\", groupBy: {payee: true}) { groups { value income { account balances { number currency } } expenses { account balances { number currency } } net { number currency } } total { net { number currency } } } }"
+  }'
+```
+
+- **`groupBy`** takes one of the two: `{payee: true}`, or `{key:
+  "ui-dim-project"}` with any metadata key but the node's own
+  (`openledger-…`).
+- **Which group a line is in:** by key, a line's own value decides, and
+  without one its entry's, as in the register. So one bill can be split
+  between two projects. By payee, the entry's payee, exactly as written:
+  "Amazon" and "AMAZON" are two groups.
+- **`value: null`** is the group of the lines with none, and comes last. The
+  others are in character order. An empty value or payee counts as none, so
+  an empty value on a line leaves it out of its entry's group.
+- **`total`** is what `incomeStatement` answers for the period, from the same
+  read of the books. The groups' exact sums add up to it; a rounded figure
+  (`exact: false`) may not.
+- **Signs** are `incomeStatement`'s: income is negative, expenses positive,
+  and `net` is positive for a profit.
+- **Refused whole, never cut short:** `TOO_MANY_GROUPS`, past 1,000 values or
+  20,000 account balances (one for each currency) over all groups. Ask for a
+  shorter period.
+  `INVALID_PERIOD`: `from` is after `to`. `INVALID_INPUT`: both of `key` and
+  `payee`, neither, or a key the report can't use.
+- **Weight:** as `incomeStatements` (*Several periods at once*), and more
+  when over 63 fields are selected inside it. Everything it offers is fewer;
+  the same rows asked for again under aliases are not.
+
+---
+
 #### Several periods at once
 
 A column per month or quarter, or a period beside the one before it: ask
@@ -561,8 +601,9 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   two reads, as any two fields are.
 - **Two such fields per request.** Each field weighs half the request's
   complexity budget, since 120 periods can be several reports' work: a
-  request may hold two of `incomeStatements`, `balanceSheets` and
-  `cashFlowStatements`, and nothing heavy beside them.
+  request may hold two of `incomeStatements`, `balanceSheets`,
+  `cashFlowStatements` and `groupedIncomeStatement`, and nothing heavy beside
+  them.
 
 ---
 

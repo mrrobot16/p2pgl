@@ -67,6 +67,27 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Income statement by payee or project
+
+`by` is `{ "payee": true }`, or `{ "key": "ui-dim-project" }` for a metadata
+key.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($from: Date!, $to: Date!, $by: ReportGrouping!) { groupedIncomeStatement(from: $from, to: $to, groupBy: $by) { groups { value exact net { number currency } income { account balances { number currency } } expenses { account balances { number currency } } } total { net { number currency } } } }",
+  "variables": {
+    "from": "2026-01-01",
+    "to": "2026-12-31",
+    "by": { "payee": true }
+  }
+}
+JSON
+```
+
 ## Several periods at once
 
 Each column is what the single report answers for its period or date, all

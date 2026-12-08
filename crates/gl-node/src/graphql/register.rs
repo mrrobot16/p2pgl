@@ -15,8 +15,9 @@ use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 use super::types::{Amount, MetadataMatch, RegisterPage, RegisterRow};
 use super::SharedLedger;
 
-/// The node's own (envelope) keys, which a filter never matches.
-const ENVELOPE_KEY_PREFIX: &str = "openledger-";
+/// The node's own (envelope) keys, which a filter never matches and a report
+/// is never grouped by.
+pub(super) const ENVELOPE_KEY_PREFIX: &str = "openledger-";
 
 /// Whether `line` carries every one of `matches`: a line's own value for a
 /// key decides; a line without the key takes the entry's. The node's own

@@ -1856,6 +1856,60 @@ down leaves the list instead of showing as down.
   schema; a set, cleared and refused call on the node endpoint; three real
   nodes, one of them stopped, which stays listed and turns not connected.
 
+## Unit 7b: the income statement grouped by a tag or by payee (step 7)
+
+The second unit of 0.10.0: Profit and Loss by project, expenses by vendor,
+income by customer. It takes step 7's *by payee* and *grouping by metadata*
+together: the UI writes no `ui-dim-` key yet, and payees are in the books
+today.
+
+- **Decisions (maintainer, 2026-12-07):**
+  - **The income statement only.** Bank lines rarely carry a project, so a
+    grouped balance sheet would not balance.
+  - **Up to 1,000 groups, then refused,** never cut short.
+  - **Payees as written:** "Amazon" and "AMAZON" are two groups. Merging
+    them needs the store's vendors (entry 015).
+- **On a company's endpoint** (a query, so any key):
+
+  ```graphql
+  groupedIncomeStatement(from: Date!, to: Date!, groupBy: ReportGrouping!):
+    GroupedIncomeStatement!
+  input ReportGrouping { key: String, payee: Boolean! = false }
+  type GroupedIncomeStatement {
+    from: Date!
+    to: Date!
+    groups: [IncomeStatementGroup!]!
+    total: IncomeStatement!
+  }
+  type IncomeStatementGroup {
+    value: String      # null: the lines with none
+    income: [AccountBalance!]!
+    expenses: [AccountBalance!]!
+    net: [Amount!]!
+    exact: Boolean!
+  }
+  ```
+
+- **Which group a line is in:** by key, the register's rule (a line's own
+  value wins over its entry's); by payee, its entry's. An empty value is
+  none, and on a line it leaves the line out of its entry's group.
+- **Order:** by value, in character order, the lines with none last. A group
+  exists only with an income or expense line in the period.
+- **`total`** is `incomeStatement`'s answer for the period, from the same
+  read of the books; the groups' exact sums add up to it.
+- **Refused:** `INVALID_INPUT` (both of `key` and `payee`, neither, or one of
+  the node's `openledger-` keys); `INVALID_PERIOD` (`from` after `to`);
+  `TOO_MANY_GROUPS` (more than 1,000 values, or more than 20,000 account
+  balances over all groups, one for each currency, which bounds the answer's
+  size).
+- **Weight:** as `incomeStatements`, two such fields a request; more when
+  over 63 fields are selected inside it, so that aliases can't repeat the
+  rows for free.
+- **Not in this unit:** several periods of a grouped report; grouping by an
+  account's own metadata; a filter by tag.
+- **Proof:** unit tests of the fold and its limits; the API as a UI calls it,
+  with a read key; each refusal.
+
 ## Planned for 0.10.0: a QuickBooks Online chart of accounts, imported
 
 Decided (maintainer, 2026-12-05): a company moving from QuickBooks Online

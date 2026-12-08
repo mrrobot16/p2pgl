@@ -114,6 +114,62 @@ pub struct IncomeStatementReport {
     pub exact: bool,
 }
 
+/// What an income statement is grouped by (011 unit 7b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportGrouping<'a> {
+    /// The entry's payee, as written.
+    Payee,
+    /// A metadata key: a line's own value, or without one its entry's, as the
+    /// register matches.
+    Key(&'a str),
+}
+
+impl ReportGrouping<'_> {
+    /// The value `posting`, a line of `transaction`, is grouped under; an
+    /// empty one is none.
+    fn value_of<'t>(
+        &self,
+        transaction: &'t Transaction,
+        posting: &'t crate::model::Posting,
+    ) -> Option<&'t str> {
+        match self {
+            ReportGrouping::Payee => transaction.payee.as_deref(),
+            ReportGrouping::Key(key) => posting
+                .metadata
+                .get(*key)
+                .or_else(|| transaction.metadata.get(*key))
+                .map(String::as_str),
+        }
+        .filter(|value| !value.is_empty())
+    }
+}
+
+/// How large a grouped income statement may be (011 unit 7b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupLimits {
+    /// Distinct values; the group of the lines with none is not counted.
+    pub groups: usize,
+    /// Account balances over all groups, one for each currency.
+    pub rows: usize,
+}
+
+/// An income statement and its groups (011 unit 7b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupedIncomeStatementReport {
+    /// Each value's own statement, by value, the lines with none last.
+    pub groups: Vec<(Option<String>, IncomeStatementReport)>,
+    /// What [`ReadModel::try_income_statement`] answers for the period.
+    pub total: IncomeStatementReport,
+}
+
+/// Why an income statement was not grouped (011 unit 7b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupingRefused {
+    TooManyGroups,
+    TooManyRows,
+    OutOfRange(OutOfRange),
+}
+
 /// A balance sheet account's section of the statement of cash flows (011
 /// unit 12b). The ledger doesn't decide it: the caller sorts each account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1410,6 +1466,70 @@ impl ReadModel {
                 in_range(income_statement_of(from, to, &sums)).map_err(|error| (index, error))
             })
             .collect()
+    }
+
+    /// The income statement from `from` to `to`, and one for each value of
+    /// `grouping` among its lines (011 unit 7b). The groups' exact sums add up
+    /// to the total's. Past `limits` it stops reading and refuses, so a
+    /// grouping by something unique to each entry costs no more than the
+    /// largest answer.
+    pub fn try_grouped_income_statement(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+        grouping: ReportGrouping<'_>,
+        limits: GroupLimits,
+    ) -> Result<GroupedIncomeStatementReport, GroupingRefused> {
+        let mut named: BTreeMap<&str, AccountSums<'_>> = BTreeMap::new();
+        let mut unnamed: AccountSums<'_> = HashMap::new();
+        let mut rows = 0usize;
+        for indexed in &self.transactions {
+            let transaction = &indexed.transaction;
+            if transaction.date < from || transaction.date > to {
+                continue;
+            }
+            for posting in &transaction.postings {
+                let Some(ref amount) = posting.amount else {
+                    continue;
+                };
+                if !matches!(account_root(&posting.account), "Income" | "Expenses") {
+                    continue;
+                }
+                let sums = match grouping.value_of(transaction, posting) {
+                    Some(value) => {
+                        if !named.contains_key(value) && named.len() == limits.groups {
+                            return Err(GroupingRefused::TooManyGroups);
+                        }
+                        named.entry(value).or_default()
+                    }
+                    None => &mut unnamed,
+                };
+                let balances = sums.entry(posting.account.as_str()).or_default();
+                if !balances.contains_key(&amount.currency) {
+                    if rows == limits.rows {
+                        return Err(GroupingRefused::TooManyRows);
+                    }
+                    rows += 1;
+                }
+                add_to(balances, amount);
+            }
+        }
+        let statement = |sums: &AccountSums<'_>| {
+            in_range(income_statement_of(from, to, sums)).map_err(GroupingRefused::OutOfRange)
+        };
+        let mut groups = named
+            .iter()
+            .map(|(value, sums)| Ok((Some((*value).to_owned()), statement(sums)?)))
+            .collect::<Result<Vec<_>, GroupingRefused>>()?;
+        if !unnamed.is_empty() {
+            groups.push((None, statement(&unnamed)?));
+        }
+        Ok(GroupedIncomeStatementReport {
+            groups,
+            total: self
+                .try_income_statement(from, to)
+                .map_err(GroupingRefused::OutOfRange)?,
+        })
     }
 
     /// Statements of cash flows for several periods `(from, to)` from one
@@ -3919,6 +4039,106 @@ mod tests {
             "an inverted period has no rows"
         );
         assert_eq!(model.try_income_statements(&[]), Ok(Vec::new()));
+    }
+
+    /// 011 unit 7b: each group holds its own lines alone, in the period alone;
+    /// a line's own value wins over its entry's, an empty one is none, and
+    /// the groups add up to the total. Each limit is met exactly, then
+    /// refused.
+    ///
+    /// Bug-catch: WU-R256 (the entry's value over the line's), WU-R257 (an
+    /// empty value a group of its own), WU-R258 (a bank line makes a group),
+    /// WU-R259 and WU-R260 (the limits), WU-R261 and WU-R266 (an entry before
+    /// the period, or after it).
+    #[test]
+    fn a_grouped_income_statement_adds_up_and_keeps_its_limits() {
+        let entry = |day: u32, key: Option<&str>, lines: Vec<(&str, Decimal, Option<&str>)>| {
+            let postings = lines
+                .iter()
+                .map(|(account, number, _)| (*account, *number, "USD"))
+                .collect();
+            let mut directive = make_transaction(make_date(2024, 1, day), "entry", postings);
+            let Directive::Transaction(transaction) = &mut directive else {
+                unreachable!("a transaction");
+            };
+            if let Some(value) = key {
+                transaction.metadata.insert("k".into(), value.into());
+            }
+            for (posting, (_, _, value)) in transaction.postings.iter_mut().zip(lines) {
+                if let Some(value) = value {
+                    posting.metadata.insert("k".into(), value.into());
+                }
+            }
+            directive
+        };
+        let model = ReadModel::build(&[
+            entry(
+                1,
+                Some("outside"),
+                vec![
+                    ("Expenses:Rent", dec!(9), None),
+                    ("Assets:Cash", dec!(-9), None),
+                ],
+            ),
+            entry(
+                2,
+                Some("b"),
+                vec![
+                    ("Expenses:Rent", dec!(5), None),
+                    ("Expenses:Rent", dec!(3), Some("a")),
+                    ("Expenses:Food", dec!(1), Some("")),
+                    ("Assets:Cash", dec!(-9), Some("bank")),
+                ],
+            ),
+            entry(
+                3,
+                None,
+                vec![
+                    ("Income:Sales", dec!(-20), None),
+                    ("Assets:Cash", dec!(20), None),
+                ],
+            ),
+            entry(
+                31,
+                Some("outside"),
+                vec![
+                    ("Expenses:Rent", dec!(9), None),
+                    ("Assets:Cash", dec!(-9), None),
+                ],
+            ),
+        ]);
+        let (from, to) = (make_date(2024, 1, 2), make_date(2024, 1, 30));
+        let ask = |groups: usize, rows: usize| {
+            model.try_grouped_income_statement(
+                from,
+                to,
+                ReportGrouping::Key("k"),
+                GroupLimits { groups, rows },
+            )
+        };
+        // Two values, and four rows: a's rent, b's rent, and food and sales
+        // under neither.
+        let report = ask(2, 4).expect("within the limits");
+        let nets: Vec<(Option<&str>, Decimal)> = report
+            .groups
+            .iter()
+            .map(|(value, statement)| (value.as_deref(), statement.net["USD"]))
+            .collect();
+        assert_eq!(
+            nets,
+            vec![
+                (Some("a"), dec!(-3)),
+                (Some("b"), dec!(-5)),
+                (None, dec!(19))
+            ]
+        );
+        assert_eq!(
+            Ok(&report.total),
+            model.try_income_statement(from, to).as_ref()
+        );
+        assert_eq!(report.total.net["USD"], dec!(11));
+        assert_eq!(ask(1, 4), Err(GroupingRefused::TooManyGroups));
+        assert_eq!(ask(2, 3), Err(GroupingRefused::TooManyRows));
     }
 
     /// 011 unit 12: each balance sheet of `try_balance_sheets_from` is the one

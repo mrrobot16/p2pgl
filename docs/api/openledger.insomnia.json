@@ -232,6 +232,31 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_grouped_income_statement",
+      "_type": "request",
+      "parentId": "fld_reports",
+      "name": "Income statement by payee or project",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query GroupedIncomeStatement($from: Date!, $to: Date!, $by: ReportGrouping!) { groupedIncomeStatement(from: $from, to: $to, groupBy: $by) { groups { value exact net { number currency } income { account balances { number currency } } expenses { account balances { number currency } } } total { net { number currency } } } }\",\"variables\":{\"from\":\"2026-01-01\",\"to\":\"2026-12-31\",\"by\":{\"payee\":true}},\"operationName\":\"GroupedIncomeStatement\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_balance_sheets",
       "_type": "request",
       "parentId": "fld_reports",

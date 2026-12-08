@@ -3633,5 +3633,166 @@
         "accept_writes_through_no_link"
       ]
     ]
+  },
+  "WU-R256-the-entrys-project-over-the-lines": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            ReportGrouping::Key(key) => posting\n                .metadata\n                .get(*key)\n                .or_else(|| transaction.metadata.get(*key))",
+    "new": "            ReportGrouping::Key(key) => transaction\n                .metadata\n                .get(*key)\n                .or_else(|| posting.metadata.get(*key))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_grouped_income_statement_adds_up_and_keeps_its_limits"
+      ]
+    ]
+  },
+  "WU-R257-an-empty-value-a-group": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        .filter(|value| !value.is_empty())\n    }\n}\n\n/// How large a grouped",
+    "new": "    }\n}\n\n/// How large a grouped",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_grouped_income_statement_adds_up_and_keeps_its_limits"
+      ]
+    ]
+  },
+  "WU-R258-a-bank-line-makes-a-group": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                if !matches!(account_root(&posting.account), \"Income\" | \"Expenses\") {",
+    "new": "                if false {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_grouped_income_statement_adds_up_and_keeps_its_limits"
+      ]
+    ]
+  },
+  "WU-R259-groups-without-a-limit": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "named.len() == limits.groups",
+    "new": "named.len() == usize::MAX",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_grouped_income_statement_adds_up_and_keeps_its_limits"
+      ]
+    ]
+  },
+  "WU-R260-group-rows-without-a-limit": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    if rows == limits.rows {",
+    "new": "                    if rows == usize::MAX {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_grouped_income_statement_adds_up_and_keeps_its_limits"
+      ]
+    ]
+  },
+  "WU-R261-groups-from-outside-the-period": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            if transaction.date < from || transaction.date > to {",
+    "new": "            if transaction.date > to {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_grouped_income_statement_adds_up_and_keeps_its_limits"
+      ]
+    ]
+  },
+  "WU-R262-grouped-by-the-nodes-own-key": {
+    "file": "crates/gl-node/src/graphql/grouped_report.rs",
+    "old": "(Some(key), false) if !key.is_empty() && !key.starts_with(ENVELOPE_KEY_PREFIX) => {",
+    "new": "(Some(key), false) if !key.is_empty() => {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_grouping_the_node_cannot_answer_is_refused"
+      ]
+    ]
+  },
+  "WU-R263-grouped-over-an-inverted-period": {
+    "file": "crates/gl-node/src/graphql/grouped_report.rs",
+    "old": "    if from.0 > to.0 {",
+    "new": "    if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_grouping_the_node_cannot_answer_is_refused"
+      ]
+    ]
+  },
+  "WU-R264-more-than-a-thousand-groups": {
+    "file": "crates/gl-node/src/graphql/grouped_report.rs",
+    "old": "    groups: 1_000,",
+    "new": "    groups: 1_001,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_grouping_the_node_cannot_answer_is_refused"
+      ]
+    ]
+  },
+  "WU-R265-a-grouped-statement-weighed-as-one-report": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "    #[graphql(complexity = \"super::grouped_report::complexity(child_complexity)\")]\n    async fn grouped_income_statement(",
+    "new": "    #[graphql(complexity = \"HEAVY_RESOLVER_COMPLEXITY\")]\n    async fn grouped_income_statement(",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "two_grouped_statements_fit_a_request_and_three_do_not"
+      ]
+    ]
+  },
+  "WU-R266-groups-from-after-the-period": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            if transaction.date < from || transaction.date > to {",
+    "new": "            if transaction.date < from {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_grouped_income_statement_adds_up_and_keeps_its_limits"
+      ]
+    ]
+  },
+  "WU-R267-a-grouped-statements-selection-free": {
+    "file": "crates/gl-node/src/graphql/grouped_report.rs",
+    "old": "const SELECTED_FIELD_COMPLEXITY: usize = 32;",
+    "new": "const SELECTED_FIELD_COMPLEXITY: usize = 0;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "two_grouped_statements_fit_a_request_and_three_do_not"
+      ]
+    ]
   }
 }

@@ -8,6 +8,7 @@ mod cash_flow_tests;
 mod entry_tests;
 #[cfg(test)]
 mod fiscal_year_tests;
+pub mod grouped_report;
 pub mod inputs;
 pub mod me;
 pub mod mutation;
@@ -775,6 +776,7 @@ mod tests {
             "incomeStatements",
             "balanceSheets",
             "cashFlowStatements",
+            "groupedIncomeStatement",
             "journal",
             "transaction",
             "account",

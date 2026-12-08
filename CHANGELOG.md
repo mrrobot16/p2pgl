@@ -20,6 +20,15 @@ break compatibility.
   refuses a file with that key, so clear every peer's details first (clearing
   the last one removes the key) and delete any `peerDetails` still there.
   README *Naming a company's servers*.
+- **`groupedIncomeStatement`: Profit and Loss by project, expenses by vendor,
+  income by customer** (011 unit 7b). `groupBy: {key: "ui-dim-project"}`, or
+  any metadata key but the node's own, a line's own value winning over its
+  entry's; or `{payee: true}`, payees as written. Each group's income,
+  expenses and net, the lines with no value last, and the `total`, which is
+  `incomeStatement`'s answer, all from one read of the books. Past 1,000
+  values or 20,000 account balances it is refused (`TOO_MANY_GROUPS`), never
+  cut short. Weighed like `incomeStatements`, and more when over 63 fields
+  are selected inside it. README *Income Statement by project or payee*.
 
 ## [0.9.0] — 2026-12-07
 

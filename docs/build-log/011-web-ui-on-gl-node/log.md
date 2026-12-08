@@ -2104,4 +2104,39 @@ to commit. The commit hash is filled in once the maintainer has committed.
   WU-R20, whose anchor moved.
 - **Gate:** `scripts/gate.sh` passed on the final state, run once this entry
   was written.
+- **Commit:** fb38928 (on a81295e).
+
+## 2026-12-07 — Unit 7b: the income statement grouped by a tag or by payee
+
+- **Built:** as the plan's *Unit 7b*. The fold is
+  `ReadModel::try_grouped_income_statement` (`crates/ledger`); the API is
+  `crates/gl-node/src/graphql/grouped_report.rs` (new).
+- **`total` is computed by `incomeStatement`'s own code,** in a second pass,
+  not by merging the groups: the amounts then have the same spelling
+  (`2.50`, not `2.5`), whatever the grouping.
+- **Measured** (release, 120,000 entries, 1,000 payees): 92 ms for 50,000
+  rows, the limit until the review lowered it to 20,000; 46 ms with 5
+  accounts a payee; 27 ms to refuse one past the limit; one `incomeStatement`
+  took 11 to 15 ms. So it weighs as `incomeStatements` does, whose 120
+  periods took 203 ms.
+- **Tests:** `a_grouped_income_statement_adds_up_and_keeps_its_limits`
+  (`ledger`); three in `grouped_report.rs`, as the UI calls it.
+- **Review (subagent),** all fixed:
+  - **Important: the selection inside the field was free.** A constant weight
+    replaces its children's, so one request could repeat every row under
+    aliases until the node ran out of memory. Past 63 selected fields, each
+    now weighs 32.
+  - **The row limit** counted an account once however many currencies it
+    held. It now counts balances, and is 20,000 instead of 50,000.
+  - **Tests:** an entry after the period, which none had.
+  - **Wording:** what an empty value does, and that the exact sums are what
+    add up.
+- **Follow-up, not in this unit:** `trialBalance`, `incomeStatement`,
+  `balanceSheet`, `incomeStatements`, `balanceSheets` and
+  `cashFlowStatements` have constant weights too, so their selections are
+  still free. They are in released versions. Any key that can read the
+  company can ask.
+- **Revert checks:** WU-R256 to WU-R267, 12 in all, each bites.
+- **Gate:** `scripts/gate.sh` passed on the final state, run once this entry
+  was written.
 - **Commit:** pending.

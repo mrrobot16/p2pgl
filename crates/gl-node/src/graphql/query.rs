@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
+use super::grouped_report::{GroupedIncomeStatement, ReportGrouping};
 use super::inputs::PeriodInput;
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 use super::types::{
@@ -71,12 +72,14 @@ pub(crate) const MAXIMUM_LISTED_QUARANTINED: usize = 1_000;
 pub(crate) const VERIFY_COMPLEXITY: usize = GRAPHQL_MAXIMUM_COMPLEXITY / MAXIMUM_VERIFY_PER_REQUEST;
 
 /// Fields of several periods (`incomeStatements`, `balanceSheets`,
-/// `cashFlowStatements`) a single request may ask (011 units 12 and 12b): any
-/// two of them; a screen needs one or two.
+/// `cashFlowStatements`) or groups (`groupedIncomeStatement`) a single request
+/// may ask (011 units 12, 12b and 7b): any two of them; a screen needs one or
+/// two.
 pub(crate) const MAXIMUM_REPORT_PERIOD_FIELDS_PER_REQUEST: usize = 2;
 
-/// Complexity weight for `incomeStatements`, `balanceSheets` and
-/// `cashFlowStatements` (011 units 12 and 12b).
+/// Complexity weight for `incomeStatements`, `balanceSheets`,
+/// `cashFlowStatements` and `groupedIncomeStatement` (011 units 12, 12b and
+/// 7b).
 ///
 /// Not [`HEAVY_RESOLVER_COMPLEXITY`], which is one scan: the postings are
 /// walked once, but each period then merges up to `2 × log2(intervals)` nodes
@@ -99,6 +102,10 @@ pub(crate) const MAXIMUM_REPORT_PERIOD_FIELDS_PER_REQUEST: usize = 2;
 /// 120 nested cash flow periods          231 ms
 /// 120 adjacent cash flow periods        151 ms
 /// ```
+///
+/// `groupedIncomeStatement` (unit 7b) took 92 ms the same way for 50,000 rows,
+/// 1,000 payees over 50 accounts each (2026-12-07; one `incomeStatement` 11 ms
+/// that run). Its limit is 20,000.
 ///
 /// So the budget is rationed, as for `verify`: at most
 /// [`MAXIMUM_REPORT_PERIOD_FIELDS_PER_REQUEST`] such fields, about 0.4 s at
@@ -278,6 +285,23 @@ impl QueryRoot {
                 exact: report.exact,
             })
             .collect())
+    }
+
+    /// The income statement from `from` to `to`, both days included, and one
+    /// for each project, payee or other value among its lines (011 unit 7b),
+    /// all from one read of the books. `INVALID_PERIOD` when `from` is after
+    /// `to`; `TOO_MANY_GROUPS` past 1,000 values, or 20,000 account balances
+    /// over all groups. Weighed like `incomeStatements`, and more for a
+    /// selection of over 63 fields.
+    #[graphql(complexity = "super::grouped_report::complexity(child_complexity)")]
+    async fn grouped_income_statement(
+        &self,
+        context: &Context<'_>,
+        from: DateScalar,
+        to: DateScalar,
+        group_by: ReportGrouping,
+    ) -> async_graphql::Result<GroupedIncomeStatement> {
+        super::grouped_report::grouped_income_statement(context, from, to, group_by).await
     }
 
     /// A balance sheet at each date, in the order asked, all from one read of
@@ -956,7 +980,7 @@ fn account_balance_to_graphql(entry: &ledger::read_model::AccountBalanceEntry) -
     }
 }
 
-fn account_balances_to_graphql(
+pub(super) fn account_balances_to_graphql(
     entries: &[ledger::read_model::AccountBalanceEntry],
 ) -> Vec<AccountBalance> {
     entries.iter().map(account_balance_to_graphql).collect()

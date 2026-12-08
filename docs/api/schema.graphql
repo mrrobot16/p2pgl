@@ -597,6 +597,25 @@ type GrantedAccess {
 }
 
 """
+An income statement and its groups, from one read of the books (011 unit
+7b).
+"""
+type GroupedIncomeStatement {
+	from: Date!
+	to: Date!
+	"""
+	One for each value with an income or expense line in the period, by
+	value in character order, the lines with none last. Their exact sums
+	add up to `total`.
+	"""
+	groups: [IncomeStatementGroup!]!
+	"""
+	What `incomeStatement` answers for the period.
+	"""
+	total: IncomeStatement!
+}
+
+"""
 Node health status (matches REST `/health` per §2.9).
 """
 type Health {
@@ -726,6 +745,24 @@ type IncomeStatement {
 	net: [Amount!]!
 	"""
 	`true` when every figure in the report, `net` included, is exact (T76).
+	"""
+	exact: Boolean!
+}
+
+"""
+One value's part of a grouped income statement (011 unit 7b).
+"""
+type IncomeStatementGroup {
+	"""
+	The key's value, or the payee; null for the lines with none, or with
+	an empty one (an empty value on a line leaves it out of its entry's).
+	"""
+	value: String
+	income: [AccountBalance!]!
+	expenses: [AccountBalance!]!
+	net: [Amount!]!
+	"""
+	`true` when every figure in the group, `net` included, is exact (T76).
 	"""
 	exact: Boolean!
 }
@@ -1164,6 +1201,15 @@ type QueryRoot {
 	"""
 	incomeStatements(periods: [PeriodInput!]!): [IncomeStatement!]!
 	"""
+	The income statement from `from` to `to`, both days included, and one
+	for each project, payee or other value among its lines (011 unit 7b),
+	all from one read of the books. `INVALID_PERIOD` when `from` is after
+	`to`; `TOO_MANY_GROUPS` past 1,000 values, or 20,000 account balances
+	over all groups. Weighed like `incomeStatements`, and more for a
+	selection of over 63 fields.
+	"""
+	groupedIncomeStatement(from: Date!, to: Date!, groupBy: ReportGrouping!): GroupedIncomeStatement!
+	"""
 	A balance sheet at each date, in the order asked, all from one read of
 	the books (011 unit 12): each is what `balanceSheet` answers at its
 	date, its fiscal year split included, and a write cannot land between
@@ -1387,6 +1433,21 @@ type RegisterRow {
 	This line's metadata, as on `Posting`.
 	"""
 	lineMetadata: [Metadata!]!
+}
+
+"""
+What to group a report by: exactly one of the two (011 unit 7b).
+"""
+input ReportGrouping {
+	"""
+	A metadata key, such as `ui-dim-project`. A line's own value decides;
+	without one, its entry's, as `register`'s `where` matches.
+	"""
+	key: String
+	"""
+	By the entry's payee, as written: "Amazon" and "AMAZON" are two.
+	"""
+	payee: Boolean! = false
 }
 
 """
