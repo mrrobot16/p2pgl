@@ -7,6 +7,20 @@ break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- **`meshPeers`: every server a company syncs with, connected or not** (011
+  unit 15, the UI's item 15). Each has its `id`, the `name` and `webAddress`
+  this server's operator gave it, its network `addresses` (an admin's key or
+  the operator's only), `connected` and `lastHeardFrom`. Any key may ask.
+  `peers` is unchanged. README *The company's other servers*.
+- **`setPeerDetails` on the node endpoint** names a company's peer on this
+  server and says where its API is, with no restart. Kept in the company's
+  `ledger.json` as the new **`p2p.peerDetails`**. **Rolling back:** 0.9.0
+  refuses a file with that key, so clear every peer's details first (clearing
+  the last one removes the key) and delete any `peerDetails` still there.
+  README *Naming a company's servers*.
+
 ## [0.9.0] — 2026-12-07
 
 What a web UI asked for after 0.8.0. Income statements and balance sheets

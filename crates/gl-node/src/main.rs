@@ -20,6 +20,7 @@ mod ledger_lock;
 mod ledger_runtime;
 mod ledgers;
 mod mesh_invite;
+mod mesh_peers;
 mod node_init;
 mod p2p_service;
 mod peer_addresses;
@@ -1616,6 +1617,7 @@ mod tests {
                 ),
                 connections: peer_connections::PeerConnectionCache::new(),
                 supply_backoff: anti_entropy_alpn::SupplyBackoff::default(),
+                heard: mesh_peers::HeardFrom::default(),
                 join_peer: None,
                 wire_codec: p2p::protocol::WireCodec::V1,
             }

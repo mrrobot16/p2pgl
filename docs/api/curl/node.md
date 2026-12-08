@@ -135,3 +135,24 @@ curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
 }
 JSON
 ```
+
+## Name a peer (on this server only)
+
+No restart. `peer` is an `id` from `meshPeers`. A value left out is cleared.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($name: String!, $peer: String!, $peerName: String, $webAddress: String) { setPeerDetails(name: $name, nodeId: $peer, peerName: $peerName, webAddress: $webAddress) { nodeId name webAddress } }",
+  "variables": {
+    "name": "acme",
+    "peer": "PASTE-THE-PEER-ID",
+    "peerName": "Miami office",
+    "webAddress": "https://ledger2.example.com"
+  }
+}
+JSON
+```

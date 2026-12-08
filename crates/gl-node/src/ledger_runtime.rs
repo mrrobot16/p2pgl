@@ -128,6 +128,9 @@ pub(crate) struct RunningLedger {
     /// Its bank connections, when `plaid.enabled` (007): closed first by
     /// [`Self::stop`], and by a removal before it judges the store.
     pub plaid: Option<Arc<crate::plaid::PlaidService>>,
+    /// Its peers, when P2P is on (011 unit 15): `setPeerDetails` renames one
+    /// here without a restart.
+    pub mesh_peers: Option<crate::mesh_peers::MeshPeers>,
     /// M-17: held for the ledger's whole life; dropped by [`Self::stop`].
     _lock: crate::ledger_lock::LedgerLock,
 }
@@ -342,6 +345,8 @@ async fn start_ledger(
 
     // Peer registry — either from PeerNode (when P2P enabled) or empty default.
     let peer_registry: PeerRegistry;
+    // 011 unit 15: what `meshPeers` lists; none with P2P off.
+    let mut mesh_peers = None;
     let mut peer_to_peer_router = None;
 
     // Load the node's Ed25519 secret key ONCE, here, before anything consumes it
@@ -514,6 +519,20 @@ async fn start_ledger(
                         );
                     }
                 }
+                let heard = crate::mesh_peers::HeardFrom::default();
+                mesh_peers = match crate::mesh_peers::MeshPeers::new(
+                    &configuration.peer_to_peer,
+                    &iroh_author_identifier,
+                    heard.clone(),
+                    peer_registry.clone(),
+                ) {
+                    Ok(mesh_peers) => Some(mesh_peers),
+                    // Never after validation; the books matter more than the list.
+                    Err(error) => {
+                        warn!(%error, "this company's peers cannot be listed");
+                        None
+                    }
+                };
                 let handler = crate::anti_entropy_alpn::AntiEntropyHandler {
                     ledger: shared_ledger.clone(),
                     broadcast: broadcast.clone(),
@@ -529,6 +548,7 @@ async fn start_ledger(
                     connections: crate::peer_connections::PeerConnectionCache::new(),
                     // M-39 (T69): one map for the node, shared by every clone.
                     supply_backoff: crate::anti_entropy_alpn::SupplyBackoff::default(),
+                    heard,
                     join_peer,
                     // Format v2, Facet C: what this node dials and gossips in.
                     wire_codec: configuration.format.wire_codec(),
@@ -889,6 +909,7 @@ async fn start_ledger(
         gossip_sender,
         access.clone(),
         plaid.clone(),
+        mesh_peers.clone(),
         name,
     );
     let authentication_state = AuthenticationState {
@@ -925,6 +946,7 @@ async fn start_ledger(
         file_watcher: file_watcher_handle,
         peer_to_peer_router,
         plaid,
+        mesh_peers,
         _lock: ledger_lock,
     })
 }

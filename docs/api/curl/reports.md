@@ -230,6 +230,23 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## The company's other servers
+
+Every server the company syncs with, connected or not. `addresses` is empty
+unless the key is an admin's or the operator's.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "{ meshPeers { id name webAddress addresses connected lastHeardFrom } }",
+  "variables": {}
+}
+JSON
+```
+
 ## The books as a Beancount file
 
 A clean file for an accountant or `bean-check`: no envelope metadata, one

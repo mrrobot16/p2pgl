@@ -451,6 +451,31 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_mesh_peers",
+      "_type": "request",
+      "parentId": "fld_reports",
+      "name": "Peers (every server, connected or not)",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query MeshPeers { meshPeers { id name webAddress addresses connected lastHeardFrom } }\",\"variables\":{},\"operationName\":\"MeshPeers\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_open",
       "_type": "request",
       "parentId": "fld_entries",
@@ -1103,6 +1128,31 @@
       "body": {
         "mimeType": "application/graphql",
         "text": "{\"query\":\"mutation AcceptLedger($reply: String!) { acceptLedger(reply: $reply) { nodeId address ledger { name served nodeId listenPort } } }\",\"variables\":{\"reply\":\"PASTE-THE-REPLY\"},\"operationName\":\"AcceptLedger\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_set_peer_details",
+      "_type": "request",
+      "parentId": "fld_node",
+      "name": "Name a peer (this server only; no restart)",
+      "method": "POST",
+      "url": "{{ _.base_url }}/node/graphql",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation SetPeerDetails($name: String!, $peer: String!, $peerName: String, $webAddress: String) { setPeerDetails(name: $name, nodeId: $peer, peerName: $peerName, webAddress: $webAddress) { nodeId name webAddress } }\",\"variables\":{\"name\":\"acme\",\"peer\":\"PASTE-THE-PEER-ID\",\"peerName\":\"Miami office\",\"webAddress\":\"https://ledger2.example.com\"},\"operationName\":\"SetPeerDetails\"}"
       },
       "headers": [
         {

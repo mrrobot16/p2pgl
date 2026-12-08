@@ -829,6 +829,19 @@ impl QueryRoot {
             Vec::new()
         }
     }
+
+    /// Every server this company syncs with (011 unit 15), in the order of
+    /// this node's settings, connected or not; none with P2P off. Their
+    /// `addresses` are for an admin's key or the operator's.
+    async fn mesh_peers(&self, context: &Context<'_>) -> Vec<crate::mesh_peers::MeshPeer> {
+        let is_admin = context
+            .data::<crate::access_control::Caller>()
+            .is_ok_and(|caller| caller.role == crate::access_control::Role::Admin);
+        context
+            .data_opt::<crate::mesh_peers::MeshPeers>()
+            .map(|peers| peers.list(is_admin))
+            .unwrap_or_default()
+    }
 }
 
 /// The error a report resolver returns for a figure no `Decimal` can hold

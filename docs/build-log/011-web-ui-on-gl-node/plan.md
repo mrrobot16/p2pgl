@@ -1793,6 +1793,69 @@ once as a plain value, so only that script could load a changing one. Steps
   0.10.0:** `chrono` is unmaintained (RUSTSEC-2026-0543, a warning); every
   crate uses it directly, so moving off it is a unit of its own.
 
+## Unit 15: peer details (the UI's item 15)
+
+The first unit of 0.10.0. `Peer { id }` names the peers connected now, by id
+only: Node status can't say which server a peer is, and a server that goes
+down leaves the list instead of showing as down.
+
+- **Decisions (maintainer, 2026-12-07):**
+  - **A peer's name and web address are set on each server, for its own
+    peers.** Not announced by the peer: that changes the sync protocol, and
+    a compromised server could announce an address that collects keys.
+  - **Set by an operator call, with no restart,** kept in the company's
+    `ledger.json`.
+  - **Network addresses are for admins and the operator.** Every other key
+    gets an empty list, and sees everything else.
+- **On a company's endpoint** (a query, so any key):
+
+  ```graphql
+  meshPeers: [MeshPeer!]!
+  type MeshPeer {
+    id: String!
+    name: String
+    webAddress: String
+    addresses: [String!]!   # as in p2p.peerAddresses; empty below admin
+    connected: Boolean!
+    lastHeardFrom: String   # RFC 3339, UTC; null: not since the company started
+  }
+  ```
+
+  Every server in `p2p.bootstrapEndpointIds`, in that order, this one left
+  out. Empty with P2P off. `peers` is unchanged.
+- **`lastHeardFrom`:** the last sync round that peer answered, or the last
+  message on a connection it opened. In memory only.
+- **`connected`:** a gossip neighbour now, or heard from within three sync
+  intervals (15 s by default). Not the neighbour list alone: gossip keeps a
+  handful of neighbours, so in a larger mesh a healthy peer may not be one.
+- **On the node endpoint** (the operator key):
+
+  ```graphql
+  setPeerDetails(name: String!, nodeId: String!, peerName: String,
+    webAddress: String): PeerDetails!
+  type PeerDetails { nodeId: String!, name: String, webAddress: String }
+  ```
+
+  `name` is the company, as in the other calls there. The two values replace
+  what was there, so one left out is cleared. With both cleared the entry
+  goes, and the last entry takes the `peerDetails` key with it, which lets
+  0.9.0 read the file again.
+- **The setting:** `p2p.peerDetails`, `{ "<EndpointId>": { "name": …,
+  "webAddress": … } }`. Written as `acceptLedger` writes: aside, then renamed
+  over, never through a link. The config file's own company (`default`) is
+  edited by hand, as for the other calls.
+  - A name follows the rule of a person's name.
+  - A web address is `https://host[:port]`, or `http` on loopback, with
+    nothing after it: a UI may make a link of it.
+  - A value that breaks its rule is refused at load. An entry for a peer no
+    longer listed is passed over with a warning: a forgotten name must not
+    keep a company from being served.
+- **Not in this unit:** a `gl-node ledger` command; names in invitations
+  (0.9.0 refuses an invitation with a field it doesn't know).
+- **Proof:** the rules and the file edit as unit tests; the roles through the
+  schema; a set, cleared and refused call on the node endpoint; three real
+  nodes, one of them stopped, which stays listed and turns not connected.
+
 ## Planned for 0.10.0: a QuickBooks Online chart of accounts, imported
 
 Decided (maintainer, 2026-12-05): a company moving from QuickBooks Online

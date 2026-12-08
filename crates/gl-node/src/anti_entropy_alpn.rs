@@ -593,6 +593,8 @@ pub struct AntiEntropyHandler {
     /// Peers whose `Supply` is deferred because the ledger is at its size cap
     /// (M-39, T69); clones share one map. See [`SupplyBackoff`].
     pub supply_backoff: SupplyBackoff,
+    /// When each peer was last heard from (011 unit 15); clones share one map.
+    pub heard: crate::mesh_peers::HeardFrom,
     /// The peer this node joins from (`p2p.joinFrom`, H-19): what it delivers
     /// is staged as [`ledger::service::RemoteSource::JoinPeer`], adopted past
     /// the adoption ratchet while the ledger's join window is open.
@@ -876,6 +878,7 @@ async fn serve_anti_entropy(
                 Ok(Err(error)) => return Err(error.to_string()),
             };
             requests_handled += 1;
+            handler.heard.record(remote);
             match message {
                 // A non-final page of the peer's advert (H-02): its content is
                 // not used — we always answer with our own full state — so wait
@@ -1281,6 +1284,7 @@ async fn run_head_exchange(
     }
     let (head_transaction_identifiers, directive_identifiers) =
         read_have_heads_advert(receive, handler.wire_codec, remote, budget).await?;
+    handler.heard.record(remote);
     // M-39: a peer backed off at the size cap is not asked for anything; the
     // advert above still ran, so it still learns our heads.
     if handler
@@ -3454,6 +3458,7 @@ pub(crate) mod tests {
             limiter: ConnectionLimiter::new(limits),
             connections: PeerConnectionCache::new(),
             supply_backoff: SupplyBackoff::default(),
+            heard: crate::mesh_peers::HeardFrom::default(),
             join_peer: None,
             wire_codec: p2p::protocol::WireCodec::V1,
         }
@@ -4117,6 +4122,12 @@ pub(crate) mod tests {
     /// M-06 guard: the timeouts must not break a legitimate transfer. Two real
     /// handlers on SHORT timeouts still converge — proving the caps are not so
     /// tight that they trip on a normal exchange.
+    ///
+    /// 011 unit 15: only the client dials, and each side has then heard from
+    /// the other.
+    ///
+    /// Bug-catch: record only what this node dials and a server that cannot be
+    /// reached, but reaches this one, shows as never heard from.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn happy_path_short_timeouts_converges() {
         let _serialized = NET_TEST_LOCK.lock().await;
@@ -4175,6 +4186,8 @@ pub(crate) mod tests {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        assert!(handler_client.heard.has_heard(identifier_source));
+        assert!(handler_source.heard.has_heard(identifier_client));
 
         let _ = router_source.shutdown().await;
     }

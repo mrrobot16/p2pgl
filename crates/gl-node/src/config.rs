@@ -708,6 +708,8 @@ impl LedgerConfiguration {
     pub fn validate(&self) -> Result<(), ConfigurationError> {
         NodeConfiguration::validate_ledger_path(&self.ledger_path)?;
         self.plaid.validate()?;
+        crate::mesh_peers::parse_details(&self.peer_to_peer.peer_details)
+            .map_err(ConfigurationError::Validation)?;
 
         if self.peer_to_peer.enabled && self.peer_to_peer.secret_key_path.is_empty() {
             return Err(ConfigurationError::Validation(
@@ -1149,6 +1151,12 @@ pub struct PeerToPeerConfiguration {
     #[serde(default)]
     pub peer_addresses: std::collections::BTreeMap<String, Vec<String>>,
 
+    /// What this server calls its peers (011 unit 15): `{ "<EndpointId>":
+    /// { "name": …, "webAddress": … } }`, set with the node endpoint's
+    /// `setPeerDetails` and shown by `meshPeers` ([`crate::mesh_peers`]).
+    #[serde(default)]
+    pub peer_details: std::collections::BTreeMap<String, crate::mesh_peers::PeerDetails>,
+
     /// The UDP port this node's P2P endpoint listens on, so peers can list it
     /// in their `peerAddresses` (`docs/build-log/001-peer-discovery`). `0`, the
     /// default, lets the system pick a free port at every boot — fine when
@@ -1246,6 +1254,7 @@ impl std::fmt::Debug for PeerToPeerConfiguration {
             .field("relay_mode", &self.relay_mode)
             .field("relay_url", &self.relay_url)
             .field("peer_addresses", &self.peer_addresses)
+            .field("peer_details", &self.peer_details)
             .field("listen_port", &self.listen_port)
             .field(
                 "anti_entropy_session_seconds",
@@ -1412,6 +1421,7 @@ impl Default for PeerToPeerConfiguration {
             relay_mode: default_relay_mode(),
             relay_url: None,
             peer_addresses: std::collections::BTreeMap::new(),
+            peer_details: std::collections::BTreeMap::new(),
             listen_port: 0,
             anti_entropy_session_seconds: default_anti_entropy_session_seconds(),
             anti_entropy_maximum_advert_pages: default_anti_entropy_maximum_advert_pages(),

@@ -2027,7 +2027,7 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Gate:** `scripts/gate.sh`: 1,887 passed, 0 failed, 0 ignored, on the
   final state, run again once this line was written, so `release.sh` finds
   its fingerprint. A first run, before the review's fix, was stopped.
-- **Commit:** pending.
+- **Commit:** a81295e (on 30c6370), amended with the audit's update below.
 
 ## 2026-12-07 — 0.9.0: the audit's serde_json advisories
 
@@ -2058,4 +2058,50 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Gate:** `scripts/gate.sh`: 1,887 passed, 0 failed, 0 ignored, on the
   final state, run once this entry was written, so `release.sh` finds its
   fingerprint.
-- **Commit:** pending, with the release preparation.
+- **Commit:** a81295e (on 30c6370), with the release preparation (the
+  amends replaced f27b2f2 and eaa525c). **Released** as `v0.9.0` (tag on
+  a81295e, 2026-12-07; a lightweight tag, where 0.8.0's is annotated).
+  linux-amd64 booted under emulation. Published on GitHub with its six
+  files.
+
+## 2026-12-07 — Unit 15: peer details (the UI's item 15), the first of 0.10.0
+
+- **Built:** as the plan's *Unit 15*.
+  - `crates/gl-node/src/mesh_peers.rs` (new): the rules for a name and a web
+    address, the `ledger.json` edit, when each peer was last heard from, and
+    the list `meshPeers` answers with.
+  - `meshPeers` on a company's endpoint; `setPeerDetails` on the node
+    endpoint. It shares `acceptLedger`'s reading of a `ledger.json` to edit
+    (`settings_to_edit`), so a link is refused in both.
+  - The config key `p2p.peerDetails`.
+- **Learned:** a node id has two accepted spellings, hex in small letters and
+  base32. Entries are matched by the id, not its text: two spellings of one
+  peer would be refused at the next load.
+- **Dropped while building:** recording a peer as heard on each `Supply` of a
+  long catch-up. No test could tell it apart from the round's first answer,
+  and the gossip neighbour list covers that case.
+- **Tests:** three in `mesh_peers.rs`;
+  `a_peer_is_named_without_a_restart_and_only_admins_see_its_addresses`;
+  `happy_path_short_timeouts_converges` now checks that both sides of one
+  sync heard from each other; `servers_join_a_company_and_all_of_them_replicate`
+  (three real nodes) stops one, which stays listed and turns not connected.
+- **For the 0.10.0 release preparation:** `docs/OPERATIONS.md`, *To 0.10.0*,
+  must say that going back to 0.9.0 needs every peer's details cleared first
+  (CHANGELOG, *Unreleased*).
+- **Review (subagent):** one Important finding and four nits, all fixed.
+  - **Important: `setPeerDetails` could write a `ledger.json` that no longer
+    loads.** A host with two dots at its end (`https://foo.09..`) was kept
+    without them, which is another host or none, and a web address had no
+    length limit. Now one dot at most is dropped, the host is at most 253
+    characters, and the kept address must read again as the same host.
+    `write_settings`, which `acceptLedger` shares, refuses text longer than
+    the node reads back.
+  - **Nits:** the rollback steps also say to delete any `peerDetails` left;
+    this server's own id is refused as a peer; `lastHeardFrom`'s description
+    says what is recorded; the three-node test polls, and the unit test moves
+    the time instead of sleeping.
+- **Revert checks:** WU-R239 to WU-R255, 17 in all, each bites; so does
+  WU-R20, whose anchor moved.
+- **Gate:** `scripts/gate.sh` passed on the final state, run once this entry
+  was written.
+- **Commit:** pending.

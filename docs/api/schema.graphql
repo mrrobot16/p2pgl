@@ -806,6 +806,43 @@ type Me {
 }
 
 """
+A server this company syncs with (011 unit 15), connected or not.
+"""
+type MeshPeer {
+	"""
+	Its node id for this company.
+	"""
+	id: String!
+	"""
+	What this server's operator calls it; null until named
+	(`setPeerDetails` on the node endpoint).
+	"""
+	name: String
+	"""
+	Where its API is served, `https://host[:port]` (`http` only for
+	localhost), as this server's operator set it; null until set.
+	"""
+	webAddress: String
+	"""
+	Where this server reaches it (`p2p.peerAddresses`), for an admin's key
+	or the operator's; empty for every other key, and for a peer found
+	through a relay alone.
+	"""
+	addresses: [String!]!
+	"""
+	Connected now, or heard from within the last three sync intervals (15
+	seconds unless the node's settings say otherwise).
+	"""
+	connected: Boolean!
+	"""
+	When it last answered a sync round, or sent a message on a connection
+	it opened (RFC 3339, UTC); null when it has done neither since this
+	company last started here.
+	"""
+	lastHeardFrom: String
+}
+
+"""
 A metadata entry: a key and its text (011 unit 3).
 """
 type Metadata {
@@ -1272,6 +1309,12 @@ type QueryRoot {
 	always empty (see [`Peer`]).
 	"""
 	peers: [Peer!]!
+	"""
+	Every server this company syncs with (011 unit 15), in the order of
+	this node's settings, connected or not; none with P2P off. Their
+	`addresses` are for an admin's key or the operator's.
+	"""
+	meshPeers: [MeshPeer!]!
 }
 
 """

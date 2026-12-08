@@ -106,6 +106,7 @@ pub fn build_schema_with_service(
         gossip_sender,
         None,
         None,
+        None,
         crate::config::DEFAULT_LEDGER,
     )
 }
@@ -120,7 +121,8 @@ pub fn build_schema_with_service(
 ///
 /// Introspection is enabled only when GraphiQL is on (loopback playground).
 // One parameter per piece of schema data, as the call sites read best;
-// eight since the Plaid service (007), nine with the ledger's name (011).
+// eight since the Plaid service (007), nine with the ledger's name (011),
+// ten with its peers (011 unit 15).
 #[allow(clippy::too_many_arguments)]
 pub fn build_schema_with_access(
     ledger: SharedLedger,
@@ -131,6 +133,7 @@ pub fn build_schema_with_access(
     gossip_sender: Option<GossipSender>,
     access: Option<crate::auth::AccessSource>,
     plaid: Option<std::sync::Arc<crate::plaid::PlaidService>>,
+    mesh_peers: Option<crate::mesh_peers::MeshPeers>,
     ledger_name: &str,
 ) -> ApplicationSchema {
     let mut builder = schema_builder(enable_introspection)
@@ -147,6 +150,9 @@ pub fn build_schema_with_access(
     }
     if let Some(plaid) = plaid {
         builder = builder.data(plaid);
+    }
+    if let Some(mesh_peers) = mesh_peers {
+        builder = builder.data(mesh_peers);
     }
     builder.finish()
 }
@@ -775,6 +781,7 @@ mod tests {
             "verify",
             "health",
             "peers",
+            "meshPeers",
         ];
         for name in &expected {
             assert!(field_names.contains(name), "missing query field: {name}");

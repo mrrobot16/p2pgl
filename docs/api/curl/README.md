@@ -9,12 +9,12 @@ shell escaping; edit the values under `variables`. The answers go through
 
 | File | What |
 |---|---|
-| [reports.md](reports.md) | Accounts, trial balance, balance sheet, income statement, journal, register, a transaction, an account's balance, `verify`, health |
+| [reports.md](reports.md) | Accounts, trial balance, balance sheet, income statement, journal, register, a transaction, an account's balance, `verify`, health, the company's other servers |
 | [entries.md](entries.md) | Open and close accounts, append transactions |
 | [records.md](records.md) | The UI's own records: write one, list a type's |
 | [people.md](people.md) | Who am I (`me`), the company label and fiscal year start, and the access list: grant, change, rename, revoke |
 | [health.md](health.md) | `GET /health`, with and without a key |
-| [node.md](node.md) | The node endpoint: list, add, restart and remove company ledgers (the operator key) |
+| [node.md](node.md) | The node endpoint: list, add, restart and remove company ledgers, and name their peers (the operator key) |
 
 ## Set these first
 

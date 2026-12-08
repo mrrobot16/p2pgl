@@ -434,6 +434,15 @@ impl Ledgers {
         }
     }
 
+    /// Served ledger `name`'s peers (011 unit 15), for `setPeerDetails`; none
+    /// with P2P off, or when it is not served.
+    pub(crate) async fn mesh_peers_of(&self, name: &str) -> Option<crate::mesh_peers::MeshPeers> {
+        match &*self.get(name).await? {
+            Served::Running { running, .. } => running.lock().await.as_ref()?.mesh_peers.clone(),
+            Served::Failed(_) => None,
+        }
+    }
+
     /// Answer a Plaid webhook for ledger `name` (007 step 6d): its Plaid
     /// service and schema, when it is served with `plaid.enabled`; 401, as
     /// for a call that is not Plaid's, otherwise. No API key:
@@ -889,6 +898,7 @@ pub(crate) mod test_node {
                 false,
                 None,
                 Some(access.clone()),
+                None,
                 None,
                 name,
             );

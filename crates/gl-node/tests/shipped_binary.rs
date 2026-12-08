@@ -1175,7 +1175,8 @@ fn free_datagram_ports(count: usize) -> Vec<u16> {
 /// Bug-catch: accept a reply without adding its node to the company's
 /// `bootstrapEndpointIds` and the accepting node refuses everything the new
 /// one sends; invite without the mesh's other servers and C refuses every
-/// record A wrote (it only knows B).
+/// record A wrote (it only knows B). Record no peer as heard from (011 unit
+/// 15) and A never says when it last heard from B.
 #[test]
 fn servers_join_a_company_and_all_of_them_replicate() {
     let directories: Vec<tempfile::TempDir> = (0..3)
@@ -1323,7 +1324,56 @@ fn servers_join_a_company_and_all_of_them_replicate() {
             "{verify}"
         );
     }
-    for node in nodes.iter_mut() {
+    // 011 unit 15: A lists both others, heard from over the real sync. Stopped,
+    // C stays listed and turns not connected.
+    let identifier_of = |node: &Node| {
+        let listed = run(node, &["ledger", "list"]);
+        listed
+            .split_whitespace()
+            .find(|word| word.len() == 64 && word.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .unwrap_or_else(|| panic!("a node id in {listed}"))
+            .to_owned()
+    };
+    let (identifier_b, identifier_c) = (identifier_of(node_b), identifier_of(node_c));
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let peers = at(node_a, "{ meshPeers { id connected lastHeardFrom } }");
+        let rows = &peers["data"]["meshPeers"];
+        assert_eq!(
+            [&rows[0]["id"], &rows[1]["id"]],
+            [&json!(identifier_b), &json!(identifier_c)],
+            "{peers}"
+        );
+        if [0, 1].iter().all(|row: &usize| {
+            rows[*row]["connected"] == true && rows[*row]["lastHeardFrom"].is_string()
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "not heard from both: {peers}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert_eq!(nodes[2].stop().code(), Some(0));
+    let node_a = &nodes[0];
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let peers = at(node_a, "{ meshPeers { id connected lastHeardFrom } }");
+        let (peer_b, peer_c) = (
+            &peers["data"]["meshPeers"][0],
+            &peers["data"]["meshPeers"][1],
+        );
+        assert_eq!(peer_c["id"], json!(identifier_c), "still listed: {peers}");
+        assert!(peer_c["lastHeardFrom"].is_string(), "{peers}");
+        if peer_c["connected"] == false {
+            assert_eq!(peer_b["connected"], true, "{peers}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "C still shows connected: {peers}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    for node in nodes[..2].iter_mut() {
         assert_eq!(node.stop().code(), Some(0));
     }
 }

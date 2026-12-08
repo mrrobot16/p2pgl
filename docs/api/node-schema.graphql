@@ -83,6 +83,13 @@ type NodeMutation {
 	the company's peers here, and the company restarts with it.
 	"""
 	acceptLedger(reply: String!): AcceptedLedger!
+	"""
+	Name company `name`'s peer `nodeId` on this server, and say where its
+	API is served (`https://host[:port]`), for `meshPeers` on the company's
+	endpoint. The two replace what was there: one left out is cleared. No
+	restart, and the other servers keep their own.
+	"""
+	setPeerDetails(name: String!, nodeId: String!, peerName: String, webAddress: String): PeerDetails!
 }
 
 type NodeQuery {
@@ -90,6 +97,15 @@ type NodeQuery {
 	Every ledger the node holds, by name: served, or refused and why.
 	"""
 	ledgers: [LedgerInfo!]!
+}
+
+"""
+What this server now calls a company's peer (011 unit 15).
+"""
+type PeerDetails {
+	nodeId: String!
+	name: String
+	webAddress: String
 }
 
 """

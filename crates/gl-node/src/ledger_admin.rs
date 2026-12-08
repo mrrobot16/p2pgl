@@ -15,6 +15,8 @@
 //!   folder to `ledgersDir/.removed/<name>-<UTC time>`. Nothing is deleted.
 //! - `restartLedger(name)` stops a folder ledger and starts it again from its
 //!   `ledger.json`, so an edited file is picked up without stopping the node.
+//! - `setPeerDetails(name, nodeId, …)` names a company's peer for `meshPeers`
+//!   (011 unit 15), in its `ledger.json`, without stopping it.
 //!
 //! One change at a time, each on a task of its own: a request cut short (a
 //! timeout, a closed connection) never leaves a ledger half added or half
@@ -141,6 +143,16 @@ pub(crate) struct AcceptedLedger {
     #[graphql(name = "nodeId")]
     pub node_identifier: String,
     pub address: String,
+}
+
+/// What this server now calls a company's peer (011 unit 15).
+#[derive(SimpleObject, Debug, Clone)]
+#[graphql(name = "PeerDetails")]
+pub(crate) struct PeerDetailsSet {
+    #[graphql(name = "nodeId")]
+    pub node_identifier: String,
+    pub name: Option<String>,
+    pub web_address: Option<String>,
 }
 
 impl NodeAdmin {
@@ -790,22 +802,12 @@ impl NodeAdmin {
         Ok((joined, reply, trusts))
     }
 
-    /// Accept a reply to an invitation (step 5), on every server already in
-    /// the company's mesh: the replying node joins the company's peers in its
-    /// `ledger.json` — read through the checked reader, written aside and
-    /// renamed over it — and the company restarts with it. Settings the
-    /// restart refuses before it stops the company put the old file back: it
-    /// serves on as it was. Also the node and address now trusted, for the
-    /// operator to compare with the other side's.
-    pub(crate) async fn accept(
-        &self,
-        reply: &str,
-    ) -> Result<(LedgerInformation, MeshLine), Refusal> {
-        let _busy = self.busy.lock().await;
-        let reply = mesh_invite::decode(REPLY_PREFIX, reply)?;
-        let name = reply.ledger.clone();
-        Self::folder_name(&name)?;
-        let file = self.folder(&name).join(LEDGER_FILE);
+    /// Folder ledger `name`'s `ledger.json` and its text, for a change that
+    /// writes it: read through the checked reader, and refused when it is a
+    /// link, which renaming over it would replace.
+    fn settings_to_edit(&self, name: &str) -> Result<(PathBuf, String), Refusal> {
+        Self::folder_name(name)?;
+        let file = self.folder(name).join(LEDGER_FILE);
         match file.symlink_metadata() {
             Err(_) => {
                 return Err(refused(
@@ -820,15 +822,90 @@ impl NodeAdmin {
                 return Err(refused(
                     "INVALID_INPUT",
                     format!(
-                        "{} is a link: add the peer to the file it points at by hand, and restart \"{name}\"",
-                        file.display()
-                    ),
+                    "{} is a link: change the file it points at by hand, and restart \"{name}\"",
+                    file.display()
+                ),
                 ))
             }
             Ok(_) => {}
         }
-        let (_handle, old) = crate::config::read_configuration_file(&file)
+        let (_handle, text) = crate::config::read_configuration_file(&file)
             .map_err(|error| refused("INVALID_INPUT", format!("{}: {error}", file.display())))?;
+        Ok((file, text))
+    }
+
+    /// What this server calls company `name`'s peer `node_identifier` (011
+    /// unit 15): written to its `ledger.json` as [`Self::accept`] writes, and
+    /// shown by its `meshPeers` at once, with no restart. Settings that do not
+    /// load already are refused, so this never hides a fault that is not its
+    /// own. Only a listed peer is named; any is cleared.
+    pub(crate) async fn set_peer_details(
+        &self,
+        name: &str,
+        node_identifier: &str,
+        details: Result<crate::mesh_peers::PeerDetails, String>,
+    ) -> Result<PeerDetailsSet, Refusal> {
+        let _busy = self.busy.lock().await;
+        let details = details.map_err(|message| refused("INVALID_INPUT", message))?;
+        let peer: iroh::EndpointId = node_identifier.trim().parse().map_err(|_| {
+            refused(
+                "INVALID_INPUT",
+                format!("{node_identifier:?} is not a node id"),
+            )
+        })?;
+        let (file, old) = self.settings_to_edit(name)?;
+        let configuration = LedgerConfiguration::load_folder(&self.folder(name))
+            .map_err(|error| refused("INVALID_INPUT", error.to_string()))?;
+        let listed = configuration
+            .peer_to_peer
+            .bootstrap_endpoint_identifiers
+            .iter()
+            .any(|listed| listed.parse::<iroh::EndpointId>().ok() == Some(peer));
+        // A shared list may hold this server's own id, which is no peer.
+        let own = self
+            .ledgers
+            .states()
+            .await
+            .into_iter()
+            .any(|state| state.name == name && state.node_identifier == Some(peer.to_string()));
+        if (own || !listed) && !details.is_empty() {
+            return Err(refused(
+                "NO_SUCH_PEER",
+                format!("{peer} is not one of \"{name}\"'s peers (meshPeers lists them)"),
+            ));
+        }
+        let new = crate::mesh_peers::with_details(&old, peer, &details)?;
+        write_settings(&file, &new).map_err(|error| {
+            refused(
+                "WRITE_FAILED",
+                format!("could not write {}: {error}", file.display()),
+            )
+        })?;
+        if let Some(mesh_peers) = self.ledgers.mesh_peers_of(name).await {
+            mesh_peers.set_details(peer, details.clone());
+        }
+        Ok(PeerDetailsSet {
+            node_identifier: peer.to_string(),
+            name: details.name,
+            web_address: details.web_address,
+        })
+    }
+
+    /// Accept a reply to an invitation (step 5), on every server already in
+    /// the company's mesh: the replying node joins the company's peers in its
+    /// `ledger.json` — read through the checked reader, written aside and
+    /// renamed over it — and the company restarts with it. Settings the
+    /// restart refuses before it stops the company put the old file back: it
+    /// serves on as it was. Also the node and address now trusted, for the
+    /// operator to compare with the other side's.
+    pub(crate) async fn accept(
+        &self,
+        reply: &str,
+    ) -> Result<(LedgerInformation, MeshLine), Refusal> {
+        let _busy = self.busy.lock().await;
+        let reply = mesh_invite::decode(REPLY_PREFIX, reply)?;
+        let name = reply.ledger.clone();
+        let (file, old) = self.settings_to_edit(&name)?;
         if self
             .ledgers
             .states()
@@ -869,9 +946,15 @@ impl NodeAdmin {
 /// crash leaves the old settings or the new, never half of them. The aside
 /// file is new: one left behind is removed first (a link included, never
 /// followed), and `create_new` refuses whatever appears there meanwhile.
+/// Text past what the settings reader takes is refused, the old file kept.
 fn write_settings(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+    if text.len() as u64 > crate::config::MAXIMUM_CONFIGURATION_FILE_BYTES {
+        return Err(std::io::Error::other(
+            "the new settings are larger than the node reads",
+        ));
+    }
     let aside = file.with_extension("json.writing");
     match std::fs::remove_file(&aside) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
@@ -1194,6 +1277,27 @@ impl NodeMutation {
                 node_identifier: reply.node_identifier,
                 address: reply.address,
             })
+            .map_err(Refusal::into_error)
+    }
+
+    /// Name company `name`'s peer `nodeId` on this server, and say where its
+    /// API is served (`https://host[:port]`), for `meshPeers` on the company's
+    /// endpoint. The two replace what was there: one left out is cleared. No
+    /// restart, and the other servers keep their own.
+    #[graphql(complexity = "CHANGE_COMPLEXITY")]
+    async fn set_peer_details(
+        &self,
+        context: &Context<'_>,
+        name: String,
+        #[graphql(name = "nodeId")] node_identifier: String,
+        peer_name: Option<String>,
+        web_address: Option<String>,
+    ) -> async_graphql::Result<PeerDetailsSet> {
+        let details =
+            crate::mesh_peers::PeerDetails::checked(peer_name.as_deref(), web_address.as_deref());
+        admin(context)
+            .set_peer_details(&name, &node_identifier, details)
+            .await
             .map_err(Refusal::into_error)
     }
 }
@@ -2508,7 +2612,8 @@ mod tests {
     /// replace (the operator's link cut, its target never changed).
     ///
     /// Bug-catch: open the aside file with `create` and `truncate` and a
-    /// planted link overwrites whatever it points at with the node's rights.
+    /// planted link overwrites whatever it points at with the node's rights;
+    /// write text of any length and the company cannot load it again.
     #[tokio::test]
     async fn accept_writes_through_no_link() {
         let directory = tempfile::Builder::new()
@@ -2526,6 +2631,13 @@ mod tests {
             std::fs::read_to_string(&victim).expect("victim"),
             "not to be touched"
         );
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("settings"),
+            "{ \"new\": true }\n"
+        );
+        // 011 unit 15: nor a file the node could not read back.
+        let too_long = " ".repeat(1024 * 1024 + 1);
+        assert!(super::write_settings(&file, &too_long).is_err());
         assert_eq!(
             std::fs::read_to_string(&file).expect("settings"),
             "{ \"new\": true }\n"
@@ -2563,6 +2675,166 @@ mod tests {
             "the operator's link is kept"
         );
         assert_eq!(std::fs::read_to_string(&target).expect("target"), settings);
+        node.admin.stop_all().await;
+    }
+
+    /// 011 unit 15: the operator names a company's peer and it shows at once,
+    /// with no restart, and after one; a peer never heard from is listed, not
+    /// connected; its network addresses are an admin's to see. A stranger, a
+    /// bad address and a company not here are refused and nothing is written.
+    /// Clearing the details gives the settings back as they were.
+    ///
+    /// Bug-catch: write the file alone and the name waits for a restart; keep
+    /// it in memory alone and a restart loses it; give every key the
+    /// addresses and a read key learns where the servers listen; name a
+    /// stranger and the file fills with peers the company does not have.
+    #[tokio::test]
+    async fn a_peer_is_named_without_a_restart_and_only_admins_see_its_addresses() {
+        use crate::access_control::{Caller, CallerIdentifier, Role};
+        const SET: &str = "mutation($c: String!, $p: String!, $n: String, $w: String) { setPeerDetails(name: $c, nodeId: $p, peerName: $n, webAddress: $w) { nodeId name webAddress } }";
+        let node = node().await;
+        let peer = iroh::SecretKey::generate().public().to_string();
+        let mut settings = json!({
+            "signing": { "enabled": true },
+            "p2p": {
+                "enabled": true,
+                "meshId": "acme-books",
+                "swarmTopic": "openledger/acme-peers",
+                "relayMode": json!("disabled"),
+                "bootstrapEndpointIds": [peer],
+                // Loopback, where nothing listens: the dials go nowhere.
+                "peerAddresses": { peer.clone(): ["127.0.0.1:9"] },
+            },
+        });
+        let added = add(&node.application, "acme", Some(&settings.to_string())).await;
+        assert_eq!(added["data"]["addLedger"]["served"], true, "{added}");
+        let file = node.ledgers_directory().join("acme/ledger.json");
+        // A list shared by the mesh's servers holds this one's own id too.
+        let own = added["data"]["addLedger"]["nodeId"]
+            .as_str()
+            .expect("node id")
+            .to_owned();
+        settings["p2p"]["bootstrapEndpointIds"] = json!([peer, own]);
+        std::fs::write(&file, settings.to_string()).expect("edit");
+        let on_disk = || -> Value {
+            serde_json::from_str(&std::fs::read_to_string(&file).expect("settings")).expect("JSON")
+        };
+        let peers_for = |role: Role| {
+            let ledgers = node.ledgers.clone();
+            async move {
+                let caller = Caller {
+                    who: CallerIdentifier::User("u_0123456789abcdef".to_owned()),
+                    role,
+                };
+                let answer = ledgers
+                    .schema_of("acme")
+                    .await
+                    .expect("served")
+                    .execute(
+                        async_graphql::Request::new(
+                            "{ meshPeers { id name webAddress addresses connected lastHeardFrom } }",
+                        )
+                        .data(caller),
+                    )
+                    .await;
+                assert!(answer.errors.is_empty(), "{:?}", answer.errors);
+                answer.data.into_json().expect("JSON")["meshPeers"].clone()
+            }
+        };
+        let shown = |name: Value, web_address: Value, addresses: Value| {
+            json!([{
+                "id": peer, "name": name, "webAddress": web_address,
+                "addresses": addresses, "connected": false, "lastHeardFrom": null,
+            }])
+        };
+        assert_eq!(
+            peers_for(Role::Admin).await,
+            shown(Value::Null, Value::Null, json!(["127.0.0.1:9"]))
+        );
+
+        let stranger = iroh::SecretKey::generate().public().to_string();
+        for (company, identifier, web_address, expected) in [
+            ("acme", own.as_str(), "https://b.acme.com", "NO_SUCH_PEER"),
+            (
+                "acme",
+                stranger.as_str(),
+                "https://b.acme.com",
+                "NO_SUCH_PEER",
+            ),
+            ("acme", "not-an-id", "https://b.acme.com", "INVALID_INPUT"),
+            (
+                "acme",
+                peer.as_str(),
+                "javascript:alert(1)",
+                "INVALID_INPUT",
+            ),
+            (
+                "beta",
+                peer.as_str(),
+                "https://b.acme.com",
+                "NO_SUCH_LEDGER",
+            ),
+            (
+                "default",
+                peer.as_str(),
+                "https://b.acme.com",
+                "INVALID_INPUT",
+            ),
+        ] {
+            let body = node_query(
+                &node.application,
+                SET,
+                json!({ "c": company, "p": identifier, "n": "B", "w": web_address }),
+            )
+            .await;
+            assert_eq!(
+                code(&body),
+                Some(expected),
+                "{company} {identifier}: {body}"
+            );
+        }
+        assert_eq!(on_disk(), settings, "a refusal writes nothing");
+
+        let set = node_query(
+            &node.application,
+            SET,
+            json!({ "c": "acme", "p": peer, "n": " Miami office ", "w": "https://b.acme.com/" }),
+        )
+        .await;
+        assert_eq!(
+            set["data"]["setPeerDetails"],
+            json!({ "nodeId": peer, "name": "Miami office", "webAddress": "https://b.acme.com" }),
+            "{set}"
+        );
+        for restarted in [false, true] {
+            if restarted {
+                let body = restart(&node.application, "acme").await;
+                assert_eq!(body["data"]["restartLedger"]["served"], true, "{body}");
+            }
+            for (role, addresses) in [
+                (Role::Read, json!([])),
+                (Role::Write, json!([])),
+                (Role::Admin, json!(["127.0.0.1:9"])),
+            ] {
+                assert_eq!(
+                    peers_for(role).await,
+                    shown(
+                        json!("Miami office"),
+                        json!("https://b.acme.com"),
+                        addresses
+                    ),
+                    "{role}, restarted: {restarted}"
+                );
+            }
+        }
+
+        let cleared = node_query(&node.application, SET, json!({ "c": "acme", "p": peer })).await;
+        assert!(cleared["errors"].is_null(), "{cleared}");
+        assert_eq!(
+            peers_for(Role::Read).await,
+            shown(Value::Null, Value::Null, json!([]))
+        );
+        assert_eq!(on_disk(), settings, "no trace left for 0.9.0 to refuse");
         node.admin.stop_all().await;
     }
 

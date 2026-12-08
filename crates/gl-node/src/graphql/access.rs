@@ -430,6 +430,7 @@ pub(crate) mod test_node {
             None,
             access.clone(),
             None,
+            None,
             crate::config::DEFAULT_LEDGER,
         );
         let authentication = AuthenticationState {
@@ -759,6 +760,7 @@ mod tests {
             true,
             None,
             Some(crate::auth::AccessSource::new(ledger.clone(), None)),
+            None,
             None,
             crate::config::DEFAULT_LEDGER,
         );

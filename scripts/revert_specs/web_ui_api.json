@@ -279,8 +279,8 @@
   },
   "WU-R20-ledger-name-not-given": {
     "file": "crates/gl-node/src/ledger_runtime.rs",
-    "old": "        plaid.clone(),\n        name,\n    );",
-    "new": "        plaid.clone(),\n        crate::config::DEFAULT_LEDGER,\n    );",
+    "old": "        plaid.clone(),\n        mesh_peers.clone(),\n        name,\n    );",
+    "new": "        plaid.clone(),\n        mesh_peers.clone(),\n        crate::config::DEFAULT_LEDGER,\n    );",
     "runs": [
       [
         "-p",
@@ -3393,6 +3393,244 @@
         "--bin",
         "gl-node",
         "the_ledgers_own_refusals_keep_their_codes"
+      ]
+    ]
+  },
+  "WU-R239-a-plain-http-web-address": {
+    "file": "crates/gl-node/src/mesh_peers.rs",
+    "old": "        \"http\" => on_this_machine,",
+    "new": "        \"http\" => true,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_peers_web_address_is_an_origin_and_its_name_a_name"
+      ]
+    ]
+  },
+  "WU-R240-a-web-address-of-any-scheme": {
+    "file": "crates/gl-node/src/mesh_peers.rs",
+    "old": "    if !scheme_allowed\n",
+    "new": "    if false\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_peers_web_address_is_an_origin_and_its_name_a_name"
+      ]
+    ]
+  },
+  "WU-R241-a-peer-matched-by-its-spelling": {
+    "file": "crates/gl-node/src/mesh_peers.rs",
+    "old": "key.parse::<EndpointId>().ok() != Some(peer)",
+    "new": "*key != peer.to_string()",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "details_are_written_beside_the_other_settings_and_leave_no_trace"
+      ]
+    ]
+  },
+  "WU-R242-an-empty-peer-details-left-behind": {
+    "file": "crates/gl-node/src/mesh_peers.rs",
+    "old": "    if entries.is_empty() {",
+    "new": "    if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "details_are_written_beside_the_other_settings_and_leave_no_trace"
+      ]
+    ]
+  },
+  "WU-R243-connected-only-as-a-neighbour": {
+    "file": "crates/gl-node/src/mesh_peers.rs",
+    "old": "                        || heard\n",
+    "new": "                        || None::<Heard>\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_listed_peer_is_shown_connected_or_not"
+      ]
+    ]
+  },
+  "WU-R244-a-silent-peer-stays-connected": {
+    "file": "crates/gl-node/src/mesh_peers.rs",
+    "old": "heard.measured.elapsed() < self.connected_window",
+    "new": "heard.measured.elapsed() < Duration::MAX",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_listed_peer_is_shown_connected_or_not"
+      ]
+    ]
+  },
+  "WU-R245-this-server-among-its-peers": {
+    "file": "crates/gl-node/src/mesh_peers.rs",
+    "old": "identifier.to_string() != own",
+    "new": "!own.is_empty()",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "every_listed_peer_is_shown_connected_or_not"
+      ]
+    ]
+  },
+  "WU-R246-addresses-for-every-key": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": ".map(|peers| peers.list(is_admin))",
+    "new": ".map(|peers| peers.list(is_admin || true))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_peer_is_named_without_a_restart_and_only_admins_see_its_addresses"
+      ]
+    ]
+  },
+  "WU-R247-a-name-waits-for-a-restart": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "            mesh_peers.set_details(peer, details.clone());",
+    "new": "            let _ = mesh_peers;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_peer_is_named_without_a_restart_and_only_admins_see_its_addresses"
+      ]
+    ]
+  },
+  "WU-R248-a-stranger-named": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        if (own || !listed) && !details.is_empty() {",
+    "new": "        if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_peer_is_named_without_a_restart_and_only_admins_see_its_addresses"
+      ]
+    ]
+  },
+  "WU-R249-a-name-kept-in-memory-alone": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        let new = crate::mesh_peers::with_details(&old, peer, &details)?;",
+    "new": "        let new = crate::mesh_peers::with_details(&old, peer, &details).map(|_| old.clone())?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_peer_is_named_without_a_restart_and_only_admins_see_its_addresses"
+      ]
+    ]
+  },
+  "WU-R250-an-answered-round-not-heard": {
+    "file": "crates/gl-node/src/anti_entropy_alpn.rs",
+    "old": "    handler.heard.record(remote);\n    // M-39",
+    "new": "    // M-39",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "happy_path_short_timeouts_converges"
+      ]
+    ]
+  },
+  "WU-R251-a-peers-own-connection-not-heard": {
+    "file": "crates/gl-node/src/anti_entropy_alpn.rs",
+    "old": "            handler.heard.record(remote);\n            match message {",
+    "new": "            match message {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "happy_path_short_timeouts_converges"
+      ]
+    ]
+  },
+  "WU-R252-a-web-address-that-no-longer-reads-as-itself": {
+    "file": "crates/gl-node/src/mesh_peers.rs",
+    "old": "    if read_again.host_str() != Some(host) {",
+    "new": "    if read_again.host_str().is_none() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_peers_web_address_is_an_origin_and_its_name_a_name"
+      ]
+    ]
+  },
+  "WU-R253-a-web-address-of-any-length": {
+    "file": "crates/gl-node/src/mesh_peers.rs",
+    "old": "(1..=MAXIMUM_HOST_CHARS).contains(&host.len())",
+    "new": "!host.is_empty()",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_peers_web_address_is_an_origin_and_its_name_a_name"
+      ]
+    ]
+  },
+  "WU-R254-this-server-named-as-a-peer": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        if (own || !listed) && !details.is_empty() {",
+    "new": "        if !listed && !details.is_empty() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_peer_is_named_without_a_restart_and_only_admins_see_its_addresses"
+      ]
+    ]
+  },
+  "WU-R255-settings-too-long-to-read-back": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "    if text.len() as u64 > crate::config::MAXIMUM_CONFIGURATION_FILE_BYTES {",
+    "new": "    if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "accept_writes_through_no_link"
       ]
     ]
   }

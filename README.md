@@ -950,6 +950,32 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   }'
 ```
 
+#### The company's other servers (`meshPeers`)
+
+`meshPeers` lists every server this one syncs the company with
+(`p2p.bootstrapEndpointIds`, this server left out), connected or not. With
+P2P off it is empty.
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/graphql \
+  -H "X-Api-Key: $GL_NODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "{ meshPeers { id name webAddress addresses connected lastHeardFrom } }"
+  }'
+```
+
+| Field | What it is |
+|---|---|
+| `id` | The server's node id for this company |
+| `name`, `webAddress` | What this server's operator set for it with `setPeerDetails` ([Naming a company's servers](#naming-a-companys-servers-setpeerdetails)); `null` until set |
+| `addresses` | Where this server reaches it (`p2p.peerAddresses`). Only for an admin's key or the operator's: every other key gets `[]` |
+| `connected` | Connected now, or heard from within three sync intervals (`p2p.antiEntropyIntervalMilliseconds`; 15 s by default). A server that stops turns `false` within about that time; one that loses power or its network can take a little longer |
+| `lastHeardFrom` | When it last answered a sync, or sent a message on a connection of its own (RFC 3339, UTC). Kept in memory: `null` until it is heard from after this company starts here |
+
+`peers { id }` is unchanged: the gossip neighbours connected now. In a large
+mesh that can be fewer than the servers in sync.
+
 ---
 
 ## Configuration
@@ -1091,6 +1117,7 @@ signing node without it refuses to boot, and the refusal names that remedy.
 | `p2p.antiEntropySupplyBackoffSeconds` | `60` | When a peer's batch would not fit under the 64 MiB ledger cap, that peer's `Supply` is not applied again for this long (one warning per deferral). `5`–`3600` |
 | `p2p.listenPort` | `0` | UDP port the P2P endpoint listens on. `0` picks a new random port at every boot; set a fixed port on any node whose address other nodes list in `peerAddresses`, and open it (UDP) in the firewall |
 | `p2p.peerAddresses` | `{}` | Where allowlisted peers listen: `{ "<EndpointId>": ["host:port", …] }`, 1–16 addresses each, every key one of `bootstrapEndpointIds`; names re-resolved every 5 minutes (every 10 s until each has first resolved) — see [Relay mode](#relay-mode-p2prelaymode) |
+| `p2p.peerDetails` | `{}` | What this server calls its peers: `{ "<EndpointId>": { "name": "Miami office", "webAddress": "https://ledger2.example.com" } }`, set with `setPeerDetails` and shown by `meshPeers`. A malformed value is refused; an entry for a server not in `bootstrapEndpointIds` is passed over with a warning. Releases before 0.10.0 refuse the key — see [Naming a company's servers](#naming-a-companys-servers-setpeerdetails) |
 | `p2p.relayMode` | `"n0"` | `"n0"` (public Iroh relays and discovery), `"disabled"` (direct addresses only) or `"custom"` (the mesh's own relay, `relayUrl`, plus direct addresses; nothing goes to n0). Anything else is refused at boot — see [Relay mode](#relay-mode-p2prelaymode) |
 | `p2p.relayUrl` | unset | The mesh's own relay for `relayMode: "custom"`: `https://host[:port]` of an `iroh-relay` server, the same on every node; no user info, query or path. Refused with any other mode |
 | `p2p.swarmTopic` | `openledger/transactions` | Gossip topic (and, before `meshId` existed, the signature domain); required unique on a public bind. Same form as `meshId`: non-empty, no surrounding whitespace, ASCII letters, digits and `- _ . : /`, up to 128 bytes |
@@ -2347,6 +2374,40 @@ change runs at a time, to the end even if the request is cut short.
 Behind the installer's HTTPS proxy it is off until the operator turns it
 on (`openledger node-endpoint on`, optionally `--from` addresses only;
 OPERATIONS, *The node endpoint in a browser*).
+
+#### Naming a company's servers (`setPeerDetails`)
+
+On the node endpoint, the operator says what this server calls a company's
+peer and where that server's API is:
+
+```graphql
+mutation {
+  setPeerDetails(name: "acme", nodeId: "<the peer's id>",
+    peerName: "Miami office", webAddress: "https://ledger2.example.com") {
+    nodeId name webAddress
+  }
+}
+```
+
+- **It shows in `meshPeers` at once,** with no restart. It is kept in the
+  company's `ledger.json` as `p2p.peerDetails`.
+- **Each server has its own names.** They are not sent to the others, so set
+  them on each. A peer can't name itself: a compromised one could give an
+  address that collects people's keys.
+- **The two values replace what was there:** one left out is cleared.
+- **`peerName`** is 1 to 100 characters, with no control or invisible
+  characters. **`webAddress`** is `https://host` or `https://host:port` and
+  nothing after it (`http` only for localhost).
+- **Refused, with nothing written:** `NO_SUCH_LEDGER`; `NO_SUCH_PEER` (not
+  one of the company's peers, or this server itself); `INVALID_INPUT` (a bad value, a `ledger.json`
+  that does not load or is a link, or the `default` company, whose
+  `p2p.peerDetails` you edit in the config file). `WRITE_FAILED`: the file
+  could not be written.
+- **Going back to 0.9.0 or older:** those releases refuse a `ledger.json` with
+  `peerDetails`, and the company is not served. Clear every peer's details
+  first: clearing the last one takes the key out. Then check each company's
+  `ledger.json` (and the config file) and delete any `peerDetails` left, which
+  a peer taken off the list by hand leaves behind.
 
 ### Downloading the books as a Beancount file
 
