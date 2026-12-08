@@ -1141,10 +1141,14 @@ impl LedgerService {
 /// anything is stamped if it holds a control character or is blank, since it
 /// is written to the file as a quoted value like any other.
 /// `fields`, a record's own metadata (011 units 3 and 4), added to
-/// `metadata`: never `entered-by` or an envelope key, which the node writes.
+/// `metadata`: never `entered-by`, a correction's key (014) or an envelope
+/// key, which the node writes.
 fn add_own_keys(metadata: &mut Metadata, fields: Metadata) -> Result<(), ServiceError> {
     for (key, value) in fields {
-        if key == crate::access_record::ENTERED_BY || key.starts_with("openledger-") {
+        if key == crate::access_record::ENTERED_BY
+            || crate::corrections::NODE_KEYS.contains(&key.as_str())
+            || key.starts_with("openledger-")
+        {
             return Err(ServiceError::InvalidInput {
                 message: format!("a record's own metadata may not set `{key}`: the node writes it"),
             });

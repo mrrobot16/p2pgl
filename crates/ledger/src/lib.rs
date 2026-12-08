@@ -5,6 +5,7 @@ pub mod access_record;
 pub mod account_record;
 pub mod accounts;
 pub mod checkpoint;
+pub mod corrections;
 pub mod dag;
 pub mod error;
 pub mod file_watcher;

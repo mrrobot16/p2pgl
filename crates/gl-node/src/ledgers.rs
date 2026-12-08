@@ -168,7 +168,7 @@ async fn ledger_file(State(file): State<LedgerDownload>) -> Response {
     let (directives, metadata) = {
         let service = file.ledger.read().await;
         let directives: Vec<ledger::model::Directive> =
-            service.dag().directives().into_iter().cloned().collect();
+            service.current_directives().into_iter().cloned().collect();
         let metadata = crate::account_metadata::current(service.dag().account_metadata_records());
         (directives, metadata)
     };
@@ -1662,5 +1662,55 @@ mod tests {
             disposition.as_deref(),
             Some(r#"attachment; filename="default.bean""#)
         );
+    }
+
+    /// 014 unit 1: the download has the books as they are now: an entry
+    /// another server deleted isn't in it, nor is its reversal.
+    ///
+    /// Bug-catch: CO-R22 (the download made from every record).
+    #[tokio::test]
+    async fn a_deleted_entry_is_not_in_the_download() {
+        let (_directory, application, _default, acme, _ledgers) = node();
+        for query in [
+            r#"mutation { openAccount(name: "Assets:Bank", date: "2026-01-01") }"#,
+            r#"mutation { openAccount(name: "Income:Sales", date: "2026-01-01") }"#,
+            r#"mutation { appendTransaction(input: { date: "2026-01-15", narration: "Sale", postings: [
+                { account: "Assets:Bank", amount: { number: "10", currency: "USD" } },
+                { account: "Income:Sales", amount: { number: "-10", currency: "USD" } } ] }) { txid } }"#,
+        ] {
+            let (_, body) =
+                post(&application, "/ledgers/acme/graphql", Some(OPERATOR), query).await;
+            assert!(body["errors"].is_null(), "{body}");
+        }
+        let (_, _, _, text) =
+            download(&application, "/ledgers/acme/ledger.bean", Some(OPERATOR)).await;
+        assert!(text.contains("Sale\""), "{text}");
+        {
+            let mut service = acme.write().await;
+            let journal = service.read_model().journal(None, None, None, 1, 0);
+            let sale = journal[0].transaction_identifier.clone();
+            let mut reversal = ledger::corrections::reversal_of(
+                &journal[0].transaction,
+                &sale,
+                None,
+                &[],
+                "2026-12-08T10:00:00Z",
+            );
+            for (key, value) in [
+                ("openledger-author", "peer-remote"),
+                ("openledger-lamport", "20"),
+                ("openledger-parents", &sale),
+            ] {
+                reversal.metadata.insert(key.to_owned(), value.to_owned());
+            }
+            service
+                .insert_remote_directive(ledger::model::Directive::Transaction(reversal))
+                .expect("a peer's delete");
+        }
+        let (status, _, _, text) =
+            download(&application, "/ledgers/acme/ledger.bean", Some(OPERATOR)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(text.contains(" open Assets:Bank"), "{text}");
+        assert!(!text.contains(" * "), "{text}");
     }
 }

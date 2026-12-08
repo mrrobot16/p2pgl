@@ -1,0 +1,181 @@
+# Plan: editing and deleting entries (from intent.md, 2026-12-08)
+
+## What is written
+
+Every change adds ordinary Beancount transactions, signed and synced like any
+other. The node's own keys on them are part of the signed content, and a
+client or a typed line may not set them, as `entered-by` today.
+
+- **The replacement** (an edit only): the corrected entry, with
+  `replaces-txid`, the version it was made from, and `edit-order`, its
+  server's Lamport time. The envelope's own isn't covered by the txid, so two
+  servers could hold two.
+- **The reversal:** every line of the old version negated, on the old
+  version's date, with no tags or links. `reverses-txid` names the old
+  version, `replaced-by-txid` the replacement (none for a delete), and
+  `corrected-at` the time in UTC.
+
+The replacement is written first and the reversal after it, in one commit, and
+the reversal descends from the replacement. So a peer never takes the reversal
+without it, and **the reversal is what makes the change count**: a replacement
+alone is not shown or added up until its reversal arrives.
+
+A reversal that isn't exactly the old version negated, or names one the node
+doesn't hold, changes nothing and counts as an ordinary entry.
+
+## Which version is current
+
+An entry is its first version and everything that replaced it. Its **entry
+id** is the first version's txid. A version no change has reversed is *live*.
+Normally one is, or none (deleted). Two servers that changed one version
+before syncing leave two edits live: the highest by `edit-order`, then txid, is
+current. An edit against a delete leaves only the edit live, so it wins.
+
+The next change to such an entry lists the other live versions it saw
+(`settles-txids`, at most 64, replacements only), and they stop being live.
+Otherwise deleting the current one would bring the other back.
+
+This depends only on the set of records held, so every server agrees whatever
+order they arrive in. **The books are the current versions.** Reports,
+balances, `verify`'s assertions, the lists and the clean download use only
+those. The rule that an account can't close before its last posting still
+counts every record, since the file holds them all.
+
+## The API (a company's endpoint)
+
+```graphql
+type Mutation {
+  # A write key. `input` is the whole entry as it should be, not a patch.
+  editTransaction(txid: TxId!, input: TransactionInput!): AppendedTransaction!
+  # A write key. At most 100, each deleted or refused on its own.
+  deleteTransactions(items: [DeleteInput!]!): [TransactionDeletion!]!
+}
+input DeleteInput {
+  txid: TxId!
+  # A bank transaction: true leaves it out of the inbox for good.
+  excludeFromInbox: Boolean! = false
+}
+type TransactionDeletion {
+  txid: TxId!
+  ok: Boolean!
+  code: String
+  message: String
+  currentTxid: TxId        # with NOT_CURRENT
+}
+
+type Query {
+  # By the txid of any of its versions, so an old link finds the entry.
+  entryHistory(txid: TxId!): EntryHistory
+  # The latest deleted first.
+  deletedEntries(limit: Int! = 100, offset: Int! = 0): DeletedEntriesPage!
+  # journal and journalPage gain: includeCorrected: Boolean! = false
+}
+type EntryHistory {
+  entryId: TxId!
+  current: Transaction     # null: deleted
+  versions: [EntryVersion!]!
+  changes: [EntryChange!]!
+}
+type EntryVersion { transaction: Transaction!, current: Boolean! }
+type EntryChange {
+  kind: ChangeKind!        # EDITED or DELETED
+  from: TxId!
+  to: TxId                 # null: a delete
+  by: String
+  byName: String
+  at: String!              # UTC
+  applied: Boolean!        # false: another server's change won
+}
+type DeletedEntriesPage { total: Int!, entries: [EntryHistory!]! }
+
+extend type Transaction {
+  entryId: TxId!           # the same for life
+}
+```
+
+- **`register`'s row id** becomes `<ui-id or entryId>:<line>`: the same as
+  today for an entry never edited, and kept through edits.
+- **`transaction(txid)`** still answers exactly that version.
+- **`includeCorrected`** lists every record: old versions and reversals too.
+  `register` has no such argument, since its balance would not be the books'.
+- **`transactionAppended`** sends every record as it arrives, reversals too:
+  a sign to refetch, not a row to add.
+- **What a client can't send is kept:** an entry's keys other than `ui-`, and
+  those of a line whose account and amount stay the same.
+- **A retried edit** (the same `txid` and content) answers
+  `alreadyExisted: true` and writes nothing.
+- **Entering a deleted entry again:** `appendTransaction` with the very same
+  content, `ui-id` included, is refused (`ENTRY_DELETED`): it is a late retry.
+  Posting a bank transaction again is a new entry, with the node's own mark.
+
+| Code | When |
+|---|---|
+| `NO_SUCH_TRANSACTION` | no such txid |
+| `NOT_CURRENT` | edited or deleted since; `currentTxid` says the current version (null: deleted) |
+| `NOT_EDITABLE` | the txid is a reversal |
+| `BREAKS_BALANCE_ASSERTION` | an assertion that passes now would fail; the message names the account and date |
+| `BANK_LINE_CHANGED` | a bank transaction's date, bank line or `plaid-` link would change |
+| `BANK_NOT_CONNECTED` | a bank transaction can't go back to the inbox: pass `excludeFromInbox`, or connect the bank |
+| `ENTRY_DELETED` | `appendTransaction` with a deleted entry's very content |
+
+and every refusal `appendTransaction` has. `editTransaction` puts the code in
+`extensions.code` and `currentTxid` beside it.
+
+## Bank transactions
+
+- **An edit** keeps the `plaid-` link, so it stays posted.
+- **A delete** puts it back in the inbox. The inbox is on one server, and the
+  delete may be made on another, so the bank server works it out from the
+  books: a `plaid-` link whose entry is deleted and not excluded goes back to
+  waiting. Its details come from the entry's first version and the account's
+  mapping, so entries posted before 0.10.0 work too.
+- **Excluded for good** is written in the reversal, so every server knows, and
+  a later fetch doesn't bring it back.
+- **Plaid changed it after it was posted:** from 0.10.0 the bank server keeps
+  what Plaid sends for a posted transaction, and puts back that version. One
+  Plaid removed doesn't go back.
+- **`BANK_NOT_CONNECTED`** can only be judged on the bank server. Deleted on
+  another, with its bank gone, it returns once the account is mapped again.
+
+## Order of work
+1. **The fold** (`ledger`): which records are corrections, which version is
+   current, and the read model, `verify` and the clean download on current
+   versions. Removing an old version must not rescan the books.
+2. **The writes:** `editTransaction`, `deleteTransactions`, the refusals; both
+   records in one commit.
+3. **The history:** `entryId`, `entryHistory`, `deletedEntries`,
+   `includeCorrected`.
+4. **The bank feed:** the bank line kept, back to the inbox, excluded, Plaid's
+   later changes.
+5. **Several servers, and the release:** three real nodes, a conflict and a
+   restart; measured on 120,000 entries; `docs/OPERATIONS.md` *To 0.10.0*
+   (every server of a company upgraded before the first edit; going back to
+   0.9.0 shows the reversals as entries).
+
+## Risks
+- **Step 1 is the riskiest:** every report reads the read model, and a version
+  counted twice or not at all is a wrong balance. A test compares it, after
+  random changes in random order, with one built fresh, and with the plain sum
+  of every record where there is no conflict.
+- **An older server in the mesh** shows reversals as entries and counts a
+  conflict twice. The upgrade order is the only guard.
+- **A balance assertion** typed into the `.bean` can block an edit. Only the
+  operator can change it, by hand.
+
+## Alternatives rejected
+- **One entry that moves the difference:** can't fix a date or a payee.
+- **Marking an entry deleted with no reversal** (2026-11-24): plain Beancount
+  would still add it up.
+- **Reversal and replacement in one transaction:** one date, so an edit of the
+  date would change the wrong month.
+- **Each server repairing a conflict in the file:** each would write its own
+  repair, and those would need settling too.
+- **Edits as patches:** two people's half-changes could mix into an entry
+  neither of them saw.
+
+## Proof
+Each step's tests are the UI's calls, with revert checks for: a reversal that
+isn't exact, a replacement counted alone, the winner chosen by arrival order, a
+settled version coming back, an edit from an old version, a broken assertion
+let through, a deleted bank transaction still `ALREADY_BOOKED`, an excluded one
+fetched back. README, CHANGELOG, schema, curl and Insomnia with each step.

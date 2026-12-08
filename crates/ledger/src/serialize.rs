@@ -56,7 +56,8 @@ pub fn full_file_serialize(directives: &[Directive], leading_comments: &[String]
 }
 
 /// The books as a clean Beancount file (011 unit 8a): what an accountant or
-/// Beancount's `bean-check` reads, from `directives` (the served set).
+/// Beancount's `bean-check` reads, from `directives`: the served set, as the
+/// books are now ([`crate::service::LedgerService::current_directives`]).
 ///
 /// In the canonical order, without envelope metadata (`openledger-*` keys),
 /// and with what Beancount refuses or the books don't need taken out:
@@ -73,8 +74,9 @@ pub fn full_file_serialize(directives: &[Directive], leading_comments: &[String]
 /// - **One `commodity` per currency,** the first in canonical order (the
 ///   earliest).
 /// - **Left out:** access records (not books), account-metadata records
-///   (folded in above), and `document` directives (they name files the
-///   download doesn't carry).
+///   (folded in above), `document` directives (they name files the
+///   download doesn't carry), and a correction's keys (014: they name
+///   entries that aren't in it).
 pub fn clean_file_serialize(
     directives: &[&Directive],
     account_metadata: &std::collections::BTreeMap<String, Metadata>,
@@ -123,6 +125,13 @@ pub fn clean_file_serialize(
                 if event.event_type == crate::access_record::ACCESS_EVENT_TYPE
                     || event.event_type == crate::account_record::ACCOUNT_EVENT_TYPE => {}
             Directive::Document(_) => {}
+            Directive::Transaction(transaction) => {
+                let mut transaction = transaction.clone();
+                transaction
+                    .metadata
+                    .retain(|key, _| !crate::corrections::NODE_KEYS.contains(&key.as_str()));
+                kept.push(Directive::Transaction(transaction));
+            }
             other => kept.push((*other).clone()),
         }
     }

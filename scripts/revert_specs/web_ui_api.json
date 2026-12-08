@@ -861,8 +861,8 @@
   },
   "WU-R60-open-sets-node-keys": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "        if key == crate::access_record::ENTERED_BY || key.starts_with(\"openledger-\") {\n",
-    "new": "        if false && (key == crate::access_record::ENTERED_BY || key.starts_with(\"openledger-\")) {\n",
+    "old": "        if key == crate::access_record::ENTERED_BY\n            || crate::corrections::NODE_KEYS.contains(&key.as_str())\n            || key.starts_with(\"openledger-\")\n",
+    "new": "        if false && key.starts_with(\"openledger-\")\n",
     "runs": [
       [
         "-p",

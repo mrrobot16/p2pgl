@@ -28,6 +28,14 @@ break compatibility.
   `incomeStatement`'s answer, all from one read of the books. Past 1,000
   values or 20,000 account balances it is refused (`TOO_MANY_GROUPS`), never
   cut short. Weighed like `incomeStatements`. README *Income Statement by project or payee*.
+- **The books show an edited entry as it is now, and not a deleted one** (014
+  unit 1). An edit or a delete adds a reversal, and for an edit the corrected
+  entry, to the `.bean`; the journal, the registers, the reports, `verify` and
+  the download use the current version only. The mutations come with the next
+  units. Only the node writes `reverses-txid`, `replaced-by-txid`,
+  `replaces-txid`, `edit-order`, `settles-txids` and `corrected-at`: an entry
+  typed into the `.bean` with one is refused. README *Edited and deleted
+  entries*.
 
 ### Breaking
 

@@ -2181,4 +2181,4 @@ to commit. The commit hash is filled in once the maintainer has committed.
   WU-R202, WU-R265, WU-R267, LA-R4 and NL-R24, whose anchors moved.
 - **Gate:** `scripts/gate.sh` passed on the final state, run once this entry
   was written.
-- **Commit:** pending.
+- **Commit:** 5029440 (on 912301b).

@@ -2470,6 +2470,39 @@ mutation {
   `ledger.json` (and the config file) and delete any `peerDetails` left, which
   a peer taken off the list by hand leaves behind.
 
+### Edited and deleted entries
+
+The books show each entry as it is now (014). A change to an entry removes
+nothing from the `.bean`; it adds ordinary transactions:
+
+- **the reversal,** every line of the old version negated, on its date. Its
+  `reverses-txid` names that version, `replaced-by-txid` the corrected entry
+  (none for a delete), and `corrected-at` says when;
+- for an edit, **the corrected entry,** whose `replaces-txid` names the
+  version it was made from, and `edit-order` is its server's Lamport time.
+
+The journal, the registers, the reports, `verify`'s `balance` assertions and
+the download use the current version only. `transaction(txid)` still answers
+an old one, and an account still can't close before its last posting, old
+versions included.
+
+The reversal is what makes a change count: until it arrives, the old version
+stands. One that isn't exactly the old version negated is an ordinary entry.
+If two servers change one entry before they sync, every server settles on the
+same version: an edit wins over a delete, and of two edits the one with the
+higher `edit-order`. The next change to the entry names the version that lost
+(`settles-txids`), so it doesn't come back. Until then Beancount, reading the
+node's own file, can be off for that entry; the API and the download aren't.
+
+Only the node writes these six keys. An entry typed into the `.bean` with one
+is refused, as one with `entered-by` is. So if a repair has you remove an
+entry's `openledger-*` lines, remove these keys too, from the reversal and the
+corrected entry both: as ordinary entries they add up to the same balances.
+
+`transactionAppended` sends every record as it arrives, reversals and old
+versions included: take it as a sign to ask for the books again, not as a row
+to add. This version reads changes; the mutations that make them come next.
+
 ### Downloading the books as a Beancount file
 
 `GET /ledgers/<name>/ledger.bean` answers a company's books as a clean
@@ -2490,8 +2523,10 @@ the installer's HTTPS proxy, which forwards `/ledgers/*`, use
 It isn't the node's own file. It's made from the books as the node serves
 them (nothing quarantined), in the same order, and:
 
+- **with each entry as it is now:** no old versions, no reversals, no deleted
+  entries (*Edited and deleted entries*, above);
 - **without the node's envelope metadata** (the `openledger-*` keys:
-  signatures, authors, Lamport times);
+  signatures, authors, Lamport times) or the keys of an edit or a delete;
 - **with one `open` per account,** at its earliest date, allowing every
   currency any of its `open`s allowed, and carrying the account's current
   metadata (`updateAccount`'s), so an account opened earlier

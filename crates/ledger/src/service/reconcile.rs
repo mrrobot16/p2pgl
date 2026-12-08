@@ -600,6 +600,18 @@ impl LedgerService {
             );
             return FileAdoption::Refused;
         }
+        // 014: nor a correction's keys. A typed line could take an entry out
+        // of the books with none of the checks an edit or a delete makes.
+        if stamp.needs_stamp && crate::corrections::has_node_key(directive.metadata()) {
+            tally.refuse(
+                content_identifier,
+                format!(
+                    "an entry typed into the ledger file may not carry a correction's keys ({}): the node writes them when an entry is edited or deleted. Remove them; the entry is then an ordinary one",
+                    crate::corrections::NODE_KEYS.join(", ")
+                ),
+            );
+            return FileAdoption::Refused;
+        }
 
         // Validate transactions (I1–I3, I9).
         //

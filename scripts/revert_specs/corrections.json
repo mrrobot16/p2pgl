@@ -1,0 +1,453 @@
+{
+  "CO-R1-a-replacement-counted-alone": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "&& (self.brought_in.contains(identifier) ||",
+    "new": "&& (!identifier.is_empty() ||",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_edit_shows_the_replacement_and_a_delete_nothing"
+      ]
+    ]
+  },
+  "CO-R2-a-reversal-shown": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "                counts.insert(reversal.clone(), false);\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_edit_shows_the_replacement_and_a_delete_nothing"
+      ]
+    ]
+  },
+  "CO-R3-an-old-version-still-counted": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "if self.reversed.contains(identifier) {",
+    "new": "if false && self.reversed.contains(identifier) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_edit_shows_the_replacement_and_a_delete_nothing"
+      ],
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_are_each_entry_as_it_was_last_left"
+      ]
+    ]
+  },
+  "CO-R4-any-reversal-taken": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "(replaced && is_exact(record, version))",
+    "new": "(replaced && (is_exact(record, version) || true))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_reversal_that_is_not_exact_is_an_ordinary_entry"
+      ]
+    ]
+  },
+  "CO-R5-another-entrys-replacement-taken": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "is_version(replacement) && replacement.metadata.get(REPLACES) == Some(identifier)",
+    "new": "is_version(replacement)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_reversal_that_is_not_exact_is_an_ordinary_entry"
+      ]
+    ]
+  },
+  "CO-R6-a-reversal-taken-for-a-version": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "    !record.metadata.contains_key(REVERSES)\n",
+    "new": "    record.metadata.len() < usize::MAX\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_reversal_that_is_not_exact_is_an_ordinary_entry"
+      ],
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_depend_on_the_records_and_not_on_their_order"
+      ]
+    ]
+  },
+  "CO-R7-the-winner-not-the-latest": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "match self.live.get(&entry).and_then(BTreeSet::last) {",
+    "new": "match self.live.get(&entry).and_then(BTreeSet::first) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "two_servers_changes_leave_one_current_version"
+      ]
+    ]
+  },
+  "CO-R8-a-settled-version-comes-back": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "        !self.settled.contains(identifier)\n",
+    "new": "        (!self.settled.contains(identifier) || true)\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "two_servers_changes_leave_one_current_version"
+      ]
+    ]
+  },
+  "CO-R9-the-winner-by-the-envelopes-lamport": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "    version.metadata.get(EDIT_ORDER)?.parse().ok()",
+    "new": "    version.lamport_clock()",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_envelopes_lamport_time_does_not_choose_the_current_version"
+      ]
+    ]
+  },
+  "CO-R10-a-sum-keeps-what-was-taken-back": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        if partial.count == 0 {\n            self.partials.remove(index);",
+    "new": "        if false {\n            self.partials.remove(index);",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_are_each_entry_as_it_was_last_left"
+      ]
+    ]
+  },
+  "CO-R11-the-register-reads-old-versions": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            .filter(|entry| entry.counted)\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_are_each_entry_as_it_was_last_left"
+      ]
+    ]
+  },
+  "CO-R12-the-assertion-sweep-reads-old-versions": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        order.retain(|&index| self.transactions[index].counted);\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_are_each_entry_as_it_was_last_left"
+      ]
+    ]
+  },
+  "CO-R13-the-reports-read-old-versions": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        for indexed in self.counted() {\n            if !included",
+    "new": "        for indexed in &self.transactions {\n            if !included",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_are_each_entry_as_it_was_last_left"
+      ]
+    ]
+  },
+  "CO-R14-an-account-with-nothing-left-listed": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    && identifiers.iter().any(|identifier| self.counts(identifier))",
+    "new": "                    && !identifiers.is_empty()",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_are_each_entry_as_it_was_last_left"
+      ]
+    ]
+  },
+  "CO-R15-an-entrys-versions-not-joined": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "        self.joined.insert(from, to);\n",
+    "new": "        let _ = from;\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_depend_on_the_records_and_not_on_their_order"
+      ]
+    ]
+  },
+  "CO-R16-a-late-old-version-not-looked-at": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "for named_by in [&self.reversals, &self.edits] {",
+    "new": "for named_by in [&self.edits] {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_depend_on_the_records_and_not_on_their_order"
+      ],
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_edit_shows_the_replacement_and_a_delete_nothing"
+      ]
+    ]
+  },
+  "CO-R17-each-change-rescans-the-books": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "    fn correct(&mut self, transaction_identifier: &str, transaction: &Transaction) {\n",
+    "new": "    fn correct(&mut self, transaction_identifier: &str, transaction: &Transaction) {\n        if crate::corrections::has_node_key(&transaction.metadata) {\n            std::hint::black_box(self.sums_where(None, |_| true).len());\n        }\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_correction_does_not_rescan_the_books"
+      ]
+    ]
+  },
+  "CO-R18-old-versions-among-the-current-directives": {
+    "file": "crates/ledger/src/service/access.rs",
+    "old": "|| self.read_model.counts(identifier)",
+    "new": "|| !identifier.is_empty()",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_peers_edit_is_in_the_books_after_a_restart"
+      ]
+    ]
+  },
+  "CO-R19-correction-keys-in-the-clean-file": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": ".retain(|key, _| !crate::corrections::NODE_KEYS.contains(&key.as_str()));",
+    "new": ".retain(|key, _| !key.is_empty());",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_peers_edit_is_in_the_books_after_a_restart"
+      ]
+    ]
+  },
+  "CO-R20-a-client-sets-a-corrections-key": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "            || crate::corrections::NODE_KEYS.contains(&key.as_str())\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "only_the_node_writes_a_corrections_keys"
+      ]
+    ]
+  },
+  "CO-R21-a-typed-line-sets-a-corrections-key": {
+    "file": "crates/ledger/src/service/reconcile.rs",
+    "old": "if stamp.needs_stamp && crate::corrections::has_node_key(directive.metadata()) {",
+    "new": "if false && crate::corrections::has_node_key(directive.metadata()) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "only_the_node_writes_a_corrections_keys"
+      ]
+    ]
+  },
+  "CO-R22-the-download-made-from-every-record": {
+    "file": "crates/gl-node/src/ledgers.rs",
+    "old": "service.current_directives().into_iter().cloned().collect();",
+    "new": "service.dag().directives().into_iter().cloned().collect();",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_deleted_entry_is_not_in_the_download"
+      ]
+    ]
+  },
+  "CO-R23-the-journal-lists-old-versions": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "let matching = || self.counted().filter(|indexed| filter.keeps(indexed));",
+    "new": "let matching = || {\n            self.transactions\n                .iter()\n                .filter(|indexed| filter.keeps(indexed))\n        };",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_edit_shows_the_replacement_and_a_delete_nothing"
+      ]
+    ]
+  },
+  "CO-R24-the-grouped-report-reads-old-versions": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        for indexed in self.counted() {\n            let transaction = &indexed.transaction;",
+    "new": "        for indexed in &self.transactions {\n            let transaction = &indexed.transaction;",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_are_each_entry_as_it_was_last_left"
+      ]
+    ]
+  },
+  "CO-R25-the-period-reports-read-old-versions": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        for indexed in self.counted() {\n            let date = indexed.transaction.date;",
+    "new": "        for indexed in &self.transactions {\n            let date = indexed.transaction.date;",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_are_each_entry_as_it_was_last_left"
+      ]
+    ]
+  },
+  "CO-R26-another-cost-taken": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "                    && own.cost == old.cost\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_reversal_that_is_not_exact_is_an_ordinary_entry"
+      ]
+    ]
+  },
+  "CO-R27-another-price-taken": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "                    && own.price == old.price\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_reversal_that_is_not_exact_is_an_ordinary_entry"
+      ]
+    ]
+  },
+  "CO-R28-every-settled-name-taken": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": ".take(MAXIMUM_SETTLED)",
+    "new": ".take(usize::MAX)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_reversal_settles_a_few_replacements_only"
+      ]
+    ]
+  },
+  "CO-R29-an-unedited-entry-settled": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "            return true;\n",
+    "new": "            return !self.settled.contains(identifier);\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_reversal_settles_a_few_replacements_only"
+      ]
+    ]
+  },
+  "CO-R30-a-late-replacement-not-looked-at": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "for named_by in [&self.reversals, &self.edits] {",
+    "new": "for named_by in [&self.reversals] {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_books_depend_on_the_records_and_not_on_their_order"
+      ]
+    ]
+  },
+  "CO-R31-each-record-walks-its-entry": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "        let mut counts = BTreeMap::new();\n",
+    "new": "        let mut counts = BTreeMap::new();\n        let mut back = identifier.to_owned();\n        while let Some(older) = held(&back).and_then(|record| record.metadata.get(REPLACES)) {\n            back = older.clone();\n        }\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_record_costs_the_same_however_large_its_entry_is"
+      ]
+    ]
+  }
+}

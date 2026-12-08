@@ -36,6 +36,21 @@ impl LedgerService {
 
     // ── Accessors ────────────────────────────────────────────────────────
 
+    /// Every directive of the books as they are now (014): all but entries'
+    /// old versions and the reversals of them ([`crate::corrections`]).
+    pub fn current_directives(&self) -> Vec<&Directive> {
+        self.dag
+            .content_identifiers()
+            .into_iter()
+            .filter_map(|identifier| Some((identifier, self.dag.get(identifier)?)))
+            .filter(|(identifier, directive)| {
+                !matches!(directive, Directive::Transaction(_))
+                    || self.read_model.counts(identifier)
+            })
+            .map(|(_, directive)| directive)
+            .collect()
+    }
+
     /// The underlying DAG (for queries and read model).
     pub fn dag(&self) -> &LedgerDag {
         &self.dag

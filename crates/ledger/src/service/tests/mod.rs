@@ -7,6 +7,7 @@ mod account_record;
 mod authoring;
 mod boot;
 mod commit;
+mod corrections;
 mod entry_metadata;
 mod label_record;
 mod lamport;

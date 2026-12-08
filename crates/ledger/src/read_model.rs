@@ -27,6 +27,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::corrections::Corrections;
 use crate::hash::compute_content_identifier;
 use crate::model::*;
 use crate::validate::amount_within_cap;
@@ -238,6 +239,9 @@ pub struct BatchedBalances {
 pub struct IndexedTransaction {
     pub transaction_identifier: String,
     pub transaction: Transaction,
+    /// Whether it is in the books as they are now (014): not an entry's old
+    /// version, nor the reversal of one ([`crate::corrections`]).
+    counted: bool,
 }
 
 /// The order every node shows transactions in: date, then lamport (none
@@ -384,6 +388,26 @@ impl ExactSum {
                     sum: mantissa,
                 },
             ),
+        }
+    }
+
+    /// Take back one amount added before (014), as if it never was: the
+    /// partials, and so the sum's spelling, are those of the amounts left.
+    /// Past the out-of-range verdict, which no real ledger reaches, the
+    /// verdict stays.
+    fn take_back(&mut self, number: Decimal) {
+        let scale = number.scale() as u8;
+        let Ok(index) = self
+            .partials
+            .binary_search_by_key(&scale, |partial| partial.scale)
+        else {
+            return;
+        };
+        let partial = &mut self.partials[index];
+        partial.sum -= number.mantissa();
+        partial.count -= 1;
+        if partial.count == 0 {
+            self.partials.remove(index);
         }
     }
 
@@ -1076,6 +1100,8 @@ pub struct ReadModel {
     /// ([`crate::limits::MAXIMUM_AMOUNT_MAGNITUDE`]); informational — see
     /// [`Self::over_cap_posting_count`].
     over_cap_postings: usize,
+    /// What names an older version of an entry (014).
+    corrections: Corrections,
 }
 
 impl ReadModel {
@@ -1089,6 +1115,7 @@ impl ReadModel {
             account_postings: HashMap::new(),
             posting_dates: HashMap::new(),
             over_cap_postings: 0,
+            corrections: Corrections::default(),
         };
 
         // Sort directives by canonical order for consistent processing.
@@ -1117,6 +1144,19 @@ impl ReadModel {
         }
 
         model
+    }
+
+    /// Whether the record is in the books as they are now (014): not an
+    /// entry's old version, nor the reversal of one.
+    pub fn counts(&self, transaction_identifier: &str) -> bool {
+        self.transaction(transaction_identifier)
+            .is_some_and(|indexed| indexed.counted)
+    }
+
+    /// The transactions in the books as they are now (014), in the vector's
+    /// order.
+    fn counted(&self) -> impl DoubleEndedIterator<Item = &IndexedTransaction> {
+        self.transactions.iter().filter(|indexed| indexed.counted)
     }
 
     /// Index a single directive into the read model (for incremental updates).
@@ -1168,6 +1208,7 @@ impl ReadModel {
             let indexed = IndexedTransaction {
                 transaction_identifier: transaction_identifier.clone(),
                 transaction: transaction.clone(),
+                counted: true,
             };
             if self
                 .transactions
@@ -1180,6 +1221,39 @@ impl ReadModel {
             self.transaction_identifier_index
                 .insert(transaction_identifier.clone(), index);
             self.transactions.push(indexed);
+            self.correct(&transaction_identifier, transaction);
+        }
+    }
+
+    /// Count what `transaction`, just indexed, brings into the books as they
+    /// are now (014), and take back what it takes out: nothing, for an entry
+    /// no correction names.
+    fn correct(&mut self, transaction_identifier: &str, transaction: &Transaction) {
+        let (transactions, index) = (&self.transactions, &self.transaction_identifier_index);
+        let held = |identifier: &str| Some(&transactions[*index.get(identifier)?].transaction);
+        let counts = self
+            .corrections
+            .arrived(transaction_identifier, transaction, &held);
+        for (identifier, counts) in counts {
+            let Some(&index) = self.transaction_identifier_index.get(&identifier) else {
+                continue;
+            };
+            let indexed = &mut self.transactions[index];
+            if indexed.counted == counts {
+                continue;
+            }
+            indexed.counted = counts;
+            for posting in &indexed.transaction.postings {
+                let Some(amount) = &posting.amount else {
+                    continue;
+                };
+                if counts {
+                    let balances = self.account_balances.entry(posting.account.clone());
+                    add_to(balances.or_default(), amount);
+                } else {
+                    take_back(&mut self.account_balances, &posting.account, amount);
+                }
+            }
         }
     }
 
@@ -1483,7 +1557,7 @@ impl ReadModel {
         let mut named: BTreeMap<&str, AccountSums<'_>> = BTreeMap::new();
         let mut unnamed: AccountSums<'_> = HashMap::new();
         let mut rows = 0usize;
-        for indexed in &self.transactions {
+        for indexed in self.counted() {
             let transaction = &indexed.transaction;
             if transaction.date < from || transaction.date > to {
                 continue;
@@ -1622,11 +1696,7 @@ impl ReadModel {
         limit: usize,
         offset: usize,
     ) -> JournalPage<'_> {
-        let matching = || {
-            self.transactions
-                .iter()
-                .filter(|indexed| filter.keeps(indexed))
-        };
+        let matching = || self.counted().filter(|indexed| filter.keeps(indexed));
         // In order already (the usual case): the page straight off the
         // vector, nothing collected but the page, and the total a count.
         // Otherwise the matching entries are sorted first.
@@ -1730,12 +1800,13 @@ impl ReadModel {
     pub fn accounts_with_lines_under(&self, account: &str) -> Vec<&str> {
         let mut accounts: Vec<&str> = self
             .account_postings
-            .keys()
-            .map(String::as_str)
-            .filter(|name| {
+            .iter()
+            .filter(|(name, identifiers)| {
                 name.strip_prefix(account)
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+                    && identifiers.iter().any(|identifier| self.counts(identifier))
             })
+            .map(|(name, _)| name.as_str())
             .collect();
         // By part: `-` and digits sort before `:`, so plain text order would
         // put `Income:Sales-Online` between `Income:Sales` and its own
@@ -1772,6 +1843,7 @@ impl ReadModel {
             .iter()
             .filter(|identifier| seen.insert(identifier.as_str()))
             .filter_map(|identifier| self.transaction(identifier))
+            .filter(|entry| entry.counted)
             .collect();
         entries.sort_by(|first, second| display_order(first, second));
         // The same per-scale sum every report folds (T76), so a row's figure is
@@ -1982,7 +2054,7 @@ impl ReadModel {
         }
     }
 
-    /// Number of indexed transactions.
+    /// Number of indexed transactions, every version and reversal included.
     pub fn transaction_count(&self) -> usize {
         self.transactions.len()
     }
@@ -2024,7 +2096,8 @@ impl ReadModel {
 
     // ── Internal helpers ─────────────────────────────────────────────────
 
-    /// Indices into [`Self::transactions`], ascending by transaction date (M-23).
+    /// Indices into [`Self::transactions`] of those counted (014), ascending by
+    /// transaction date (M-23).
     ///
     /// [`Self::build`] leaves the vector sorted by `(date, lamport, txid)`, but
     /// [`Self::index_directive`] — the incremental path every insert uses —
@@ -2047,6 +2120,7 @@ impl ReadModel {
         if !already_sorted {
             order.sort_by_key(|&index| self.transactions[index].transaction.date);
         }
+        order.retain(|&index| self.transactions[index].counted);
         order
     }
 
@@ -2064,7 +2138,7 @@ impl ReadModel {
     ) -> HashMap<&str, ExactBalances> {
         let mut sums: HashMap<&str, ExactBalances> = HashMap::new();
 
-        for indexed in &self.transactions {
+        for indexed in self.counted() {
             if !included(indexed.transaction.date) {
                 continue;
             }
@@ -2087,7 +2161,7 @@ impl ReadModel {
         cuts.dedup();
         let width = (cuts.len() + 1).next_power_of_two();
         let mut nodes: Vec<AccountSums<'_>> = vec![HashMap::new(); 2 * width];
-        for indexed in &self.transactions {
+        for indexed in self.counted() {
             let date = indexed.transaction.date;
             let leaf = &mut nodes[width + cuts.partition_point(|cut| *cut <= date)];
             for posting in &indexed.transaction.postings {
@@ -2200,6 +2274,27 @@ fn add_to(balances: &mut ExactBalances, amount: &Amount) {
             sum.add(amount.number);
             balances.insert(amount.currency.clone(), sum);
         }
+    }
+}
+
+/// Take `amount` back out of an account's sums (014). A currency, and an
+/// account, with no amount left goes too, as if it had never had one.
+fn take_back(
+    account_balances: &mut HashMap<String, ExactBalances>,
+    account: &str,
+    amount: &Amount,
+) {
+    let Some(balances) = account_balances.get_mut(account) else {
+        return;
+    };
+    if let Some(sum) = balances.get_mut(&amount.currency) {
+        sum.take_back(amount.number);
+        if sum.partials.is_empty() && !sum.out_of_range {
+            balances.remove(&amount.currency);
+        }
+    }
+    if balances.is_empty() {
+        account_balances.remove(account);
     }
 }
 

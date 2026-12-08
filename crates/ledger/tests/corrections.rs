@@ -1,0 +1,661 @@
+//! Which version of an entry is current, and that every reader of the books
+//! uses only that one (`docs/build-log/014-corrections`, unit 1).
+
+use chrono::NaiveDate;
+use ledger::corrections::{
+    reversal_of, EDIT_ORDER, MAXIMUM_SETTLED, NODE_KEYS, REPLACED_BY, REPLACES, REVERSES, SETTLES,
+};
+use ledger::hash::compute_content_identifier;
+use ledger::model::{
+    Amount, CostSpecification, Directive, Flag, Metadata, Posting, PriceSpecification, Transaction,
+};
+use ledger::read_model::{CashFlowGroup, GroupLimits, JournalFilter, ReadModel, ReportGrouping};
+use proptest::prelude::*;
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use std::collections::BTreeMap;
+
+const ACCOUNTS: [&str; 5] = [
+    "Assets:Bank",
+    "Assets:Bank:Savings",
+    "Expenses:Food",
+    "Expenses:Rent",
+    "Income:Sales",
+];
+
+const AT: &str = "2026-03-01T10:00:00Z";
+
+fn day(day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 1, day).expect("a day of January")
+}
+
+/// `number` from `from` to `to`, named `name`, at `lamport`.
+fn entry(name: &str, on: u32, from: &str, to: &str, number: Decimal, lamport: u64) -> Transaction {
+    let line = |account: &str, number: Decimal| Posting {
+        account: account.to_owned(),
+        amount: Some(Amount {
+            number,
+            currency: "USD".to_owned(),
+        }),
+        cost: None,
+        price: None,
+        metadata: Metadata::new(),
+    };
+    let entry = Transaction {
+        date: day(on),
+        flag: Flag::Complete,
+        payee: Some(format!("payee of {name}")),
+        narration: Some(name.to_owned()),
+        tags: vec![],
+        links: vec![format!("link-{name}")],
+        postings: vec![line(to, number), line(from, -number)],
+        metadata: Metadata::new(),
+    };
+    at(entry, lamport)
+}
+
+fn lunch(name: &str, number: Decimal, lamport: u64) -> Transaction {
+    entry(name, 10, "Assets:Bank", "Expenses:Food", number, lamport)
+}
+
+fn at(mut transaction: Transaction, lamport: u64) -> Transaction {
+    let metadata = &mut transaction.metadata;
+    metadata.insert("openledger-lamport".to_owned(), lamport.to_string());
+    transaction
+}
+
+fn identifier(transaction: &Transaction) -> String {
+    compute_content_identifier(&Directive::Transaction(transaction.clone()))
+}
+
+/// `replacement` of `version`, its order its Lamport time, as the node writes.
+fn replacing(mut replacement: Transaction, version: &Transaction) -> Transaction {
+    let order = replacement.lamport_clock().unwrap_or_default();
+    let metadata = &mut replacement.metadata;
+    metadata.insert(EDIT_ORDER.to_owned(), order.to_string());
+    metadata.insert(REPLACES.to_owned(), identifier(version));
+    replacement
+}
+
+/// The reversal of `version`, for `replacement` or a delete.
+fn reversing(
+    version: &Transaction,
+    replacement: Option<&Transaction>,
+    settles: &[&Transaction],
+    lamport: u64,
+) -> Transaction {
+    let settles: Vec<String> = settles.iter().map(|other| identifier(other)).collect();
+    let replacement = replacement.map(identifier);
+    let reversal = reversal_of(
+        version,
+        &identifier(version),
+        replacement.as_deref(),
+        &settles,
+        AT,
+    );
+    at(reversal, lamport)
+}
+
+fn directives(records: &[Transaction]) -> Vec<Directive> {
+    records
+        .iter()
+        .cloned()
+        .map(Directive::Transaction)
+        .collect()
+}
+
+/// The model `records` make, the same in every order they can arrive in
+/// (every rotation, and each reversed) and built at once.
+fn model(records: &[Transaction]) -> ReadModel {
+    let built = ReadModel::build(&directives(records));
+    for first in 0..records.len() {
+        let mut order = directives(records);
+        order.rotate_left(first);
+        for _ in 0..2 {
+            let mut live = ReadModel::default();
+            for directive in &order {
+                live.index_directive(directive);
+            }
+            assert_eq!(books(&live), books(&built), "from record {first}");
+            order.reverse();
+        }
+    }
+    built
+}
+
+fn names(model: &ReadModel) -> Vec<String> {
+    let journal = model.journal(None, None, None, usize::MAX, 0);
+    journal
+        .iter()
+        .map(|indexed| indexed.transaction.narration.clone().unwrap_or_default())
+        .collect()
+}
+
+/// Everything the books answer, by every reader, with no txid in it.
+fn books(model: &ReadModel) -> Vec<String> {
+    let mut answers = vec![
+        format!("{:?}", names(model)),
+        format!("{:?}", model.trial_balance(day(31))),
+        format!("{:?}", model.trial_balance(day(10))),
+        format!("{:?}", model.balance_sheet(day(15))),
+        format!("{:?}", model.income_statement(day(5), day(20))),
+    ];
+    let limits = GroupLimits {
+        groups: 1_000,
+        rows: 1_000,
+    };
+    let by_payee =
+        model.try_grouped_income_statement(day(1), day(31), ReportGrouping::Payee, limits);
+    answers.push(format!("{by_payee:?}"));
+    let cash_flow = model.try_cash_flow_statements(&[(day(5), day(20))], |account| {
+        if account == "Assets:Bank" {
+            CashFlowGroup::Cash
+        } else {
+            CashFlowGroup::Operating
+        }
+    });
+    answers.push(format!("{cash_flow:?}"));
+    for account in ACCOUNTS {
+        let on_account = JournalFilter {
+            account: Some(account),
+            ..JournalFilter::default()
+        };
+        answers.push(format!(
+            "{account}: {:?} {:?} {:?} {}",
+            model.account_balance(account, None),
+            model.account_balance(account, Some(day(12))),
+            model.accounts_with_lines_under(account),
+            model.journal_page(&on_account, true, 3, 0).total,
+        ));
+        for line in model.try_register_lines(account).expect("in range") {
+            answers.push(format!(
+                "{account}: {:?} {} {:?}",
+                line.transaction.narration, line.posting_index, line.balance
+            ));
+        }
+    }
+    let queries: Vec<(&str, NaiveDate)> = ACCOUNTS.map(|account| (account, day(14))).to_vec();
+    answers.push(format!("{:?}", model.balances_at_dates(&queries)));
+    answers
+}
+
+/// The books `model` should answer: its journal's entries alone, as if each
+/// had been entered once and never changed.
+fn entered_once(model: &ReadModel) -> Vec<String> {
+    let journal = model.journal(None, None, None, usize::MAX, 0);
+    let entries: Vec<Transaction> = journal
+        .iter()
+        .map(|indexed| {
+            let mut transaction = indexed.transaction.clone();
+            let metadata = &mut transaction.metadata;
+            metadata.retain(|key, _| !NODE_KEYS.contains(&key.as_str()));
+            transaction
+        })
+        .collect();
+    books(&ReadModel::build(&directives(&entries)))
+}
+
+/// The txids that count among `records`, by the rules as
+/// `ledger::corrections` states them, read over the whole set at once.
+fn counted_by_the_rules(records: &[Directive]) -> Vec<String> {
+    let held: BTreeMap<String, &Transaction> = records
+        .iter()
+        .filter_map(|record| match record {
+            Directive::Transaction(transaction) => Some((identifier(transaction), transaction)),
+            _ => None,
+        })
+        .collect();
+    let key = |record: &Transaction, key: &str| record.metadata.get(key).cloned();
+    let version = |name: &str| {
+        let record = held.get(name).copied();
+        record.filter(|record| key(record, REVERSES).is_none())
+    };
+    let older = |name: &str| {
+        let older = key(version(name)?, REPLACES)?;
+        version(&older).map(|_| older)
+    };
+    let effective: Vec<&Transaction> = held
+        .values()
+        .copied()
+        .filter(|record| {
+            let Some(named) = key(record, REVERSES) else {
+                return false;
+            };
+            let exact = version(&named).is_some_and(|old| {
+                let exact = reversal_of(old, "", None, &[], "");
+                (exact.date, exact.postings) == (record.date, record.postings.clone())
+            });
+            let replacement = key(record, REPLACED_BY);
+            exact && replacement.is_none_or(|name| older(&name) == Some(named))
+        })
+        .collect();
+    let says = |name: &str, value: &str| {
+        effective
+            .iter()
+            .filter_map(|record| key(record, name))
+            .any(|named| named.split(' ').any(|named| named == value))
+    };
+    let mut current: BTreeMap<String, (Option<u64>, String)> = BTreeMap::new();
+    let mut counted = Vec::new();
+    for (name, record) in &held {
+        if key(record, REVERSES).is_some() {
+            if !effective.iter().any(|other| identifier(other) == *name) {
+                counted.push(name.clone());
+            }
+            continue;
+        }
+        let replacement = key(record, REPLACES).is_some();
+        if says(REVERSES, name)
+            || (replacement && says(SETTLES, name))
+            || (older(name).is_some() && !says(REPLACED_BY, name))
+        {
+            continue;
+        }
+        let mut first = name.clone();
+        while let Some(version) = older(&first) {
+            first = version;
+        }
+        let order = key(record, EDIT_ORDER).and_then(|order| order.parse().ok());
+        let place = (order, name.clone());
+        let latest = current.entry(first).or_insert_with(|| place.clone());
+        *latest = place.max(latest.clone());
+    }
+    counted.extend(current.into_values().map(|(_, name)| name));
+    counted.sort();
+    counted
+}
+
+/// An edit shows the replacement and not the old version or the reversal; a
+/// delete shows nothing. A replacement whose reversal hasn't arrived isn't
+/// shown, and one whose old version isn't held is an ordinary entry. The old
+/// version stays readable by its txid, and still binds an account's `close`.
+///
+/// Bug-catch: CO-R1 (a replacement counted alone), CO-R2 (a reversal shown),
+/// CO-R3 (an old version still counted), CO-R23 (the journal listing it).
+#[test]
+fn an_edit_shows_the_replacement_and_a_delete_nothing() {
+    let first = lunch("first", dec!(10), 1);
+    let second = replacing(lunch("second", dec!(12.50), 2), &first);
+    let edit = reversing(&first, Some(&second), &[], 3);
+    let delete = reversing(&second, None, &[], 4);
+
+    let half = model(&[first.clone(), second.clone()]);
+    assert_eq!(names(&half), ["first"], "the edit's reversal isn't here");
+    assert_eq!(names(&model(std::slice::from_ref(&second))), ["second"]);
+
+    let edited = model(&[first.clone(), second.clone(), edit.clone()]);
+    assert_eq!(names(&edited), ["second"]);
+    assert!(edited.transaction(&identifier(&first)).is_some());
+    assert!(!edited.counts(&identifier(&first)));
+
+    let deleted = model(&[first, second, edit, delete]);
+    assert_eq!(names(&deleted), Vec::<String>::new());
+    assert!(deleted.trial_balance(day(31)).rows.is_empty());
+    assert_eq!(deleted.latest_posting_date("Assets:Bank"), Some(day(10)));
+}
+
+/// A reversal that isn't exactly the old version negated changes nothing and
+/// is an ordinary entry: another cost, price, amount, account, date or
+/// currency, a line fewer. So is one naming a replacement made from another entry, a reversal
+/// of a reversal, and a replacement of one.
+///
+/// Bug-catch: CO-R4 (any reversal taken), CO-R5 (another entry's replacement
+/// taken), CO-R6 (a reversal taken for a version), CO-R26 (another cost
+/// taken), CO-R27 (another price taken).
+#[test]
+fn a_reversal_that_is_not_exact_is_an_ordinary_entry() {
+    let first = lunch("first", dec!(10), 1);
+    let other = entry("other", 10, "Assets:Bank", "Expenses:Rent", dec!(7), 2);
+    let exact = reversing(&first, None, &[], 3);
+    let changes: [fn(&mut Transaction); 7] = [
+        |reversal| {
+            reversal.postings[0].cost = Some(CostSpecification {
+                amount: None,
+                date: None,
+            });
+        },
+        |reversal| {
+            let price = reversal.postings[1].amount.clone().expect("one");
+            reversal.postings[0].price = Some(PriceSpecification::Unit(price));
+        },
+        |reversal| reversal.postings[0].amount.as_mut().expect("one").number += dec!(0.01),
+        |reversal| reversal.postings[0].account = "Expenses:Rent".to_owned(),
+        |reversal| reversal.date = day(11),
+        |reversal| reversal.postings[1].amount.as_mut().expect("one").currency = "EUR".to_owned(),
+        |reversal| {
+            reversal.postings.pop();
+        },
+    ];
+    for (index, change) in changes.iter().enumerate() {
+        let mut inexact = exact.clone();
+        change(&mut inexact);
+        let changed = model(&[first.clone(), inexact]);
+        assert_eq!(names(&changed), ["first", "Reversal"], "change {index}");
+        assert_eq!(books(&changed), entered_once(&changed), "change {index}");
+    }
+
+    let of_other = replacing(lunch("of other", dec!(8), 4), &other);
+    let stolen = reversing(&first, Some(&of_other), &[], 5);
+    let books_with = model(&[first.clone(), other, of_other, stolen]);
+    assert_eq!(names(&books_with), ["first", "other", "Reversal"]);
+
+    let undone = reversing(&exact, None, &[], 6);
+    let replaced = replacing(lunch("of a reversal", dec!(9), 7), &exact);
+    assert_eq!(
+        names(&model(&[first, exact, undone, replaced])),
+        ["Reversal", "of a reversal"],
+        "the delete stands"
+    );
+}
+
+/// Two servers change one version before they sync. An edit wins over a
+/// delete; of two edits, the later by its order number, however they arrive. The
+/// next change settles the other, so a delete then deletes the entry. One
+/// that didn't see the other leaves it.
+///
+/// Bug-catch: CO-R7 (the winner not the latest), CO-R8 (a settled version
+/// coming back).
+#[test]
+fn two_servers_changes_leave_one_current_version() {
+    let first = lunch("first", dec!(10), 1);
+    let ours = replacing(lunch("ours", dec!(11), 9), &first);
+    let theirs = replacing(lunch("theirs", dec!(12), 10), &first);
+    let our_edit = reversing(&first, Some(&ours), &[], 11);
+    let their_edit = reversing(&first, Some(&theirs), &[], 12);
+    let delete = reversing(&first, None, &[], 20);
+
+    let deleted_too = [first.clone(), ours.clone(), our_edit.clone(), delete];
+    assert_eq!(names(&model(&deleted_too)), ["ours"]);
+
+    let both = vec![first, ours.clone(), our_edit, theirs.clone(), their_edit];
+    assert_eq!(names(&model(&both)), ["theirs"]);
+
+    let with = |change: Transaction| [both.clone(), vec![change]].concat();
+    let settled = reversing(&theirs, None, &[&ours], 21);
+    assert_eq!(names(&model(&with(settled))), Vec::<String>::new());
+    let unseen = reversing(&theirs, None, &[], 21);
+    assert_eq!(names(&model(&with(unseen))), ["ours"]);
+}
+
+/// Two servers can hold one record with two Lamport times, which no txid
+/// covers. The current version is the same on both: it goes by the number in
+/// the record's signed content.
+///
+/// Bug-catch: CO-R9 (the winner by the envelope's Lamport time).
+#[test]
+fn an_envelopes_lamport_time_does_not_choose_the_current_version() {
+    let first = lunch("first", dec!(10), 1);
+    let ours = replacing(lunch("ours", dec!(11), 2), &first);
+    let theirs = replacing(lunch("theirs", dec!(12), 3), &first);
+    let our_edit = reversing(&first, Some(&ours), &[], 4);
+    let their_edit = reversing(&first, Some(&theirs), &[], 5);
+    let resent = at(ours.clone(), 30);
+    assert_eq!(identifier(&resent), identifier(&ours));
+    for ours in [ours, resent] {
+        let records = [
+            first.clone(),
+            ours,
+            theirs.clone(),
+            our_edit.clone(),
+            their_edit.clone(),
+        ];
+        assert_eq!(names(&model(&records)), ["theirs"]);
+    }
+}
+
+/// A reversal settles at most [`MAXIMUM_SETTLED`] versions, however many it
+/// names, and only replacements: it can't hide an entry never edited.
+///
+/// Bug-catch: CO-R28 (every name taken), CO-R29 (an unedited entry settled).
+#[test]
+fn a_reversal_settles_a_few_replacements_only() {
+    let other = entry("other", 10, "Assets:Bank", "Expenses:Rent", dec!(7), 2);
+    let first = lunch("first", dec!(10), 1);
+    let settling = reversing(&first, None, &[&other], 3);
+    let books_with = model(&[first.clone(), other, settling]);
+    assert_eq!(names(&books_with), ["other"]);
+
+    let ours = replacing(lunch("ours", dec!(11), 4), &first);
+    let edit = reversing(&first, Some(&ours), &[], 5);
+    for (before, expected) in [(MAXIMUM_SETTLED - 1, 0), (MAXIMUM_SETTLED, 1)] {
+        let mut settling = reversing(&first, None, &[], 6);
+        let named = format!("{}{}", "x ".repeat(before), identifier(&ours));
+        settling.metadata.insert(SETTLES.to_owned(), named);
+        let settled = model(&[first.clone(), ours.clone(), edit.clone(), settling]);
+        assert_eq!(names(&settled).len(), expected, "after {before}");
+    }
+}
+
+/// What to do to an entry: which (of those there are), to what day, between
+/// which accounts, and the new amount, or `None` to delete it.
+type Change = (usize, u32, usize, usize, Option<(i64, u32)>);
+
+fn change() -> impl Strategy<Value = Change> {
+    let amount = prop::option::weighted(0.8, (1i64..100_000, 0u32..4));
+    (0usize..100, 1u32..31, 0usize..5, 0usize..5, amount)
+}
+
+fn changed(name: usize, (_, on, from, to, amount): Change, lamport: u64) -> Transaction {
+    let (mantissa, scale) = amount.unwrap_or((100, 2));
+    let number = Decimal::new(mantissa, scale);
+    let (from, to) = (ACCOUNTS[from], ACCOUNTS[to]);
+    entry(&format!("entry {name}"), on, from, to, number, lamport)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    /// One server's changes, in any order of arrival: the journal is each
+    /// entry as it was last left, every reader answers as if only those had
+    /// ever been entered, down to how a balance is spelled, and the balances
+    /// are the plain sums of every record, which is what Beancount makes of
+    /// the node's own file.
+    ///
+    /// Bug-catch: CO-R3, CO-R10 (what is taken back not dropped from a sum),
+    /// CO-R11 (the register reading old versions), CO-R12 (`verify`'s sweep
+    /// reading them), CO-R13, CO-R24 and CO-R25 (the reports), CO-R14 (accounts with nothing
+    /// left on them listed).
+    #[test]
+    fn the_books_are_each_entry_as_it_was_last_left(
+        entries in prop::collection::vec(change(), 1..5),
+        changes in prop::collection::vec(change(), 0..8),
+        order in any::<prop::sample::Index>(),
+    ) {
+        let mut lamport = 0;
+        let mut next = || {
+            lamport += 1;
+            lamport
+        };
+        let mut current: Vec<Transaction> = Vec::new();
+        for (name, entered) in entries.into_iter().enumerate() {
+            current.push(changed(name, entered, next()));
+        }
+        let mut records = current.clone();
+        for (index, change) in changes.into_iter().enumerate() {
+            if current.is_empty() {
+                break;
+            }
+            let version = current.swap_remove(change.0 % current.len());
+            let replacement = change.4.map(|_| {
+                replacing(changed(100 + index, change, next()), &version)
+            });
+            records.extend(replacement.clone());
+            records.push(reversing(&version, replacement.as_ref(), &[], next()));
+            current.extend(replacement);
+        }
+        let mut arrival = directives(&records);
+        let start = order.index(arrival.len());
+        arrival.rotate_left(start);
+        arrival.reverse();
+        let mut live = ReadModel::default();
+        for directive in &arrival {
+            live.index_directive(directive);
+        }
+
+        let mut expected: Vec<String> =
+            current.iter().filter_map(|entry| entry.narration.clone()).collect();
+        let mut shown = names(&live);
+        expected.sort();
+        shown.sort();
+        prop_assert_eq!(shown, expected);
+        prop_assert_eq!(books(&live), entered_once(&live));
+        prop_assert_eq!(books(&live), books(&ReadModel::build(&arrival)));
+        for account in ACCOUNTS {
+            let plain: Decimal = records
+                .iter()
+                .flat_map(|record| &record.postings)
+                .filter(|posting| posting.account == account)
+                .filter_map(|posting| Some(posting.amount.as_ref()?.number))
+                .sum();
+            let balance = live.account_balance(account, None);
+            let shown = balance.and_then(|entry| entry.balances.get("USD").copied());
+            prop_assert_eq!(shown.unwrap_or_default(), plain, "{}", account);
+        }
+    }
+
+    /// Any records that name each other, conflicts and nonsense included
+    /// (halves of edits, reversals of reversals, both keys on one record):
+    /// after each arrival the books are those built at once from what has
+    /// arrived, and the entries in them those the rules give, read over all
+    /// the records at once.
+    ///
+    /// Bug-catch: CO-R6, CO-R15 (the versions of one entry not joined), CO-R16
+    /// (a late old version not looked at), CO-R30 (nor a late replacement).
+    #[test]
+    fn the_books_depend_on_the_records_and_not_on_their_order(
+        steps in prop::collection::vec((change(), 0u8..8, 0usize..100, 0u64..4), 1..14),
+        keys in prop::collection::vec(any::<u32>(), 32),
+    ) {
+        let mut records = vec![changed(0, (0, 10, 0, 2, Some((1000, 2))), 1)];
+        for (index, (change, kind, other, lamport)) in steps.into_iter().enumerate() {
+            let version = records[change.0 % records.len()].clone();
+            let another = records[other % records.len()].clone();
+            let replacement = replacing(changed(index + 1, change, lamport), &version);
+            match kind {
+                0 => records.push(changed(index + 1, change, lamport)),
+                1 => records.push(replacement),
+                2 => records.push(reversing(&version, None, &[], lamport)),
+                3 => records.push(reversing(&version, None, &[&another], lamport)),
+                4 => records.push(reversing(&version, Some(&another), &[], lamport)),
+                5 => {
+                    let mut both = replacement;
+                    both.metadata.insert(REVERSES.to_owned(), identifier(&another));
+                    both.metadata.insert(REPLACED_BY.to_owned(), identifier(&version));
+                    records.push(both);
+                }
+                _ => {
+                    records.push(reversing(&version, Some(&replacement), &[], lamport));
+                    records.push(replacement);
+                }
+            }
+        }
+        let mut arrival: Vec<(u32, Directive)> = directives(&records)
+            .into_iter()
+            .enumerate()
+            .map(|(index, directive)| (keys[index % keys.len()], directive))
+            .collect();
+        arrival.sort_by_key(|(key, _)| *key);
+        let arrival: Vec<Directive> = arrival.into_iter().map(|(_, record)| record).collect();
+        let mut live = ReadModel::default();
+        for (index, directive) in arrival.iter().enumerate() {
+            live.index_directive(directive);
+            let built = ReadModel::build(&arrival[..=index]);
+            prop_assert_eq!(books(&live), books(&built), "after {}", index);
+            let journal = live.journal(None, None, None, usize::MAX, 0);
+            let mut shown: Vec<String> = journal
+                .iter()
+                .map(|indexed| indexed.transaction_identifier.clone())
+                .collect();
+            shown.sort();
+            prop_assert_eq!(shown, counted_by_the_rules(&arrival[..=index]));
+        }
+    }
+}
+
+/// An edit on 120,000 entries costs what its own lines do, not a walk over
+/// the books: a thousand of them take under a fifth of the time to build the books.
+///
+/// Bug-catch: CO-R17 (the balances built again for each change).
+#[test]
+fn a_correction_does_not_rescan_the_books() {
+    let entries: Vec<Transaction> = (0..120_000u64)
+        .map(|index| lunch(&index.to_string(), dec!(1.25), index + 1))
+        .collect();
+    let building = std::time::Instant::now();
+    let mut model = ReadModel::build(&directives(&entries));
+    let built_in = building.elapsed();
+
+    let changes: Vec<Directive> = entries[..1_000]
+        .iter()
+        .flat_map(|version| {
+            let replacement = replacing(lunch("edited", dec!(2), 200_000), version);
+            let reversal = reversing(version, Some(&replacement), &[], 200_001);
+            directives(&[replacement, reversal])
+        })
+        .collect();
+    let correcting = std::time::Instant::now();
+    for change in &changes {
+        model.index_directive(change);
+    }
+    let corrected_in = correcting.elapsed();
+    println!("built in {built_in:?}; 1,000 edits in {corrected_in:?}");
+    assert!(
+        corrected_in < built_in / 5,
+        "{corrected_in:?} of {built_in:?}"
+    );
+    let balance = model.account_balance("Expenses:Food", None);
+    assert_eq!(
+        balance.expect("a balance").balances.get("USD"),
+        Some(&dec!(150750.00))
+    );
+}
+
+/// A record that joins an entry costs the same however many the entry has:
+/// peers send these, and they are taken in under the write lock. 20,000 edits
+/// in a row, newest first and oldest first, and 20,000 deletes of one entry.
+///
+/// Bug-catch: CO-R31 (each record walking back to the first version).
+#[test]
+fn a_record_costs_the_same_however_large_its_entry_is() {
+    let mut version = lunch("first", dec!(1), 1);
+    let first = version.clone();
+    let mut edits = vec![first.clone()];
+    for order in 2..20_002 {
+        let replacement = replacing(lunch("edited", dec!(2), order), &version);
+        edits.push(replacement.clone());
+        edits.push(reversing(&version, Some(&replacement), &[], order));
+        version = replacement;
+    }
+    let mut newest_first = edits.clone();
+    newest_first.reverse();
+    let deletes: Vec<Transaction> = std::iter::once(first.clone())
+        .chain((0..20_000).map(|index| {
+            let mut delete = reversing(&first, None, &[], 2);
+            delete.narration = Some(index.to_string());
+            delete
+        }))
+        .collect();
+    for (case, records, shown) in [
+        ("oldest first", edits, 1),
+        ("newest first", newest_first, 1),
+        ("deletes", deletes, 0),
+    ] {
+        let records = directives(&records);
+        let started = std::time::Instant::now();
+        let mut model = ReadModel::default();
+        for record in &records {
+            model.index_directive(record);
+        }
+        println!(
+            "{case}: {} records in {:?}",
+            records.len(),
+            started.elapsed()
+        );
+        assert!(
+            started.elapsed().as_secs() < 20,
+            "{case}: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(names(&model).len(), shown, "{case}");
+    }
+}
