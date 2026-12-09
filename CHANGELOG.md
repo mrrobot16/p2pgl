@@ -9,6 +9,12 @@ break compatibility.
 
 ### Added
 
+- **The download opens with its title and currencies** (011 unit 24, the
+  UI's item 24): `option "title"`, the company's label or its name, and an
+  `option "operating_currency"` for each currency of the income and expenses,
+  the most used first; books with no income or expenses yet take their open
+  accounts' currencies. Fava then shows its reports in them.
+  README *Downloading the books as a Beancount file*.
 - **`meshPeers`: every server a company syncs with, connected or not** (011
   unit 15, the UI's item 15). Each has its `id`, the `name` and `webAddress`
   this server's operator gave it, its network `addresses` (an admin's key or

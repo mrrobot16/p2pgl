@@ -1961,11 +1961,38 @@ Any key that reads the company was enough, a read key included.
   the weights as async-graphql counts them; each limit above, and
   what clients send still answered.
 
+## Unit 24: the download's title and currencies (the UI's item 24)
+
+Fava, opening the clean download, reports that the file has no operating
+currency, and shows its reports in no currency. The download now opens with:
+
+```beancount
+option "title" "Acme Plumbing LLC"
+option "operating_currency" "USD"
+```
+
+- **`title`:** the company's label, or the ledger's name without one. Quotes
+  and backslashes are escaped; the node refuses control characters in both.
+- **`operating_currency`:** a line per currency of the postings on `Income`
+  and `Expenses` accounts, the most used first, ties by name. A posting at
+  cost is a holding, not an operating currency, and doesn't count. Without
+  any, the currencies the open accounts allow, by how many allow each.
+  Without those either, no line: Fava then asks, as it does now.
+- **The node's own parser** doesn't read `option`, so a download can't be
+  typed back in as it is. Adding entries from a file (0.11.0) will skip these
+  lines.
+- **Proof:** the options for books of several currencies, with a holding at
+  cost, with no income or expenses, and with nothing; the title from the label
+  and from the name, through the endpoint.
+- **Left as it is:** books with no income or expenses yet may list a holding
+  (an account allowing only `ACME`) among the currencies, ties by name.
+
 ## What 0.10.0 holds (maintainer, 2026-12-08)
 
 Peer details (unit 15), the grouped income statement (7b), unit 7c, and the
 first part of corrections (entry 014): edit, delete, history, and a posted
-bank transaction's *Undo*. The UI asked for corrections ahead of more
+bank transaction's *Undo*; then the download's title and currencies (unit
+24, decided 2026-12-08). The UI asked for corrections ahead of more
 reports. Adding entries from a file and the QuickBooks imports move to
 0.11.0, after a way to take a bad import back out.
 

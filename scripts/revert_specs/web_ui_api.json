@@ -3186,8 +3186,8 @@
   },
   "WU-R224-the-nodes-own-file-served": {
     "file": "crates/gl-node/src/ledgers.rs",
-    "old": "        ledger::serialize::clean_file_serialize(&references, &metadata)",
-    "new": "        ledger::serialize::full_file_serialize(&directives, &[]) + if metadata.is_empty() { \"\" } else { \"\" }",
+    "old": "        ledger::serialize::clean_file_serialize(&references, &metadata, &title)",
+    "new": "        ledger::serialize::full_file_serialize(&directives, &[]) + if metadata.is_empty() || title.is_empty() { \"\" } else { \"\" }",
     "runs": [
       [
         "-p",
@@ -4100,6 +4100,98 @@
         "--bin",
         "gl-node",
         "brackets_are_counted_outside_strings_and_comments"
+      ]
+    ]
+  },
+  "WU-R290-the-label-not-looked-at": {
+    "file": "crates/gl-node/src/ledgers.rs",
+    "old": "            label.unwrap_or_else(|| file.name.clone()),\n",
+    "new": "            file.name.clone(),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_read_key_downloads_its_companys_clean_file"
+      ]
+    ]
+  },
+  "WU-R291-the-title-not-quoted": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "let mut output = format!(\"option \\\"title\\\" {}\\n\", quote_string(title));",
+    "new": "let mut output = format!(\"option \\\"title\\\" \\\"{title}\\\"\\n\");",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_names_its_title_and_currencies"
+      ]
+    ]
+  },
+  "WU-R292-the-least-used-first": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "(std::cmp::Reverse(*count), *currency)",
+    "new": "(*count, *currency)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_names_its_title_and_currencies"
+      ]
+    ]
+  },
+  "WU-R293-a-holding-at-cost-counted": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "if matches!(root, \"Income\" | \"Expenses\") && posting.cost.is_none() {",
+    "new": "if matches!(root, \"Income\" | \"Expenses\") {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_names_its_title_and_currencies"
+      ]
+    ]
+  },
+  "WU-R294-every-accounts-currencies-counted": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "if matches!(root, \"Income\" | \"Expenses\") && posting.cost.is_none() {",
+    "new": "if posting.cost.is_none() {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_names_its_title_and_currencies"
+      ]
+    ]
+  },
+  "WU-R295-no-currency-from-the-open-accounts": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "    if used.is_empty() {\n        for directive in kept {",
+    "new": "    if false {\n        for directive in kept {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_names_its_title_and_currencies"
+      ]
+    ]
+  },
+  "WU-R296-a-closed-accounts-currencies-counted": {
+    "file": "crates/ledger/src/serialize.rs",
+    "old": "            if lifecycle.kept_close().is_none() {\n                for currency",
+    "new": "            if lifecycle.kept_close().is_none() || true {\n                for currency",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "the_clean_file_names_its_title_and_currencies"
       ]
     ]
   }

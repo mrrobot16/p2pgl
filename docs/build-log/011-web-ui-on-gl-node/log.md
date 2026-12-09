@@ -2182,3 +2182,19 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Gate:** `scripts/gate.sh` passed on the final state, run once this entry
   was written.
 - **Commit:** 5029440 (on 912301b).
+
+## 2026-12-09 — Unit 24: the download's title and currencies (the UI's item 24)
+
+- **Built:** as the plan's *Unit 24*. `clean_file_serialize` takes the title
+  and writes the two options first; `/ledger.bean` passes the label, or the
+  ledger's name.
+- **Tests:** `the_clean_file_names_its_title_and_currencies` (`serialize.rs`),
+  and the download through the endpoint, before and after `setLabel`.
+- **Review (subagent):** nothing Important. Fixed: a doc comment split in two,
+  the CHANGELOG saying Fava never asks again, a title that differs where
+  servers know a company by different names (README: set a label), and the
+  curl docs. An unreachable cleaning of the title was taken out.
+- **Revert checks:** WU-R290 to WU-R296, each bites; so do WU-R224 to
+  WU-R236, beside them.
+- **Gate:** `scripts/gate.sh` — 1,938 passed, 0 failed, 0 ignored.
+- **Commit:** not yet (on 2f4b4e7).

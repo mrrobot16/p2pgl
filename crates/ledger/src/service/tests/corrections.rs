@@ -65,8 +65,11 @@ fn a_peers_edit_is_in_the_books_after_a_restart() {
             report.ok && report.assertions.passed() == 1,
             "{when}: {report:?}"
         );
-        let clean =
-            crate::serialize::clean_file_serialize(&service.current_directives(), &BTreeMap::new());
+        let clean = crate::serialize::clean_file_serialize(
+            &service.current_directives(),
+            &BTreeMap::new(),
+            "Books",
+        );
         assert_eq!(clean.matches(" * ").count(), 1, "{when}: {clean}");
         assert!(clean.contains("Corrected"), "{when}: {clean}");
         assert!(clean.contains("balance Assets:Cash"), "{when}: {clean}");

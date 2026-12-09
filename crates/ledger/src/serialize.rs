@@ -59,8 +59,19 @@ pub fn full_file_serialize(directives: &[Directive], leading_comments: &[String]
 /// Beancount's `bean-check` reads, from `directives`: the served set, as the
 /// books are now ([`crate::service::LedgerService::current_directives`]).
 ///
-/// In the canonical order, without envelope metadata (`openledger-*` keys),
-/// and with what Beancount refuses or the books don't need taken out:
+/// It opens with two `option`s for Beancount's tools (011, the UI's item 24):
+///
+/// - **`title`:** `title`, the company's label or its ledger's name, with no
+///   control character in it: the node refuses them in both.
+/// - **`operating_currency`,** a line per currency, most used first, then by
+///   name: those of the postings on `Income` and `Expenses` accounts, but
+///   for a holding at cost; with none, those the open accounts allow, by how
+///   many do; with none of those either, no line. Fava shows its reports in
+///   these.
+///
+/// Then the directives, in the canonical order, without envelope metadata
+/// (`openledger-*` keys), and with what Beancount refuses or the books don't
+/// need taken out:
 ///
 /// - **One `open` per account,** at its earliest `open`'s date, with the
 ///   union of every `open`'s currencies (none, meaning any, if one allows
@@ -80,6 +91,7 @@ pub fn full_file_serialize(directives: &[Directive], leading_comments: &[String]
 pub fn clean_file_serialize(
     directives: &[&Directive],
     account_metadata: &std::collections::BTreeMap<String, Metadata>,
+    title: &str,
 ) -> String {
     let lifecycles = Lifecycles::of(directives);
     let mut opened: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -140,7 +152,7 @@ pub fn clean_file_serialize(
     // then content id, so every replica writes the same file.
     let mut closed: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut declared: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut output = String::new();
+    let mut output = options(title, &kept, &lifecycles);
     for directive_index in canonical_order(&kept) {
         let directive = &kept[directive_index];
         let first = match directive {
@@ -151,10 +163,50 @@ pub fn clean_file_serialize(
         if !first {
             continue;
         }
-        if !output.is_empty() {
-            output.push('\n');
-        }
+        output.push('\n');
         serialize_directive(&mut output, directive, false);
+    }
+    output
+}
+
+/// The clean file's `option` lines (011, the UI's item 24).
+fn options(title: &str, kept: &[Directive], lifecycles: &Lifecycles<'_>) -> String {
+    let mut output = format!("option \"title\" {}\n", quote_string(title));
+    let mut used: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for directive in kept {
+        let Directive::Transaction(transaction) = directive else {
+            continue;
+        };
+        for posting in &transaction.postings {
+            let root = posting.account.split(':').next().unwrap_or_default();
+            let Some(amount) = &posting.amount else {
+                continue;
+            };
+            if matches!(root, "Income" | "Expenses") && posting.cost.is_none() {
+                *used.entry(amount.currency.as_str()).or_default() += 1;
+            }
+        }
+    }
+    if used.is_empty() {
+        for directive in kept {
+            let Directive::Open(open) = directive else {
+                continue;
+            };
+            let lifecycle = &lifecycles.by_account[open.account.as_str()];
+            if lifecycle.kept_close().is_none() {
+                for currency in &open.currencies {
+                    *used.entry(currency.as_str()).or_default() += 1;
+                }
+            }
+        }
+    }
+    let mut currencies: Vec<(&str, usize)> = used.into_iter().collect();
+    currencies.sort_by_key(|(currency, count)| (std::cmp::Reverse(*count), *currency));
+    for (currency, _) in currencies {
+        output.push_str(&format!(
+            "option \"operating_currency\" {}\n",
+            quote_string(currency)
+        ));
     }
     output
 }
@@ -2056,6 +2108,94 @@ mod tests {
 2025-01-01 event "ui-invoice" "INV-1"
 "#;
 
+    /// The clean file but for its `option` lines, which the node's parser
+    /// doesn't read.
+    fn directives_of(text: &str) -> String {
+        let lines = text.lines().filter(|line| !line.starts_with("option "));
+        lines.map(|line| format!("{line}\n")).collect()
+    }
+
+    fn options_of(books: &str, title: &str) -> Vec<String> {
+        let kept = parse_file(books).expect("the books parse");
+        let references: Vec<&Directive> = kept.iter().collect();
+        let text = clean_file_serialize(&references, &BTreeMap::new(), title);
+        let options = text.lines().take_while(|line| line.starts_with("option "));
+        options.map(str::to_owned).collect()
+    }
+
+    /// 011, the UI's item 24: the clean file opens with its title, quoted as
+    /// Beancount reads it, and its operating currencies: those of the income
+    /// and expenses, most used first, then by name, but for a holding at
+    /// cost; without any, those the open accounts allow; without those
+    /// either, none.
+    ///
+    /// Bug-catch: WU-R291 (the title not quoted), WU-R292 (the least used
+    /// first), WU-R293 (a holding at cost counted), WU-R294 (every account's
+    /// currencies counted), WU-R295 (no currency from the open accounts), WU-R296
+    /// (a closed account's counted).
+    #[test]
+    fn the_clean_file_names_its_title_and_currencies() {
+        const ENTRIES: &str = r#"2024-01-01 open Assets:Bank
+2024-01-01 open Assets:Brokerage
+2024-01-01 open Income:Sales
+2024-01-01 open Expenses:Fees
+
+2024-02-01 * "Sale"
+  Assets:Bank    10 USD
+  Income:Sales  -10 USD
+
+2024-02-02 * "Sale"
+  Assets:Bank    5 CAD
+  Income:Sales  -5 CAD
+
+2024-02-03 * "Fee"
+  Expenses:Fees   2 CAD
+  Assets:Bank    -2 CAD
+
+2024-02-04 * "Fee"
+  Expenses:Fees   1 AUD
+  Assets:Bank    -1 AUD
+
+2024-02-05 * "Shares"
+  Assets:Brokerage   1 ACME {500 EUR}
+  Assets:Bank       -500 EUR
+
+2024-02-06 * "Shares sold"
+  Assets:Brokerage   -1 ACME {500 EUR}
+  Assets:Bank       500 EUR
+  Income:Sales      0 ACME {500 EUR}
+
+2024-02-07 * "Other"
+  Assets:Bank    1 USD
+  Assets:Bank   -1 USD
+"#;
+        assert_eq!(
+            options_of(ENTRIES, r#"Acme "Plumbing" \ LLC"#),
+            [
+                r#"option "title" "Acme \"Plumbing\" \\ LLC""#,
+                r#"option "operating_currency" "CAD""#,
+                r#"option "operating_currency" "AUD""#,
+                r#"option "operating_currency" "USD""#,
+            ]
+        );
+        const ACCOUNTS: &str = "2024-01-01 open Assets:Bank USD,EUR
+2024-01-01 open Assets:Card EUR
+2024-01-01 open Assets:Old GBP
+2024-01-01 open Income:Sales
+2024-06-01 close Assets:Old
+";
+        assert_eq!(
+            options_of(ACCOUNTS, "Books"),
+            [
+                r#"option "title" "Books""#,
+                r#"option "operating_currency" "EUR""#,
+                r#"option "operating_currency" "USD""#,
+            ]
+        );
+        let none = options_of("2024-01-01 open Assets:Bank\n", "Books");
+        assert_eq!(none, [r#"option "title" "Books""#]);
+    }
+
     /// 011 unit 8a: the clean file of the books above, read back by the
     /// node's parser, breaks none of `bean-check`'s rules (the books
     /// themselves break several), and keeps what it should: one `open` an
@@ -2081,8 +2221,8 @@ mod tests {
             BTreeMap::from([("ui-type".to_owned(), "bank".to_owned())]),
         );
         let references: Vec<&Directive> = kept.iter().collect();
-        let text = clean_file_serialize(&references, &metadata);
-        let clean = parse_file(&text).expect("the clean file parses");
+        let text = clean_file_serialize(&references, &metadata, "Acme");
+        let clean = parse_file(&directives_of(&text)).expect("the clean file parses");
         assert_eq!(
             beancount_rule_breaks(&clean),
             Vec::<String>::new(),

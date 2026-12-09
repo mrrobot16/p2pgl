@@ -161,20 +161,26 @@ struct LedgerDownload {
 /// `GET /ledger.bean` (011 unit 8a): the books as a clean Beancount file
 /// ([`ledger::serialize::clean_file_serialize`]), to any key the company
 /// accepts: one `open` per account with its metadata, no envelope, no access
-/// record. The served records and the metadata are copied under the read
-/// lock, which is then let go; the file is written on a blocking thread, so
+/// record, and titled with the company's label, or its name without one.
+/// The served records and the metadata are copied under the read lock,
+/// which is then let go; the file is written on a blocking thread, so
 /// a large ledger's writing holds up neither writers nor the async workers.
 async fn ledger_file(State(file): State<LedgerDownload>) -> Response {
-    let (directives, metadata) = {
+    let (directives, metadata, title) = {
         let service = file.ledger.read().await;
         let directives: Vec<ledger::model::Directive> =
             service.current_directives().into_iter().cloned().collect();
         let metadata = crate::account_metadata::current(service.dag().account_metadata_records());
-        (directives, metadata)
+        let label = crate::company_label::current(service.dag().label_records());
+        (
+            directives,
+            metadata,
+            label.unwrap_or_else(|| file.name.clone()),
+        )
     };
     let written = tokio::task::spawn_blocking(move || {
         let references: Vec<&ledger::model::Directive> = directives.iter().collect();
-        ledger::serialize::clean_file_serialize(&references, &metadata)
+        ledger::serialize::clean_file_serialize(&references, &metadata, &title)
     })
     .await;
     let Ok(text) = written else {
@@ -1581,10 +1587,12 @@ mod tests {
     /// at the earlier date, with the metadata `updateAccount` gave it; no
     /// envelope key and no access record. No key, a wrong key and another
     /// company's key are refused (401) with nothing of the file; the
-    /// `default` company's is at `/ledger.bean`.
+    /// `default` company's is at `/ledger.bean`. It is titled with the
+    /// company's name, then its label once it has one (the UI's item 24).
     ///
     /// Bug-catch: WU-R223 (the download outside the company's key check),
-    /// WU-R224 (the node's own file served, envelopes and both `open`s in it).
+    /// WU-R224 (the node's own file served, envelopes and both `open`s in it),
+    /// WU-R290 (the label not looked at).
     #[tokio::test]
     async fn a_read_key_downloads_its_companys_clean_file() {
         let (_directory, application, _default, _acme, _ledgers) = node();
@@ -1632,6 +1640,26 @@ mod tests {
         assert!(
             !text.contains("openledger-"),
             "no envelope, no node record: {text}"
+        );
+        assert!(
+            text.starts_with(
+                "option \"title\" \"acme\"\noption \"operating_currency\" \"USD\"\n\n"
+            ),
+            "{text}"
+        );
+        let (_, body) = post(
+            &application,
+            "/ledgers/acme/graphql",
+            Some(OPERATOR),
+            r#"mutation { setLabel(label: "Acme \"Plumbing\" LLC") }"#,
+        )
+        .await;
+        assert!(body["errors"].is_null(), "{body}");
+        let (_, _, _, text) =
+            download(&application, "/ledgers/acme/ledger.bean", Some(&read_key)).await;
+        assert!(
+            text.starts_with(r#"option "title" "Acme \"Plumbing\" LLC""#),
+            "{text}"
         );
 
         for key in [None, Some("not-a-key")] {

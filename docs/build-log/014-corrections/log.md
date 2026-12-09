@@ -96,4 +96,4 @@ to commit. The commit hash is filled in once the maintainer has committed.
   `Transaction.current` takes the place of `EntryVersion`, a history names its
   current version by txid, and a deleted entry is one row. A history lists
   at most 100 versions and 100 changes. `plan.md` has them.
-- **Commit:** not yet (on adbb87a).
+- **Commit:** 2f4b4e7 (on adbb87a).

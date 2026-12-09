@@ -2602,6 +2602,23 @@ The `default` company's is also at `/ledger.bean` on the node itself. Behind
 the installer's HTTPS proxy, which forwards `/ledgers/*`, use
 `/ledgers/default/ledger.bean`.
 
+It opens with two options for Beancount's tools, Fava's reports among them:
+
+```beancount
+option "title" "Acme Plumbing LLC"
+option "operating_currency" "USD"
+```
+
+- **`title`** is the company's label, or its name without one. Set a label
+  where servers know the company by different names, or each writes its own.
+- **`operating_currency`** is a line per currency of the income and expense
+  postings, the most used first. A posting at cost (a holding) doesn't count.
+  Books with no income or expenses yet take the currencies their open
+  accounts allow; with none, there is no such line.
+
+The node itself doesn't read `option` lines, so a download can't be put back
+as a node's `.bean` as it is.
+
 It isn't the node's own file. It's made from the books as the node serves
 them (nothing quarantined), in the same order, and:
 
