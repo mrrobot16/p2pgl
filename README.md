@@ -703,7 +703,8 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 | `to` | End date (inclusive) | `to: \"2024-12-31\"` |
 | `link` | Only the entries carrying this link, with or without its `^` (an invoice and its payments share one); with the other filters if given, paged after them | `link: \"inv-1042\"` |
 | `linkPrefix` | Only the entries with a link that starts with this, with or without its `^`; `plaid-` gives the bank feed's (each entry it books carries `^plaid-<transaction id>`). An empty prefix keeps every entry with a link | `linkPrefix: \"plaid-\"` |
-| `newestFirst` | Newest first (default: oldest first). Either way the order every node shares: date, then lamport, then txid, so an entry that reaches a node late takes its place | `newestFirst: true` |
+| `newestFirst` | Newest first (default: oldest first). Either way the order every node shares: date, then lamport, then txid, so an entry that reaches a node late takes its place. An edited entry keeps its first version's place within a day | `newestFirst: true` |
+| `includeCorrected` | Every record: old versions, deleted entries and the reversals too, each with `current: false` (*Edited and deleted entries*) | `includeCorrected: true` |
 | `limit` | Max results (default: 100) | `limit: 50` |
 | `offset` | Skip N results (for pagination) | `offset: 20` |
 
@@ -757,9 +758,10 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   `ui-dim-project` on a line overrides the entry's. The node's own
   `openledger-` keys never match. Filters hide rows; they never change a
   balance.
-- **`id`**: `<ui-id or txid>:<line>`, the same on every node and after a
-  restart. It is unique while no two entries share a `ui-id`: the UI
-  writes one per entry, and a correction (entry 014) may reuse one. A line of the account twice in one entry is two rows.
+- **`id`**: `<ui-id or entryId>:<line>`, the same on every node, after a
+  restart and through an edit that keeps the `ui-id`. It is unique while no
+  two entries share a `ui-id`: the UI writes one per entry. A line of the
+  account twice in one entry is two rows.
 - `from`, `to`, `limit` and `offset` as for `journal`, paged after the
   filters, and weighed like it.
 - **`registerPage`**: the page and the number of rows the filters match,
@@ -2521,13 +2523,43 @@ The books show each entry as it is now. A change removes nothing from the
 
 - **the reversal,** every line of the old version negated, on its date. Its
   `reverses-txid` names that version, `replaced-by-txid` the corrected entry
-  (none for a delete), and `corrected-at` says when;
+  (none for a delete), and `corrected-at` says when. A delete's has an
+  `edit-order` too;
 - for an edit, **the corrected entry,** whose `replaces-txid` names the
   version it was made from, and `edit-order` is its server's Lamport time.
 
 The journal, the registers, the reports, `verify`'s `balance` assertions and
 the download use the current version only. `transaction(txid)` still answers
 an old one.
+
+Any key can read what became of an entry:
+
+```graphql
+{ entryHistory(txid: "…") { entryId currentTxid versionCount
+    versions { txid date narration postings { account amount { number currency } } }
+    changes { kind from to byName at applied } }
+  deletedEntries(limit: 50) { total entries {
+    transaction { txid date payee narration } change { byName at } } } }
+```
+
+- **`entryId`,** on every `Transaction`, is the txid of the entry's first
+  version, the same through every edit. `current` says whether that version is
+  in the books.
+- **`entryHistory` takes the txid of any version, or of a reversal,** so an
+  old link finds the entry. `currentTxid` is null for a deleted one. It lists
+  the latest 100 versions and the latest 100 changes, oldest first;
+  `versionCount` counts every version.
+- **`applied: false`** is a change that lost: two servers changed one version
+  before they synced. An edit wins over a delete, and of two edits the later.
+- **`at`** is by the clock of the server the change was made on, in UTC. The
+  changes are listed by `edit-order`, whatever the clocks say.
+- **`deletedEntries`** gives each entry as it was when it was deleted, and the
+  delete, the latest first by `at`.
+- **`journal(includeCorrected: true)`** lists every record, an entry's old
+  versions and reversals beside it where they share its date. `register` has
+  no such argument: its balance would not be the books'.
+- **`transactionAppended`** sends every record as it arrives, reversals too:
+  take it as a sign to load again, not as a row to add.
 
 `closeAccount` looks at current versions only, so an entry dated 2062 by
 mistake and then corrected doesn't keep its account open until then. The old

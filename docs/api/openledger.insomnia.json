@@ -726,6 +726,56 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_entry_history",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "What became of an entry",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"EntryHistory\",\"query\":\"query EntryHistory($txid: TxId!) { entryHistory(txid: $txid) { entryId currentTxid versionCount versions { txid current date narration postings { account amount { number currency } } } changes { kind from to byName at applied } } }\",\"variables\":{\"txid\":\"YOUR_TXID_HERE\"}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_deleted_entries",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Deleted entries",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"DeletedEntries\",\"query\":\"query DeletedEntries($limit: Int!, $offset: Int!) { deletedEntries(limit: $limit, offset: $offset) { total entries { transaction { txid entryId date payee narration } change { byName at } } } }\",\"variables\":{\"limit\":50,\"offset\":0}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_append_elided",
       "_type": "request",
       "parentId": "fld_entries",

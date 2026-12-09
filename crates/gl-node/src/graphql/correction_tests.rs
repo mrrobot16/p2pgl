@@ -1,5 +1,5 @@
-//! Editing and deleting entries, as a UI calls them
-//! (`docs/build-log/014-corrections`, unit 2).
+//! Editing and deleting entries, and their history, as a UI calls them
+//! (`docs/build-log/014-corrections`, units 2 and 3).
 
 use std::sync::Arc;
 
@@ -314,4 +314,160 @@ async fn a_retry_of_an_edit_that_was_not_written_writes_it() {
         written.contains("Dinner") && written.contains("reverses-txid"),
         "{written}"
     );
+}
+
+/// The journal shows an edited entry under the same entry id, where it was,
+/// and its register row keeps its id; with `includeCorrected` the old version
+/// and the reversal too. Any of their txids finds the entry's history, with who
+/// changed it, and a deleted entry is in the deleted list, the latest first. A
+/// read key reads them all.
+///
+/// Bug-catch: CO-R77 (a row's id changed by an edit), CO-R78 (an old version
+/// called current), CO-R79 (the earliest deleted first), CO-R80
+/// (`includeCorrected` not passed on).
+#[tokio::test]
+async fn an_entrys_history_is_kept() {
+    const HISTORY: &str = "query($txid: TxId!) { entryHistory(txid: $txid) { entryId currentTxid \
+        versionCount versions { txid entryId current narration postings { account } } \
+        changes { kind from to by byName at applied } } }";
+    let node = with_accounts().await;
+    let mut keys = Vec::new();
+    for (name, role) in [("Ana", "WRITE"), ("Rob", "READ")] {
+        let grant = "mutation($name: String!, $role: AccessRole!) \
+            { grantAccess(name: $name, role: $role) { userId key } }";
+        let body = send(&node, grant, json!({ "name": name, "role": role })).await;
+        keys.push(body["data"]["grantAccess"].clone());
+    }
+    let key = |index: usize| keys[index]["key"].as_str().expect("a key");
+    let without_identifier = |narration: &str, amount: &str| {
+        let mut entry = entry(narration, amount, &[]);
+        entry["metadata"] = json!([]);
+        entry
+    };
+    let old = appended(&node, without_identifier("Lunch", "12.50")).await;
+    let other = appended(&node, without_identifier("Taxi", "3.00")).await;
+    let listed = async |include_corrected: bool| {
+        let query = "query($all: Boolean!) { \
+            journalPage(includeCorrected: $all) { total entries { txid entryId current } } \
+            journal(includeCorrected: $all) { txid } \
+            register(account: \"Expenses:Food\", oldestFirst: true) { id } }";
+        let body = send_as(&node, key(1), query, json!({ "all": include_corrected })).await;
+        let page = &body["data"]["journalPage"];
+        let entries = page["entries"].as_array().expect("entries").clone();
+        assert_eq!(page["total"], entries.len(), "{body}");
+        let journal = body["data"]["journal"].as_array().expect("a journal");
+        assert_eq!(journal.len(), entries.len(), "{body}");
+        (entries, body["data"]["register"].clone())
+    };
+    let rows = listed(false).await.1;
+    assert_eq!(rows[0]["id"], format!("{old}:0"));
+
+    let change = json!({ "txid": old, "input": without_identifier("Dinner", "21.00") });
+    let body = send_as(&node, key(0), EDIT, change).await;
+    let edited = body["data"]["editTransaction"]["txid"].clone();
+    let shown = |identifier: &Value, entry: &str, current: bool| json!({ "txid": identifier, "entryId": entry, "current": current });
+    let (entries, rows_after) = listed(false).await;
+    assert_eq!(rows_after, rows);
+    let current = [
+        shown(&edited, &old, true),
+        shown(&json!(other), &other, true),
+    ];
+    assert_eq!(entries, current);
+    let (entries, _) = listed(true).await;
+    assert_eq!(entries.len(), 4);
+    let reversal = entries[2]["txid"].clone();
+    assert_eq!(entries[0], shown(&json!(old), &old, false));
+    assert_eq!(entries[1], current[0]);
+    assert_eq!(entries[2], shown(&reversal, &old, false));
+    assert_eq!(entries[3], current[1]);
+
+    for identifier in [&json!(old), &edited, &reversal] {
+        let body = send_as(&node, key(1), HISTORY, json!({ "txid": identifier })).await;
+        let history = &body["data"]["entryHistory"];
+        assert_eq!(history["entryId"], old, "{body}");
+        assert_eq!(history["currentTxid"], edited, "{body}");
+        assert_eq!(history["versionCount"], 2, "{body}");
+        let versions = history["versions"].as_array().expect("versions");
+        let names: Vec<&Value> = versions
+            .iter()
+            .map(|version| &version["narration"])
+            .collect();
+        assert_eq!(names, ["Lunch", "Dinner"], "{body}");
+        assert_eq!(versions[0]["postings"][1]["account"], "Assets:Bank");
+        let mut changes = history["changes"].clone();
+        let at = changes[0]["at"].take();
+        let at = chrono::DateTime::parse_from_rfc3339(at.as_str().expect("a time"));
+        assert!(at.is_ok(), "{body}");
+        assert_eq!(
+            changes,
+            json!([{ "kind": "EDITED", "from": old, "to": edited, "by": keys[0]["userId"],
+                "byName": "Ana", "at": null, "applied": true }])
+        );
+    }
+    let body = send(&node, HISTORY, json!({ "txid": "0".repeat(64) })).await;
+    assert_eq!(body, json!({ "data": { "entryHistory": null } }));
+
+    // Their times are whole seconds, and the two must differ.
+    send_as(
+        &node,
+        key(0),
+        DELETE,
+        json!({ "items": [{ "txid": edited }] }),
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    send(&node, DELETE, json!({ "items": [{ "txid": other }] })).await;
+    let query = "query($limit: Int!, $offset: Int!) \
+        { deletedEntries(limit: $limit, offset: $offset) { total entries \
+        { transaction { narration entryId current postings { account } } \
+        change { kind from to byName applied } } } }";
+    let mut deleted = Vec::new();
+    for offset in 0..3 {
+        let page = json!({ "limit": 1, "offset": offset });
+        let body = send_as(&node, key(1), query, page).await;
+        let page = &body["data"]["deletedEntries"];
+        assert_eq!(page["total"], 2, "{body}");
+        deleted.extend(page["entries"].as_array().expect("entries").clone());
+    }
+    let expected = |narration: &str, entry: &str, from: &Value, by: Value| {
+        json!({ "transaction": { "narration": narration, "entryId": entry, "current": false,
+            "postings": [{ "account": "Expenses:Food" }, { "account": "Assets:Bank" }] },
+            "change": { "kind": "DELETED", "from": from, "to": null, "byName": by,
+            "applied": true } })
+    };
+    assert_eq!(
+        deleted,
+        [
+            expected("Taxi", &other, &json!(other), Value::Null),
+            expected("Dinner", &old, &edited, json!("Ana")),
+        ]
+    );
+    let body = send(&node, HISTORY, json!({ "txid": old })).await;
+    assert_eq!(body["data"]["entryHistory"]["currentTxid"], Value::Null);
+}
+
+/// An entry's history lists its latest 100 versions and changes, and how many
+/// versions there are.
+///
+/// Bug-catch: CO-R81 (every version listed), CO-R82 (every change listed).
+#[tokio::test]
+async fn a_history_lists_the_latest_hundred() {
+    let node = with_accounts().await;
+    let mut version = json!(appended(&node, entry("0", "1.00", &[])).await);
+    for edit in 1..=101 {
+        let input = entry(&edit.to_string(), "1.00", &[]);
+        let body = send(&node, EDIT, json!({ "txid": version, "input": input })).await;
+        version = body["data"]["editTransaction"]["txid"].clone();
+    }
+    let query = "query($txid: TxId!) { entryHistory(txid: $txid) { versionCount \
+        versions { txid narration } changes { to } } }";
+    let body = send(&node, query, json!({ "txid": version })).await;
+    let history = &body["data"]["entryHistory"];
+    assert_eq!(history["versionCount"], 102, "{body}");
+    let listed = |of: &str| history[of].as_array().expect("a list").clone();
+    let (versions, changes) = (listed("versions"), listed("changes"));
+    assert_eq!((versions.len(), changes.len()), (100, 100));
+    assert_eq!(versions[0]["narration"], "2", "{body}");
+    assert_eq!(versions[99]["txid"], version, "{body}");
+    assert_eq!(changes[99]["to"], version, "{body}");
 }

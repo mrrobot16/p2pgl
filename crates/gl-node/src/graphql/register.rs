@@ -43,7 +43,7 @@ fn row(account: &str, line: &RegisterLine<'_>) -> RegisterRow {
     let entry = transaction
         .metadata
         .get("ui-id")
-        .map_or(line.transaction_identifier, String::as_str);
+        .map_or(line.entry_identifier, String::as_str);
     let other_accounts: BTreeSet<&str> = transaction
         .postings
         .iter()

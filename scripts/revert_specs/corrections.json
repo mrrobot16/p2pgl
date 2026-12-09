@@ -99,8 +99,8 @@
   },
   "CO-R7-the-winner-not-the-latest": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "match self.live.get(&entry).and_then(BTreeSet::last) {",
-    "new": "match self.live.get(&entry).and_then(BTreeSet::first) {",
+    "old": "self.entries.get(entry)?.live.last()?;",
+    "new": "self.entries.get(entry)?.live.first()?;",
     "runs": [
       [
         "-p",
@@ -246,8 +246,8 @@
   },
   "CO-R17-each-change-rescans-the-books": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "    fn correct(&mut self, transaction_identifier: &str, transaction: &Transaction) {\n",
-    "new": "    fn correct(&mut self, transaction_identifier: &str, transaction: &Transaction) {\n        if crate::corrections::has_node_key(&transaction.metadata) {\n            std::hint::black_box(self.sums_where(None, |_| true).len());\n        }\n",
+    "old": "    fn correct(&mut self, transaction_identifier: &str, transaction: &Transaction) -> bool {\n",
+    "new": "    fn correct(&mut self, transaction_identifier: &str, transaction: &Transaction) -> bool {\n        if crate::corrections::has_node_key(&transaction.metadata) {\n            std::hint::black_box(self.sums_where(None, |_| true).len());\n        }\n",
     "runs": [
       [
         "-p",
@@ -326,8 +326,8 @@
   },
   "CO-R23-the-journal-lists-old-versions": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "let matching = || self.counted().filter(|indexed| filter.keeps(indexed));",
-    "new": "let matching = || {\n            self.transactions\n                .iter()\n                .filter(|indexed| filter.keeps(indexed))\n        };",
+    "old": "        (indexed.counted || self.include_corrected)\n",
+    "new": "        (indexed.counted || self.include_corrected || true)\n",
     "runs": [
       [
         "-p",
@@ -452,8 +452,8 @@
   },
   "CO-R32-many-live-versions-moved-to-the-few": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "        if live(&from) > live(&to) {",
-    "new": "        if live(&from) > live(&to) && false {",
+    "old": "        if newer.live.len() > joined.live.len() {",
+    "new": "        if newer.live.len() > joined.live.len() && false {",
     "runs": [
       [
         "-p",
@@ -938,6 +938,271 @@
         "ledger",
         "--lib",
         "a_total_price_is_kept_whole_or_refused"
+      ]
+    ]
+  },
+  "CO-R68-an-edited-entry-moves-in-its-day": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        (first, entry, lamport, identifier)\n",
+    "new": "        (lamport, identifier, first, entry)\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_edited_entry_keeps_its_place_within_a_day"
+      ]
+    ]
+  },
+  "CO-R69-a-live-correction-not-sorted-in": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            if self.correct(&transaction_identifier, transaction) || self.is_out_of_place(index) {\n",
+    "new": "            self.correct(&transaction_identifier, transaction);\n            if self.is_out_of_place(index) {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_edited_entry_keeps_its_place_within_a_day"
+      ]
+    ]
+  },
+  "CO-R70-old-versions-never-listed": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        (indexed.counted || self.include_corrected)\n",
+    "new": "        (indexed.counted || (self.include_corrected && false))\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_edited_entry_keeps_its_place_within_a_day"
+      ]
+    ]
+  },
+  "CO-R71-a-later-version-left-behind": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                if self.transactions[index].corrected || self.is_out_of_place(index) {\n",
+    "new": "                if self.is_out_of_place(index) {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_edited_entry_keeps_its_place_within_a_day"
+      ]
+    ]
+  },
+  "CO-R72-a-beaten-change-called-applied": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "                Some(to) => way.contains(to),\n",
+    "new": "                Some(to) => way.contains(to) || !way.is_empty(),\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entrys_history_says_which_changes_led_to_it"
+      ]
+    ]
+  },
+  "CO-R73-a-reversal-finds-nothing": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "        let version = self.effective.get(identifier);\n",
+    "new": "        let version = self.effective.get(identifier).filter(|_| false);\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entrys_history_says_which_changes_led_to_it"
+      ]
+    ]
+  },
+  "CO-R74-the-changes-by-the-clock": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "(*order, change.to.is_none(), change.reversal)",
+    "new": "(change.at, *order, change.reversal)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entrys_history_says_which_changes_led_to_it"
+      ]
+    ]
+  },
+  "CO-R75-half-an-edit-listed": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "            if version == entry || self.brought_in.contains(version) {\n",
+    "new": "            if version == entry || !version.is_empty() {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entrys_history_says_which_changes_led_to_it"
+      ]
+    ]
+  },
+  "CO-R76-the-larger-entry-under-the-smaller": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "        if newer.versions > joined.versions {",
+    "new": "        if newer.versions > joined.versions && false {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_record_costs_the_same_however_large_its_entry_is"
+      ]
+    ]
+  },
+  "CO-R77-an-edit-changes-a-rows-id": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": ".map_or(line.entry_identifier, String::as_str)",
+    "new": ".map_or(line.transaction_identifier, String::as_str)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_entrys_history_is_kept"
+      ]
+    ]
+  },
+  "CO-R78-an-old-version-called-current": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        current: read_model.counts(&transaction_identifier),\n",
+    "new": "        current: read_model.transaction(&transaction_identifier).is_some(),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_entrys_history_is_kept"
+      ]
+    ]
+  },
+  "CO-R79-the-earliest-deleted-first": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "deleted.sort_by_key(|entry| std::cmp::Reverse((entry.change.at, entry.change.reversal)));",
+    "new": "deleted.sort_by_key(|entry| (entry.change.at, entry.change.reversal));",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_entrys_history_is_kept"
+      ]
+    ]
+  },
+  "CO-R80-include-corrected-not-passed-on": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "            include_corrected: filter.include_corrected,\n",
+    "new": "            include_corrected: false,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_entrys_history_is_kept"
+      ]
+    ]
+  },
+  "CO-R81-every-version-listed": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "history.versions.len().saturating_sub(MAXIMUM_LISTED)",
+    "new": "history.versions.len().saturating_sub(10 * MAXIMUM_LISTED)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_history_lists_the_latest_hundred"
+      ]
+    ]
+  },
+  "CO-R82-every-change-listed": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "history.changes.len().saturating_sub(MAXIMUM_LISTED)",
+    "new": "history.changes.len().saturating_sub(10 * MAXIMUM_LISTED)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_history_lists_the_latest_hundred"
+      ]
+    ]
+  },
+  "CO-R83-the-first-delete-taken-for-the-last": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "changes.iter().rev().find(|change| change.to.is_none())",
+    "new": "changes.iter().find(|change| change.to.is_none())",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "the_last_delete_is_the_one_that_deleted_the_entry"
+      ]
+    ]
+  },
+  "CO-R84-what-names-a-reversal-listed": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "            if held(version).is_some_and(is_version) {\n",
+    "new": "            if held(version).is_some() {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entrys_history_says_which_changes_led_to_it"
+      ]
+    ]
+  },
+  "CO-R85-deleted-entries-unweighed": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "    #[graphql(complexity = \"journal_complexity(limit, child_complexity)\")]\n    async fn deleted_entries(",
+    "new": "    async fn deleted_entries(",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_page_types_weigh_as_the_journal"
+      ]
+    ]
+  },
+  "CO-R86-a-delete-without-its-order": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            reversal.metadata.insert(EDIT_ORDER.to_owned(), order);\n",
+    "new": "            let _ = order;\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_delete_settles_the_edit_that_lost"
       ]
     ]
   }

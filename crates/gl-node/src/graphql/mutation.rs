@@ -847,6 +847,7 @@ pub(super) async fn append_transaction_input(
             if let ledger::model::Directive::Transaction(transaction) = directive {
                 // M-45: `content_identifier` is this transaction's id; no re-hash.
                 Some(transaction_to_graphql(
+                    service.read_model(),
                     transaction,
                     content_identifier.clone(),
                     true,

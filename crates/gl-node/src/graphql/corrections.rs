@@ -1,17 +1,22 @@
-//! Editing and deleting entries (`docs/build-log/014-corrections`, unit 2).
+//! Editing and deleting entries, and what became of them
+//! (`docs/build-log/014-corrections`, units 2 and 3).
 
 use std::sync::Arc;
 
-use async_graphql::{Context, ErrorExtensions, InputObject, Result, SimpleObject};
+use async_graphql::{
+    ComplexObject, Context, Enum, ErrorExtensions, InputObject, Result, SimpleObject,
+};
+use ledger::corrections::Change;
 use ledger::model::Directive;
+use ledger::read_model::ReadModel;
 use ledger::service::{ChangeWriter, LedgerService, ServiceError};
 use security::signing::{SignableMessage, SignatureProvider};
 
 use super::broadcast::TransactionBroadcast;
 use super::mutation::{entered_by, entry_from, gossip_after_unlock, service_error_to_graphql};
-use super::query::transaction_to_graphql;
+use super::query::{clamp_journal_limit, clamp_journal_offset, transaction_to_graphql};
 use super::scalars::TransactionIdentifier;
-use super::types::{AppendedTransaction, Transaction};
+use super::types::{name_of, AppendedTransaction, Transaction};
 use super::{inputs, SharedLedger};
 use crate::ledger_commit::{
     acquire_write_permit, commit_pending, prepare_or_recover, room_for_changes,
@@ -43,6 +48,173 @@ pub struct TransactionDeletion {
     /// With `NOT_CURRENT`, the entry's version now; null if it was deleted.
     #[graphql(name = "currentTxid")]
     pub current_transaction_identifier: Option<TransactionIdentifier>,
+}
+
+/// The most versions, and the most changes, one `entryHistory` lists.
+const MAXIMUM_LISTED: usize = 100;
+
+/// What became of an entry.
+#[derive(SimpleObject, Debug, Clone)]
+pub struct EntryHistory {
+    /// The txid of its first version, the same through every edit.
+    #[graphql(name = "entryId")]
+    pub entry_identifier: TransactionIdentifier,
+    /// Null: deleted.
+    #[graphql(name = "currentTxid")]
+    pub current_transaction_identifier: Option<TransactionIdentifier>,
+    /// How many versions it has had.
+    pub version_count: i32,
+    /// Its versions, oldest first: the latest 100.
+    pub versions: Vec<Transaction>,
+    /// Who changed it, oldest first: the latest 100 changes.
+    pub changes: Vec<EntryChange>,
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Edited,
+    Deleted,
+}
+
+/// A change somebody made to an entry.
+#[derive(SimpleObject, Debug, Clone)]
+#[graphql(complex)]
+pub struct EntryChange {
+    pub kind: ChangeKind,
+    /// The txid of the version it was made to.
+    pub from: TransactionIdentifier,
+    /// The txid of the version it made; null for a delete.
+    pub to: Option<TransactionIdentifier>,
+    /// The user id of who made it; null: a node's operator key.
+    pub by: Option<String>,
+    /// When, in UTC, by the clock of the server it was made on.
+    pub at: String,
+    /// False: another server changed the same version before the two had
+    /// synced, and that change won.
+    pub applied: bool,
+}
+
+#[ComplexObject]
+impl EntryChange {
+    /// The name of the person in `by`, as `Transaction.enteredByName`.
+    async fn by_name(&self, context: &Context<'_>) -> Option<String> {
+        name_of(context, self.by.as_ref()?).await
+    }
+}
+
+/// A deleted entry.
+#[derive(SimpleObject, Debug, Clone)]
+pub struct DeletedEntry {
+    /// The entry as it was when it was deleted.
+    pub transaction: Transaction,
+    /// The delete.
+    pub change: EntryChange,
+}
+
+/// A page of `deletedEntries`.
+#[derive(SimpleObject, Debug, Clone)]
+pub struct DeletedEntriesPage {
+    /// Deleted entries, before `limit` and `offset`.
+    pub total: i32,
+    pub entries: Vec<DeletedEntry>,
+}
+
+/// `entryHistory`.
+pub(super) async fn entry_history(
+    context: &Context<'_>,
+    transaction_identifier: &str,
+) -> Option<EntryHistory> {
+    let with_postings = context
+        .look_ahead()
+        .field("versions")
+        .field("postings")
+        .exists();
+    let service = context.data::<SharedLedger>().ok()?.read().await;
+    let read_model = service.read_model();
+    let history = read_model.history(transaction_identifier)?;
+    let unlisted = history.versions.len().saturating_sub(MAXIMUM_LISTED);
+    let versions = history.versions.iter().skip(unlisted);
+    let versions = versions.filter_map(|version| {
+        let version = read_model.transaction(version)?;
+        Some(transaction_to_graphql(
+            read_model,
+            &version.transaction,
+            version.transaction_identifier.clone(),
+            with_postings,
+        ))
+    });
+    let unlisted_changes = history.changes.len().saturating_sub(MAXIMUM_LISTED);
+    let changes = history.changes.iter().skip(unlisted_changes);
+    Some(EntryHistory {
+        entry_identifier: TransactionIdentifier(history.entry.to_owned()),
+        current_transaction_identifier: history
+            .current
+            .map(|current| TransactionIdentifier(current.to_owned())),
+        version_count: i32::try_from(history.versions.len()).unwrap_or(i32::MAX),
+        versions: versions.collect(),
+        changes: changes.map(|change| shown(read_model, change)).collect(),
+    })
+}
+
+/// `deletedEntries`.
+pub(super) async fn deleted_entries(
+    context: &Context<'_>,
+    limit: i32,
+    offset: i32,
+) -> DeletedEntriesPage {
+    let with_postings = context
+        .look_ahead()
+        .field("entries")
+        .field("transaction")
+        .field("postings")
+        .exists();
+    let Ok(ledger) = context.data::<SharedLedger>() else {
+        return DeletedEntriesPage {
+            total: 0,
+            entries: Vec::new(),
+        };
+    };
+    let service = ledger.read().await;
+    let read_model = service.read_model();
+    let deleted = read_model.deleted_entries();
+    let page = deleted
+        .iter()
+        .skip(clamp_journal_offset(offset))
+        .take(clamp_journal_limit(limit));
+    DeletedEntriesPage {
+        total: i32::try_from(deleted.len()).unwrap_or(i32::MAX),
+        entries: page
+            .map(|entry| DeletedEntry {
+                transaction: transaction_to_graphql(
+                    read_model,
+                    &entry.version.transaction,
+                    entry.version.transaction_identifier.clone(),
+                    with_postings,
+                ),
+                change: shown(read_model, &entry.change),
+            })
+            .collect(),
+    }
+}
+
+/// `change` as the API shows it.
+fn shown(read_model: &ReadModel, change: &Change<'_>) -> EntryChange {
+    let identifier = |identifier: &str| TransactionIdentifier(identifier.to_owned());
+    let by = read_model.transaction(change.reversal).and_then(|record| {
+        let metadata = &record.transaction.metadata;
+        metadata.get(ledger::access_record::ENTERED_BY).cloned()
+    });
+    EntryChange {
+        kind: match change.to {
+            Some(_) => ChangeKind::Edited,
+            None => ChangeKind::Deleted,
+        },
+        from: identifier(change.from),
+        to: change.to.map(identifier),
+        by,
+        at: change.at.to_owned(),
+        applied: change.applied,
+    }
 }
 
 /// `editTransaction`.
@@ -111,6 +283,7 @@ pub(super) async fn delete_transactions(
 fn transaction(service: &LedgerService, identifier: &str) -> Option<Transaction> {
     match service.get_directive(identifier)? {
         Directive::Transaction(transaction) => Some(transaction_to_graphql(
+            service.read_model(),
             transaction,
             identifier.to_owned(),
             true,

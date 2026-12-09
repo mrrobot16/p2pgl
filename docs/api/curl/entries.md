@@ -205,6 +205,38 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## What became of an entry
+
+By the txid of any of its versions.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($txid: TxId!) { entryHistory(txid: $txid) { entryId currentTxid versionCount versions { txid current date narration postings { account amount { number currency } } } changes { kind from to byName at applied } } }",
+  "variables": { "txid": "YOUR_TXID_HERE" }
+}
+JSON
+```
+
+## Deleted entries
+
+The latest deleted first.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($limit: Int!, $offset: Int!) { deletedEntries(limit: $limit, offset: $offset) { total entries { transaction { txid entryId date payee narration } change { byName at } } } }",
+  "variables": { "limit": 50, "offset": 0 }
+}
+JSON
+```
+
 ## Open an account earlier
 
 For history older than the account, such as a bank feed's: the account then

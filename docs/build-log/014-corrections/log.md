@@ -67,4 +67,33 @@ to commit. The commit hash is filled in once the maintainer has committed.
   report an old version dated after a `close`. `plan.md` has all three.
 - **Beside it:** the UI's item 25, a person's screen settings, is in 011's plan
   under the store (015).
-- **Commit:** not yet (on 48e9b03).
+- **Commit:** adbb87a (on 48e9b03).
+
+## 2026-12-08 — Unit 3: the history
+
+- **What changed:** what became of an entry, for any key.
+  - `entryHistory`, by any version's txid or a reversal's; `deletedEntries`;
+    `includeCorrected` on `journal` and `journalPage`; `entryId` and `current`
+    on `Transaction`.
+  - An edited entry keeps its first version's place within a day, and its
+    `register` row its id.
+  - `corrections.rs`: each entry keeps its first version. Joining two puts the
+    smaller under the larger, so finding an entry takes a few steps however
+    often it was edited.
+- **Measured** (release build, 120,000 entries), before and after: building
+  the books 0.63 and 0.64 s; a full register 0.13 s both; a journal page after
+  a late entry or an edit about 10 and 20 ms, until the next start.
+- **The review** found no way to get wrong books, and one bug: where two servers'
+  edits of one version were both deleted, the history and the deleted list
+  could name the wrong delete. Nothing signed said which came last, so a
+  delete's reversal now has an `edit-order`. Also fixed: what names a reversal
+  listed in its history, and a slow sort on hostile books.
+- **Gate:** `scripts/gate.sh` — 1,937 passed, 0 failed, 0 ignored.
+- **Revert checks:** `scripts/revert_specs/corrections.json` — 86 of 86 bite
+  (CO-R68 to R86 are new); U-R57 and eight WU checks beside them still do.
+- **Departures from the plan:** `edit-order` on a delete's reversal. An
+  `EntryHistory` would have offered 73 fields, and 7c allows 63. So
+  `Transaction.current` takes the place of `EntryVersion`, a history names its
+  current version by txid, and a deleted entry is one row. A history lists
+  at most 100 versions and 100 changes. `plan.md` has them.
+- **Commit:** not yet (on adbb87a).

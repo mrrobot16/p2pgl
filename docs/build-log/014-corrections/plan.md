@@ -13,7 +13,8 @@ client or a typed line may not set them, as `entered-by` today.
 - **The reversal:** every line of the old version negated, on the old
   version's date, with no tags or links. `reverses-txid` names the old
   version, `replaced-by-txid` the replacement (none for a delete), and
-  `corrected-at` the time in UTC.
+  `corrected-at` the time in UTC. A delete's has an `edit-order` too (step 3):
+  of an entry's deletes, the highest is the one that deleted it.
 
 The replacement is written first and the reversal after it, in one commit, and
 the reversal descends from the replacement. So a peer never takes the reversal
@@ -75,11 +76,11 @@ type Query {
 }
 type EntryHistory {
   entryId: TxId!
-  current: Transaction     # null: deleted
-  versions: [EntryVersion!]!
-  changes: [EntryChange!]!
+  currentTxid: TxId        # null: deleted
+  versionCount: Int!
+  versions: [Transaction!]!  # the latest 100, oldest first
+  changes: [EntryChange!]!   # the latest 100, oldest first
 }
-type EntryVersion { transaction: Transaction!, current: Boolean! }
 type EntryChange {
   kind: ChangeKind!        # EDITED or DELETED
   from: TxId!
@@ -89,10 +90,15 @@ type EntryChange {
   at: String!              # UTC
   applied: Boolean!        # false: another server's change won
 }
-type DeletedEntriesPage { total: Int!, entries: [EntryHistory!]! }
+type DeletedEntriesPage { total: Int!, entries: [DeletedEntry!]! }
+type DeletedEntry {
+  transaction: Transaction!  # as it was when it was deleted
+  change: EntryChange!       # the delete
+}
 
 extend type Transaction {
   entryId: TxId!           # the same for life
+  current: Boolean!        # false: an old version, a deleted one, a reversal
 }
 ```
 

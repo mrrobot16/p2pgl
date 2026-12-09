@@ -71,6 +71,8 @@ mod tests {
     fn make_test_transaction() -> Transaction {
         Transaction {
             transaction_identifier: TransactionIdentifier("test123".to_owned()),
+            entry_identifier: TransactionIdentifier("test123".to_owned()),
+            current: true,
             date: DateScalar(NaiveDate::from_ymd_opt(2024, 1, 15).unwrap()),
             flag: "*".to_owned(),
             payee: Some("Test".to_owned()),

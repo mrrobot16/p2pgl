@@ -534,9 +534,10 @@ fn a_corrected_date_does_not_keep_an_account_open() {
 }
 
 /// After two servers edited one entry, deleting the current version deletes
-/// the entry: the other edit doesn't come back.
+/// the entry: the other edit doesn't come back. The reversal has its server's
+/// Lamport time.
 ///
-/// Bug-catch: CO-R49 (the reversal settling nothing).
+/// Bug-catch: CO-R49 (the reversal settling nothing), CO-R86 (no time on it).
 #[test]
 fn a_delete_settles_the_edit_that_lost() {
     let (mut service, path) = setup_with_accounts();
@@ -564,8 +565,12 @@ fn a_delete_settles_the_edit_that_lost() {
         matches!(&refused, Err(ServiceError::NotCurrent { current: Some(current) }) if *current == theirs),
         "{refused:?}"
     );
-    delete(&mut service, &[&theirs]).remove(0).expect("deleted");
+    let deleted = delete(&mut service, &[&theirs]).remove(0).expect("deleted");
     assert_eq!(cash(&service), None);
+    let reversal = record(&service, &deleted);
+    let order = reversal.metadata.get(crate::corrections::EDIT_ORDER);
+    let lamport = reversal.lamport_clock().map(|lamport| lamport.to_string());
+    assert_eq!((order.is_some(), order), (true, lamport.as_ref()));
     remove_ledger_and_journal(&path);
 }
 

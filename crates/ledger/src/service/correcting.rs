@@ -125,7 +125,6 @@ impl LedgerService {
     ) -> Result<String, ServiceError> {
         let version = self.version_to_change(identifier)?.clone();
         self.require_current(identifier)?;
-        self.next_stamp()?;
         let reversal = self.reversal(identifier, &version, None, writer)?;
         let added = added(&version, None);
         assertions.check(&added)?;
@@ -180,6 +179,10 @@ impl LedgerService {
         let settles: Vec<String> = others.take(MAXIMUM_SETTLED).map(str::to_owned).collect();
         let at = writer.corrected_at;
         let mut reversal = reversal_of(version, identifier, replaced_by, &settles, at);
+        if replaced_by.is_none() {
+            let order = self.next_stamp()?.to_string();
+            reversal.metadata.insert(EDIT_ORDER.to_owned(), order);
+        }
         let entered_by = entered_by_metadata(writer.entered_by)?;
         reversal.metadata.extend(entered_by);
         self.stamp_identity(&mut reversal.metadata);

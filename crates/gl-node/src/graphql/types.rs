@@ -26,6 +26,15 @@ pub struct Posting {
 pub struct Transaction {
     #[graphql(name = "txid")]
     pub transaction_identifier: TransactionIdentifier,
+    /// The entry it is a version of, or the reversal of one (014): the txid of
+    /// the entry's first version, the same through every edit.
+    #[graphql(name = "entryId")]
+    pub entry_identifier: TransactionIdentifier,
+    /// Whether it is in the books (014). False for an old version, a deleted
+    /// one or a reversal. On `transactionAppended`, as it was when it arrived:
+    /// a corrected entry that another server made may say false, since its
+    /// reversal comes after it.
+    pub current: bool,
     pub date: DateScalar,
     /// `"*"` (complete) or `"!"` (incomplete).
     pub flag: String,
@@ -57,14 +66,18 @@ impl Transaction {
     /// when no one entered it, or the node keeps no access list or has not
     /// heard of them.
     async fn entered_by_name(&self, context: &Context<'_>) -> Option<String> {
-        let user_identifier = self.entered_by.as_ref()?;
-        let source = context.data_opt::<crate::auth::AccessSource>()?;
-        let list = match context.data_opt::<NamesSnapshot>() {
-            Some(snapshot) => snapshot.0.get_or_init(|| source.current()).await.clone(),
-            None => source.current().await,
-        };
-        list.names.get(user_identifier).cloned()
+        name_of(context, self.entered_by.as_ref()?).await
     }
+}
+
+/// The name of a person, as this node's access list knows it.
+pub(super) async fn name_of(context: &Context<'_>, user_identifier: &str) -> Option<String> {
+    let source = context.data_opt::<crate::auth::AccessSource>()?;
+    let list = match context.data_opt::<NamesSnapshot>() {
+        Some(snapshot) => snapshot.0.get_or_init(|| source.current()).await.clone(),
+        None => source.current().await,
+    };
+    list.names.get(user_identifier).cloned()
 }
 
 /// The access list one request reads names from (step 4 review): taken once,
@@ -145,10 +158,10 @@ pub struct RegisterRow {
     /// The account this row is a line of: the one asked for, or with
     /// `subaccounts` (011 unit 6b) one under it.
     pub account: String,
-    /// `<entry>:<line>`: the entry's `ui-id` (or its txid when it has none),
-    /// then the line's place in the entry, from 0. The same on every node and
-    /// after a restart; unique while no two entries share a `ui-id` (the UI
-    /// writes one per entry; a correction, entry 014, may reuse it).
+    /// `<entry>:<line>`: the entry's `ui-id` (or its `entryId` when it has
+    /// none), then the line's place in the entry, from 0. The same on every
+    /// node, after a restart and through an edit that keeps the `ui-id`;
+    /// unique while no two entries share one (the UI writes one per entry).
     #[graphql(name = "id")]
     pub identifier: String,
     #[graphql(name = "txid")]

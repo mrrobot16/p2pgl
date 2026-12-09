@@ -2315,6 +2315,7 @@ async fn stage_and_commit_batch(
                     // M-45: the id is in hand; converting must not re-hash.
                     // T77 / L-70: announced after the commit, not here.
                     announce.push(transaction_to_graphql(
+                        service.read_model(),
                         transaction_record,
                         content_identifier,
                         true,
@@ -2774,9 +2775,14 @@ fn restage_freed_entry(
             budget.staged.add(bytes);
             let announce = match entry.directive {
                 // M-45: the id is in hand; converting must not re-hash.
-                ledger::model::Directive::Transaction(ref transaction) => Some(Box::new(
-                    transaction_to_graphql(transaction, content_identifier, true),
-                )),
+                ledger::model::Directive::Transaction(ref transaction) => {
+                    Some(Box::new(transaction_to_graphql(
+                        service.read_model(),
+                        transaction,
+                        content_identifier,
+                        true,
+                    )))
+                }
                 _ => None,
             };
             Restaged::Staged { announce }

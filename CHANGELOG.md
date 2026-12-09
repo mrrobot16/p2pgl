@@ -39,6 +39,13 @@ break compatibility.
   `closeAccount` looks at current entries only, so a wrong date, once
   corrected, doesn't keep an account open. README *Edited and deleted
   entries*.
+- **What became of an entry** (014 unit 3), for any key. `entryHistory`, by any
+  version's txid: its versions, and who changed it and when. `deletedEntries`:
+  the latest deleted first. `journal` and `journalPage` take
+  `includeCorrected`, for every record. `Transaction` has `entryId`, the same
+  through every edit, and `current`. An edited entry keeps its place within a
+  day, and its `register` row keeps its `id`: an entry without a `ui-id` goes
+  by its `entryId` there. README *Edited and deleted entries*.
 - **The books show an edited entry as it is now, and not a deleted one** (014
   unit 1). An edit or a delete adds a reversal, and for an edit the corrected
   entry, to the `.bean`; the journal, the registers, the reports, `verify` and

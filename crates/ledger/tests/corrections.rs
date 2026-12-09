@@ -3,7 +3,8 @@
 
 use chrono::NaiveDate;
 use ledger::corrections::{
-    reversal_of, EDIT_ORDER, MAXIMUM_SETTLED, NODE_KEYS, REPLACED_BY, REPLACES, REVERSES, SETTLES,
+    reversal_of, CORRECTED_AT, EDIT_ORDER, MAXIMUM_SETTLED, NODE_KEYS, REPLACED_BY, REPLACES,
+    REVERSES, SETTLES,
 };
 use ledger::hash::compute_content_identifier;
 use ledger::model::{
@@ -77,7 +78,8 @@ fn replacing(mut replacement: Transaction, version: &Transaction) -> Transaction
     replacement
 }
 
-/// The reversal of `version`, for `replacement` or a delete.
+/// The reversal of `version`, for `replacement` or a delete, whose order is
+/// its Lamport time, as the node writes.
 fn reversing(
     version: &Transaction,
     replacement: Option<&Transaction>,
@@ -86,13 +88,17 @@ fn reversing(
 ) -> Transaction {
     let settles: Vec<String> = settles.iter().map(|other| identifier(other)).collect();
     let replacement = replacement.map(identifier);
-    let reversal = reversal_of(
+    let mut reversal = reversal_of(
         version,
         &identifier(version),
         replacement.as_deref(),
         &settles,
         AT,
     );
+    if replacement.is_none() {
+        let order = lamport.to_string();
+        reversal.metadata.insert(EDIT_ORDER.to_owned(), order);
+    }
     at(reversal, lamport)
 }
 
@@ -181,13 +187,14 @@ fn books(model: &ReadModel) -> Vec<String> {
 }
 
 /// The books `model` should answer: its journal's entries alone, as if each
-/// had been entered once and never changed.
+/// had been entered once, in that order, and never changed.
 fn entered_once(model: &ReadModel) -> Vec<String> {
     let journal = model.journal(None, None, None, usize::MAX, 0);
     let entries: Vec<Transaction> = journal
         .iter()
-        .map(|indexed| {
-            let mut transaction = indexed.transaction.clone();
+        .zip(1..)
+        .map(|(indexed, lamport)| {
+            let mut transaction = at(indexed.transaction.clone(), lamport);
             let metadata = &mut transaction.metadata;
             metadata.retain(|key, _| !NODE_KEYS.contains(&key.as_str()));
             transaction
@@ -428,6 +435,185 @@ fn a_reversal_settles_a_few_replacements_only() {
     }
 }
 
+/// Every record `model` lists with `include_corrected`, in order.
+fn every_record(model: &ReadModel) -> Vec<&str> {
+    let filter = JournalFilter {
+        include_corrected: true,
+        ..JournalFilter::default()
+    };
+    let page = model.journal_page(&filter, false, usize::MAX, 0);
+    let identifiers = page.entries.iter();
+    identifiers
+        .map(|indexed| indexed.transaction_identifier.as_str())
+        .collect()
+}
+
+/// An edited entry keeps its first version's place within a day, in the
+/// journal and the register, on another day too, and after the first version's
+/// stored copy gets another Lamport time. The register gives each line its
+/// entry's id. With `include_corrected` the old version and its reversal stand
+/// beside the entry.
+///
+/// Bug-catch: CO-R68 (an edited entry moving to the end of its day), CO-R69
+/// (a live correction not sorted in), CO-R70 (the old versions not listed), CO-R71
+/// (a later version left where a stored copy's change put it).
+#[test]
+fn an_edited_entry_keeps_its_place_within_a_day() {
+    let morning = lunch("morning", dec!(1), 1);
+    let noon = lunch("noon", dec!(2), 2);
+    let night = lunch("night", dec!(3), 3);
+    let corrected = replacing(lunch("noon, corrected", dec!(4), 4), &noon);
+    let edit = reversing(&noon, Some(&corrected), &[], 5);
+    let records = [
+        morning.clone(),
+        noon.clone(),
+        night.clone(),
+        corrected.clone(),
+        edit.clone(),
+    ];
+    let edited = model(&records);
+    assert_eq!(names(&edited), ["morning", "noon, corrected", "night"]);
+    let lines = edited.try_register_lines("Assets:Bank").expect("in range");
+    let entries: Vec<&str> = lines.iter().map(|line| line.entry_identifier).collect();
+    assert_eq!(entries, [&morning, &noon, &night].map(identifier));
+    assert_eq!(
+        every_record(&edited),
+        [&morning, &noon, &corrected, &edit, &night].map(identifier)
+    );
+
+    let mut moved = lunch("moved", dec!(1), 6);
+    moved.date = day(11);
+    let moved = replacing(moved, &morning);
+    let edit = reversing(&morning, Some(&moved), &[], 7);
+    let mut early = lunch("early", dec!(5), 3);
+    early.date = day(11);
+    let mut live = model(&[morning.clone(), early, moved, edit]);
+    assert_eq!(names(&live), ["moved", "early"]);
+    live.reindex_directive(&Directive::Transaction(at(morning, 4)));
+    assert_eq!(names(&live), ["early", "moved"]);
+
+    // The old version arrives last, on a later day, and moves the correction.
+    let mut late = lunch("late", dec!(1), 1);
+    late.date = day(12);
+    let other = lunch("other", dec!(5), 3);
+    let corrected = replacing(lunch("corrected", dec!(2), 6), &late);
+    let edit = reversing(&late, Some(&corrected), &[], 7);
+    let mut live = ReadModel::default();
+    for record in directives(&[other, corrected, late, edit]) {
+        live.index_directive(&record);
+    }
+    assert_eq!(names(&live), ["corrected", "other"]);
+}
+
+/// The history of an entry two servers edited, then deleted: the same by any
+/// of its records' txids, each change with whether it led to the entry as it
+/// is, in the order they were made and not by the servers' clocks.
+/// Nothing that names a reversal is in it.
+///
+/// Bug-catch: CO-R72 (the change that lost taken for applied), CO-R73 (a
+/// reversal's txid finding nothing), CO-R74 (the changes by the clock), CO-R75
+/// (a replacement alone listed as a version), CO-R84 (what names a reversal
+/// listed).
+#[test]
+fn an_entrys_history_says_which_changes_led_to_it() {
+    let first = lunch("first", dec!(10), 1);
+    let ours = replacing(lunch("ours", dec!(11), 9), &first);
+    let theirs = replacing(lunch("theirs", dec!(12), 10), &first);
+    let our_edit = reversing(&first, Some(&ours), &[], 11);
+    let their_edit = reversing(&first, Some(&theirs), &[], 12);
+    let beaten = reversing(&first, None, &[], 13);
+    // By a server whose clock is a month behind.
+    let mut delete = reversing(&theirs, None, &[&ours], 14);
+    let behind = "2026-02-01T10:00:00Z".to_owned();
+    delete.metadata.insert(CORRECTED_AT.to_owned(), behind);
+    let alone = replacing(lunch("alone", dec!(13), 20), &first);
+
+    let edits = [&first, &ours, &theirs, &our_edit, &their_edit, &beaten].map(Clone::clone);
+    let all = [edits.to_vec(), vec![delete.clone(), alone]].concat();
+    for (records, current, deleted) in [(edits.to_vec(), Some(&theirs), 0), (all, None, 1)] {
+        let model = model(&records);
+        for record in &records {
+            let history = model.history(&identifier(record)).expect("a history");
+            assert_eq!(history.entry, identifier(&first));
+            assert_eq!(history.current, current.map(identifier).as_deref());
+            let versions = [&first, &ours, &theirs].map(identifier);
+            assert_eq!(history.versions, versions);
+            let changes: Vec<(&str, bool)> = history
+                .changes
+                .iter()
+                .map(|change| (change.reversal, change.applied))
+                .collect();
+            let expected = [
+                (&our_edit, false),
+                (&their_edit, true),
+                (&beaten, false),
+                (&delete, true),
+            ]
+            .map(|(change, applied)| (identifier(change), applied));
+            let expected = expected.iter().take(3 + deleted);
+            let expected: Vec<(&str, bool)> = expected
+                .map(|(change, applied)| (change.as_str(), *applied))
+                .collect();
+            assert_eq!(changes, expected);
+        }
+        let entries = model.deleted_entries();
+        assert_eq!(entries.len(), deleted);
+        for entry in entries {
+            assert_eq!(entry.version.transaction, theirs);
+            assert_eq!(entry.change.reversal, identifier(&delete));
+        }
+    }
+    assert_eq!(model(&edits).history("absent"), None);
+    let other = lunch("other", dec!(1), 1);
+    let history = model(std::slice::from_ref(&other));
+    let history = history.history(&identifier(&other)).expect("a history");
+    assert_eq!(history.current, Some(identifier(&other).as_str()));
+    assert_eq!((history.versions.len(), history.changes.len()), (1, 0));
+
+    // A reversal of nothing held is an entry; what was made from it, another.
+    let replaced = replacing(lunch("of a reversal", dec!(9), 2), &our_edit);
+    let edited = replacing(lunch("edited", dec!(9), 3), &replaced);
+    let edit = reversing(&replaced, Some(&edited), &[], 4);
+    let model = model(&[our_edit.clone(), replaced, edited, edit]);
+    let history = model.history(&identifier(&our_edit)).expect("a history");
+    assert_eq!(history.versions, [identifier(&our_edit)]);
+}
+
+/// Two servers edit one version, and one deletes its own edit, the later.
+/// After they sync the other's is current, and deleting it is what deleted the
+/// entry: the deleted list and the history say so.
+///
+/// Bug-catch: CO-R83 (the last version's delete taken for the last delete).
+#[test]
+fn the_last_delete_is_the_one_that_deleted_the_entry() {
+    let first = lunch("first", dec!(10), 1);
+    let ours = replacing(lunch("ours", dec!(11), 5), &first);
+    let theirs = replacing(lunch("theirs", dec!(12), 9), &first);
+    let our_edit = reversing(&first, Some(&ours), &[], 6);
+    let their_edit = reversing(&first, Some(&theirs), &[], 10);
+    let their_delete = reversing(&theirs, None, &[], 11);
+    let mut records = vec![
+        first.clone(),
+        ours.clone(),
+        theirs,
+        our_edit.clone(),
+        their_edit,
+        their_delete,
+    ];
+    assert_eq!(names(&model(&records)), ["ours"]);
+    let delete = reversing(&ours, None, &[], 12);
+    records.push(delete.clone());
+    let model = model(&records);
+    let entries = model.deleted_entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].version.transaction, ours);
+    assert_eq!(entries[0].change.reversal, identifier(&delete));
+    let history = model.history(&identifier(&first)).expect("a history");
+    let applied = history.changes.iter().filter(|change| change.applied);
+    let applied: Vec<&str> = applied.map(|change| change.reversal).collect();
+    assert_eq!(applied, [&our_edit, &delete].map(identifier));
+}
+
 /// What to do to an entry: which (of those there are), to what day, between
 /// which accounts, and the new amount, or `None` to delete it.
 type Change = (usize, u32, usize, usize, Option<(i64, u32)>);
@@ -519,7 +705,8 @@ proptest! {
     /// (halves of edits, reversals of reversals, both keys on one record):
     /// after each arrival the books are those built at once from what has
     /// arrived, and the entries in them those the rules give, read over all
-    /// the records at once.
+    /// the records at once. So is each entry's history, the list of deleted
+    /// entries, and every record's place.
     ///
     /// Bug-catch: CO-R6, CO-R15 (the versions of one entry not joined), CO-R16
     /// (a late old version not looked at), CO-R30 (nor a late replacement).
@@ -579,6 +766,19 @@ proptest! {
                 .collect();
             shown.sort();
             prop_assert_eq!(shown, counted_by_the_rules(&arrival[..=index]));
+            prop_assert_eq!(every_record(&live), every_record(&built));
+            for record in every_record(&live) {
+                let history = live.history(record);
+                prop_assert_eq!(&history, &built.history(record));
+                let history = history.expect("a history");
+                prop_assert!(history.current.is_none_or(|current| live.counts(current)));
+                prop_assert!(!live.counts(record) || history.current == Some(record));
+            }
+            let deleted = |model: &ReadModel| -> Vec<String> {
+                let entries = model.deleted_entries();
+                entries.iter().map(|entry| format!("{:?}", entry.change)).collect()
+            };
+            prop_assert_eq!(deleted(&live), deleted(&built));
         }
     }
 }
@@ -625,9 +825,12 @@ fn a_correction_does_not_rescan_the_books() {
 /// peers send these, and they are taken in under the write lock. 20,000 edits
 /// in a row, newest first and oldest first; 20,000 deletes of one entry; and
 /// 10,000 servers' edits of one version, its older versions arriving after.
+/// Then the last version's entry is found, every record listed in its place,
+/// and the history read.
 ///
 /// Bug-catch: CO-R31 (each record walking back to the first version), CO-R32
-/// (the many live versions moved to the few).
+/// (the many live versions moved to the few), CO-R76 (the larger entry put
+/// under the smaller).
 #[test]
 fn a_record_costs_the_same_however_large_its_entry_is() {
     let mut version = lunch("first", dec!(1), 1);
@@ -641,6 +844,8 @@ fn a_record_costs_the_same_however_large_its_entry_is() {
     }
     let mut newest_first = edits.clone();
     newest_first.reverse();
+    let mut deleted = vec![reversing(&version, None, &[], 30_000)];
+    deleted.extend(newest_first.iter().cloned());
     // `edits` holds each replacement followed by the reversal bringing it in.
     let (older, shared) = (&edits[..19_999], &edits[19_999]);
     let mut many_live: Vec<Transaction> = (0..10_000)
@@ -659,11 +864,14 @@ fn a_record_costs_the_same_however_large_its_entry_is() {
             delete
         }))
         .collect();
-    for (case, records, shown) in [
-        ("oldest first", edits, 1),
-        ("newest first", newest_first, 1),
-        ("deletes", deletes, 0),
-        ("many live", many_live, 1),
+    let (latest, first_one) = (identifier(&version), identifier(&first));
+    let one_of_many = identifier(&many_live[0]);
+    for (case, records, shown, latest) in [
+        ("oldest first", edits, 1, &latest),
+        ("newest first", newest_first, 1, &latest),
+        ("deleted, newest first", deleted, 0, &latest),
+        ("deletes", deletes, 0, &first_one),
+        ("many live", many_live, 1, &one_of_many),
     ] {
         let records = directives(&records);
         let started = std::time::Instant::now();
@@ -681,6 +889,15 @@ fn a_record_costs_the_same_however_large_its_entry_is() {
             "{case}: {:?}",
             started.elapsed()
         );
+        let finding = std::time::Instant::now();
+        for _ in 0..1_000 {
+            assert_eq!(model.entry_identifier(latest), first_one);
+        }
+        assert!(finding.elapsed().as_secs() < 3, "{case}: {finding:?}");
         assert_eq!(names(&model).len(), shown, "{case}");
+        assert_eq!(every_record(&model).len(), records.len(), "{case}");
+        let history = model.history(&identifier(&first)).expect("a history");
+        assert_eq!(history.current.is_some(), shown == 1, "{case}");
+        println!("{case}: read too after {:?}", started.elapsed());
     }
 }

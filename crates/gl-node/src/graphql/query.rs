@@ -433,7 +433,11 @@ impl QueryRoot {
     /// (unit 5b: `plaid-` for the bank feed's). With `account`, `from` and
     /// `to` too, every filter given holds; paged after them all. In the order
     /// every node shares (date, then lamport, then txid), oldest first unless
-    /// `newestFirst` (011 unit 13).
+    /// `newestFirst` (011 unit 13). An edited entry keeps its first version's
+    /// place within a day (014).
+    ///
+    /// The entries as they are now; with `includeCorrected`, every record:
+    /// their old versions and the reversals too, `current: false`.
     ///
     /// Weighted by the page it returns, not as one flat scan (M-45); see
     /// [`journal_complexity`].
@@ -448,6 +452,7 @@ impl QueryRoot {
         link: Option<String>,
         link_prefix: Option<String>,
         #[graphql(default)] newest_first: bool,
+        #[graphql(default)] include_corrected: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> Vec<Transaction> {
@@ -457,6 +462,7 @@ impl QueryRoot {
             to,
             link,
             link_prefix,
+            include_corrected,
         };
         // M-45: postings are the bulk of a row (up to 1,000 each), so they
         // are materialized only when the query selects them. The weight
@@ -481,6 +487,7 @@ impl QueryRoot {
         link: Option<String>,
         link_prefix: Option<String>,
         #[graphql(default)] newest_first: bool,
+        #[graphql(default)] include_corrected: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> super::types::JournalPage {
@@ -490,6 +497,7 @@ impl QueryRoot {
             to,
             link,
             link_prefix,
+            include_corrected,
         };
         // M-45, as `journal`: postings only when selected.
         let with_postings = context
@@ -500,7 +508,32 @@ impl QueryRoot {
         journal_page(context, &filter, newest_first, limit, offset, with_postings).await
     }
 
-    /// Look up a single transaction by its content hash.
+    /// What became of an entry (014): its versions and who changed it. By the
+    /// txid of any of its versions, or of a reversal, so an old link finds
+    /// it. Null for a txid that isn't there. Any key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn entry_history(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "txid")] transaction_identifier: TransactionIdentifier,
+    ) -> Option<super::corrections::EntryHistory> {
+        super::corrections::entry_history(context, &transaction_identifier.0).await
+    }
+
+    /// The deleted entries (014), the latest deleted first. Weighed like
+    /// `journal`. Any key.
+    #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
+    async fn deleted_entries(
+        &self,
+        context: &Context<'_>,
+        #[graphql(default = 100)] limit: i32,
+        #[graphql(default = 0)] offset: i32,
+    ) -> super::corrections::DeletedEntriesPage {
+        super::corrections::deleted_entries(context, limit, offset).await
+    }
+
+    /// Look up a single transaction by its content hash: that very version,
+    /// changed since or not.
     async fn transaction(
         &self,
         context: &Context<'_>,
@@ -514,6 +547,7 @@ impl QueryRoot {
                 service.get_directive(&transaction_identifier.0)
             {
                 return Some(transaction_to_graphql(
+                    service.read_model(),
                     transaction,
                     transaction_identifier.0,
                     true,
@@ -1017,12 +1051,17 @@ fn assertion_report(summary: &ledger::verify::BalanceAssertionSummary) -> Balanc
 /// `txid` must be `txn`'s content id — the read model's `IndexedTransaction`
 /// and the DAG's key both are. With `with_postings` false the `postings` list
 /// is left empty: pass it only when the query does not select the field.
+/// `read_model` holds the transaction, and says which entry it is of (014).
 pub fn transaction_to_graphql(
+    read_model: &ledger::read_model::ReadModel,
     transaction: &ledger::model::Transaction,
     transaction_identifier: String,
     with_postings: bool,
 ) -> Transaction {
+    let entry_identifier = read_model.entry_identifier(&transaction_identifier);
     Transaction {
+        entry_identifier: TransactionIdentifier(entry_identifier.to_owned()),
+        current: read_model.counts(&transaction_identifier),
         transaction_identifier: TransactionIdentifier(transaction_identifier),
         date: DateScalar(transaction.date),
         flag: match transaction.flag {
@@ -1158,6 +1197,7 @@ struct JournalArguments {
     to: Option<DateScalar>,
     link: Option<String>,
     link_prefix: Option<String>,
+    include_corrected: bool,
 }
 
 /// The page of the journal `filter` keeps and how many entries it matches,
@@ -1191,6 +1231,7 @@ async fn journal_page(
                 .link_prefix
                 .as_deref()
                 .map(|prefix| prefix.strip_prefix('^').unwrap_or(prefix)),
+            include_corrected: filter.include_corrected,
         },
         newest_first,
         clamp_journal_limit(limit),
@@ -1204,6 +1245,7 @@ async fn journal_page(
             .into_iter()
             .map(|entry| {
                 transaction_to_graphql(
+                    service.read_model(),
                     &entry.transaction,
                     entry.transaction_identifier.clone(),
                     with_postings,
@@ -1517,7 +1559,7 @@ mod tests {
     /// one whole scan, is rationed like a report; `register` likewise
     /// (unit 6 left its weight unpinned).
     ///
-    /// Bug-catch: WU-R123 (`journalPage` unweighed), WU-R124 (`registerPage`
+    /// Bug-catch: CO-R85 (`deletedEntries` unweighed), WU-R123 (`journalPage` unweighed), WU-R124 (`registerPage`
     /// unweighed).
     #[tokio::test]
     async fn the_page_types_weigh_as_the_journal() {
@@ -1530,6 +1572,7 @@ mod tests {
         let per_request = GRAPHQL_MAXIMUM_COMPLEXITY / HEAVY_RESOLVER_COMPLEXITY;
         for field in [
             "journalPage { total }",
+            "deletedEntries { total }",
             r#"registerPage(account: "Assets:Bank") { total }"#,
             r#"register(account: "Assets:Bank") { id }"#,
         ] {
@@ -1643,10 +1686,11 @@ mod tests {
     /// mutation's), WU-R273 (`account`'s with a date).
     #[tokio::test]
     async fn no_heavy_field_takes_its_selection_for_free() {
-        const CHARGED_BY_THE_FIELD: [&str; 13] = [
+        const CHARGED_BY_THE_FIELD: [&str; 14] = [
             "accessList",
             "account",
             "connectedBanks",
+            "deletedEntries",
             "health",
             "journal",
             "journalPage",

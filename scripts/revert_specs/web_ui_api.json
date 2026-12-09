@@ -1167,7 +1167,7 @@
   },
   "WU-R81-register-in-arrival-order": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "        entries.sort_by(|first, second| display_order(first, second));\n",
+    "old": "        self.sort(&mut entries);\n",
     "new": "",
     "runs": [
       [
@@ -1668,8 +1668,8 @@
   },
   "WU-R115-late-entry-out-of-order-unnoticed": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "                .is_some_and(|last| display_order(last, &indexed).is_gt())\n            {\n                self.out_of_display_order = true;\n",
-    "new": "                .is_some_and(|last| display_order(last, &indexed).is_gt())\n            {\n                self.out_of_display_order = false;\n",
+    "old": "            if self.correct(&transaction_identifier, transaction) || self.is_out_of_place(index) {\n",
+    "new": "            if self.correct(&transaction_identifier, transaction) {\n",
     "runs": [
       [
         "-p",
@@ -1681,7 +1681,7 @@
   },
   "WU-R116-journal-never-sorted": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "            sorted.sort_by(|first, second| display_order(first, second));\n",
+    "old": "            self.sort(&mut sorted);\n",
     "new": "            sorted.sort_by(|_, _| std::cmp::Ordering::Equal);\n",
     "runs": [
       [
@@ -1762,8 +1762,8 @@
   },
   "WU-R122-finalized-lamport-unnoticed": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "                    || after.is_some_and(|after| display_order(here, after).is_gt())\n                {\n                    self.out_of_display_order = true;\n",
-    "new": "                    || after.is_some_and(|after| display_order(here, after).is_gt())\n                {\n                    self.out_of_display_order = false;\n",
+    "old": "                if self.transactions[index].corrected || self.is_out_of_place(index) {\n",
+    "new": "                if self.transactions[index].corrected {\n",
     "runs": [
       [
         "-p",
@@ -1830,8 +1830,8 @@
   },
   "WU-R127-same-date-arrival-judged-by-date": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "                .is_some_and(|last| display_order(last, &indexed).is_gt())\n",
-    "new": "                .is_some_and(|last| last.transaction.date > indexed.transaction.date)\n",
+    "old": ".any(|pair| self.display_order(&pair[0], &pair[1]).is_gt())",
+    "new": ".any(|pair| pair[0].transaction.date > pair[1].transaction.date)",
     "runs": [
       [
         "-p",
@@ -2025,8 +2025,8 @@
   },
   "WU-R141-journal-drops-link-prefix": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "            link_prefix,\n        };\n        // M-45: postings are the bulk",
-    "new": "            link_prefix: link_prefix.filter(|_| false),\n        };\n        // M-45: postings are the bulk",
+    "old": "            link_prefix,\n            include_corrected,\n        };\n        // M-45: postings are the bulk",
+    "new": "            link_prefix: link_prefix.filter(|_| false),\n            include_corrected,\n        };\n        // M-45: postings are the bulk",
     "runs": [
       [
         "-p",

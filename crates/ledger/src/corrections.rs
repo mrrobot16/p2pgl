@@ -47,8 +47,9 @@ pub const REPLACED_BY: &str = "replaced-by-txid";
 /// On a replacement: the txid of the version it was made from.
 pub const REPLACES: &str = "replaces-txid";
 
-/// On a replacement: its server's Lamport time when it was made. Of two edits
-/// of one version, the higher is current.
+/// On a replacement, and on a delete's reversal: its server's Lamport time when
+/// it was made. Of two edits of one version, the higher is current; of an
+/// entry's deletes, the highest is the one that deleted it.
 pub const EDIT_ORDER: &str = "edit-order";
 
 /// On a reversal: the txids of the other live versions its writer saw, with a
@@ -162,6 +163,55 @@ fn is_exact(reversal: &Transaction, version: &Transaction) -> bool {
 /// A live version's place among its entry's: the last is current.
 type Place = (Option<u64>, String);
 
+/// An entry some correction names.
+#[derive(Debug, Clone)]
+struct Entry {
+    /// Its first version, whose txid is the entry's id.
+    first: String,
+    /// How many versions of it are held.
+    versions: usize,
+    live: BTreeSet<Place>,
+}
+
+impl Entry {
+    fn of(version: &str) -> Entry {
+        Entry {
+            first: version.to_owned(),
+            versions: 1,
+            live: BTreeSet::new(),
+        }
+    }
+}
+
+/// A change somebody made to an entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change<'a> {
+    /// The reversal that made it.
+    pub reversal: &'a str,
+    /// The version it was made to.
+    pub from: &'a str,
+    /// The version it made; none for a delete.
+    pub to: Option<&'a str>,
+    /// When, as its server wrote it ([`CORRECTED_AT`]).
+    pub at: &'a str,
+    /// Whether it led to the entry as it is now. If not, another server
+    /// changed the same version, and that change won.
+    pub applied: bool,
+}
+
+/// What became of an entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct History<'a> {
+    /// The entry's id: its first version's txid.
+    pub entry: &'a str,
+    /// None: deleted.
+    pub current: Option<&'a str>,
+    /// Every version, the first one first and then by order number.
+    pub versions: Vec<&'a str>,
+    /// Every change, by its order number, so no server's clock decides.
+    pub changes: Vec<Change<'a>>,
+}
+
 /// What the records held say about each other.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Corrections {
@@ -171,17 +221,18 @@ pub(crate) struct Corrections {
     edits: HashMap<String, Vec<String>>,
     /// Replacements, by the version they were made from.
     replacements: HashMap<String, Vec<String>>,
-    /// The reversals that take effect, and what they do: the versions they
-    /// reverse, the replacements they bring in and the versions they settle.
-    effective: HashSet<String>,
+    /// The reversals that take effect, with the version each reverses, and
+    /// what they do: the versions they reverse, the replacements they bring in
+    /// and the versions they settle.
+    effective: HashMap<String, String>,
     reversed: HashSet<String>,
     brought_in: HashSet<String>,
     settled: HashSet<String>,
     /// Each version joined to another of its entry, towards the one that
     /// stands for the entry.
     joined: HashMap<String, String>,
-    /// An entry's live versions, by the version that stands for it.
-    live: HashMap<String, BTreeSet<Place>>,
+    /// The entries, by the version that stands for each.
+    entries: HashMap<String, Entry>,
 }
 
 impl Corrections {
@@ -225,7 +276,7 @@ impl Corrections {
             }
         }
         for reversal in reversals {
-            if self.effective.contains(&reversal) {
+            if self.effective.contains_key(&reversal) {
                 continue;
             }
             if let Some((version, record)) = taking_effect(&reversal, held) {
@@ -244,7 +295,7 @@ impl Corrections {
                     versions.push(other.to_owned());
                 }
                 counts.insert(reversal.clone(), false);
-                self.effective.insert(reversal);
+                self.effective.insert(reversal, version.to_owned());
             }
         }
         // What was current stops counting, and then what is current counts.
@@ -258,7 +309,8 @@ impl Corrections {
             counts.insert(identifier.clone(), false);
             let live = self.is_live(&identifier, version, held);
             let place = (edit_order(version), identifier);
-            let versions = self.live.entry(entry.clone()).or_default();
+            let versions = self.entries.entry(entry.clone());
+            let versions = &mut versions.or_insert_with(|| Entry::of(&entry)).live;
             if live {
                 versions.insert(place);
             } else {
@@ -267,13 +319,8 @@ impl Corrections {
             entries.insert(entry);
         }
         for entry in entries {
-            match self.live.get(&entry).and_then(BTreeSet::last) {
-                Some((_, current)) => {
-                    counts.insert(current.clone(), true);
-                }
-                None => {
-                    self.live.remove(&entry);
-                }
+            if let Some(current) = self.current_of(&entry) {
+                counts.insert(current.to_owned(), true);
             }
         }
         counts
@@ -313,35 +360,152 @@ impl Corrections {
     /// The live versions of the entry `identifier` is one of, the current one
     /// first. None for an entry no correction names.
     pub(crate) fn live_versions(&self, identifier: &str) -> impl Iterator<Item = &str> {
+        let entry = self.entries.get(self.standing_for(identifier));
+        let versions = entry.into_iter().flat_map(|entry| entry.live.iter().rev());
+        versions.map(|(_, version)| version.as_str())
+    }
+
+    /// [`Self::entry_of`] for a reader: a few steps, since [`Self::join`] puts
+    /// the smaller entry under the larger.
+    fn standing_for<'a>(&'a self, identifier: &'a str) -> &'a str {
         let mut entry = identifier;
         while let Some(next) = self.joined.get(entry) {
             entry = next;
         }
-        let versions = self.live.get(entry).into_iter().flatten().rev();
-        versions.map(|(_, version)| version.as_str())
+        entry
     }
 
-    /// `replacement` and `older` are versions of one entry: the fewer live
-    /// versions move to the more.
+    /// The first version of the entry `identifier` is a version of, or the
+    /// reversal of one: itself, for a record no correction names.
+    pub(crate) fn first_version<'a>(&'a self, identifier: &'a str) -> &'a str {
+        let version = self.effective.get(identifier);
+        let version = version.map_or(identifier, String::as_str);
+        let entry = self.entries.get(self.standing_for(version));
+        entry.map_or(version, |entry| entry.first.as_str())
+    }
+
+    /// `replacement`, so far the first version of its entry, was made from
+    /// `older`: the two are one entry. The smaller goes under the larger, and
+    /// the fewer live versions move to the more.
     fn join(&mut self, replacement: &str, older: &str, counts: &mut BTreeMap<String, bool>) {
         let (mut from, mut to) = (self.entry_of(replacement), self.entry_of(older));
         for entry in [&from, &to] {
             self.stop_counting(entry, counts);
         }
-        let live = |entry: &str| self.live.get(entry).map_or(0, BTreeSet::len);
-        if live(&from) > live(&to) {
+        let mut take = |entry: &str| {
+            let held = self.entries.remove(entry);
+            held.unwrap_or_else(|| Entry::of(entry))
+        };
+        let (mut newer, mut joined) = (take(&from), take(&to));
+        if newer.versions > joined.versions {
             std::mem::swap(&mut from, &mut to);
         }
-        if let Some(versions) = self.live.remove(&from) {
-            self.live.entry(to.clone()).or_default().extend(versions);
+        joined.versions += newer.versions;
+        if newer.live.len() > joined.live.len() {
+            std::mem::swap(&mut newer.live, &mut joined.live);
         }
+        joined.live.extend(newer.live);
+        self.entries.insert(to.clone(), joined);
         self.joined.insert(from, to);
     }
 
+    /// The current version of the entry `entry` stands for.
+    fn current_of(&self, entry: &str) -> Option<&str> {
+        let (_, current) = self.entries.get(entry)?.live.last()?;
+        Some(current)
+    }
+
     fn stop_counting(&self, entry: &str, counts: &mut BTreeMap<String, bool>) {
-        if let Some((_, current)) = self.live.get(entry).and_then(BTreeSet::last) {
-            counts.insert(current.clone(), false);
+        if let Some(current) = self.current_of(entry) {
+            counts.insert(current.to_owned(), false);
         }
+    }
+
+    /// The history of the entry `identifier` is a version of, or the reversal
+    /// of one. A replacement no reversal has brought in is left out. Costs
+    /// what the entry has.
+    pub(crate) fn history<'a>(
+        &'a self,
+        identifier: &'a str,
+        held: &impl Fn(&str) -> Option<&'a Transaction>,
+    ) -> History<'a> {
+        let entry = self.first_version(identifier);
+        let named = |by: &'a HashMap<String, Vec<String>>, version: &str| {
+            by.get(version).into_iter().flatten().map(String::as_str)
+        };
+        let mut versions = Vec::new();
+        let mut next = vec![entry];
+        while let Some(version) = next.pop() {
+            if version == entry || self.brought_in.contains(version) {
+                versions.push(version);
+            }
+            // What names a reversal is an entry of its own.
+            if held(version).is_some_and(is_version) {
+                next.extend(named(&self.replacements, version));
+            }
+        }
+        versions.sort_by_cached_key(|version| {
+            let order = held(version).and_then(edit_order);
+            (*version != entry, order, *version)
+        });
+        let mut changes = Vec::new();
+        for version in &versions {
+            for reversal in named(&self.reversals, version) {
+                let Some(record) = held(reversal).filter(|_| self.effective.contains_key(reversal))
+                else {
+                    continue;
+                };
+                let value = |key: &str| record.metadata.get(key).map(String::as_str);
+                let to = value(REPLACED_BY);
+                let order = match to {
+                    Some(to) => held(to).and_then(edit_order),
+                    None => edit_order(record),
+                };
+                let change = Change {
+                    reversal,
+                    from: version,
+                    to,
+                    at: value(CORRECTED_AT).unwrap_or_default(),
+                    applied: false,
+                };
+                changes.push((order, change));
+            }
+        }
+        changes.sort_by_key(|(order, change)| (*order, change.to.is_none(), change.reversal));
+        let mut changes: Vec<Change<'_>> = changes.into_iter().map(|(_, change)| change).collect();
+        let current = match self.entries.get(self.standing_for(entry)) {
+            Some(_) => self.current_of(self.standing_for(entry)),
+            None => Some(entry),
+        };
+        // The version the last delete deleted.
+        let deletes = changes.iter().rev().find(|change| change.to.is_none());
+        let deleted = deletes.map(|change| change.from);
+        // The way from the first version to the entry as it is now.
+        let mut way = HashSet::new();
+        let mut last = current.or(deleted);
+        while let Some(version) = last {
+            way.insert(version);
+            let older = held(version).and_then(|version| version.metadata.get(REPLACES));
+            last = older.map(String::as_str).filter(|_| version != entry);
+        }
+        for change in &mut changes {
+            change.applied = match change.to {
+                Some(to) => way.contains(to),
+                None => current.is_none() && deleted == Some(change.from),
+            };
+        }
+        History {
+            entry,
+            current,
+            versions,
+            changes,
+        }
+    }
+
+    /// The first versions of the entries with no live version, in no order.
+    pub(crate) fn deleted(&self) -> impl Iterator<Item = &str> {
+        let deleted = self.entries.values().filter(|entry| entry.live.is_empty());
+        deleted.map(|entry| entry.first.as_str())
     }
 }
 

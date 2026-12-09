@@ -27,7 +27,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::corrections::Corrections;
+use crate::corrections::{Change, Corrections, History};
 use crate::hash::compute_content_identifier;
 use crate::model::*;
 use crate::validate::amount_within_cap;
@@ -242,28 +242,18 @@ pub struct IndexedTransaction {
     /// Whether it is in the books as they are now (014): not an entry's old
     /// version, nor the reversal of one ([`crate::corrections`]).
     counted: bool,
+    /// Whether a correction names it, or it is one: if not, it is its own
+    /// entry, with nothing to look up.
+    corrected: bool,
 }
 
-/// The order every node shows transactions in: date, then lamport (none
-/// first), then txid, which is unique, so no two transactions tie. Boot sorts
-/// the journal by it and `register` sorts an account's entries by it (011 unit
-/// 6), so the two never disagree.
-fn display_order(first: &IndexedTransaction, second: &IndexedTransaction) -> std::cmp::Ordering {
-    first
-        .transaction
-        .date
-        .cmp(&second.transaction.date)
-        .then_with(|| {
-            first
-                .transaction
-                .lamport_clock()
-                .cmp(&second.transaction.lamport_clock())
-        })
-        .then_with(|| {
-            first
-                .transaction_identifier
-                .cmp(&second.transaction_identifier)
-        })
+/// A deleted entry (014).
+#[derive(Debug, Clone)]
+pub struct DeletedEntry<'a> {
+    /// The version that was deleted.
+    pub version: &'a IndexedTransaction,
+    /// The delete.
+    pub change: Change<'a>,
 }
 
 /// One line of an account in its register (011 unit 6): the entry, the
@@ -271,6 +261,8 @@ fn display_order(first: &IndexedTransaction, second: &IndexedTransaction) -> std
 #[derive(Debug, Clone)]
 pub struct RegisterLine<'a> {
     pub transaction_identifier: &'a str,
+    /// The entry's id (014): its first version's txid.
+    pub entry_identifier: &'a str,
     pub transaction: &'a Transaction,
     /// The line's place among the entry's postings, from 0.
     pub posting_index: usize,
@@ -1073,9 +1065,10 @@ pub struct ReadModel {
     /// Transactions indexed by txid: sorted by (date, lamport, txid) at
     /// [`Self::build`], then each live one appended in arrival order.
     transactions: Vec<IndexedTransaction>,
-    /// Whether the vector may have left [`display_order`] (011 unit 13): a live
-    /// transaction appended before the last one (an earlier date, or the same
-    /// date with a lower lamport or txid), or a stored copy whose lamport
+    /// Whether the vector may have left the shared order ([`Self::display_order`],
+    /// 011 unit 13): a live transaction appended before the last one (an
+    /// earlier date, or the same date with a lower lamport or txid), a live
+    /// correction (014), or a stored copy whose lamport
     /// [`Self::reindex_directive`] changed past a neighbour's. Then
     /// [`Self::journal_page`] sorts what it lists; while not, the vector is in
     /// that order already. Cleared only by [`Self::build`].
@@ -1134,8 +1127,16 @@ impl ReadModel {
             model.index_directive(directive);
         }
 
-        // Sort transactions by display order (date, lamport, txid).
-        model.transactions.sort_by(display_order);
+        // Sort transactions into the shared order.
+        let mut order: Vec<usize> = (0..model.transactions.len()).collect();
+        order.sort_by(|&first, &second| {
+            let transactions = &model.transactions;
+            model.display_order(&transactions[first], &transactions[second])
+        });
+        let mut unsorted: Vec<Option<IndexedTransaction>> =
+            model.transactions.drain(..).map(Some).collect();
+        let sorted = order.iter().filter_map(|&index| unsorted[index].take());
+        model.transactions.extend(sorted);
         model.out_of_display_order = false;
 
         // Rebuild txid_index after sorting.
@@ -1173,6 +1174,92 @@ impl ReadModel {
     /// (014): those a conflict left, the latest first.
     pub(crate) fn others_live(&self, current: &str) -> impl Iterator<Item = &str> {
         self.corrections.live_versions(current).skip(1)
+    }
+
+    /// The id of the entry the record is a version of, or the reversal of one
+    /// (014): its first version's txid, the same through every edit. Any other
+    /// record's own.
+    pub fn entry_identifier<'a>(&'a self, transaction_identifier: &'a str) -> &'a str {
+        self.corrections.first_version(transaction_identifier)
+    }
+
+    /// The history of the entry the record is a version of, or the reversal of
+    /// one (014). None for a txid that isn't held.
+    pub fn history(&self, transaction_identifier: &str) -> Option<History<'_>> {
+        let indexed = self.transaction(transaction_identifier)?;
+        let held = |identifier: &str| Some(&self.transaction(identifier)?.transaction);
+        Some(
+            self.corrections
+                .history(&indexed.transaction_identifier, &held),
+        )
+    }
+
+    /// The deleted entries (014), the latest deleted first by the time its
+    /// server wrote; of two deletes of one version, the earlier.
+    pub fn deleted_entries(&self) -> Vec<DeletedEntry<'_>> {
+        let mut deleted: Vec<DeletedEntry<'_>> = self
+            .corrections
+            .deleted()
+            .filter_map(|entry| {
+                let changes = self.history(entry)?.changes.into_iter();
+                let mut deletes = changes.filter(|change| change.applied && change.to.is_none());
+                let change = deletes.next()?;
+                let version = self.transaction(change.from)?;
+                Some(DeletedEntry { version, change })
+            })
+            .collect();
+        deleted.sort_by_key(|entry| std::cmp::Reverse((entry.change.at, entry.change.reversal)));
+        deleted
+    }
+
+    /// [`Self::entry_identifier`] of a record in hand.
+    fn entry_of<'a>(&'a self, indexed: &'a IndexedTransaction) -> &'a str {
+        let identifier = &indexed.transaction_identifier;
+        if indexed.corrected {
+            self.corrections.first_version(identifier)
+        } else {
+            identifier
+        }
+    }
+
+    /// The order every node shows transactions in: date, then lamport (none
+    /// first), then txid, which is unique, so no two transactions tie. Boot
+    /// sorts the journal by it and `register` sorts an account's entries by it
+    /// (011 unit 6), so the two never disagree.
+    ///
+    /// Within a day an entry's versions, and the reversals of them, stand
+    /// where its first version does (014), so an edit doesn't move it; among
+    /// themselves by their own lamport and txid.
+    fn display_order(
+        &self,
+        first: &IndexedTransaction,
+        second: &IndexedTransaction,
+    ) -> std::cmp::Ordering {
+        let dates = first.transaction.date.cmp(&second.transaction.date);
+        dates.then_with(|| self.place_in_day(first).cmp(&self.place_in_day(second)))
+    }
+
+    /// `entries` in [`Self::display_order`], each one's place worked out once:
+    /// a corrected record's takes a few lookups.
+    fn sort(&self, entries: &mut [&IndexedTransaction]) {
+        entries.sort_by_cached_key(|entry| (entry.transaction.date, self.place_in_day(entry)));
+    }
+
+    /// The lamport and txid of the entry's first version, then its own.
+    fn place_in_day<'a>(
+        &'a self,
+        indexed: &'a IndexedTransaction,
+    ) -> (Option<u64>, &'a str, Option<u64>, &'a str) {
+        let identifier = indexed.transaction_identifier.as_str();
+        let lamport = indexed.transaction.lamport_clock();
+        let entry = self.entry_of(indexed);
+        let first = if entry == identifier {
+            lamport
+        } else {
+            let first = self.transaction(entry);
+            first.and_then(|first| first.transaction.lamport_clock())
+        };
+        (first, entry, lamport, identifier)
     }
 
     /// The transactions in the books as they are now (014), in the vector's
@@ -1233,36 +1320,45 @@ impl ReadModel {
                 transaction_identifier: transaction_identifier.clone(),
                 transaction: transaction.clone(),
                 counted: true,
+                corrected: false,
             };
-            if self
-                .transactions
-                .last()
-                .is_some_and(|last| display_order(last, &indexed).is_gt())
-            {
-                self.out_of_display_order = true;
-            }
             let index = self.transactions.len();
             self.transaction_identifier_index
                 .insert(transaction_identifier.clone(), index);
             self.transactions.push(indexed);
-            self.correct(&transaction_identifier, transaction);
+            // A correction may move records the model already has.
+            if self.correct(&transaction_identifier, transaction) || self.is_out_of_place(index) {
+                self.out_of_display_order = true;
+            }
         }
+    }
+
+    /// Whether the transaction at `index` stands out of the shared order with
+    /// a neighbour.
+    fn is_out_of_place(&self, index: usize) -> bool {
+        let around = &self.transactions[index.saturating_sub(1)..];
+        around
+            .windows(2)
+            .take(2)
+            .any(|pair| self.display_order(&pair[0], &pair[1]).is_gt())
     }
 
     /// Count what `transaction`, just indexed, brings into the books as they
     /// are now (014), and take back what it takes out: nothing, for an entry
-    /// no correction names.
-    fn correct(&mut self, transaction_identifier: &str, transaction: &Transaction) {
+    /// no correction names. Whether it belongs to a correction.
+    fn correct(&mut self, transaction_identifier: &str, transaction: &Transaction) -> bool {
         let (transactions, index) = (&self.transactions, &self.transaction_identifier_index);
         let held = |identifier: &str| Some(&transactions[*index.get(identifier)?].transaction);
         let counts = self
             .corrections
             .arrived(transaction_identifier, transaction, &held);
+        let corrects = !counts.is_empty();
         for (identifier, counts) in counts {
             let Some(&index) = self.transaction_identifier_index.get(&identifier) else {
                 continue;
             };
             let indexed = &mut self.transactions[index];
+            indexed.corrected = true;
             if indexed.counted == counts {
                 continue;
             }
@@ -1291,6 +1387,7 @@ impl ReadModel {
                 }
             }
         }
+        corrects
     }
 
     /// Replace the stored copy of an already-indexed transaction with
@@ -1322,15 +1419,9 @@ impl ReadModel {
                 // 011 unit 13: the envelope holds the lamport, which the
                 // shared order sorts on — boot sorts hand-typed lines by a
                 // placeholder one, then finalizes them here — so the copy
-                // may now stand out of order with a neighbour.
-                let here = &self.transactions[index];
-                let before = index
-                    .checked_sub(1)
-                    .and_then(|previous| self.transactions.get(previous));
-                let after = self.transactions.get(index + 1);
-                if before.is_some_and(|before| display_order(before, here).is_gt())
-                    || after.is_some_and(|after| display_order(here, after).is_gt())
-                {
+                // may now stand out of order with a neighbour. An entry's
+                // later versions stand where it does (014), wherever they are.
+                if self.transactions[index].corrected || self.is_out_of_place(index) {
                     self.out_of_display_order = true;
                 }
             }
@@ -1711,7 +1802,7 @@ impl ReadModel {
                 from,
                 to,
                 link,
-                link_prefix: None,
+                ..JournalFilter::default()
             },
             false,
             limit,
@@ -1721,7 +1812,7 @@ impl ReadModel {
     }
 
     /// The journal's entries matching `filter` (011 unit 13), in the order
-    /// every node shares ([`display_order`]: date, then lamport, then txid),
+    /// every node shares ([`Self::display_order`]: date, then lamport, then txid),
     /// newest first if `newest_first`, paged after the filters, with how many
     /// the filters match before the paging: the page and its total from one
     /// pass over one state of the books.
@@ -1732,13 +1823,16 @@ impl ReadModel {
         limit: usize,
         offset: usize,
     ) -> JournalPage<'_> {
-        let matching = || self.counted().filter(|indexed| filter.keeps(indexed));
+        let matching = || {
+            let transactions = self.transactions.iter();
+            transactions.filter(|indexed| filter.keeps(indexed))
+        };
         // In order already (the usual case): the page straight off the
         // vector, nothing collected but the page, and the total a count.
         // Otherwise the matching entries are sorted first.
         let (entries, total) = if self.out_of_display_order {
             let mut sorted: Vec<&IndexedTransaction> = matching().collect();
-            sorted.sort_by(|first, second| display_order(first, second));
+            self.sort(&mut sorted);
             let total = sorted.len();
             (
                 page_of(sorted.into_iter(), newest_first, offset, limit),
@@ -1772,6 +1866,7 @@ fn page_of<'a>(
 /// entries carrying it; with `link_prefix`, those with a link that starts
 /// with it (unit 5b: the bank feed's `plaid-`); with `from` and `to`, those
 /// dated between them, inclusive; with `account`, those with a line on it.
+/// With `include_corrected` (014), old versions and reversals too.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JournalFilter<'a> {
     pub account: Option<&'a str>,
@@ -1779,6 +1874,7 @@ pub struct JournalFilter<'a> {
     pub to: Option<NaiveDate>,
     pub link: Option<&'a str>,
     pub link_prefix: Option<&'a str>,
+    pub include_corrected: bool,
 }
 
 /// A page of the journal and how many entries its filter matches before
@@ -1792,8 +1888,10 @@ pub struct JournalPage<'a> {
 impl JournalFilter<'_> {
     fn keeps(&self, indexed: &IndexedTransaction) -> bool {
         let transaction = &indexed.transaction;
-        self.link
-            .is_none_or(|link| transaction.links.iter().any(|carried| carried == link))
+        (indexed.counted || self.include_corrected)
+            && self
+                .link
+                .is_none_or(|link| transaction.links.iter().any(|carried| carried == link))
             && self.link_prefix.is_none_or(|prefix| {
                 transaction
                     .links
@@ -1881,7 +1979,7 @@ impl ReadModel {
             .filter_map(|identifier| self.transaction(identifier))
             .filter(|entry| entry.counted)
             .collect();
-        entries.sort_by(|first, second| display_order(first, second));
+        self.sort(&mut entries);
         // The same per-scale sum every report folds (T76), so a row's figure is
         // spelled as `account(name:)` spells it: adding amounts one by one
         // would print a cancelled finer scale (`100 + 19.99 - 19.99` as
@@ -1931,6 +2029,7 @@ impl ReadModel {
                 };
                 lines.push(RegisterLine {
                     transaction_identifier: &entry.transaction_identifier,
+                    entry_identifier: self.entry_of(entry),
                     transaction: &entry.transaction,
                     posting_index,
                     balance,

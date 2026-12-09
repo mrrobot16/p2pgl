@@ -876,8 +876,8 @@
   },
   "U-R57-names-only-of-current-people": {
     "file": "crates/gl-node/src/graphql/types.rs",
-    "old": "        list.names.get(user_identifier).cloned()",
-    "new": "        list.users.get(user_identifier).map(|entry| entry.name.clone())",
+    "old": "    list.names.get(user_identifier).cloned()",
+    "new": "    list.users.get(user_identifier).map(|entry| entry.name.clone())",
     "runs": [
       [
         "-p",
