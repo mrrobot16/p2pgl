@@ -18,6 +18,10 @@ pub struct Posting {
     pub price: Option<Amount>,
     /// Every key of the line, sorted by key (011 unit 4).
     pub metadata: Vec<MetadataEntry>,
+    /// Whether it is the bank's line of an entry from the bank feed (014
+    /// unit 4a): its first line, which an edit keeps first with its account
+    /// and amount, as it keeps the entry's date and bank link.
+    pub bank_line: bool,
 }
 
 /// A complete journal entry with DAG metadata.

@@ -115,7 +115,7 @@
   },
   "BI-R19-booked-without-a-look-at-the-books": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "    let in_books = held.contains_key(&import_link(identifier)) || inbox.booked_lately(identifier);",
+    "old": "    let in_books = (held_entry.is_some() && deleted.is_none()) || inbox.booked_lately(identifier);",
     "new": "    let in_books = inbox.booked_lately(identifier);",
     "runs": [["-p", "gl-node", "--bin", "gl-node", "what_the_books_hold_is_not_booked_again"]]
   },

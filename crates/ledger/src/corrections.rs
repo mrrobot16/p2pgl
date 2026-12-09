@@ -22,6 +22,11 @@
 //! txid. The next change settles the other ([`SETTLES`]), so deleting the
 //! current one doesn't bring it back.
 //!
+//! A deleted entry from the bank feed that is booked again from the bank inbox
+//! continues the entry: a version made from the deleted one ([`REPLACES`]) that
+//! names the delete it follows ([`FOLLOWS`]), and is live once that delete
+//! takes effect.
+//!
 //! All of it depends on the bodies of the records held: never on the order
 //! they arrived in, and never on an envelope, which no txid covers, so two
 //! servers may hold one record with two Lamport times. A txid covers the txids
@@ -59,23 +64,47 @@ pub const SETTLES: &str = "settles-txids";
 /// How many versions one reversal settles; any past it are passed over.
 pub const MAXIMUM_SETTLED: usize = 64;
 
-/// On a reversal: when the change was made, in UTC.
+/// On a reversal, and on an entry posted again: when the change was made, in
+/// UTC.
 pub const CORRECTED_AT: &str = "corrected-at";
+
+/// On an entry from the bank feed posted again after it was deleted (unit 4a):
+/// the txid of the delete it follows. With [`REPLACES`] naming the deleted
+/// version and [`EDIT_ORDER`], it is the entry's next version.
+pub const FOLLOWS: &str = "follows-txid";
+
+/// On a delete's reversal (unit 4a): `true` when the bank transaction it
+/// deletes is not to come back to the bank inbox.
+pub const EXCLUDED_FROM_INBOX: &str = "excluded-from-inbox";
+
+/// How the link of an entry from the bank feed begins.
+pub const BANK_LINK_PREFIX: &str = "plaid-";
 
 /// How a key a client may write begins. An edit sets these and keeps the
 /// entry's other keys.
 pub const CLIENT_KEY_PREFIX: &str = "ui-";
 
-/// The six keys of a correction. A client, or a line typed into the `.bean`, may not set
-/// them.
-pub const NODE_KEYS: [&str; 6] = [
+/// The eight keys of a correction. A client, or a line typed into the `.bean`,
+/// may not set them.
+pub const NODE_KEYS: [&str; 8] = [
     REVERSES,
     REPLACED_BY,
     REPLACES,
     EDIT_ORDER,
     SETTLES,
     CORRECTED_AT,
+    FOLLOWS,
+    EXCLUDED_FROM_INBOX,
 ];
+
+/// Whether `entry` is from the bank feed: it has a link that begins with
+/// [`BANK_LINK_PREFIX`].
+pub fn is_from_the_bank_feed(entry: &Transaction) -> bool {
+    entry
+        .links
+        .iter()
+        .any(|link| link.starts_with(BANK_LINK_PREFIX))
+}
 
 /// Whether `metadata` holds one of [`NODE_KEYS`].
 pub fn has_node_key(metadata: &Metadata) -> bool {
@@ -183,11 +212,23 @@ impl Entry {
     }
 }
 
+/// What a change did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Edited,
+    Deleted,
+    /// The deleted entry from the bank feed was booked again from the bank
+    /// inbox (unit 4a).
+    PostedAgain,
+}
+
 /// A change somebody made to an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change<'a> {
-    /// The reversal that made it.
-    pub reversal: &'a str,
+    pub kind: ChangeKind,
+    /// The record that made it: the reversal, or for [`ChangeKind::PostedAgain`]
+    /// the version posted.
+    pub record: &'a str,
     /// The version it was made to.
     pub from: &'a str,
     /// The version it made; none for a delete.
@@ -219,6 +260,8 @@ pub(crate) struct Corrections {
     reversals: HashMap<String, Vec<String>>,
     /// Reversals, by the replacement they name.
     edits: HashMap<String, Vec<String>>,
+    /// Versions posted again, by the delete they follow.
+    follows: HashMap<String, Vec<String>>,
     /// Replacements, by the version they were made from.
     replacements: HashMap<String, Vec<String>>,
     /// The reversals that take effect, with the version each reverses, and
@@ -259,6 +302,9 @@ impl Corrections {
             for named_by in [&self.reversals, &self.edits] {
                 reversals.extend(named_by.get(identifier).into_iter().flatten().cloned());
             }
+            if let Some(delete) = record.metadata.get(FOLLOWS) {
+                add(&mut self.follows, delete, identifier);
+            }
             if let Some(older) = record.metadata.get(REPLACES) {
                 add(&mut self.replacements, older, identifier);
                 versions.push(identifier.to_owned());
@@ -286,6 +332,7 @@ impl Corrections {
                     self.brought_in.insert(replacement.clone());
                     versions.push(replacement.clone());
                 }
+                versions.extend(self.follows.get(&reversal).into_iter().flatten().cloned());
                 let settled = record.metadata.get(SETTLES).into_iter();
                 for other in settled
                     .flat_map(|others| others.split(' '))
@@ -327,7 +374,8 @@ impl Corrections {
     }
 
     /// Whether the version is live: not reversed, and for a replacement, not
-    /// settled, and brought in by a reversal if what it was made from is held.
+    /// settled, and brought in by a reversal, or posted again after the delete
+    /// of what it was made from, if that is held.
     fn is_live<'a>(
         &self,
         identifier: &str,
@@ -341,7 +389,34 @@ impl Corrections {
             return true;
         };
         !self.settled.contains(identifier)
-            && (self.brought_in.contains(identifier) || !held(older).is_some_and(is_version))
+            && (self.is_brought_in(identifier, version, held)
+                || !held(older).is_some_and(is_version))
+    }
+
+    /// Whether the replacement `identifier` takes the place of what it was
+    /// made from: a reversal brought it in, or it follows the delete of it.
+    fn is_brought_in<'a>(
+        &self,
+        identifier: &str,
+        version: &Transaction,
+        held: &impl Fn(&str) -> Option<&'a Transaction>,
+    ) -> bool {
+        self.brought_in.contains(identifier) || self.follows_the_delete(version, held).is_some()
+    }
+
+    /// The delete `version` follows, if it was posted again after it: one that
+    /// takes effect, of the version it was made from.
+    fn follows_the_delete<'a, 'b>(
+        &self,
+        version: &'b Transaction,
+        held: &impl Fn(&str) -> Option<&'a Transaction>,
+    ) -> Option<&'b str> {
+        let delete = version.metadata.get(FOLLOWS)?;
+        let reversed = self.effective.get(delete);
+        let is_delete =
+            held(delete).is_some_and(|record| !record.metadata.contains_key(REPLACED_BY));
+        (is_delete && reversed.is_some() && reversed == version.metadata.get(REPLACES))
+            .then_some(delete.as_str())
     }
 
     /// The version that stands for the entry `identifier` is one of.
@@ -436,7 +511,9 @@ impl Corrections {
         let mut versions = Vec::new();
         let mut next = vec![entry];
         while let Some(version) = next.pop() {
-            if version == entry || self.brought_in.contains(version) {
+            let brought_in =
+                held(version).is_some_and(|record| self.is_brought_in(version, record, held));
+            if version == entry || brought_in {
                 versions.push(version);
             }
             // What names a reversal is an entry of its own.
@@ -462,7 +539,11 @@ impl Corrections {
                     None => edit_order(record),
                 };
                 let change = Change {
-                    reversal,
+                    kind: match to {
+                        Some(_) => ChangeKind::Edited,
+                        None => ChangeKind::Deleted,
+                    },
+                    record: reversal,
                     from: version,
                     to,
                     at: value(CORRECTED_AT).unwrap_or_default(),
@@ -470,8 +551,25 @@ impl Corrections {
                 };
                 changes.push((order, change));
             }
+            // Posted again after a delete of the version it was made from.
+            let Some(record) = held(version) else {
+                continue;
+            };
+            let older = record.metadata.get(REPLACES).map(String::as_str);
+            if let (Some(_), Some(from)) = (self.follows_the_delete(record, held), older) {
+                let at = record.metadata.get(CORRECTED_AT).map(String::as_str);
+                let change = Change {
+                    kind: ChangeKind::PostedAgain,
+                    record: version,
+                    from,
+                    to: Some(version),
+                    at: at.unwrap_or_default(),
+                    applied: false,
+                };
+                changes.push((edit_order(record), change));
+            }
         }
-        changes.sort_by_key(|(order, change)| (*order, change.to.is_none(), change.reversal));
+        changes.sort_by_key(|(order, change)| (*order, change.to.is_none(), change.record));
         let mut changes: Vec<Change<'_>> = changes.into_iter().map(|(_, change)| change).collect();
         let current = match self.entries.get(self.standing_for(entry)) {
             Some(_) => self.current_of(self.standing_for(entry)),
@@ -480,18 +578,25 @@ impl Corrections {
         // The version the last delete deleted.
         let deletes = changes.iter().rev().find(|change| change.to.is_none());
         let deleted = deletes.map(|change| change.from);
-        // The way from the first version to the entry as it is now.
+        // The way from the first version to the entry as it is now, and the
+        // deletes on it that a version posted again follows.
         let mut way = HashSet::new();
+        let mut followed = HashSet::new();
         let mut last = current.or(deleted);
         while let Some(version) = last {
             way.insert(version);
-            let older = held(version).and_then(|version| version.metadata.get(REPLACES));
+            let record = held(version);
+            followed.extend(record.and_then(|record| self.follows_the_delete(record, held)));
+            let older = record.and_then(|version| version.metadata.get(REPLACES));
             last = older.map(String::as_str).filter(|_| version != entry);
         }
         for change in &mut changes {
             change.applied = match change.to {
                 Some(to) => way.contains(to),
-                None => current.is_none() && deleted == Some(change.from),
+                None => {
+                    (current.is_none() && deleted == Some(change.from))
+                        || followed.contains(change.record)
+                }
             };
         }
         History {
@@ -500,6 +605,13 @@ impl Corrections {
             versions,
             changes,
         }
+    }
+
+    /// The reversals that take effect, each with the version it reverses, in
+    /// no order.
+    pub(crate) fn effective(&self) -> impl Iterator<Item = (&str, &str)> {
+        let effective = self.effective.iter();
+        effective.map(|(reversal, version)| (reversal.as_str(), version.as_str()))
     }
 
     /// The first versions of the entries with no live version, in no order.

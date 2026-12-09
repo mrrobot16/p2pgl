@@ -368,7 +368,8 @@ pub(super) async fn bank_inbox(
     let plaid = service(context)?;
     let connections = plaid.connections().await.map_err(failed)?;
     let (mut waiting, waiting_by_account) = {
-        let open = plaid.open_inbox().await.map_err(failed)?;
+        let mut open = plaid.open_inbox().await.map_err(failed)?;
+        super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;
         let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
         let mut waiting: Vec<InboxTransaction> = Vec::new();
         for transaction in open
@@ -500,7 +501,8 @@ pub(super) async fn ignored_bank_transactions(
     let plaid = service(context)?;
     let connections = plaid.connections().await.map_err(failed)?;
     let mut ignored: Vec<(String, IgnoredTransaction)> = {
-        let open = plaid.open_inbox().await.map_err(failed)?;
+        let mut open = plaid.open_inbox().await.map_err(failed)?;
+        super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;
         open.inbox
             .contents()
             .ignored
@@ -564,6 +566,7 @@ pub(super) async fn restore_bank_transactions(
         .map(|connection| connection.item_identifier)
         .collect();
     let mut open = plaid.open_inbox().await.map_err(failed)?;
+    super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;
     let outcome = open.inbox.update(|contents| {
         transaction_identifiers
             .iter()
@@ -772,6 +775,7 @@ pub(super) async fn classify_bank_transactions(
     let ledger = ledger(context)?;
     too_many(items.len())?;
     let mut open = plaid.open_inbox().await.map_err(failed)?;
+    super::bank_returns::put_back_into(plaid, ledger, &mut open.inbox).await;
     // The bank side is the account's mapping now, not when it was fetched.
     // (`connections` takes the store's lock, never the `closed` gate.)
     let mapping: HashMap<(String, String), String> = plaid
@@ -842,8 +846,11 @@ async fn classify_one(
             leaving.push(identifier.to_owned());
         }
     };
-    // Booked before this call read the books, or by it since.
-    let in_books = held.contains_key(&import_link(identifier)) || inbox.booked_lately(identifier);
+    // Booked before this call read the books, or by it since; deleted since
+    // (014 unit 4a), it is booked again.
+    let held_entry = held.get(&import_link(identifier));
+    let deleted = held_entry.filter(|held| held.deleted);
+    let in_books = (held_entry.is_some() && deleted.is_none()) || inbox.booked_lately(identifier);
     let Some(waiting) = inbox.contents().waiting.get(identifier).cloned() else {
         if inbox.contents().ignored.contains_key(identifier) {
             return BankBooking::refused(
@@ -941,7 +948,13 @@ async fn classify_one(
     } else {
         EntryMetadata::default()
     };
-    match super::mutation::append_transaction_input(context, ledger, entry, own).await {
+    let booked = match deleted {
+        Some(deleted) => {
+            super::corrections::post_again(context, &deleted.version, entry, own).await
+        }
+        None => super::mutation::append_transaction_input(context, ledger, entry, own).await,
+    };
+    match booked {
         Ok(appended) => {
             inbox.note_booked(identifier);
             leave(identifier);
@@ -1121,6 +1134,7 @@ pub(super) async fn ignore_bank_transactions(
     let by = client_user_identifier(context);
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut open = plaid.open_inbox().await.map_err(failed)?;
+    super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;
     let outcome = open.inbox.update(|contents| {
         items
             .iter()

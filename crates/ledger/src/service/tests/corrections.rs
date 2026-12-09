@@ -2,7 +2,9 @@
 //! who may write their keys, and the books after a restart.
 
 use super::*;
-use crate::corrections::{reversal_of, NODE_KEYS, REPLACES, REVERSES};
+use crate::corrections::{
+    reversal_of, EXCLUDED_FROM_INBOX, FOLLOWS, NODE_KEYS, REPLACES, REVERSES,
+};
 use rust_decimal::Decimal;
 
 /// `transaction` as another server's record at `lamport`, a child of `parent`.
@@ -158,7 +160,14 @@ fn delete(service: &mut LedgerService, identifiers: &[&str]) -> Vec<Result<Strin
         fits: &mut |_| Ok(()),
         sign: &|_, _, _| None,
     };
-    let outcomes = service.delete_transactions_staged(identifiers, writer);
+    let deletions: Vec<Deletion<'_>> = identifiers
+        .iter()
+        .map(|identifier| Deletion {
+            identifier,
+            excluded_from_inbox: false,
+        })
+        .collect();
+    let outcomes = service.delete_transactions_staged(&deletions, writer);
     service.persist_or_reload().expect("commits");
     outcomes
 }
@@ -748,5 +757,110 @@ fn an_edit_with_too_many_keys_is_refused() {
     let refused = edit(&mut service, &old, balanced_input()).expect_err("97 and the envelope");
     assert_eq!(refused.error_code(), "RESOURCE_LIMIT_EXCEEDED", "{refused}");
     assert_eq!(service.dag().length(), before);
+    remove_ledger_and_journal(&path);
+}
+
+// ── Unit 4a: entries from the bank feed ──────────────────────────────────────
+
+fn writer(fits: &mut dyn FnMut(&[Directive]) -> Result<(), ServiceError>) -> ChangeWriter<'_> {
+    ChangeWriter {
+        entered_by: None,
+        corrected_at: AT,
+        fits,
+        sign: &|_, _, _| None,
+    }
+}
+
+fn bank_entry(narration: &str, link: &str) -> TransactionInput {
+    let mut input = cash_entry(make_date(2024, 1, 15), narration, dec!(25));
+    input.links = vec![link.to_owned()];
+    input
+}
+
+fn post_again(
+    service: &mut LedgerService,
+    identifier: &str,
+    input: TransactionInput,
+) -> Result<EditOutcome, ServiceError> {
+    let fits = &mut |_: &[Directive]| Ok(());
+    let outcome =
+        service.post_again_staged(identifier, input, EntryMetadata::default(), writer(fits))?;
+    service.persist_or_reload().expect("commits");
+    Ok(outcome)
+}
+
+/// An entry from the bank feed is posted again only once it is deleted, with
+/// its own bank link: the version posted names the version deleted and the
+/// delete, and is current. Another entry isn't posted again. A delete that
+/// excludes an entry from the bank feed from the inbox says so; another
+/// entry's says nothing.
+///
+/// Bug-catch: CO-R111 (posted again beside a current version), CO-R112 (an
+/// entry not from the bank feed posted again), CO-R113 (with another bank
+/// link), CO-R114 (the exclusion written on any entry's delete).
+#[test]
+fn an_entry_from_the_bank_feed_is_posted_again_after_its_delete() {
+    let (mut service, path) = setup_with_accounts();
+    let bank = appended(&mut service, bank_entry("Bank", "plaid-t1"));
+    let refused = post_again(&mut service, &bank, bank_entry("Again", "plaid-t1"));
+    assert!(
+        matches!(refused, Err(ServiceError::NotCurrent { current: Some(_) })),
+        "{refused:?}"
+    );
+
+    let fits = &mut |_: &[Directive]| Ok(());
+    let deletion = Deletion {
+        identifier: &bank,
+        excluded_from_inbox: true,
+    };
+    let deleted = service.delete_transactions_staged(&[deletion], writer(fits));
+    let delete = deleted[0].as_ref().expect("deleted").clone();
+    service.persist_or_reload().expect("commits");
+    let excluded = record(&service, &delete)
+        .metadata
+        .get(EXCLUDED_FROM_INBOX)
+        .cloned();
+    assert_eq!(excluded.as_deref(), Some("true"));
+
+    let refused = post_again(&mut service, &bank, bank_entry("Again", "plaid-t2"));
+    assert!(
+        matches!(refused, Err(ServiceError::BankLineChanged)),
+        "{refused:?}"
+    );
+    let posted = post_again(&mut service, &bank, bank_entry("Again", "plaid-t1")).expect("posted");
+    let again = record(&service, &posted.transaction_identifier);
+    assert_eq!(again.metadata.get(REPLACES), Some(&bank));
+    assert_eq!(again.metadata.get(FOLLOWS), Some(&delete));
+    let current = service.read_model().current_version(&bank);
+    assert_eq!(current, Some(posted.transaction_identifier.as_str()));
+    assert_eq!(
+        posted.written,
+        std::slice::from_ref(&posted.transaction_identifier)
+    );
+
+    let plain = appended(
+        &mut service,
+        cash_entry(make_date(2024, 1, 16), "Plain", dec!(5)),
+    );
+    let fits = &mut |_: &[Directive]| Ok(());
+    let deletion = Deletion {
+        identifier: &plain,
+        excluded_from_inbox: true,
+    };
+    let deleted = service.delete_transactions_staged(&[deletion], writer(fits));
+    let delete = deleted[0].as_ref().expect("deleted").clone();
+    service.persist_or_reload().expect("commits");
+    assert!(!record(&service, &delete)
+        .metadata
+        .contains_key(EXCLUDED_FROM_INBOX));
+    let refused = post_again(
+        &mut service,
+        &plain,
+        cash_entry(make_date(2024, 1, 16), "Plain", dec!(5)),
+    );
+    assert!(
+        matches!(refused, Err(ServiceError::NotEditable { .. })),
+        "{refused:?}"
+    );
     remove_ledger_and_journal(&path);
 }

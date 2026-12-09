@@ -157,7 +157,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "mutation($txid: TxId!, $input: TransactionInput!) { editTransaction(txid: $txid, input: $input) { txid date narration alreadyExisted enteredByName metadata { key value } postings { account amount { number currency } metadata { key value } } } }",
+  "query": "mutation($txid: TxId!, $input: TransactionInput!) { editTransaction(txid: $txid, input: $input) { txid date narration alreadyExisted enteredByName metadata { key value } postings { account amount { number currency } bankLine metadata { key value } } } }",
   "variables": {
     "txid": "YOUR_TXID_HERE",
     "input": {
@@ -189,7 +189,9 @@ JSON
 
 ## Delete transactions
 
-At most 100, each deleted or refused on its own.
+At most 100, each deleted or refused on its own. An entry from the bank feed
+goes back to the bank inbox, or among the ignored with `excludeFromInbox`;
+`bankOutcome` says which.
 
 ```bash
 curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
@@ -197,9 +199,9 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items) { txid ok code message currentTxid } }",
+  "query": "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items) { txid ok code message currentTxid bankOutcome } }",
   "variables": {
-    "items": [{ "txid": "YOUR_TXID_HERE" }]
+    "items": [{ "txid": "YOUR_TXID_HERE", "excludeFromInbox": false }]
   }
 }
 JSON

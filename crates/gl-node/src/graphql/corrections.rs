@@ -6,10 +6,10 @@ use std::sync::Arc;
 use async_graphql::{
     ComplexObject, Context, Enum, ErrorExtensions, InputObject, Result, SimpleObject,
 };
-use ledger::corrections::Change;
+use ledger::corrections::{is_from_the_bank_feed, Change};
 use ledger::model::Directive;
 use ledger::read_model::ReadModel;
-use ledger::service::{ChangeWriter, LedgerService, ServiceError};
+use ledger::service::{ChangeWriter, Deletion, LedgerService, ServiceError};
 use security::signing::{SignableMessage, SignatureProvider};
 
 use super::broadcast::TransactionBroadcast;
@@ -31,6 +31,25 @@ pub struct DeleteInput {
     /// Its current version.
     #[graphql(name = "txid")]
     pub transaction_identifier: TransactionIdentifier,
+    /// For an entry from the bank feed (unit 4a): its bank transaction goes
+    /// among the bank inbox's ignored, not back to the waiting ones.
+    #[graphql(default)]
+    pub exclude_from_inbox: bool,
+}
+
+/// What became of the bank transaction of a deleted entry from the bank feed
+/// (unit 4a).
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BankOutcome {
+    /// Back in this server's bank inbox, to be booked again; once it has
+    /// room, if it is full.
+    InInbox,
+    /// Among the bank inbox's ignored (`excludeFromInbox`), on the server
+    /// that holds the company's banks.
+    Excluded,
+    /// This server holds no bank: the one that does puts it back in its
+    /// inbox.
+    WaitingForBankServer,
 }
 
 /// What became of one entry of a `deleteTransactions`: deleted, or refused
@@ -41,13 +60,18 @@ pub struct TransactionDeletion {
     pub transaction_identifier: TransactionIdentifier,
     pub ok: bool,
     /// Why not: `NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `NOT_EDITABLE`,
-    /// `BREAKS_BALANCE_ASSERTION`, or a refusal any write can get
-    /// (`RESOURCE_LIMIT_EXCEEDED`, …).
+    /// `BREAKS_BALANCE_ASSERTION`, `BANK_NOT_CONNECTED` (an entry from the
+    /// bank feed, on a server with banks of which none maps its bank's
+    /// account: it couldn't go back to the inbox; `excludeFromInbox` deletes
+    /// it), or a refusal any write can get (`RESOURCE_LIMIT_EXCEEDED`, …).
     pub code: Option<String>,
     pub message: Option<String>,
     /// With `NOT_CURRENT`, the entry's version now; null if it was deleted.
     #[graphql(name = "currentTxid")]
     pub current_transaction_identifier: Option<TransactionIdentifier>,
+    /// For an entry from the bank feed that was deleted, what became of its
+    /// bank transaction; null for any other.
+    pub bank_outcome: Option<BankOutcome>,
 }
 
 /// The most versions, and the most changes, one `entryHistory` lists.
@@ -74,6 +98,9 @@ pub struct EntryHistory {
 pub enum ChangeKind {
     Edited,
     Deleted,
+    /// The deleted entry from the bank feed was booked again from the bank
+    /// inbox (unit 4a): `to` is the version booked.
+    PostedAgain,
 }
 
 /// A change somebody made to an entry.
@@ -200,14 +227,15 @@ pub(super) async fn deleted_entries(
 /// `change` as the API shows it.
 fn shown(read_model: &ReadModel, change: &Change<'_>) -> EntryChange {
     let identifier = |identifier: &str| TransactionIdentifier(identifier.to_owned());
-    let by = read_model.transaction(change.reversal).and_then(|record| {
+    let by = read_model.transaction(change.record).and_then(|record| {
         let metadata = &record.transaction.metadata;
         metadata.get(ledger::access_record::ENTERED_BY).cloned()
     });
     EntryChange {
-        kind: match change.to {
-            Some(_) => ChangeKind::Edited,
-            None => ChangeKind::Deleted,
+        kind: match change.kind {
+            ledger::corrections::ChangeKind::Edited => ChangeKind::Edited,
+            ledger::corrections::ChangeKind::Deleted => ChangeKind::Deleted,
+            ledger::corrections::ChangeKind::PostedAgain => ChangeKind::PostedAgain,
         },
         from: identifier(change.from),
         to: change.to.map(identifier),
@@ -241,6 +269,31 @@ pub(super) async fn edit_transaction(
     })
 }
 
+/// Book `input`, with `own`, as the next version of the deleted entry from
+/// the bank feed that `transaction_identifier` is a version of (unit 4a), as
+/// `appendTransaction` answers.
+pub(super) async fn post_again(
+    context: &Context<'_>,
+    transaction_identifier: &str,
+    input: ledger::service::TransactionInput,
+    own: ledger::service::EntryMetadata,
+) -> Result<AppendedTransaction> {
+    let (outcome, posted) = change(context, |service, writer| {
+        let outcome = service.post_again_staged(transaction_identifier, input, own, writer)?;
+        let written = outcome.written.clone();
+        let posted = transaction(service, &outcome.transaction_identifier);
+        Ok(((outcome, posted), written))
+    })
+    .await?;
+    Ok(AppendedTransaction {
+        transaction: posted.ok_or_else(|| {
+            async_graphql::Error::new("Entry posted but not found")
+                .extend_with(|_, extension| extension.set("code", "INTERNAL"))
+        })?,
+        already_existed: outcome.written.is_empty(),
+    })
+}
+
 /// `deleteTransactions`.
 pub(super) async fn delete_transactions(
     context: &Context<'_>,
@@ -254,18 +307,93 @@ pub(super) async fn delete_transactions(
             ),
         }));
     }
-    let identifiers: Vec<&str> = items
-        .iter()
-        .map(|item| item.transaction_identifier.0.as_str())
-        .collect();
-    let outcomes = change(context, |service, writer| {
-        let outcomes = service.delete_transactions_staged(&identifiers, writer);
-        let written = outcomes.iter().flatten().cloned().collect();
-        Ok((outcomes, written))
+    // The bank accounts this server's banks map, when it has any (unit 4a).
+    let plaid = context.data::<Arc<crate::plaid::PlaidService>>().ok();
+    let banks = match plaid {
+        Some(plaid) => {
+            let connections = plaid.connections().await;
+            let connections = connections.map_err(super::plaid::failed)?;
+            (!connections.is_empty()).then(|| super::bank_returns::bank_accounts(connections))
+        }
+        None => None,
+    };
+    let (outcomes, from_the_bank) = change(context, |service, writer| {
+        let read_model = service.read_model();
+        let mut refused = Vec::with_capacity(items.len());
+        let mut from_the_bank = Vec::with_capacity(items.len());
+        for item in &items {
+            let identifier = item.transaction_identifier.0.as_str();
+            let current = read_model.current_version(identifier) == Some(identifier);
+            let entry = read_model
+                .transaction(identifier)
+                .map(|indexed| &indexed.transaction);
+            let bank_account = entry
+                .filter(|entry| is_from_the_bank_feed(entry))
+                .map(|entry| entry.postings.first().map(|line| line.account.as_str()));
+            from_the_bank.push(bank_account.is_some());
+            let not_mapped = |account: Option<&str>| {
+                let mapped = account.is_some_and(|account| {
+                    banks
+                        .as_ref()
+                        .is_some_and(|banks| banks.contains_key(account))
+                });
+                banks.is_some() && !mapped
+            };
+            let not_connected =
+                current && !item.exclude_from_inbox && bank_account.is_some_and(not_mapped);
+            refused.push(not_connected);
+        }
+        let deletions: Vec<Deletion<'_>> = items
+            .iter()
+            .zip(&refused)
+            .filter(|(_, refused)| !**refused)
+            .map(|(item, _)| Deletion {
+                identifier: item.transaction_identifier.0.as_str(),
+                excluded_from_inbox: item.exclude_from_inbox,
+            })
+            .collect();
+        let mut staged = service
+            .delete_transactions_staged(&deletions, writer)
+            .into_iter();
+        let mut outcomes: Vec<Option<Result<String, ServiceError>>> = Vec::new();
+        for refused in refused {
+            outcomes.push(if refused { None } else { staged.next() });
+        }
+        let written = outcomes.iter().flatten().flatten().cloned().collect();
+        Ok(((outcomes, from_the_bank), written))
     })
     .await?;
-    let deletions = items.iter().zip(outcomes).map(|(item, outcome)| {
+    let deleted_from_the_bank = outcomes
+        .iter()
+        .zip(&from_the_bank)
+        .any(|(outcome, from_the_bank)| *from_the_bank && matches!(outcome, Some(Ok(_))));
+    if let (Some(plaid), Some(_), true) = (plaid, &banks, deleted_from_the_bank) {
+        super::bank_returns::put_back_deleted_now(plaid, super::plaid::ledger(context)?).await;
+    }
+    let deletions = items.iter().zip(outcomes).zip(from_the_bank);
+    let deletions = deletions.map(|((item, outcome), from_the_bank)| {
+        let Some(outcome) = outcome else {
+            return TransactionDeletion {
+                transaction_identifier: item.transaction_identifier.clone(),
+                ok: false,
+                code: Some("BANK_NOT_CONNECTED".to_owned()),
+                message: Some(
+                    "This entry is from the bank feed, and no bank of this server maps its bank's \
+                     account now, so it couldn't go back to the bank inbox: map the account again, \
+                     or delete it with excludeFromInbox"
+                        .to_owned(),
+                ),
+                current_transaction_identifier: None,
+                bank_outcome: None,
+            };
+        };
         let refusal = outcome.err();
+        let bank_outcome = match (refusal.is_none() && from_the_bank, item.exclude_from_inbox) {
+            (false, _) => None,
+            (true, true) => Some(BankOutcome::Excluded),
+            (true, false) if banks.is_some() => Some(BankOutcome::InInbox),
+            (true, false) => Some(BankOutcome::WaitingForBankServer),
+        };
         TransactionDeletion {
             transaction_identifier: item.transaction_identifier.clone(),
             ok: refusal.is_none(),
@@ -275,6 +403,7 @@ pub(super) async fn delete_transactions(
                 Some(ServiceError::NotCurrent { current }) => current.map(TransactionIdentifier),
                 _ => None,
             },
+            bank_outcome,
         }
     });
     Ok(deletions.collect())

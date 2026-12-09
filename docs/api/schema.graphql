@@ -406,6 +406,28 @@ type BankInboxPage {
 }
 
 """
+What became of the bank transaction of a deleted entry from the bank feed
+(unit 4a).
+"""
+enum BankOutcome {
+	"""
+	Back in this server's bank inbox, to be booked again; once it has
+	room, if it is full.
+	"""
+	IN_INBOX
+	"""
+	Among the bank inbox's ignored (`excludeFromInbox`), on the server
+	that holds the company's banks.
+	"""
+	EXCLUDED
+	"""
+	This server holds no bank: the one that does puts it back in its
+	inbox.
+	"""
+	WAITING_FOR_BANK_SERVER
+}
+
+"""
 What one `syncBank` did.
 """
 type BankSync {
@@ -531,6 +553,11 @@ type CashFlowStatement {
 enum ChangeKind {
 	EDITED
 	DELETED
+	"""
+	The deleted entry from the bank feed was booked again from the bank
+	inbox (unit 4a): `to` is the version booked.
+	"""
+	POSTED_AGAIN
 }
 
 """
@@ -603,6 +630,11 @@ input DeleteInput {
 	Its current version.
 	"""
 	txid: TxId!
+	"""
+	For an entry from the bank feed (unit 4a): its bank transaction goes
+	among the bank inbox's ignored, not back to the waiting ones.
+	"""
+	excludeFromInbox: Boolean! = false
 }
 
 """
@@ -1297,6 +1329,12 @@ type Posting {
 	Every key of the line, sorted by key (011 unit 4).
 	"""
 	metadata: [Metadata!]!
+	"""
+	Whether it is the bank's line of an entry from the bank feed (014
+	unit 4a): its first line, which an edit keeps first with its account
+	and amount, as it keeps the entry's date and bank link.
+	"""
+	bankLine: Boolean!
 }
 
 """
@@ -1695,8 +1733,10 @@ type TransactionDeletion {
 	ok: Boolean!
 	"""
 	Why not: `NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `NOT_EDITABLE`,
-	`BREAKS_BALANCE_ASSERTION`, or a refusal any write can get
-	(`RESOURCE_LIMIT_EXCEEDED`, …).
+	`BREAKS_BALANCE_ASSERTION`, `BANK_NOT_CONNECTED` (an entry from the
+	bank feed, on a server with banks of which none maps its bank's
+	account: it couldn't go back to the inbox; `excludeFromInbox` deletes
+	it), or a refusal any write can get (`RESOURCE_LIMIT_EXCEEDED`, …).
 	"""
 	code: String
 	message: String
@@ -1704,6 +1744,11 @@ type TransactionDeletion {
 	With `NOT_CURRENT`, the entry's version now; null if it was deleted.
 	"""
 	currentTxid: TxId
+	"""
+	For an entry from the bank feed that was deleted, what became of its
+	bank transaction; null for any other.
+	"""
+	bankOutcome: BankOutcome
 }
 
 """

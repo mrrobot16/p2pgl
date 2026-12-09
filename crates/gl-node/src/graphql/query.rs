@@ -1073,11 +1073,13 @@ pub fn transaction_to_graphql(
         tags: transaction.tags.clone(),
         links: transaction.links.clone(),
         postings: if with_postings {
-            transaction
-                .postings
-                .iter()
-                .map(posting_to_graphql)
-                .collect()
+            let from_the_bank = ledger::corrections::is_from_the_bank_feed(transaction);
+            let postings = transaction.postings.iter().map(posting_to_graphql);
+            let mut postings: Vec<Posting> = postings.collect();
+            if let Some(first) = postings.first_mut().filter(|_| from_the_bank) {
+                first.bank_line = true;
+            }
+            postings
         } else {
             Vec::new()
         },
@@ -1151,6 +1153,7 @@ fn posting_to_graphql(posting: &ledger::model::Posting) -> Posting {
                 },
             }),
         metadata: shown_metadata(&posting.metadata),
+        bank_line: false,
     }
 }
 

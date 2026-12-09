@@ -1,8 +1,8 @@
 {
   "CO-R1-a-replacement-counted-alone": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "&& (self.brought_in.contains(identifier) ||",
-    "new": "&& (!identifier.is_empty() ||",
+    "old": "&& (self.is_brought_in(identifier, version, held)",
+    "new": "&& (!identifier.is_empty()",
     "runs": [
       [
         "-p",
@@ -609,8 +609,8 @@
   },
   "CO-R44-an-edit-breaks-an-assertion": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        Assertions::on(self, &accounts).check(&added(&version, Some(&replacement)))?;\n",
-    "new": "        let _ = Assertions::on(self, &accounts).check(&added(&version, Some(&replacement)));\n",
+    "old": "        Assertions::on(self, &accounts).check(&added(Some(&version), Some(&replacement)))?;\n",
+    "new": "        let _ = Assertions::on(self, &accounts).check(&added(Some(&version), Some(&replacement)));\n",
     "runs": [
       [
         "-p",
@@ -740,10 +740,10 @@
       ]
     ]
   },
-  "CO-R53-a-bank-entry-deleted": {
-    "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        if version.links.iter().any(|link| link.starts_with(\"plaid-\")) {",
-    "new": "        if false && version.links.iter().any(|link| link.starts_with(\"plaid-\")) {",
+  "CO-R53-a-bank-entrys-outcome-not-said": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "            (true, false) => Some(BankOutcome::WaitingForBankServer),",
+    "new": "            (true, false) => None,",
     "runs": [
       [
         "-p",
@@ -1027,8 +1027,8 @@
   },
   "CO-R74-the-changes-by-the-clock": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "(*order, change.to.is_none(), change.reversal)",
-    "new": "(change.at, *order, change.reversal)",
+    "old": "(*order, change.to.is_none(), change.record)",
+    "new": "(change.at, *order, change.record)",
     "runs": [
       [
         "-p",
@@ -1041,7 +1041,7 @@
   },
   "CO-R75-half-an-edit-listed": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "            if version == entry || self.brought_in.contains(version) {\n",
+    "old": "            if version == entry || brought_in {\n",
     "new": "            if version == entry || !version.is_empty() {\n",
     "runs": [
       [
@@ -1097,8 +1097,8 @@
   },
   "CO-R79-the-earliest-deleted-first": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "deleted.sort_by_key(|entry| std::cmp::Reverse((entry.change.at, entry.change.reversal)));",
-    "new": "deleted.sort_by_key(|entry| (entry.change.at, entry.change.reversal));",
+    "old": "deleted.sort_by_key(|entry| std::cmp::Reverse((entry.change.at, entry.change.record)));",
+    "new": "deleted.sort_by_key(|entry| (entry.change.at, entry.change.record));",
     "runs": [
       [
         "-p",
@@ -1203,6 +1203,492 @@
         "ledger",
         "--lib",
         "a_delete_settles_the_edit_that_lost"
+      ]
+    ]
+  },
+  "CO-R87-posting-again-not-live": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "self.brought_in.contains(identifier) || self.follows_the_delete(version, held).is_some()",
+    "new": "self.brought_in.contains(identifier)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entry_posted_again_continues_after_its_delete"
+      ]
+    ]
+  },
+  "CO-R88-posting-again-after-any-reversal": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "(is_delete && reversed.is_some()",
+    "new": "(reversed.is_some()",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entry_posted_again_continues_after_its_delete"
+      ]
+    ]
+  },
+  "CO-R89-posting-again-not-in-the-history": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "if let (Some(_), Some(from)) = (self.follows_the_delete(record, held), older) {",
+    "new": "if let (Some(_), Some(from)) = (None::<&str>, older) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entry_posted_again_continues_after_its_delete"
+      ]
+    ]
+  },
+  "CO-R90-the-first-delete-taken-for-the-one-that-deleted": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "is_delete(&change) && change.from == last",
+    "new": "is_delete(&change)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entry_posted_again_continues_after_its_delete"
+      ]
+    ]
+  },
+  "CO-R91-put-back-only-at-the-next-read": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "        super::bank_returns::put_back_deleted_now(plaid, super::plaid::ledger(context)?).await;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_deleted_bank_entry_goes_back_to_the_inbox_and_is_booked_again"
+      ]
+    ]
+  },
+  "CO-R92-put-back-again": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        if returned.contains(reversal) {",
+    "new": "        if false && returned.contains(reversal) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_deleted_bank_entry_goes_back_to_the_inbox_and_is_booked_again"
+      ]
+    ]
+  },
+  "CO-R93-booking-again-refused-as-booked": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "(held_entry.is_some() && deleted.is_none())",
+    "new": "held_entry.is_some()",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_deleted_bank_entry_goes_back_to_the_inbox_and_is_booked_again"
+      ]
+    ]
+  },
+  "CO-R94-booked-again-as-a-new-entry": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "            super::corrections::post_again(context, &deleted.version, entry, own).await\n",
+    "new": "            super::mutation::append_transaction_input(context, ledger, entry, own).await\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_deleted_bank_entry_goes_back_to_the_inbox_and_is_booked_again"
+      ]
+    ]
+  },
+  "CO-R95-excluded-put-back-waiting": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        if deleted.excluded {\n",
+    "new": "        if false && deleted.excluded {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_deleted_bank_entry_goes_back_to_the_inbox_and_is_booked_again"
+      ]
+    ]
+  },
+  "CO-R96-booked-lately-not-forgotten": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        inbox.forget_booked(identifier);\n",
+    "new": "        let _ = identifier;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_deleted_bank_entry_goes_back_to_the_inbox_and_is_booked_again"
+      ]
+    ]
+  },
+  "CO-R97-not-put-back-before-a-read": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "        let mut open = plaid.open_inbox().await.map_err(failed)?;\n        super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;\n        let mut counts",
+    "new": "        let mut open = plaid.open_inbox().await.map_err(failed)?;\n        let mut counts",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_delete_from_another_server_is_put_back_before_the_inbox_is_used"
+      ]
+    ]
+  },
+  "CO-R98-the-bank-line-not-checked": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        || bank_line(version) != bank_line(replacement)\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_edit_keeps_what_the_bank_says"
+      ]
+    ]
+  },
+  "CO-R99-the-bank-date-not-checked": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "    if version.date != replacement.date\n",
+    "new": "    if false\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_edit_keeps_what_the_bank_says"
+      ]
+    ]
+  },
+  "CO-R100-the-bank-link-not-checked": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        || bank_links(version) != bank_links(replacement)\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_edit_keeps_what_the_bank_says"
+      ]
+    ]
+  },
+  "CO-R101-a-bank-link-put-on-another-entry": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "    if !is_from_the_bank_feed(version) && !is_from_the_bank_feed(replacement) {",
+    "new": "    if !is_from_the_bank_feed(version) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_edit_keeps_what_the_bank_says"
+      ]
+    ]
+  },
+  "CO-R102-the-bank-line-not-marked": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "                first.bank_line = true;",
+    "new": "                first.bank_line = false;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_edit_keeps_what_the_bank_says"
+      ]
+    ]
+  },
+  "CO-R103-deleted-with-nowhere-to-go": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "            refused.push(not_connected);",
+    "new": "            refused.push(false && not_connected);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_unmapped_bank_entry_is_deleted_only_when_excluded"
+      ]
+    ]
+  },
+  "CO-R104-refused-though-excluded": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "current && !item.exclude_from_inbox && bank_account",
+    "new": "current && bank_account",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_unmapped_bank_entry_is_deleted_only_when_excluded"
+      ]
+    ]
+  },
+  "CO-R105-never-put-back-once-mapped-again": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        let Some((item, account)) = owners.get(&deleted.account) else {\n            continue;\n        };",
+    "new": "        let Some((item, account)) = owners.get(&deleted.account) else {\n            contents.returned.extend(deleted.deletes);\n            continue;\n        };",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_unmapped_bank_entry_is_deleted_only_when_excluded"
+      ]
+    ]
+  },
+  "CO-R106-a-delete-posted-again-after-not-applied": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "                        || followed.contains(change.record)\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entry_posted_again_continues_after_its_delete"
+      ]
+    ]
+  },
+  "CO-R107-a-late-delete-not-looked-at": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "                versions.extend(self.follows.get(&reversal).into_iter().flatten().cloned());\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entry_posted_again_continues_after_its_delete"
+      ]
+    ]
+  },
+  "CO-R108-not-put-back-before-a-booking": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    super::bank_returns::put_back_into(plaid, ledger, &mut open.inbox).await;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_delete_from_another_server_is_put_back_before_the_inbox_is_used"
+      ]
+    ]
+  },
+  "CO-R109-not-put-back-before-an-ignore": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let mut open = plaid.open_inbox().await.map_err(failed)?;\n    super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;\n    let outcome = open.inbox.update(|contents| {\n        items",
+    "new": "    let mut open = plaid.open_inbox().await.map_err(failed)?;\n    let outcome = open.inbox.update(|contents| {\n        items",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_delete_from_another_server_is_put_back_before_the_inbox_is_used"
+      ]
+    ]
+  },
+  "CO-R110-not-put-back-before-a-restore": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let mut open = plaid.open_inbox().await.map_err(failed)?;\n    super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;\n    let outcome = open.inbox.update(|contents| {\n        transaction_identifiers",
+    "new": "    let mut open = plaid.open_inbox().await.map_err(failed)?;\n    let outcome = open.inbox.update(|contents| {\n        transaction_identifiers",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_delete_from_another_server_is_put_back_before_the_inbox_is_used"
+      ]
+    ]
+  },
+  "CO-R111-posted-again-beside-a-current-version": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if let Some(current) = history.current {",
+    "new": "        if let Some(current) = history.current.filter(|_| false) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_from_the_bank_feed_is_posted_again_after_its_delete"
+      ]
+    ]
+  },
+  "CO-R112-any-entry-posted-again": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if !is_from_the_bank_feed(&version) {",
+    "new": "        if false && !is_from_the_bank_feed(&version) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_from_the_bank_feed_is_posted_again_after_its_delete"
+      ]
+    ]
+  },
+  "CO-R113-posted-again-with-another-bank-link": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if bank_links(&posted) != bank_links(&version) {",
+    "new": "        if false {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_from_the_bank_feed_is_posted_again_after_its_delete"
+      ]
+    ]
+  },
+  "CO-R114-the-exclusion-on-any-delete": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "deletion.excluded_from_inbox && is_from_the_bank_feed(&version)",
+    "new": "deletion.excluded_from_inbox",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_from_the_bank_feed_is_posted_again_after_its_delete"
+      ]
+    ]
+  },
+  "CO-R115-put-back-beside-what-the-inbox-holds": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        if contents.holds(&identifier) {",
+    "new": "        if false && contents.holds(&identifier) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_inbox_holds_is_not_put_back_again"
+      ]
+    ]
+  },
+  "CO-R116-a-versions-other-delete-put-back": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "Some(deleted) if !handled.contains(version) =>",
+    "new": "Some(deleted) =>",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "two_deletes_of_one_version_put_it_back_once"
+      ]
+    ]
+  },
+  "CO-R117-put-back-past-the-waiting-limit": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            if contents.waiting.len() >= MAXIMUM_WAITING {",
+    "new": "            if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_full_inbox_leaves_the_delete_waiting"
+      ]
+    ]
+  },
+  "CO-R118-put-back-past-the-ignored-limit": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            if contents.ignored.len() >= MAXIMUM_IGNORED {",
+    "new": "            if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_full_inbox_leaves_the_delete_waiting"
+      ]
+    ]
+  },
+  "CO-R119-the-first-bank-account-listed-taken": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            if owner < *held {",
+    "new": "            if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "of_two_bank_accounts_the_first_by_identifier_is_taken"
+      ]
+    ]
+  },
+  "CO-R120-posting-again-after-another-versions-delete": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": " && reversed == version.metadata.get(REPLACES))",
+    "new": ")",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_entry_posted_again_continues_after_its_delete"
+      ]
+    ]
+  },
+  "CO-R121-every-bank-entry-taken-for-deleted": {
+    "file": "crates/gl-node/src/graphql/plaid.rs",
+    "old": "                in_the_books.insert(link);",
+    "new": "                in_the_books.extend(std::iter::empty::<&String>());",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_books_hold_is_not_booked_again"
       ]
     ]
   }

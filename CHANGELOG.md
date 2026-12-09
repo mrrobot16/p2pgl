@@ -38,13 +38,23 @@ break compatibility.
   `deleteTransactions` (at most 100 a call), with a write key. An edit from an
   old version is refused with the current one (`NOT_CURRENT`), and so is a
   change that would break a `balance` assertion that is right now
-  (`BREAKS_BALANCE_ASSERTION`). An entry from the bank feed can't be changed
-  yet (`NOT_EDITABLE`), and a total price (`@@`) only kept as it is
-  (`TOTAL_PRICE`). `appendTransaction` with the very content of an entry
+  (`BREAKS_BALANCE_ASSERTION`). A total price (`@@`) can only be kept as it
+  is (`TOTAL_PRICE`). `appendTransaction` with the very content of an entry
   changed or deleted since is refused (`NOT_CURRENT`, `ENTRY_DELETED`).
   `closeAccount` looks at current entries only, so a wrong date, once
   corrected, doesn't keep an account open. README *Edited and deleted
   entries*.
+- **Entries from the bank feed can be edited and deleted** (014 unit 4a). An
+  edit keeps the date, the `plaid-` link and the bank's line, first
+  (`BANK_LINE_CHANGED`); `Posting.bankLine` marks that line. A delete puts
+  the bank transaction back in the bank inbox, or among the ignored with
+  `deleteTransactions`' new `excludeFromInbox`, and `bankOutcome` says which.
+  On the server with the banks, one whose account no bank maps is refused
+  (`BANK_NOT_CONNECTED`) unless excluded; from another server, the bank's
+  server puts it back before its inbox is next used. Booked again, it is the
+  same entry, and `entryHistory` shows a `POSTED_AGAIN` change. Only the node
+  writes `follows-txid` and `excluded-from-inbox`. README *Entries from the
+  bank feed*.
 - **What became of an entry** (014 unit 3), for any key. `entryHistory`, by any
   version's txid: its versions, and who changed it and when. `deletedEntries`:
   the latest deleted first. `journal` and `journalPage` take

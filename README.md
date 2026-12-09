@@ -2480,8 +2480,8 @@ mutation {
 
 ```graphql
 mutation { editTransaction(txid: "…", input: { … }) { txid alreadyExisted } }
-mutation { deleteTransactions(items: [{ txid: "…" }]) {
-  txid ok code message currentTxid } }
+mutation { deleteTransactions(items: [{ txid: "…", excludeFromInbox: false }]) {
+  txid ok code message currentTxid bankOutcome } }
 ```
 
 - **`txid` is the entry's current version,** and an edit answers the new one.
@@ -2505,7 +2505,9 @@ mutation { deleteTransactions(items: [{ txid: "…" }]) {
 |---|---|
 | `NO_SUCH_TRANSACTION` | no transaction has that txid |
 | `NOT_CURRENT` | the entry was changed or deleted since |
-| `NOT_EDITABLE` | the txid is a reversal or, for now, an entry from the bank feed (one with a `plaid-` link) |
+| `NOT_EDITABLE` | the txid is a reversal |
+| `BANK_LINE_CHANGED` | an edit of an entry from the bank feed changes its date, its `plaid-` link, or the bank's line, which stays first with its account and amount; or an edit puts a `plaid-` link on another entry |
+| `BANK_NOT_CONNECTED` | a delete of an entry from the bank feed, on the server with the company's banks, where no bank maps the bank's account now: it couldn't go back to the inbox. Map the account again, or delete it with `excludeFromInbox` |
 | `BREAKS_BALANCE_ASSERTION` | a `balance` in the `.bean` that is right now would no longer be; the message names the account and the date. One already wrong doesn't stop a change |
 | `TOTAL_PRICE` | a line with a total price (`@@`) comes back with another amount or price, or twice, or is taken out while another line's price changes. The API shows 110 USD for 100 EUR as it shows 110 USD for each, so the node can't tell which is meant. Delete the entry and enter it again |
 | `ENTRY_DELETED` | `appendTransaction` with the very content of an entry deleted since, its `ui-id` included: a late retry |
@@ -2575,8 +2577,9 @@ higher `edit-order`. The next change to the entry names the version that lost
 lost, so Beancount reading the node's own file stays off for that entry; the
 API and the download are right.
 
-Only the node writes these six keys. An entry typed into the `.bean` with one
-is refused, as one with `entered-by` is. So if a repair has you remove an
+Only the node writes these keys, and the two of *Entries from the bank feed*
+(`follows-txid`, `excluded-from-inbox`). An entry typed into the `.bean` with
+one is refused, as one with `entered-by` is. So if a repair has you remove an
 entry's `openledger-*` lines, remove these keys too, from the reversal and the
 corrected entry both: as ordinary entries they add up to the same balances,
 unless two servers had changed that entry at once.
@@ -2584,6 +2587,44 @@ unless two servers had changed that entry at once.
 `transactionAppended` sends every record as it arrives, reversals and old
 versions included: take it as a sign to ask for the books again, not as a row
 to add.
+
+#### Entries from the bank feed
+
+An entry booked from the bank inbox or by `syncBank` (one with a `plaid-`
+link) is edited and deleted as any other, with three rules:
+
+- **An edit keeps what the bank says:** the date, the `plaid-` link, and the
+  bank's line, first, with its account and amount. The other lines, the payee
+  and the narration may change: recategorize an entry `syncBank` booked to the
+  suspense account, or split it. `Posting.bankLine` marks the bank's line.
+  Anything else is refused (`BANK_LINE_CHANGED`).
+- **A delete puts the bank transaction back in the bank inbox,** to be booked
+  again, as the books had it: the date, the bank's line, the payee, the
+  narration as the description. With `excludeFromInbox: true` it goes among
+  the ignored instead (`ignoredBankTransactions`, once its account is mapped),
+  where `restoreBankTransactions` can bring it back. `bankOutcome` says which:
+  `IN_INBOX`, `EXCLUDED`, or `WAITING_FOR_BANK_SERVER` from a server that
+  holds no bank; null for any other entry.
+- **Booked again, it is the same entry:** its `entryId` stays, and
+  `entryHistory` lists the delete and then a `POSTED_AGAIN` change. The
+  version booked names the version deleted (`replaces-txid`) and the delete
+  it follows (`follows-txid`); a delete that excludes says so in its reversal
+  (`excluded-from-inbox: "true"`).
+
+Only the server with the company's banks has the inbox. A delete made on
+another reaches it as any change does, and the bank transaction goes back
+before that server's inbox is next read, booked from, ignored or restored.
+Its bank account is found by the ledger account the bank's line is on, so one
+whose mapping is gone waits until the account is mapped again. Where two bank
+accounts are mapped to one ledger account, it goes to the first, by bank id
+and then account id. Each delete puts its transaction back once, and two
+servers' deletes of one version count as one: one Plaid removes from the inbox
+after that doesn't come back. Booked again, it is as the inbox has it then,
+Plaid's changes included.
+
+The bank's line is the entry's first line, as `syncBank` and the bank inbox
+write it. An entry typed into the `.bean` with a `plaid-` link should have it
+first too.
 
 ### Downloading the books as a Beancount file
 

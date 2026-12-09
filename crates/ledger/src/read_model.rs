@@ -27,7 +27,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::corrections::{Change, Corrections, History};
+use crate::corrections::{Change, Corrections, History, REPLACED_BY};
 use crate::hash::compute_content_identifier;
 use crate::model::*;
 use crate::validate::amount_within_cap;
@@ -1197,19 +1197,52 @@ impl ReadModel {
     /// The deleted entries (014), the latest deleted first by the time its
     /// server wrote; of two deletes of one version, the earlier.
     pub fn deleted_entries(&self) -> Vec<DeletedEntry<'_>> {
-        let mut deleted: Vec<DeletedEntry<'_>> = self
-            .corrections
-            .deleted()
-            .filter_map(|entry| {
-                let changes = self.history(entry)?.changes.into_iter();
-                let mut deletes = changes.filter(|change| change.applied && change.to.is_none());
-                let change = deletes.next()?;
-                let version = self.transaction(change.from)?;
-                Some(DeletedEntry { version, change })
-            })
+        let deleted = self.corrections.deleted();
+        let mut deleted: Vec<DeletedEntry<'_>> = deleted
+            .filter_map(|entry| self.deleted_entry(entry))
             .collect();
-        deleted.sort_by_key(|entry| std::cmp::Reverse((entry.change.at, entry.change.reversal)));
+        deleted.sort_by_key(|entry| std::cmp::Reverse((entry.change.at, entry.change.record)));
         deleted
+    }
+
+    /// The entry `transaction_identifier` is a version of, if it is deleted:
+    /// the version deleted and the delete, as [`Self::deleted_entries`] lists
+    /// it.
+    pub fn deleted_entry(&self, transaction_identifier: &str) -> Option<DeletedEntry<'_>> {
+        let history = self.history(transaction_identifier)?;
+        if history.current.is_some() {
+            return None;
+        }
+        let changes = history.changes;
+        let is_delete = |change: &&Change<'_>| change.applied && change.to.is_none();
+        // Its last version's: one posted again after a delete (unit 4a) and
+        // deleted since leaves two.
+        let last = changes.iter().rev().find(is_delete)?.from;
+        let mut deletes = changes.into_iter();
+        let change = deletes.find(|change| is_delete(&change) && change.from == last)?;
+        let version = self.transaction(change.from)?;
+        Some(DeletedEntry { version, change })
+    }
+
+    /// Every delete that takes effect (014 unit 4a): the txid of its reversal
+    /// and of the version it reverses, in no order. Builds no history.
+    pub fn deletes(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.corrections.effective().filter(|(reversal, _)| {
+            let record = self.transaction(reversal);
+            record.is_some_and(|record| !record.transaction.metadata.contains_key(REPLACED_BY))
+        })
+    }
+
+    /// Every record with a link that begins with `prefix`, old versions
+    /// included, in no order (014 unit 4a): one pass, no sort.
+    pub fn with_link_prefix<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> impl Iterator<Item = &'a IndexedTransaction> {
+        self.transactions.iter().filter(move |indexed| {
+            let links = &indexed.transaction.links;
+            links.iter().any(|link| link.starts_with(prefix))
+        })
     }
 
     /// [`Self::entry_identifier`] of a record in hand.

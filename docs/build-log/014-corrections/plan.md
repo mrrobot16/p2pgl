@@ -149,6 +149,57 @@ and every refusal `appendTransaction` has. `editTransaction` puts the code in
 - **`BANK_NOT_CONNECTED`** can only be judged on the bank server. Deleted on
   another, with its bank gone, it returns once the account is mapped again.
 
+### Unit 4a, as built (2026-12-09)
+
+Step 4 is two units. **4a:** the bank line kept, back to the inbox, excluded,
+and posting again. Posting again moved here from 4b: a deleted bank
+transaction booked again has the deleted entry's very content, so it would be
+refused `ENTRY_DELETED`. **4b:** Plaid's later changes to a posted
+transaction, and `REMOVED_BY_BANK`.
+
+- **The bank line** is the entry's first line. An edit keeps it first, with
+  its account and amount, and keeps the date and the `plaid-` links;
+  otherwise `BANK_LINE_CHANGED`. An edit may not put a `plaid-` link on
+  another entry either. `Posting.bankLine` marks the first line of an entry
+  with a `plaid-` link, from the books alone.
+- **What goes back** is read from the version deleted. Its date, bank line
+  and link are the first version's. Its payee and narration (the
+  description) are as the bookkeeper last left them. Its bank account is the
+  one mapped to the bank line's ledger account. Where several are mapped to
+  one, the first by bank id, then account id.
+- **Which server answers what:** the server with banks refuses a delete whose
+  bank account no bank maps (`BANK_NOT_CONNECTED`), unless excluded. A server
+  with none deletes it, and answers `WAITING_FOR_BANK_SERVER`. An excluded
+  one answers `EXCLUDED` anywhere: the reversal says so
+  (`excluded-from-inbox`).
+- **When:** before the inbox is read (`bankInbox`,
+  `ignoredBankTransactions`), booked from, ignored or restored, and right
+  after a delete made on the bank server. Not before a fetch or a sync: they
+  skip every link the books hold, deleted entries' too.
+- **Once per delete:** the bank server keeps the reversals it has handled in
+  `bank-inbox.json` (`returned`), every delete of the version at once, so two
+  servers' deletes of one version put it back once. One Plaid removes after
+  that doesn't come back. A delete whose entry is in the books again, or that
+  lost to another change, is handled with nothing to put back. A delete whose
+  account isn't mapped, or that finds the inbox full, waits. A reconcile looks
+  at the deletes not handled yet; with none, it reads no history.
+- **Another entry with the same link:** not looked for. Booking refuses it
+  (`ALREADY_BOOKED`) and drops it from the inbox, as for any transaction the
+  books hold. 0.9.0 reads the file and drops `returned` when it writes it. So after
+  going back to 0.9.0 and up again, a transaction Plaid removed since a delete
+  comes back once. Unit 5's *To 0.10.0* says so.
+- **Posting again** writes a version with `replaces-txid` (the version
+  deleted), `follows-txid` (the delete), `edit-order` and `corrected-at`.
+  The delete is its only parent. It is live once that delete takes effect,
+  and is a delete of what it was made from. `entryHistory` shows a
+  `POSTED_AGAIN` change, and a delete that a version posted again follows is
+  `applied`. A `Change` names the record that made it (`record`, which was
+  `reversal`). What is posted is the inbox's transaction then, so a date or
+  amount Plaid changed before it was booked again is the new version's: the
+  bank line rule binds edits, not posting again.
+- **`ENTRY_REFUSALS`** has `NOT_CURRENT` and `ENTRY_DELETED`. A sync still
+  skips a deleted entry's link: its transaction goes back through the inbox.
+
 ## What the UI session asked for (2026-12-08)
 - **Costs and prices (step 2):** the API can't tell `@` from `@@`, and has no
   cost date. A line sent back with the account, amount, cost and price the API
@@ -185,8 +236,8 @@ and every refusal `appendTransaction` has. `editTransaction` puts the code in
    records in one commit.
 3. **The history:** `entryId`, `entryHistory`, `deletedEntries`,
    `includeCorrected`.
-4. **The bank feed:** the bank line kept, back to the inbox, excluded, Plaid's
-   later changes.
+4. **The bank feed:** 4a the bank line kept, back to the inbox, excluded,
+   posting again; 4b Plaid's later changes.
 5. **Several servers, and the release:** three real nodes, a conflict and a
    restart; measured on 120,000 entries; `docs/OPERATIONS.md` *To 0.10.0*
    (every server of a company upgraded before the first edit; going back to

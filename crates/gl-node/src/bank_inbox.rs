@@ -15,7 +15,7 @@
 //! One [`BankInbox`] per folder at a time: `crate::plaid::PlaidService` holds
 //! the ledger's one instance behind a mutex for as long as the ledger runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -101,6 +101,12 @@ pub(crate) struct IgnoredTransaction {
 pub(crate) struct InboxContents {
     pub waiting: BTreeMap<String, InboxTransaction>,
     pub ignored: BTreeMap<String, IgnoredTransaction>,
+    /// The deletes of entries from the bank feed whose bank transaction this
+    /// node has put back, waiting or ignored (014 unit 4a), by the txid of the
+    /// delete's reversal: each is put back once. Not in a file an older node
+    /// wrote, which reads and drops it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub returned: BTreeSet<String>,
 }
 
 impl InboxContents {
@@ -266,6 +272,15 @@ impl BankInbox {
                     self.booked.remove(&oldest);
                 }
             }
+        }
+    }
+
+    /// Forget that `transaction_identifier` was booked: its entry was deleted and it
+    /// is back in the inbox (014 unit 4a), to be booked again.
+    pub(crate) fn forget_booked(&mut self, transaction_identifier: &str) {
+        if self.booked.remove(transaction_identifier) {
+            self.booked_order
+                .retain(|booked| booked != transaction_identifier);
         }
     }
 

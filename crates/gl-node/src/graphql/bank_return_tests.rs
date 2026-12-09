@@ -1,0 +1,353 @@
+//! Editing and deleting entries from the bank feed, and the bank inbox taking
+//! back what is deleted (`docs/build-log/014-corrections`, unit 4a).
+
+use serde_json::{json, Value};
+
+use crate::access_control::Role;
+use crate::graphql::plaid::tests::{mapped, operator, page, run, Fixture};
+use crate::plaid::tests::{self as mock, ITEM_IDENTIFIER};
+
+const INBOX: &str = "{ bankInbox { total transactions { transactionId accountId ledgerAccount \
+    date amount { number currency } payee } } }";
+const IGNORED: &str = "{ ignoredBankTransactions { total transactions { transactionId reason } } }";
+
+/// Plaid on, the checking account mapped, `Expenses:Office` open, and t1
+/// (-12.34) and t4 (+200) waiting in the bank inbox.
+async fn waiting() -> Fixture {
+    let fixture = mapped(true).await;
+    let open = r#"mutation { openAccount(name: "Expenses:Office", date: "2026-01-01") }"#;
+    let body = operator(&fixture.schema, open).await;
+    assert!(body["errors"].is_null(), "{body}");
+    fixture.mock.synchronize_page(page(
+        vec![
+            mock::synchronize_transaction("t1", "acc1", 12.34, "2026-11-01", false),
+            mock::synchronize_transaction("t4", "acc1", -200.0, "2026-11-03", false),
+        ],
+        vec![],
+        vec![],
+    ));
+    let body = operator(&fixture.schema, &fetch()).await;
+    assert_eq!(body["data"]["fetchBankTransactions"]["added"], 2, "{body}");
+    fixture
+}
+
+fn fetch() -> String {
+    format!(r#"mutation {{ fetchBankTransactions(itemId: "{ITEM_IDENTIFIER}") {{ added }} }}"#)
+}
+
+/// Book t1 on `Expenses:Office`: the entry's txid.
+async fn book(fixture: &Fixture) -> String {
+    let classify = r#"mutation { classifyBankTransactions(items: [{ transactionId: "t1",
+        account: "Expenses:Office" }]) { ok txid code } }"#;
+    let body = run(&fixture.schema, Role::Write, classify).await;
+    let booking = &body["data"]["classifyBankTransactions"][0];
+    assert_eq!(booking["ok"], true, "{body}");
+    booking["txid"].as_str().expect("a txid").to_owned()
+}
+
+/// Delete `identifier`, excluding its bank transaction from the inbox or not:
+/// `[ok, code, bankOutcome]`.
+async fn delete(fixture: &Fixture, identifier: &str, exclude: bool) -> Value {
+    let query = format!(
+        r#"mutation {{ deleteTransactions(items: [{{ txid: "{identifier}",
+        excludeFromInbox: {exclude} }}]) {{ ok code bankOutcome }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &query).await;
+    let deletion = &body["data"]["deleteTransactions"][0];
+    assert!(deletion.is_object(), "{body}");
+    json!([deletion["ok"], deletion["code"], deletion["bankOutcome"]])
+}
+
+/// Delete `identifier` as a delete from another server arrives: in the books,
+/// with no word to the bank inbox.
+async fn delete_elsewhere(fixture: &Fixture, identifier: &str, exclude: bool) {
+    let mut service = fixture.ledger.write().await;
+    let writer = ledger::service::ChangeWriter {
+        entered_by: None,
+        corrected_at: "2026-12-01T10:00:00Z",
+        fits: &mut |_| Ok(()),
+        sign: &|_, _, _| None,
+    };
+    let deletion = ledger::service::Deletion {
+        identifier,
+        excluded_from_inbox: exclude,
+    };
+    let deleted = service.delete_transactions_staged(&[deletion], writer);
+    assert!(deleted[0].is_ok(), "{deleted:?}");
+    service.persist_or_reload().expect("commits");
+}
+
+/// The ids waiting in the bank inbox, as `bankInbox` lists them.
+async fn waiting_identifiers(fixture: &Fixture) -> Vec<String> {
+    let body = run(&fixture.schema, Role::Write, INBOX).await;
+    let transactions = body["data"]["bankInbox"]["transactions"].as_array();
+    let transactions = transactions.unwrap_or_else(|| panic!("{body}"));
+    let identifiers = transactions.iter().map(|transaction| {
+        let identifier = transaction["transactionId"].as_str();
+        identifier.unwrap_or_default().to_owned()
+    });
+    identifiers.collect()
+}
+
+/// The ids the bank inbox file holds waiting, read from the disk.
+fn waiting_on_disk(fixture: &Fixture) -> Vec<String> {
+    let inbox = crate::bank_inbox::BankInbox::open(fixture._directory.path()).expect("an inbox");
+    inbox.contents().waiting.keys().cloned().collect()
+}
+
+/// A deleted entry from the bank feed puts its transaction back in the bank
+/// inbox as the bank sent it, at once; booked again, it continues the same
+/// entry, whose history says so, and the books hold it once. Deleted again
+/// with `excludeFromInbox`, it goes among the ignored instead; once Plaid
+/// removes it from there, it doesn't come back.
+///
+/// Bug-catch: CO-R91 (put back only at the next read), CO-R92 (put back
+/// again), CO-R93 (booking it again refused as booked already), CO-R94
+/// (booked as a new entry: refused `ENTRY_DELETED`), CO-R95 (excluded put back
+/// as waiting), CO-R96 (the booking remembered since this node started
+/// refusing it).
+#[tokio::test]
+async fn a_deleted_bank_entry_goes_back_to_the_inbox_and_is_booked_again() {
+    let fixture = waiting().await;
+    let first = book(&fixture).await;
+    let deleted = delete(&fixture, &first, false).await;
+    assert_eq!(deleted, json!([true, null, "IN_INBOX"]));
+    assert_eq!(waiting_on_disk(&fixture), ["t1", "t4"]);
+    let body = run(&fixture.schema, Role::Write, INBOX).await;
+    let inbox = &body["data"]["bankInbox"];
+    assert_eq!(inbox["total"], 2, "{body}");
+    let back = &inbox["transactions"][0];
+    assert_eq!(back["transactionId"], "t1", "{body}");
+    assert_eq!(back["accountId"], "acc1");
+    assert_eq!(back["ledgerAccount"], "Assets:Bank:Checking");
+    assert_eq!(back["date"], "2026-11-01");
+    let amount = json!({ "number": "-12.34", "currency": "USD" });
+    assert_eq!(back["amount"], amount);
+    assert_eq!(back["payee"], "Corner Shop");
+
+    let again = book(&fixture).await;
+    assert_ne!(again, first);
+    let history = format!(
+        r#"{{ entryHistory(txid: "{again}") {{ entryId currentTxid changes {{ kind applied }} }} }}"#
+    );
+    let body = operator(&fixture.schema, &history).await;
+    let history = &body["data"]["entryHistory"];
+    assert_eq!(history["entryId"], first.as_str(), "{body}");
+    assert_eq!(history["currentTxid"], again.as_str());
+    let changes = json!([
+        { "kind": "DELETED", "applied": true },
+        { "kind": "POSTED_AGAIN", "applied": true },
+    ]);
+    assert_eq!(history["changes"], changes);
+    let journal = operator(&fixture.schema, "{ journal { links } }").await;
+    let entries = journal["data"]["journal"].as_array().expect("a journal");
+    let link = json!(["plaid-t1"]);
+    let booked = entries.iter().filter(|entry| entry["links"] == link);
+    assert_eq!(booked.count(), 1, "{journal}");
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+
+    let deleted = delete(&fixture, &again, true).await;
+    assert_eq!(deleted, json!([true, null, "EXCLUDED"]));
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    let ignored = &body["data"]["ignoredBankTransactions"];
+    assert_eq!(ignored["total"], 1, "{body}");
+    let excluded = &ignored["transactions"][0];
+    assert_eq!(excluded["transactionId"], "t1");
+    let reason = excluded["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("excluded"), "{body}");
+
+    fixture
+        .mock
+        .synchronize_page(page(vec![], vec![], vec!["t1"]));
+    let body = operator(&fixture.schema, &fetch()).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    let total = &body["data"]["ignoredBankTransactions"]["total"];
+    assert_eq!(total, 0, "{body}");
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+}
+
+/// A delete another server made, which reached this one, is put back before
+/// the bank inbox is read or changed: a booking, a read, an ignore and a
+/// restore each find it there.
+///
+/// Bug-catch: CO-R97 (not before a read), CO-R108 (nor a booking), CO-R109
+/// (nor an ignore), CO-R110 (nor a restore).
+#[tokio::test]
+async fn a_delete_from_another_server_is_put_back_before_the_inbox_is_used() {
+    let fixture = waiting().await;
+    let first = book(&fixture).await;
+    delete_elsewhere(&fixture, &first, false).await;
+    let again = book(&fixture).await;
+
+    delete_elsewhere(&fixture, &again, false).await;
+    assert_eq!(waiting_identifiers(&fixture).await, ["t1", "t4"]);
+    let again = book(&fixture).await;
+
+    delete_elsewhere(&fixture, &again, false).await;
+    let ignore = r#"mutation { ignoreBankTransactions(items: [{ transactionId: "t1" }])
+        { ok code } }"#;
+    let body = run(&fixture.schema, Role::Write, ignore).await;
+    let ignored = &body["data"]["ignoreBankTransactions"][0];
+    assert_eq!(ignored["ok"], true, "{body}");
+
+    let restore = r#"mutation { restoreBankTransactions(transactionIds: ["t1"]) { ok code } }"#;
+    let body = run(&fixture.schema, Role::Write, restore).await;
+    let restored = &body["data"]["restoreBankTransactions"][0];
+    assert_eq!(restored["ok"], true, "{body}");
+    let again = book(&fixture).await;
+    delete_elsewhere(&fixture, &again, true).await;
+    let body = run(&fixture.schema, Role::Write, restore).await;
+    let restored = &body["data"]["restoreBankTransactions"][0];
+    assert_eq!(restored["ok"], true, "{body}");
+    assert_eq!(waiting_on_disk(&fixture), ["t1", "t4"]);
+}
+
+/// Edit `identifier` to `postings` on `date` with `links`: the error code, if
+/// any.
+async fn edit(
+    fixture: &Fixture,
+    identifier: &str,
+    date: &str,
+    links: &str,
+    postings: &str,
+) -> Value {
+    let query = format!(
+        r#"mutation {{ editTransaction(txid: "{identifier}", input: {{ date: "{date}",
+        payee: "Corner Shop", links: {links}, postings: {postings} }}) {{ txid }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &query).await;
+    body["errors"][0]["extensions"]["code"].clone()
+}
+
+/// An edit of an entry from the bank feed keeps what the bank says: its date,
+/// its bank link, and the bank's line first, with its account and amount. The
+/// other lines, the payee and the narration change. Nor may an edit put a bank
+/// link on another entry. The API marks the bank's line.
+///
+/// Bug-catch: CO-R98 (the bank's line not checked), CO-R99 (its date), CO-R100
+/// (its link), CO-R101 (a bank link put on another entry), CO-R102 (the line
+/// not marked).
+#[tokio::test]
+async fn an_edit_keeps_what_the_bank_says() {
+    let fixture = waiting().await;
+    let entry = book(&fixture).await;
+    let shown =
+        format!(r#"{{ transaction(txid: "{entry}") {{ postings {{ account bankLine }} }} }}"#);
+    let body = operator(&fixture.schema, &shown).await;
+    let marked = json!([
+        { "account": "Assets:Bank:Checking", "bankLine": true },
+        { "account": "Expenses:Office", "bankLine": false },
+    ]);
+    assert_eq!(body["data"]["transaction"]["postings"], marked, "{body}");
+
+    let bank =
+        r#"{ account: "Assets:Bank:Checking", amount: { number: "-12.34", currency: "USD" } }"#;
+    let other_amount =
+        r#"{ account: "Assets:Bank:Checking", amount: { number: "-12.00", currency: "USD" } }"#;
+    let other = r#"{ account: "Expenses:Uncategorized" }"#;
+    let link = r#"["plaid-t1"]"#;
+    let refused = [
+        ("2026-11-02", link, format!("[{bank}, {other}]")),
+        ("2026-11-01", "[]", format!("[{bank}, {other}]")),
+        ("2026-11-01", link, format!("[{other}, {bank}]")),
+        ("2026-11-01", link, format!("[{other_amount}, {other}]")),
+    ];
+    for (date, links, postings) in &refused {
+        let code = edit(&fixture, &entry, date, links, postings).await;
+        assert_eq!(code, "BANK_LINE_CHANGED", "{date} {links} {postings}");
+    }
+    let postings = format!("[{bank}, {other}]");
+    let code = edit(&fixture, &entry, "2026-11-01", link, &postings).await;
+    assert_eq!(code, Value::Null, "the other line moves");
+
+    let postings = r#"[{ account: "Expenses:Office", amount: { number: "5", currency: "USD" } },
+        { account: "Assets:Bank:Checking" }]"#;
+    let append = format!(
+        r#"mutation {{ appendTransaction(input: {{ date: "2026-11-05", narration: "Paper",
+        postings: {postings} }}) {{ txid }} }}"#
+    );
+    let body = operator(&fixture.schema, &append).await;
+    let appended = body["data"]["appendTransaction"]["txid"].as_str();
+    let appended = appended.unwrap_or_else(|| panic!("{body}"));
+    let links = r#"["plaid-t9"]"#;
+    let code = edit(&fixture, appended, "2026-11-05", links, postings).await;
+    assert_eq!(code, "BANK_LINE_CHANGED");
+}
+
+/// On the server with the banks, an entry whose bank account no bank maps now
+/// is refused `BANK_NOT_CONNECTED`: it couldn't go back to the inbox. With
+/// `excludeFromInbox` it is deleted, and goes among the ignored once the
+/// account is mapped again.
+///
+/// Bug-catch: CO-R103 (deleted with nowhere to go), CO-R104 (refused though
+/// excluded), CO-R105 (never put back once mapped again).
+#[tokio::test]
+async fn an_unmapped_bank_entry_is_deleted_only_when_excluded() {
+    let fixture = waiting().await;
+    let entry = book(&fixture).await;
+    // Another account of the bank stays mapped.
+    let open = r#"mutation { openAccount(name: "Assets:Bank:Savings", date: "2026-01-01") }"#;
+    let body = operator(&fixture.schema, open).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let map = |account: &str, ledger_account: &str| {
+        format!(
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "{account}",
+            ledgerAccount: "{ledger_account}") {{ itemId }} }}"#
+        )
+    };
+    let body = operator(&fixture.schema, &map("acc2", "Assets:Bank:Savings")).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let unmap = format!(
+        r#"mutation {{ unmapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1")
+        {{ itemId }} }}"#
+    );
+    let body = operator(&fixture.schema, &unmap).await;
+    assert!(body["errors"].is_null(), "{body}");
+
+    let refused = delete(&fixture, &entry, false).await;
+    assert_eq!(refused, json!([false, "BANK_NOT_CONNECTED", null]));
+    let deleted = delete(&fixture, &entry, true).await;
+    assert_eq!(deleted, json!([true, null, "EXCLUDED"]));
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    let total = &body["data"]["ignoredBankTransactions"]["total"];
+    assert_eq!(total, 0, "{body}");
+
+    let body = operator(&fixture.schema, &map("acc1", "Assets:Bank:Checking")).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    let ignored = &body["data"]["ignoredBankTransactions"];
+    assert_eq!(ignored["total"], 1, "{body}");
+    assert_eq!(ignored["transactions"][0]["transactionId"], "t1");
+}
+
+/// After the record of the deletes put back is lost (0.9.0 rewrote the inbox
+/// file), a delete whose transaction the inbox holds, here among the ignored,
+/// isn't put back a second time.
+///
+/// Bug-catch: CO-R115 (put back beside what the inbox holds).
+#[tokio::test]
+async fn what_the_inbox_holds_is_not_put_back_again() {
+    let fixture = waiting().await;
+    let first = book(&fixture).await;
+    let deleted = delete(&fixture, &first, false).await;
+    assert_eq!(deleted, json!([true, null, "IN_INBOX"]));
+    let ignore = r#"mutation { ignoreBankTransactions(items: [{ transactionId: "t1" }])
+        { ok code } }"#;
+    let body = run(&fixture.schema, Role::Write, ignore).await;
+    assert_eq!(
+        body["data"]["ignoreBankTransactions"][0]["ok"], true,
+        "{body}"
+    );
+    {
+        let plaid = fixture.plaid.as_ref().expect("Plaid on");
+        let mut open = plaid.open_inbox().await.expect("the inbox");
+        let forgot = open.inbox.update(|contents| contents.returned.clear());
+        forgot.expect("written");
+    }
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    let total = &body["data"]["ignoredBankTransactions"]["total"];
+    assert_eq!(total, 1, "{body}");
+}

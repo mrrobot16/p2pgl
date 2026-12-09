@@ -97,3 +97,39 @@ to commit. The commit hash is filled in once the maintainer has committed.
   current version by txid, and a deleted entry is one row. A history lists
   at most 100 versions and 100 changes. `plan.md` has them.
 - **Commit:** 2f4b4e7 (on adbb87a).
+
+## 2026-12-09 — Unit 4a: entries from the bank feed
+
+- **What changed:** entries from the bank feed can be edited and deleted.
+  - An edit keeps the date, the `plaid-` link and the bank's line, first
+    (`BANK_LINE_CHANGED`); `Posting.bankLine` marks that line.
+  - A delete puts the bank transaction back in the bank inbox, or among the
+    ignored with `excludeFromInbox`; `TransactionDeletion.bankOutcome` says
+    which. A delete made on another server is put back before the bank
+    server's inbox is next used (`graphql/bank_returns.rs`).
+  - Booked again, it continues the entry: a version that follows the delete
+    (`follows-txid`), and a `POSTED_AGAIN` change in its history. The fold
+    and the property test's rules know it.
+  - `syncBank` goes on past `NOT_CURRENT` and `ENTRY_DELETED`.
+- **Split:** posting again moved here from 4b; 4b is Plaid's later changes
+  and `REMOVED_BY_BANK`. `plan.md` *Unit 4a, as built* has the rules.
+- **The review** found no wrong books and no security issue. Fixed: a
+  reconcile built the history of every deleted bank entry at each use of the
+  inbox; it now starts from the deletes not handled yet. Two servers' deletes
+  of one version could put it back twice; they are handled together. The
+  look for another entry with the same link went (booking refuses it), and
+  `held_imports` no longer depends on the order of the records. Pinned what
+  had no revert check: the inbox full, the bank account chosen, the follows
+  rule's version, and a lost record of what was put back.
+- **Gate:** `scripts/gate.sh` — 1,948 passed, 0 failed, 0 ignored (expected).
+- **Revert checks:** `scripts/revert_specs/corrections.json` — CO-R87 to R121
+  are new; CO-R53 now pins the outcome a server with no bank gives, since
+  the refusal it pinned is gone. Anchors moved for CO-R1, R44, R74, R75, R79
+  and BI-R19.
+- **Departures from the plan:** the bank line is the first line and stays
+  first. What goes back is read from the version deleted, not the first:
+  the bank's part is the same, the payee and narration the bookkeeper's last.
+  A fetch and a sync don't put deletes back first. After going back to 0.9.0
+  and up again, a transaction Plaid removed since its delete comes back once
+  (for unit 5's *To 0.10.0*).
+- **Commit:** (pending).

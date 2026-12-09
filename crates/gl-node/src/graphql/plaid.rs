@@ -3,7 +3,7 @@
 //! and `syncBank` (admin only: [`crate::access_control::ADMIN_FIELDS`]) and
 //! `connectedBanks` (read). None of them ever returns an access token.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use async_graphql::{Context, ErrorExtensions, Result, SimpleObject};
@@ -400,6 +400,9 @@ const ENTRY_REFUSALS: &[&str] = &[
     "INVALID_TAG",
     "INVALID_ACCOUNT_NAME",
     "DATE_OUT_OF_RANGE",
+    // 014: the entry was changed or deleted since the sync read the books.
+    "NOT_CURRENT",
+    "ENTRY_DELETED",
 ];
 
 pub(super) fn refused(code: &'static str, message: String) -> async_graphql::Error {
@@ -672,6 +675,8 @@ pub(super) async fn synchronize_bank(
                 HeldImport {
                     date: transaction.date,
                     amount: Some(-transaction.amount),
+                    version: String::new(),
+                    deleted: false,
                 },
             );
         }
@@ -738,20 +743,35 @@ pub(super) async fn synchronize_bank(
 pub(super) struct HeldImport {
     pub(super) date: chrono::NaiveDate,
     pub(super) amount: Option<rust_decimal::Decimal>,
+    /// A version of it: the current one, or one deleted.
+    pub(super) version: String,
+    /// Whether the entry is deleted (014): its transaction goes back to the
+    /// bank inbox, and booked from there, continues it (unit 4a).
+    pub(super) deleted: bool,
 }
 
-/// Every entry in the books carrying an import link, by link: what a sync
-/// skips, and compares what Plaid sends again with.
+/// Every entry in the books carrying an import link, by link, deleted ones
+/// too: what a sync and a fetch skip, and compare what Plaid sends again with.
 pub(super) async fn held_imports(
     ledger: &SharedLedger,
     suspense: &str,
 ) -> HashMap<String, HeldImport> {
     let ledger = ledger.read().await;
-    let mut held = HashMap::new();
-    for transaction in ledger.dag().transactions() {
+    let read_model = ledger.read_model();
+    let records = read_model.with_link_prefix(ledger::corrections::BANK_LINK_PREFIX);
+    let mut held: HashMap<String, HeldImport> = HashMap::new();
+    // The links a record in the books carries: any other is a deleted
+    // entry's. The date and the amount are a version's: an edit keeps them.
+    let mut in_the_books = HashSet::new();
+    for indexed in records {
+        let transaction = &indexed.transaction;
+        let counted = read_model.counts(&indexed.transaction_identifier);
         for link in &transaction.links {
-            if !link.starts_with("plaid-") {
+            if !link.starts_with(ledger::corrections::BANK_LINK_PREFIX) {
                 continue;
+            }
+            if counted {
+                in_the_books.insert(link);
             }
             let amount = transaction
                 .postings
@@ -759,14 +779,16 @@ pub(super) async fn held_imports(
                 .find(|posting| posting.account != suspense)
                 .and_then(|posting| posting.amount.as_ref())
                 .map(|amount| amount.number);
-            held.insert(
-                link.clone(),
-                HeldImport {
-                    date: transaction.date,
-                    amount,
-                },
-            );
+            held.entry(link.clone()).or_insert_with(|| HeldImport {
+                date: transaction.date,
+                amount,
+                version: indexed.transaction_identifier.clone(),
+                deleted: true,
+            });
         }
+    }
+    for (link, held) in &mut held {
+        held.deleted = !in_the_books.contains(link);
     }
     held
 }
@@ -808,6 +830,7 @@ pub(super) mod tests {
         pub(in crate::graphql) schema: ApplicationSchema,
         pub(in crate::graphql) mock: MockPlaid,
         pub(in crate::graphql) plaid: Option<Arc<PlaidService>>,
+        pub(in crate::graphql) ledger: SharedLedger,
         /// The ledger's task list a webhook's work joins.
         tasks: crate::ledger_runtime::Tasks,
     }
@@ -844,7 +867,7 @@ pub(super) mod tests {
             None
         };
         let schema = build_schema_with_access(
-            ledger,
+            Arc::clone(&ledger),
             TransactionBroadcast::new(),
             p2p::node::PeerRegistry::new(),
             Arc::new(security::signing::DisabledSignatureProvider),
@@ -860,6 +883,7 @@ pub(super) mod tests {
             schema,
             mock,
             plaid,
+            ledger,
             tasks: crate::ledger_runtime::Tasks::default(),
         }
     }

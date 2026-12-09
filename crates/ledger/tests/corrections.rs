@@ -3,8 +3,8 @@
 
 use chrono::NaiveDate;
 use ledger::corrections::{
-    reversal_of, CORRECTED_AT, EDIT_ORDER, MAXIMUM_SETTLED, NODE_KEYS, REPLACED_BY, REPLACES,
-    REVERSES, SETTLES,
+    reversal_of, ChangeKind, CORRECTED_AT, EDIT_ORDER, FOLLOWS, MAXIMUM_SETTLED, NODE_KEYS,
+    REPLACED_BY, REPLACES, REVERSES, SETTLES,
 };
 use ledger::hash::compute_content_identifier;
 use ledger::model::{
@@ -100,6 +100,22 @@ fn reversing(
         reversal.metadata.insert(EDIT_ORDER.to_owned(), order);
     }
     at(reversal, lamport)
+}
+
+/// `posted`, posted again after `delete` deleted `version`, as the node
+/// writes it (unit 4a).
+fn posting_again(
+    mut posted: Transaction,
+    version: &Transaction,
+    delete: &Transaction,
+) -> Transaction {
+    let order = posted.lamport_clock().unwrap_or_default();
+    let metadata = &mut posted.metadata;
+    metadata.insert(EDIT_ORDER.to_owned(), order.to_string());
+    metadata.insert(REPLACES.to_owned(), identifier(version));
+    metadata.insert(FOLLOWS.to_owned(), identifier(delete));
+    metadata.insert(CORRECTED_AT.to_owned(), AT.to_owned());
+    posted
 }
 
 fn directives(records: &[Transaction]) -> Vec<Directive> {
@@ -237,6 +253,17 @@ fn counted_by_the_rules(records: &[Directive]) -> Vec<String> {
             exact && replacement.is_none_or(|name| older(&name) == Some(named))
         })
         .collect();
+    // Posted again after a delete that takes effect, of what it was made from.
+    let follows = |record: &Transaction| {
+        let Some(delete) = key(record, FOLLOWS) else {
+            return false;
+        };
+        effective.iter().any(|reversal| {
+            identifier(reversal) == delete
+                && key(reversal, REPLACED_BY).is_none()
+                && key(reversal, REVERSES) == key(record, REPLACES)
+        })
+    };
     let says = |name: &str, value: &str| {
         effective
             .iter()
@@ -255,7 +282,7 @@ fn counted_by_the_rules(records: &[Directive]) -> Vec<String> {
         let replacement = key(record, REPLACES).is_some();
         if says(REVERSES, name)
             || (replacement && says(SETTLES, name))
-            || (older(name).is_some() && !says(REPLACED_BY, name))
+            || (older(name).is_some() && !says(REPLACED_BY, name) && !follows(record))
         {
             continue;
         }
@@ -541,7 +568,7 @@ fn an_entrys_history_says_which_changes_led_to_it() {
             let changes: Vec<(&str, bool)> = history
                 .changes
                 .iter()
-                .map(|change| (change.reversal, change.applied))
+                .map(|change| (change.record, change.applied))
                 .collect();
             let expected = [
                 (&our_edit, false),
@@ -560,7 +587,7 @@ fn an_entrys_history_says_which_changes_led_to_it() {
         assert_eq!(entries.len(), deleted);
         for entry in entries {
             assert_eq!(entry.version.transaction, theirs);
-            assert_eq!(entry.change.reversal, identifier(&delete));
+            assert_eq!(entry.change.record, identifier(&delete));
         }
     }
     assert_eq!(model(&edits).history("absent"), None);
@@ -607,11 +634,71 @@ fn the_last_delete_is_the_one_that_deleted_the_entry() {
     let entries = model.deleted_entries();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].version.transaction, ours);
-    assert_eq!(entries[0].change.reversal, identifier(&delete));
+    assert_eq!(entries[0].change.record, identifier(&delete));
     let history = model.history(&identifier(&first)).expect("a history");
     let applied = history.changes.iter().filter(|change| change.applied);
-    let applied: Vec<&str> = applied.map(|change| change.reversal).collect();
+    let applied: Vec<&str> = applied.map(|change| change.record).collect();
     assert_eq!(applied, [&our_edit, &delete].map(identifier));
+}
+
+/// An entry from the bank feed deleted and posted again from the bank inbox
+/// (unit 4a) is the same entry, current again, and its history says it was
+/// deleted and posted again. Deleted again, the deleted list names its last
+/// version and the last delete. Posted after a reversal that isn't a delete,
+/// or after the delete of another version, it isn't shown.
+///
+/// Bug-catch: CO-R87 (posting again not live), CO-R88 (posting again after
+/// any reversal), CO-R89 (the change posting again made not in the history),
+/// CO-R90 (the first delete taken for the one that deleted it), CO-R120
+/// (after the delete of another version).
+#[test]
+fn an_entry_posted_again_continues_after_its_delete() {
+    let first = lunch("first", dec!(10), 1);
+    let delete = reversing(&first, None, &[], 2);
+    let again = posting_again(lunch("again", dec!(10), 3), &first, &delete);
+    let posted = model(&[first.clone(), delete.clone(), again.clone()]);
+    assert_eq!(names(&posted), ["again"]);
+    assert!(posted.deleted_entries().is_empty());
+    assert_eq!(
+        posted.entry_identifier(&identifier(&again)),
+        identifier(&first)
+    );
+    let history = posted.history(&identifier(&again)).expect("a history");
+    let changes: Vec<(ChangeKind, String, bool)> = history
+        .changes
+        .iter()
+        .map(|change| (change.kind, change.record.to_owned(), change.applied))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (ChangeKind::Deleted, identifier(&delete), true),
+            (ChangeKind::PostedAgain, identifier(&again), true),
+        ]
+    );
+    assert_eq!(history.versions, [&first, &again].map(identifier));
+
+    let second = reversing(&again, None, &[], 4);
+    let records = [first.clone(), delete, again.clone(), second.clone()];
+    let deleted = model(&records);
+    assert!(names(&deleted).is_empty());
+    let entries = deleted.deleted_entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].version.transaction, again);
+    assert_eq!(entries[0].change.record, identifier(&second));
+
+    // After an edit's reversal, not a delete: nothing new is shown.
+    let edited = replacing(lunch("edited", dec!(11), 5), &first);
+    let edit = reversing(&first, Some(&edited), &[], 6);
+    let stray = posting_again(lunch("stray", dec!(10), 7), &first, &edit);
+    let records = [first.clone(), edited, edit, stray];
+    assert_eq!(names(&model(&records)), ["edited"]);
+
+    // Made from another entry, after this one's delete: that one stands.
+    let other = lunch("other", dec!(12), 8);
+    let delete = reversing(&first, None, &[], 9);
+    let stray = posting_again(lunch("stray", dec!(12), 10), &other, &delete);
+    assert_eq!(names(&model(&[first, other, delete, stray])), ["other"]);
 }
 
 /// What to do to an entry: which (of those there are), to what day, between
@@ -712,7 +799,7 @@ proptest! {
     /// (a late old version not looked at), CO-R30 (nor a late replacement).
     #[test]
     fn the_books_depend_on_the_records_and_not_on_their_order(
-        steps in prop::collection::vec((change(), 0u8..10, 0usize..100, 0u64..4), 1..14),
+        steps in prop::collection::vec((change(), 0u8..12, 0usize..100, 0u64..4), 1..14),
         keys in prop::collection::vec(any::<u32>(), 32),
     ) {
         let mut records = vec![changed(0, (0, 10, 0, 2, Some((1000, 2))), 1)];
@@ -731,6 +818,26 @@ proptest! {
                     both.metadata.insert(REVERSES.to_owned(), identifier(&another));
                     both.metadata.insert(REPLACED_BY.to_owned(), identifier(&version));
                     records.push(both);
+                }
+                10 | 11 => {
+                    // Posted again after a reversal, mostly a delete, of the
+                    // version it names; else after `another`, of `version`.
+                    let reversals: Vec<&Transaction> = records
+                        .iter()
+                        .filter(|record| record.metadata.contains_key(REVERSES))
+                        .collect();
+                    let delete = match reversals.len() {
+                        0 => another.clone(),
+                        count => reversals[other % count].clone(),
+                    };
+                    let named = delete.metadata.get(REVERSES).cloned().unwrap_or_default();
+                    let deleted = records.iter().find(|record| identifier(record) == named);
+                    let deleted = match deleted {
+                        Some(deleted) if kind == 10 => deleted.clone(),
+                        _ => version,
+                    };
+                    let posted = changed(index + 1, change, lamport);
+                    records.push(posting_again(posted, &deleted, &delete));
                 }
                 _ => {
                     // Half the edits settle a replacement made before.

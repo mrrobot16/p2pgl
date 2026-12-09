@@ -111,6 +111,9 @@ pub enum ServiceError {
     TotalPrice,
     /// 014: an append of the very content of an entry deleted since.
     EntryDeleted,
+    /// 014 unit 4a: an edit of an entry from the bank feed changes its date,
+    /// its bank link or its first line, the bank's.
+    BankLineChanged,
 }
 
 impl std::fmt::Display for ServiceError {
@@ -201,6 +204,12 @@ impl std::fmt::Display for ServiceError {
             ServiceError::EntryDeleted => write!(
                 formatter,
                 "This very entry was entered before and deleted since: nothing was written"
+            ),
+            ServiceError::BankLineChanged => write!(
+                formatter,
+                "This entry is from the bank feed: it keeps its date, its bank link, and the \
+                 bank's line first with its account and amount; change the other lines, the payee \
+                 or the narration"
             ),
             ServiceError::DateOutOfRange { date } => {
                 write!(
@@ -320,6 +329,7 @@ impl ServiceError {
             ServiceError::BreaksBalanceAssertion { .. } => "BREAKS_BALANCE_ASSERTION",
             ServiceError::TotalPrice => "TOTAL_PRICE",
             ServiceError::EntryDeleted => "ENTRY_DELETED",
+            ServiceError::BankLineChanged => "BANK_LINE_CHANGED",
         }
     }
 }

@@ -684,7 +684,7 @@
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"operationName\":\"EditTransaction\",\"query\":\"mutation EditTransaction($txid: TxId!, $input: TransactionInput!) { editTransaction(txid: $txid, input: $input) { txid date narration alreadyExisted enteredByName metadata { key value } postings { account amount { number currency } metadata { key value } } } }\",\"variables\":{\"input\":{\"date\":\"2026-01-15\",\"flag\":\"*\",\"links\":[\"inv-1001\"],\"metadata\":[{\"key\":\"ui-id\",\"value\":\"9b1d4e2a-6c3f-4d8e-a1b7-0f5e2c9d3a61\"}],\"narration\":\"Invoice 1001, corrected\",\"payee\":\"Acme Client\",\"postings\":[{\"account\":\"Assets:Bank:Checking\",\"amount\":{\"currency\":\"USD\",\"number\":\"1450.00\"}},{\"account\":\"Income:Sales\",\"amount\":{\"currency\":\"USD\",\"number\":\"-1450.00\"}}]},\"txid\":\"YOUR_TXID_HERE\"}}"
+        "text": "{\"operationName\":\"EditTransaction\",\"query\":\"mutation EditTransaction($txid: TxId!, $input: TransactionInput!) { editTransaction(txid: $txid, input: $input) { txid date narration alreadyExisted enteredByName metadata { key value } postings { account amount { number currency } bankLine metadata { key value } } } }\",\"variables\":{\"input\":{\"date\":\"2026-01-15\",\"flag\":\"*\",\"links\":[\"inv-1001\"],\"metadata\":[{\"key\":\"ui-id\",\"value\":\"9b1d4e2a-6c3f-4d8e-a1b7-0f5e2c9d3a61\"}],\"narration\":\"Invoice 1001, corrected\",\"payee\":\"Acme Client\",\"postings\":[{\"account\":\"Assets:Bank:Checking\",\"amount\":{\"currency\":\"USD\",\"number\":\"1450.00\"}},{\"account\":\"Income:Sales\",\"amount\":{\"currency\":\"USD\",\"number\":\"-1450.00\"}}]},\"txid\":\"YOUR_TXID_HERE\"}}"
       },
       "headers": [
         {
@@ -709,7 +709,7 @@
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"operationName\":\"DeleteTransactions\",\"query\":\"mutation DeleteTransactions($items: [DeleteInput!]!) { deleteTransactions(items: $items) { txid ok code message currentTxid } }\",\"variables\":{\"items\":[{\"txid\":\"YOUR_TXID_HERE\"}]}}"
+        "text": "{\"operationName\":\"DeleteTransactions\",\"query\":\"mutation DeleteTransactions($items: [DeleteInput!]!) { deleteTransactions(items: $items) { txid ok code message currentTxid bankOutcome } }\",\"variables\":{\"items\":[{\"txid\":\"YOUR_TXID_HERE\",\"excludeFromInbox\":false}]}}"
       },
       "headers": [
         {

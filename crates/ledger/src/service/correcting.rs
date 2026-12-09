@@ -6,7 +6,9 @@
 
 use super::*;
 use crate::corrections::{
-    reversal_of, CLIENT_KEY_PREFIX, EDIT_ORDER, MAXIMUM_SETTLED, NODE_KEYS, REPLACES, REVERSES,
+    is_from_the_bank_feed, reversal_of, ChangeKind, BANK_LINK_PREFIX, CLIENT_KEY_PREFIX,
+    CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS, MAXIMUM_SETTLED, NODE_KEYS, REPLACES,
+    REVERSES,
 };
 use crate::read_model::ExactAmount;
 use crate::weights::{resolve_elided, sum_weights};
@@ -21,6 +23,16 @@ pub struct ChangeWriter<'a> {
     pub fits: &'a mut dyn FnMut(&[Directive]) -> Result<(), ServiceError>,
     /// Signs a record, given its txid, parents and Lamport time.
     pub sign: &'a dyn Fn(&str, &str, &str) -> Option<String>,
+}
+
+/// An entry to delete.
+#[derive(Debug, Clone, Copy)]
+pub struct Deletion<'a> {
+    /// Its current version.
+    pub identifier: &'a str,
+    /// For an entry from the bank feed: its bank transaction is not to come
+    /// back to the bank inbox (unit 4a), which the reversal says.
+    pub excluded_from_inbox: bool,
 }
 
 /// What an edit did.
@@ -56,6 +68,7 @@ impl LedgerService {
             unreachable!("constructed as a transaction directly above")
         };
         keep_what_a_client_cannot_send(&version, &mut replacement)?;
+        keeps_the_bank_line(&version, &replacement)?;
 
         let current = self.read_model.current_version(identifier);
         if let Some(indexed) = current.and_then(|current| self.read_model.transaction(current)) {
@@ -82,10 +95,10 @@ impl LedgerService {
         self.stamp_identity(&mut replacement.metadata);
         let replacement_record = Directive::Transaction(replacement.clone());
         let replaced_by = compute_content_identifier(&replacement_record);
-        let reversal = self.reversal(identifier, &version, Some(&replaced_by), &writer)?;
+        let reversal = self.reversal(identifier, &version, Some(&replaced_by), false, &writer)?;
 
         let accounts = accounts_of([&version, &replacement]);
-        Assertions::on(self, &accounts).check(&added(&version, Some(&replacement)))?;
+        Assertions::on(self, &accounts).check(&added(Some(&version), Some(&replacement)))?;
         (writer.fits)(&[replacement_record, Directive::Transaction(reversal.clone())])?;
 
         self.stage_own_transaction(replacement, None, writer.sign)?;
@@ -102,36 +115,104 @@ impl LedgerService {
     /// refused.
     pub fn delete_transactions_staged(
         &mut self,
-        identifiers: &[&str],
+        deletions: &[Deletion<'_>],
         mut writer: ChangeWriter<'_>,
     ) -> Vec<Result<String, ServiceError>> {
-        let versions = identifiers
+        let versions = deletions
             .iter()
-            .filter_map(|identifier| self.version_to_change(identifier).ok());
+            .filter_map(|deletion| self.version_to_change(deletion.identifier).ok());
         let accounts = accounts_of(versions);
         // Read once for them all, then kept up with each delete.
         let mut assertions = Assertions::on(self, &accounts);
-        identifiers
+        deletions
             .iter()
-            .map(|identifier| self.delete_one(identifier, &mut assertions, &mut writer))
+            .map(|deletion| self.delete_one(*deletion, &mut assertions, &mut writer))
             .collect()
     }
 
     fn delete_one(
         &mut self,
-        identifier: &str,
+        deletion: Deletion<'_>,
         assertions: &mut Assertions,
         writer: &mut ChangeWriter<'_>,
     ) -> Result<String, ServiceError> {
+        let identifier = deletion.identifier;
         let version = self.version_to_change(identifier)?.clone();
         self.require_current(identifier)?;
-        let reversal = self.reversal(identifier, &version, None, writer)?;
-        let added = added(&version, None);
+        let excluded = deletion.excluded_from_inbox && is_from_the_bank_feed(&version);
+        let reversal = self.reversal(identifier, &version, None, excluded, writer)?;
+        let added = added(Some(&version), None);
         assertions.check(&added)?;
         (writer.fits)(&[Directive::Transaction(reversal.clone())])?;
         let reversed = self.stage_own_transaction(reversal, None, writer.sign)?;
         assertions.keep(&added);
         Ok(reversed.transaction_identifier)
+    }
+
+    /// Post `input`, with `own`, as the next version of the deleted entry
+    /// `identifier` is a version of (unit 4a): an entry from the bank feed,
+    /// booked again from the bank inbox. It is made from the version deleted
+    /// and follows that delete, so it continues the entry: the same id, and
+    /// its history says so. In memory only, like [`Self::edit_transaction_staged`].
+    pub fn post_again_staged(
+        &mut self,
+        identifier: &str,
+        input: TransactionInput,
+        own: EntryMetadata,
+        writer: ChangeWriter<'_>,
+    ) -> Result<EditOutcome, ServiceError> {
+        let Some(history) = self.read_model.history(identifier) else {
+            return Err(ServiceError::NoSuchTransaction {
+                identifier: identifier.to_owned(),
+            });
+        };
+        if let Some(current) = history.current {
+            return Err(ServiceError::NotCurrent {
+                current: Some(current.to_owned()),
+            });
+        }
+        let is_delete = |change: &&crate::corrections::Change<'_>| {
+            change.applied && change.kind == ChangeKind::Deleted
+        };
+        let Some(delete) = history.changes.iter().rev().find(is_delete) else {
+            return Err(ServiceError::NotEditable {
+                reason: "Only a deleted entry can be posted again",
+            });
+        };
+        let (deleted, delete) = (delete.from.to_owned(), delete.record.to_owned());
+        let version = self.version_to_change(&deleted)?.clone();
+        if !is_from_the_bank_feed(&version) {
+            return Err(ServiceError::NotEditable {
+                reason: "Only an entry from the bank feed can be posted again",
+            });
+        }
+        let posted = Self::own_transaction(input, own, writer.entered_by)?;
+        if bank_links(&posted) != bank_links(&version) {
+            return Err(ServiceError::BankLineChanged);
+        }
+        let order = self.next_stamp()?;
+        let mut posted = posted;
+        let keys = &mut posted.metadata;
+        keys.insert(REPLACES.to_owned(), deleted);
+        keys.insert(FOLLOWS.to_owned(), delete.clone());
+        keys.insert(EDIT_ORDER.to_owned(), order.to_string());
+        keys.insert(CORRECTED_AT.to_owned(), writer.corrected_at.to_owned());
+        let posted = self.resolve_own_transaction(posted)?;
+        let record = Directive::Transaction(posted.clone());
+        let accounts = accounts_of([&posted]);
+        Assertions::on(self, &accounts).check(&added(None, Some(&posted)))?;
+        (writer.fits)(std::slice::from_ref(&record))?;
+        // Its parent the delete, so a peer never takes it without that.
+        let outcome = self.stage_own_transaction(posted, Some(&delete), writer.sign)?;
+        let written = if outcome.already_existed {
+            Vec::new()
+        } else {
+            vec![outcome.transaction_identifier.clone()]
+        };
+        Ok(EditOutcome {
+            transaction_identifier: outcome.transaction_identifier,
+            written,
+        })
     }
 
     /// The record `identifier`, if it can be a version of an entry.
@@ -144,13 +225,6 @@ impl LedgerService {
         if version.metadata.contains_key(REVERSES) {
             return Err(ServiceError::NotEditable {
                 reason: "This is the reversal of an entry, which can't be changed",
-            });
-        }
-        // Until the bank feed knows about changes (unit 4): a deleted one
-        // would be in neither the books nor the inbox.
-        if version.links.iter().any(|link| link.starts_with("plaid-")) {
-            return Err(ServiceError::NotEditable {
-                reason: "An entry from the bank feed can't be changed yet",
             });
         }
         Ok(version)
@@ -173,6 +247,7 @@ impl LedgerService {
         identifier: &str,
         version: &Transaction,
         replaced_by: Option<&str>,
+        excluded_from_inbox: bool,
         writer: &ChangeWriter<'_>,
     ) -> Result<Transaction, ServiceError> {
         let others = self.read_model.others_live(identifier);
@@ -182,6 +257,10 @@ impl LedgerService {
         if replaced_by.is_none() {
             let order = self.next_stamp()?.to_string();
             reversal.metadata.insert(EDIT_ORDER.to_owned(), order);
+        }
+        if excluded_from_inbox {
+            let excluded = (EXCLUDED_FROM_INBOX.to_owned(), "true".to_owned());
+            reversal.metadata.extend([excluded]);
         }
         let entered_by = entered_by_metadata(writer.entered_by)?;
         reversal.metadata.extend(entered_by);
@@ -233,6 +312,40 @@ fn is_same_entry(first: &Transaction, second: &Transaction) -> bool {
         && sorted(&first.links) == sorted(&second.links)
         && first.postings == second.postings
         && own_keys(&first.metadata).eq(own_keys(&second.metadata))
+}
+
+/// An entry's links from the bank feed, sorted.
+fn bank_links(entry: &Transaction) -> Vec<&str> {
+    let links = entry.links.iter().map(String::as_str);
+    let mut links: Vec<&str> = links
+        .filter(|link| link.starts_with(BANK_LINK_PREFIX))
+        .collect();
+    links.sort_unstable();
+    links
+}
+
+/// Refuse an edit of an entry from the bank feed that changes what the bank
+/// says (unit 4a): its date, its bank links, or its first line, the bank's,
+/// which stays first with its account and amount. Nor may an edit make an
+/// entry one from the bank feed.
+fn keeps_the_bank_line(
+    version: &Transaction,
+    replacement: &Transaction,
+) -> Result<(), ServiceError> {
+    if !is_from_the_bank_feed(version) && !is_from_the_bank_feed(replacement) {
+        return Ok(());
+    }
+    let bank_line = |entry: &Transaction| {
+        let line = entry.postings.first();
+        line.map(|line| (line.account.clone(), line.amount.clone()))
+    };
+    if version.date != replacement.date
+        || bank_links(version) != bank_links(replacement)
+        || bank_line(version) != bank_line(replacement)
+    {
+        return Err(ServiceError::BankLineChanged);
+    }
+    Ok(())
 }
 
 /// Give `replacement` what the API can't send back of `version`: its keys
@@ -355,9 +468,9 @@ fn shown_costs(posting: &Posting) -> (Option<&Amount>, Option<&Amount>) {
 /// held, taken back from its date on, and what `new` holds from its own.
 type Added<'a> = HashMap<(&'a str, &'a str), Vec<(NaiveDate, ExactAmount)>>;
 
-fn added<'a>(old: &'a Transaction, new: Option<&'a Transaction>) -> Added<'a> {
+fn added<'a>(old: Option<&'a Transaction>, new: Option<&'a Transaction>) -> Added<'a> {
     let mut added = Added::new();
-    for (entry, takes_back) in [(Some(old), true), (new, false)] {
+    for (entry, takes_back) in [(old, true), (new, false)] {
         let Some(entry) = entry else {
             continue;
         };

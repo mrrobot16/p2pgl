@@ -319,7 +319,8 @@ fn stage_refusal_is_permanent(error: &ServiceError) -> bool {
         | ServiceError::NotEditable { .. }
         | ServiceError::BreaksBalanceAssertion { .. }
         | ServiceError::TotalPrice
-        | ServiceError::EntryDeleted => false,
+        | ServiceError::EntryDeleted
+        | ServiceError::BankLineChanged => false,
     }
 }
 

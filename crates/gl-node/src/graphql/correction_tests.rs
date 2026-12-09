@@ -16,7 +16,7 @@ const EDIT: &str = "mutation($txid: TxId!, $input: TransactionInput!) \
     { editTransaction(txid: $txid, input: $input) \
     { txid alreadyExisted narration enteredBy metadata { key value } } }";
 const DELETE: &str = "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items) \
-    { txid ok code message currentTxid } }";
+    { txid ok code message currentTxid bankOutcome } }";
 
 async fn send_as(node: &TestNode, key: &str, query: &str, variables: Value) -> Value {
     node.post(key, json!({ "query": query, "variables": variables }))
@@ -129,11 +129,12 @@ async fn a_bookkeeper_edits_and_deletes_an_entry() {
 }
 
 /// Each entry of a `deleteTransactions` is deleted or refused on its own:
-/// one changed since, one that isn't there, a reversal, one from the bank
-/// feed (until unit 4), one named twice. More than 100 are refused whole.
+/// one changed since, one that isn't there, a reversal, one named twice. One
+/// from the bank feed is deleted, on a server with no bank: the one with the
+/// banks puts it back in its inbox (unit 4a). More than 100 are refused whole.
 ///
-/// Bug-catch: CO-R52 (a reversal taken), CO-R53 (a bank entry taken), CO-R54
-/// (no limit).
+/// Bug-catch: CO-R52 (a reversal taken), CO-R53 (a bank entry's outcome not
+/// said), CO-R54 (no limit).
 #[tokio::test]
 async fn each_entry_is_deleted_or_refused_on_its_own() {
     let node = with_accounts().await;
@@ -168,21 +169,28 @@ async fn each_entry_is_deleted_or_refused_on_its_own() {
         .as_array()
         .unwrap_or_else(|| panic!("{body}"))
         .iter()
-        .map(|deletion| json!([deletion["ok"], deletion["code"], deletion["currentTxid"]]))
+        .map(|deletion| {
+            json!([
+                deletion["ok"],
+                deletion["code"],
+                deletion["currentTxid"],
+                deletion["bankOutcome"]
+            ])
+        })
         .collect();
     assert_eq!(
         outcomes,
         [
-            json!([true, null, null]),
-            json!([false, "NOT_CURRENT", edited]),
-            json!([false, "NO_SUCH_TRANSACTION", null]),
-            json!([false, "NOT_EDITABLE", null]),
-            json!([false, "NOT_EDITABLE", null]),
-            json!([false, "NOT_CURRENT", null]),
+            json!([true, null, null, null]),
+            json!([false, "NOT_CURRENT", edited, null]),
+            json!([false, "NO_SUCH_TRANSACTION", null, null]),
+            json!([false, "NOT_EDITABLE", null, null]),
+            json!([true, null, null, "WAITING_FOR_BANK_SERVER"]),
+            json!([false, "NOT_CURRENT", null, null]),
         ]
     );
     let books = books(&node).await;
-    assert_eq!(books[1], "12.00", "{books}");
+    assert_eq!(books[1], "8.00", "{books}");
 
     let items = vec![json!({ "txid": edited }); 101];
     let body = send(&node, DELETE, json!({ "items": items })).await;

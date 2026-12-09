@@ -1,0 +1,414 @@
+//! A deleted entry from the bank feed goes back to the bank inbox
+//! (`docs/build-log/014-corrections`, unit 4a).
+//!
+//! Any server may delete such an entry; only the one that holds the
+//! company's banks has the inbox. That server puts the bank transaction back,
+//! waiting to be booked again, or among the ignored when the delete excluded
+//! it ([`EXCLUDED_FROM_INBOX`]). It does so lazily: before the inbox is read
+//! or changed, and right after a delete made on it. Each delete is put back
+//! once ([`InboxContents::returned`]), with every other delete of the same
+//! version; one whose bank account no bank connection maps now, or that finds
+//! the inbox full, waits.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use ledger::corrections::{is_from_the_bank_feed, BANK_LINK_PREFIX, EXCLUDED_FROM_INBOX};
+use ledger::read_model::{DeletedEntry, ReadModel};
+
+use super::SharedLedger;
+use crate::bank_inbox::{
+    BankInbox, IgnoredTransaction, InboxContents, InboxTransaction, MAXIMUM_IGNORED,
+    MAXIMUM_WAITING,
+};
+use crate::plaid::{BankConnection, PlaidError, PlaidService};
+
+/// Why an excluded transaction is among the ignored.
+const EXCLUDED_REASON: &str = "Deleted from the books, and excluded from the bank inbox";
+
+/// The bank account each mapped ledger account is, by ledger account: the
+/// first by bank and account where several are mapped to one.
+pub(super) type BankAccounts = BTreeMap<String, (String, String)>;
+
+/// The ledger accounts `connections` map, each to its bank account.
+pub(super) fn bank_accounts(connections: Vec<BankConnection>) -> BankAccounts {
+    let mut owners = BankAccounts::new();
+    for connection in connections {
+        for account in connection.accounts {
+            let Some(ledger_account) = account.ledger_account else {
+                continue;
+            };
+            let owner = (
+                connection.item_identifier.clone(),
+                account.account_identifier,
+            );
+            let held = owners
+                .entry(ledger_account)
+                .or_insert_with(|| owner.clone());
+            if owner < *held {
+                *held = owner;
+            }
+        }
+    }
+    owners
+}
+
+/// A deleted entry from the bank feed not put back yet, and what its bank
+/// transaction was.
+struct Deleted {
+    /// The deletes of the version deleted, which are handled together.
+    deletes: Vec<String>,
+    /// From the delete that deleted it.
+    excluded: bool,
+    at: String,
+    by: Option<String>,
+    account: String,
+    transaction: InboxTransaction,
+}
+
+/// What a reconcile found: the deletes with nothing to put back, and the
+/// entries to put back.
+#[derive(Default)]
+struct Found {
+    settled: Vec<String>,
+    deleted: Vec<Deleted>,
+}
+
+/// Put back the bank transactions of the entries from the bank feed deleted
+/// since, into `inbox`, which the caller holds. Nothing on a server with no
+/// bank connected. How many were put back.
+///
+/// It looks at the deletes not handled yet only: with none, a pass over the
+/// deletes in the books, and no history is read.
+pub(super) async fn put_back_deleted(
+    plaid: &PlaidService,
+    ledger: &SharedLedger,
+    inbox: &mut BankInbox,
+) -> Result<usize, PlaidError> {
+    let owners = bank_accounts(plaid.connections().await?);
+    if owners.is_empty() {
+        return Ok(0);
+    }
+    let found = {
+        let service = ledger.read().await;
+        find(service.read_model(), &inbox.contents().returned)
+    };
+    if found.settled.is_empty() && found.deleted.is_empty() {
+        return Ok(0);
+    }
+    let put_back = inbox.update(|contents| put_back(contents, found, &owners))?;
+    for identifier in &put_back {
+        inbox.forget_booked(identifier);
+    }
+    if !put_back.is_empty() {
+        tracing::info!(
+            put_back = put_back.len(),
+            "deleted entries' bank transactions put back in the bank inbox"
+        );
+    }
+    Ok(put_back.len())
+}
+
+/// The deletes of entries from the bank feed that `returned` doesn't hold,
+/// by the version each deletes: put back, or settled when the entry is in the
+/// books again, the delete lost to another change, or another delete of the
+/// version was handled.
+fn find(read_model: &ReadModel, returned: &BTreeSet<String>) -> Found {
+    let mut handled = HashSet::new();
+    let mut pending: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (reversal, version) in read_model.deletes() {
+        if returned.contains(reversal) {
+            handled.insert(version);
+        } else {
+            pending.entry(version).or_default().push(reversal);
+        }
+    }
+    let fetched_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut found = Found::default();
+    for (version, deletes) in pending {
+        let record = read_model.transaction(version);
+        if !record.is_some_and(|record| is_from_the_bank_feed(&record.transaction)) {
+            continue;
+        }
+        let deletes: Vec<String> = deletes.into_iter().map(str::to_owned).collect();
+        let entry = read_model.deleted_entry(version);
+        let entry = entry.filter(|entry| entry.change.from == version);
+        match entry.and_then(|entry| deleted(read_model, &entry, &fetched_at)) {
+            Some(deleted) if !handled.contains(version) => {
+                found.deleted.push(Deleted { deletes, ..deleted });
+            }
+            _ => found.settled.extend(deletes),
+        }
+    }
+    found
+}
+
+/// What `entry` puts back, but for the deletes it handles.
+fn deleted(read_model: &ReadModel, entry: &DeletedEntry<'_>, fetched_at: &str) -> Option<Deleted> {
+    let version = &entry.version.transaction;
+    let reversal = &read_model.transaction(entry.change.record)?.transaction;
+    let link = version
+        .links
+        .iter()
+        .find(|link| link.starts_with(BANK_LINK_PREFIX))?;
+    let identifier = link
+        .strip_prefix(BANK_LINK_PREFIX)
+        .filter(|rest| !rest.is_empty())?;
+    let line = version.postings.first()?;
+    let amount = line.amount.as_ref()?;
+    let metadata = &reversal.metadata;
+    Some(Deleted {
+        deletes: Vec::new(),
+        excluded: metadata
+            .get(EXCLUDED_FROM_INBOX)
+            .is_some_and(|value| value == "true"),
+        at: entry.change.at.to_owned(),
+        by: metadata.get(ledger::access_record::ENTERED_BY).cloned(),
+        account: line.account.clone(),
+        transaction: InboxTransaction {
+            transaction_identifier: identifier.to_owned(),
+            item_identifier: String::new(),
+            account_identifier: String::new(),
+            date: version.date,
+            amount: amount.number,
+            currency: amount.currency.clone(),
+            payee: version.payee.clone(),
+            description: version.narration.clone(),
+            category: None,
+            fetched_at: fetched_at.to_owned(),
+        },
+    })
+}
+
+/// Put each of `found` back in `contents`, and note its deletes: the ids of
+/// those put back. One the inbox holds already is left as it is. Booking
+/// refuses one whose link another entry in the books holds
+/// (`ALREADY_BOOKED`), and drops it from the inbox.
+fn put_back(contents: &mut InboxContents, found: Found, owners: &BankAccounts) -> Vec<String> {
+    contents.returned.extend(found.settled);
+    let mut put_back = Vec::new();
+    for mut deleted in found.deleted {
+        let identifier = deleted.transaction.transaction_identifier.clone();
+        if contents.holds(&identifier) {
+            contents.returned.extend(deleted.deletes);
+            continue;
+        }
+        // Waits until its account is mapped again.
+        let Some((item, account)) = owners.get(&deleted.account) else {
+            continue;
+        };
+        deleted.transaction.item_identifier = item.clone();
+        deleted.transaction.account_identifier = account.clone();
+        if deleted.excluded {
+            if contents.ignored.len() >= MAXIMUM_IGNORED {
+                continue;
+            }
+            let ignored = IgnoredTransaction {
+                item_identifier: item.clone(),
+                at: deleted.at,
+                by: deleted.by.unwrap_or_else(|| "operator".to_owned()),
+                reason: Some(EXCLUDED_REASON.to_owned()),
+                transaction: Some(deleted.transaction),
+            };
+            contents.ignored.insert(identifier.clone(), ignored);
+        } else {
+            if contents.waiting.len() >= MAXIMUM_WAITING {
+                continue;
+            }
+            contents
+                .waiting
+                .insert(identifier.clone(), deleted.transaction);
+        }
+        contents.returned.extend(deleted.deletes);
+        put_back.push(identifier);
+    }
+    put_back
+}
+
+/// [`put_back_deleted`] with the inbox opened for it, for a read of the inbox
+/// or after a delete. A failure is logged: the next read tries again.
+pub(super) async fn put_back_deleted_now(plaid: &PlaidService, ledger: &SharedLedger) {
+    let outcome = match plaid.open_inbox().await {
+        Ok(mut open) => put_back_deleted(plaid, ledger, &mut open.inbox).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = outcome {
+        tracing::warn!(%error, "deleted entries' bank transactions not put back yet");
+    }
+}
+
+/// [`put_back_deleted`] into an inbox the caller holds, before it reads or
+/// changes it. A failure is logged: the next call tries again.
+pub(super) async fn put_back_into(
+    plaid: &PlaidService,
+    ledger: &SharedLedger,
+    inbox: &mut BankInbox,
+) {
+    if let Err(error) = put_back_deleted(plaid, ledger, inbox).await {
+        tracing::warn!(%error, "deleted entries' bank transactions not put back yet");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use ledger::corrections::{reversal_of, EDIT_ORDER};
+    use ledger::hash::compute_content_identifier;
+    use ledger::model::{Amount, Directive, Flag, Metadata, Posting, Transaction};
+    use ledger::read_model::ReadModel;
+    use rust_decimal_macros::dec;
+
+    use super::*;
+    use crate::plaid::BankAccount;
+
+    fn line(account: &str, number: rust_decimal::Decimal) -> Posting {
+        Posting {
+            account: account.to_owned(),
+            amount: Some(Amount {
+                number,
+                currency: "USD".to_owned(),
+            }),
+            cost: None,
+            price: None,
+            metadata: Metadata::new(),
+        }
+    }
+
+    fn identifier(transaction: &Transaction) -> String {
+        compute_content_identifier(&Directive::Transaction(transaction.clone()))
+    }
+
+    /// t1 booked, and deleted by two servers before they synced: the version,
+    /// and the two deletes.
+    fn deleted_twice() -> (Transaction, Transaction, Transaction) {
+        let version = Transaction {
+            date: chrono::NaiveDate::from_ymd_opt(2026, 11, 1).expect("a date"),
+            flag: Flag::Complete,
+            payee: Some("Corner Shop".to_owned()),
+            narration: None,
+            tags: Vec::new(),
+            links: vec!["plaid-t1".to_owned()],
+            postings: vec![
+                line("Assets:Bank:Checking", dec!(-12.34)),
+                line("Expenses:Office", dec!(12.34)),
+            ],
+            metadata: Metadata::new(),
+        };
+        let delete = |at: &str, order: &str| {
+            let mut reversal = reversal_of(&version, &identifier(&version), None, &[], at);
+            let order = (EDIT_ORDER.to_owned(), order.to_owned());
+            reversal.metadata.extend([order]);
+            reversal
+        };
+        let ours = delete("2026-12-01T10:00:00Z", "7");
+        let theirs = delete("2026-12-01T09:00:00Z", "5");
+        (version, ours, theirs)
+    }
+
+    fn books(records: &[&Transaction]) -> ReadModel {
+        let records = records
+            .iter()
+            .map(|record| Directive::Transaction((*record).clone()));
+        ReadModel::build(&records.collect::<Vec<_>>())
+    }
+
+    /// Two servers deleted one version. Once one delete was handled, the other,
+    /// arriving later, puts nothing back; before, both are handled at once.
+    ///
+    /// Bug-catch: CO-R116 (a version's other delete put back again).
+    #[test]
+    fn two_deletes_of_one_version_put_it_back_once() {
+        let (version, ours, theirs) = deleted_twice();
+        let read_model = books(&[&version, &ours, &theirs]);
+        let found = find(&read_model, &BTreeSet::from([identifier(&ours)]));
+        assert!(found.deleted.is_empty());
+        assert_eq!(found.settled, [identifier(&theirs)]);
+
+        let found = find(&read_model, &BTreeSet::new());
+        assert!(found.settled.is_empty());
+        assert_eq!(found.deleted.len(), 1);
+        let mut deletes = found.deleted[0].deletes.clone();
+        deletes.sort();
+        let mut expected = vec![identifier(&ours), identifier(&theirs)];
+        expected.sort();
+        assert_eq!(deletes, expected);
+    }
+
+    fn owners() -> BankAccounts {
+        let account = ("item".to_owned(), "acc1".to_owned());
+        BankAccounts::from([("Assets:Bank:Checking".to_owned(), account)])
+    }
+
+    /// With the inbox full, waiting or ignored, a delete waits: nothing is put
+    /// back and the delete isn't marked handled.
+    ///
+    /// Bug-catch: CO-R117 (put back past the waiting limit), CO-R118 (past the
+    /// ignored limit).
+    #[test]
+    fn a_full_inbox_leaves_the_delete_waiting() {
+        let (version, ours, _) = deleted_twice();
+        let read_model = books(&[&version, &ours]);
+        let found = find(&read_model, &BTreeSet::new());
+        let template = found.deleted[0].transaction.clone();
+        let mut contents = InboxContents::default();
+        for index in 0..MAXIMUM_WAITING {
+            let identifier = format!("w{index}");
+            let transaction = InboxTransaction {
+                transaction_identifier: identifier.clone(),
+                ..template.clone()
+            };
+            contents.waiting.insert(identifier, transaction);
+        }
+        assert!(put_back(&mut contents, found, &owners()).is_empty());
+        assert!(contents.returned.is_empty());
+
+        let mut excluded = ours.clone();
+        let mark = (EXCLUDED_FROM_INBOX.to_owned(), "true".to_owned());
+        excluded.metadata.extend([mark]);
+        let read_model = books(&[&version, &excluded]);
+        let found = find(&read_model, &BTreeSet::new());
+        let mut contents = InboxContents::default();
+        for index in 0..MAXIMUM_IGNORED {
+            let ignored = IgnoredTransaction {
+                item_identifier: "item".to_owned(),
+                at: String::new(),
+                by: String::new(),
+                reason: None,
+                transaction: None,
+            };
+            contents.ignored.insert(format!("i{index}"), ignored);
+        }
+        assert!(put_back(&mut contents, found, &owners()).is_empty());
+        assert!(contents.returned.is_empty());
+    }
+
+    /// Two bank accounts mapped to one ledger account: the first by bank id,
+    /// then account id, whatever order the banks are listed in.
+    ///
+    /// Bug-catch: CO-R119 (the first listed taken).
+    #[test]
+    fn of_two_bank_accounts_the_first_by_identifier_is_taken() {
+        let connection = |item: &str, account: &str| BankConnection {
+            item_identifier: item.to_owned(),
+            institution_name: None,
+            connected_on: None,
+            accounts: vec![BankAccount {
+                account_identifier: account.to_owned(),
+                name: String::new(),
+                mask: None,
+                kind: String::new(),
+                subtype: None,
+                ledger_account: Some("Assets:Bank:Checking".to_owned()),
+                import_from: None,
+                balance: None,
+            }],
+            last_synced_at: None,
+            last_error_code: None,
+            last_notice: None,
+            last_notice_at: None,
+        };
+        let owners = bank_accounts(vec![connection("b", "acc1"), connection("a", "acc9")]);
+        let first = ("a".to_owned(), "acc9".to_owned());
+        assert_eq!(owners.get("Assets:Bank:Checking"), Some(&first));
+    }
+}
