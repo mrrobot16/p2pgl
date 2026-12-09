@@ -5,6 +5,9 @@ pub mod broadcast;
 #[cfg(test)]
 mod cash_flow_tests;
 #[cfg(test)]
+mod correction_tests;
+mod corrections;
+#[cfg(test)]
 mod entry_tests;
 #[cfg(test)]
 mod fiscal_year_tests;

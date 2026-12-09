@@ -61,7 +61,11 @@ pub const MAXIMUM_SETTLED: usize = 64;
 /// On a reversal: when the change was made, in UTC.
 pub const CORRECTED_AT: &str = "corrected-at";
 
-/// The keys above. A client, or a line typed into the `.bean`, may not set
+/// How a key a client may write begins. An edit sets these and keeps the
+/// entry's other keys.
+pub const CLIENT_KEY_PREFIX: &str = "ui-";
+
+/// The six keys of a correction. A client, or a line typed into the `.bean`, may not set
 /// them.
 pub const NODE_KEYS: [&str; 6] = [
     REVERSES,
@@ -304,6 +308,17 @@ impl Corrections {
             entry = next;
         }
         entry
+    }
+
+    /// The live versions of the entry `identifier` is one of, the current one
+    /// first. None for an entry no correction names.
+    pub(crate) fn live_versions(&self, identifier: &str) -> impl Iterator<Item = &str> {
+        let mut entry = identifier;
+        while let Some(next) = self.joined.get(entry) {
+            entry = next;
+        }
+        let versions = self.live.get(entry).into_iter().flatten().rev();
+        versions.map(|(_, version)| version.as_str())
     }
 
     /// `replacement` and `older` are versions of one entry: the fewer live

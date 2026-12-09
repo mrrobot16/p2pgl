@@ -145,6 +145,66 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Edit a transaction
+
+`txid` is the entry's current version, and `input` the whole entry as it
+should be. If it was changed since, the answer is `NOT_CURRENT`, with the
+current one in `currentTxid`.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($txid: TxId!, $input: TransactionInput!) { editTransaction(txid: $txid, input: $input) { txid date narration alreadyExisted enteredByName metadata { key value } postings { account amount { number currency } metadata { key value } } } }",
+  "variables": {
+    "txid": "YOUR_TXID_HERE",
+    "input": {
+      "date": "2026-01-15",
+      "flag": "*",
+      "payee": "Acme Client",
+      "narration": "Invoice 1001, corrected",
+      "links": ["inv-1001"],
+      "metadata": [
+        { "key": "ui-id", "value": "9b1d4e2a-6c3f-4d8e-a1b7-0f5e2c9d3a61" },
+        { "key": "ui-type", "value": "INVOICE" }
+      ],
+      "postings": [
+        {
+          "account": "Assets:Bank:Checking",
+          "amount": { "number": "1450.00", "currency": "USD" },
+          "metadata": [{ "key": "ui-product", "value": "P-104" }]
+        },
+        {
+          "account": "Income:Sales",
+          "amount": { "number": "-1450.00", "currency": "USD" }
+        }
+      ]
+    }
+  }
+}
+JSON
+```
+
+## Delete transactions
+
+At most 100, each deleted or refused on its own.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items) { txid ok code message currentTxid } }",
+  "variables": {
+    "items": [{ "txid": "YOUR_TXID_HERE" }]
+  }
+}
+JSON
+```
+
 ## Open an account earlier
 
 For history older than the account, such as a bank feed's: the account then

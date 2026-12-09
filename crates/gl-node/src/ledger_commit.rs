@@ -109,7 +109,7 @@
 use ledger::model::{Close, Directive, Event, Metadata, Open, Posting, Transaction};
 use ledger::service::{
     EntryMetadata, LedgerService, PendingCommit, RecoveryReload, ServiceError, TransactionInput,
-    ENVELOPE_KEYS, MAXIMUM_ECONOMIC_BEAN_LENGTH, MAXIMUM_LEDGER_FILE_BYTES,
+    ENVELOPE_KEYS, MAXIMUM_ECONOMIC_BEAN_LENGTH, MAXIMUM_LEDGER_FILE_BYTES, MAXIMUM_PARENTS,
 };
 use p2p::anti_entropy::RecordEstimate;
 use security::signing::{SignableMessage, SignatureProvider};
@@ -612,6 +612,39 @@ pub(crate) fn refuse_if_local_write_cannot_fit(
              staging, nothing changed. Archive or split the ledger to make room"
         ),
     })
+}
+
+/// Refuses a change to an entry (014) whose records don't fit under the size
+/// cap beside those it let through before, for the reason
+/// [`refuse_if_local_write_cannot_fit`] refuses a write. It counts an envelope
+/// that names every head there is now, so it refuses a little early.
+pub(crate) fn room_for_changes(
+    service: &LedgerService,
+) -> impl FnMut(&[Directive]) -> Result<(), ServiceError> {
+    let headroom = service.write_headroom();
+    // 1 KiB for the author, the Lamport time, the signature and the keys; 65
+    // bytes a parent. Each record joins the heads it names, so there are never
+    // more than now.
+    let parents = service.dag().heads().len().min(MAXIMUM_PARENTS);
+    let envelope = 1024 + 65 * (parents as u64 + 1);
+    let mut taken = RecordEstimate::new();
+    move |records| {
+        let mut needed = taken;
+        for record in records {
+            needed.add(RecordEstimate::directive_bytes(record) + envelope);
+        }
+        if needed.record_bytes() > headroom {
+            return Err(ServiceError::ResourceLimitExceeded {
+                message: format!(
+                    "this change does not fit in the {headroom} bytes left under the ledger size \
+                     cap (max {MAXIMUM_LEDGER_FILE_BYTES}); nothing of it was written. Archive or \
+                     split the ledger to make room"
+                ),
+            });
+        }
+        taken = needed;
+        Ok(())
+    }
 }
 
 /// The exact journal record `write` would become if staged now, or `None`

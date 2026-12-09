@@ -1,0 +1,182 @@
+//! Editing and deleting entries (`docs/build-log/014-corrections`, unit 2).
+
+use std::sync::Arc;
+
+use async_graphql::{Context, ErrorExtensions, InputObject, Result, SimpleObject};
+use ledger::model::Directive;
+use ledger::service::{ChangeWriter, LedgerService, ServiceError};
+use security::signing::{SignableMessage, SignatureProvider};
+
+use super::broadcast::TransactionBroadcast;
+use super::mutation::{entered_by, entry_from, gossip_after_unlock, service_error_to_graphql};
+use super::query::transaction_to_graphql;
+use super::scalars::TransactionIdentifier;
+use super::types::{AppendedTransaction, Transaction};
+use super::{inputs, SharedLedger};
+use crate::ledger_commit::{
+    acquire_write_permit, commit_pending, prepare_or_recover, room_for_changes,
+};
+
+/// The most entries one `deleteTransactions` deletes.
+const MAXIMUM_DELETIONS: usize = 100;
+
+/// An entry to delete.
+#[derive(InputObject, Debug, Clone)]
+pub struct DeleteInput {
+    /// Its current version.
+    #[graphql(name = "txid")]
+    pub transaction_identifier: TransactionIdentifier,
+}
+
+/// What became of one entry of a `deleteTransactions`: deleted, or refused
+/// with a code, on its own.
+#[derive(SimpleObject, Debug, Clone)]
+pub struct TransactionDeletion {
+    #[graphql(name = "txid")]
+    pub transaction_identifier: TransactionIdentifier,
+    pub ok: bool,
+    /// Why not: `NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `NOT_EDITABLE`,
+    /// `BREAKS_BALANCE_ASSERTION`, or a refusal any write can get
+    /// (`RESOURCE_LIMIT_EXCEEDED`, …).
+    pub code: Option<String>,
+    pub message: Option<String>,
+    /// With `NOT_CURRENT`, the entry's version now; null if it was deleted.
+    #[graphql(name = "currentTxid")]
+    pub current_transaction_identifier: Option<TransactionIdentifier>,
+}
+
+/// `editTransaction`.
+pub(super) async fn edit_transaction(
+    context: &Context<'_>,
+    transaction_identifier: TransactionIdentifier,
+    input: inputs::TransactionInput,
+) -> Result<AppendedTransaction> {
+    let (input, own) = entry_from(input)?;
+    let (outcome, edited) = change(context, |service, writer| {
+        let outcome =
+            service.edit_transaction_staged(&transaction_identifier.0, input, own, writer)?;
+        let written = outcome.written.clone();
+        let edited = transaction(service, &outcome.transaction_identifier);
+        Ok(((outcome, edited), written))
+    })
+    .await?;
+    Ok(AppendedTransaction {
+        transaction: edited.ok_or_else(|| {
+            async_graphql::Error::new("Entry changed but not found")
+                .extend_with(|_, extension| extension.set("code", "INTERNAL"))
+        })?,
+        already_existed: outcome.written.is_empty(),
+    })
+}
+
+/// `deleteTransactions`.
+pub(super) async fn delete_transactions(
+    context: &Context<'_>,
+    items: Vec<DeleteInput>,
+) -> Result<Vec<TransactionDeletion>> {
+    if items.len() > MAXIMUM_DELETIONS {
+        return Err(service_error_to_graphql(ServiceError::InvalidInput {
+            message: format!(
+                "at most {MAXIMUM_DELETIONS} entries a call; this one has {}",
+                items.len()
+            ),
+        }));
+    }
+    let identifiers: Vec<&str> = items
+        .iter()
+        .map(|item| item.transaction_identifier.0.as_str())
+        .collect();
+    let outcomes = change(context, |service, writer| {
+        let outcomes = service.delete_transactions_staged(&identifiers, writer);
+        let written = outcomes.iter().flatten().cloned().collect();
+        Ok((outcomes, written))
+    })
+    .await?;
+    let deletions = items.iter().zip(outcomes).map(|(item, outcome)| {
+        let refusal = outcome.err();
+        TransactionDeletion {
+            transaction_identifier: item.transaction_identifier.clone(),
+            ok: refusal.is_none(),
+            code: refusal.as_ref().map(|error| error.error_code().to_owned()),
+            message: refusal.as_ref().map(ToString::to_string),
+            current_transaction_identifier: match refusal {
+                Some(ServiceError::NotCurrent { current }) => current.map(TransactionIdentifier),
+                _ => None,
+            },
+        }
+    });
+    Ok(deletions.collect())
+}
+
+fn transaction(service: &LedgerService, identifier: &str) -> Option<Transaction> {
+    match service.get_directive(identifier)? {
+        Directive::Transaction(transaction) => Some(transaction_to_graphql(
+            transaction,
+            identifier.to_owned(),
+            true,
+        )),
+        _ => None,
+    }
+}
+
+/// `appendTransaction`'s write path for a change to entries: `stage` it in
+/// memory and answer with the records it wrote, then one commit for them all,
+/// and only then tell subscribers and peers, in order.
+async fn change<T>(
+    context: &Context<'_>,
+    stage: impl FnOnce(&mut LedgerService, ChangeWriter<'_>) -> Result<(T, Vec<String>), ServiceError>,
+) -> Result<T> {
+    let ledger = context.data::<SharedLedger>().map_err(|_| {
+        async_graphql::Error::new("Ledger service not initialized")
+            .extend_with(|_, extension| extension.set("code", "INTERNAL"))
+    })?;
+    let permit = acquire_write_permit(ledger).await;
+    let mut service = ledger.write().await;
+    let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
+    let entered_by = entered_by(context);
+    let corrected_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let (answer, written) = {
+        let mut fits = room_for_changes(&service);
+        let writer = ChangeWriter {
+            entered_by: entered_by.as_deref(),
+            corrected_at: &corrected_at,
+            fits: &mut fits,
+            sign: &|identifier, parents, lamport| {
+                signer.as_ref()?.sign(&SignableMessage {
+                    content_identifier: identifier,
+                    is_transaction: true,
+                    parents,
+                    lamport,
+                })
+            },
+        };
+        stage(&mut service, writer).map_err(service_error_to_graphql)?
+    };
+    // With nothing written too: a change staged before whose commit was
+    // refused is not durable yet, and its retry must not say it is.
+    let (service, pending, permit) = prepare_or_recover(ledger, service, false, permit)
+        .await
+        .map_err(service_error_to_graphql)?;
+    let records: Vec<(Option<Transaction>, Option<Directive>)> = written
+        .iter()
+        .map(|identifier| {
+            let record = service.get_directive(identifier).cloned();
+            (transaction(&service, identifier), record)
+        })
+        .collect();
+    drop(service);
+    commit_pending(ledger, pending, permit)
+        .await
+        .map_err(service_error_to_graphql)?;
+    // Every subscriber first: sending to peers may wait.
+    let (shown, records): (Vec<_>, Vec<_>) = records.into_iter().unzip();
+    if let Ok(broadcast) = context.data::<TransactionBroadcast>() {
+        for shown in shown.into_iter().flatten() {
+            broadcast.publish(shown);
+        }
+    }
+    for record in records {
+        gossip_after_unlock(context, record).await;
+    }
+    Ok(answer)
+}

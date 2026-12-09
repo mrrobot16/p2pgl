@@ -5,7 +5,7 @@ use super::access::{self, AccessChange, AccessRole, GrantedAccess};
 use super::broadcast::TransactionBroadcast;
 use super::inputs;
 use super::query::transaction_to_graphql;
-use super::scalars::DateScalar;
+use super::scalars::{DateScalar, TransactionIdentifier};
 use super::types::{AppendedTransaction, MetadataEntryInput};
 use super::{selection_weight, GossipSender, SharedLedger, HEAVY_RESOLVER_COMPLEXITY};
 use crate::account_metadata::Clearing;
@@ -34,7 +34,9 @@ impl MutationRoot {
     ///
     /// Appends are idempotent by economic content (FR-1 AC4), so a body the
     /// ledger already holds records nothing new. Check `alreadyExisted` on the
-    /// payload to tell that case apart from a fresh insert (M-10).
+    /// payload to tell that case apart from a fresh insert (M-10). The content
+    /// of an entry changed since is refused, not `alreadyExisted`: it isn't in
+    /// the books (014; `NOT_CURRENT`, or `ENTRY_DELETED`).
     // Each mutation costs a durable write and an fsync, so alias batching must
     // be budget-limited like the heavy read resolvers (M-1/M-03). T44 made that
     // write O(directive) on a large ledger rather than a whole-file rewrite, but
@@ -50,62 +52,49 @@ impl MutationRoot {
                 .extend_with(|_, extension| extension.set("code", "INTERNAL"))
         })?;
 
-        let flag = match input.flag.as_str() {
-            "*" => Flag::Complete,
-            "!" => Flag::Incomplete,
-            other => {
-                return Err(async_graphql::Error::new(format!(
-                    "flag must be \"*\" or \"!\", got \"{other}\""
-                ))
-                .extend_with(|_, extension| extension.set("code", "INVALID_FLAG")));
-            }
-        };
-
-        // 011 unit 4: the entry's and its lines' own keys, held to the rule
-        // every client write is.
-        let own = EntryMetadata {
-            entry: super::account::requested(input.metadata, Clearing::Refused)?,
-            postings: input
-                .postings
-                .iter()
-                .map(|posting| {
-                    super::account::requested(posting.metadata.clone(), Clearing::Refused)
-                })
-                .collect::<Result<_>>()?,
-        };
-        let domain_input = TransactionInput {
-            date: input.date.0,
-            flag,
-            payee: input.payee,
-            narration: input.narration,
-            tags: input.tags,
-            links: input.links,
-            postings: input
-                .postings
-                .into_iter()
-                .map(|posting| PostingInput {
-                    account: posting.account,
-                    amount: posting.amount.map(|amount| Amount {
-                        number: amount.number.0,
-                        currency: amount.currency,
-                    }),
-                    cost: posting.cost.map(|cost| CostSpecification {
-                        amount: Some(Amount {
-                            number: cost.number.0,
-                            currency: cost.currency,
-                        }),
-                        date: None,
-                    }),
-                    price: posting.price.map(|price_input| {
-                        PriceSpecification::Unit(Amount {
-                            number: price_input.number.0,
-                            currency: price_input.currency,
-                        })
-                    }),
-                })
-                .collect(),
-        };
+        let (domain_input, own) = entry_from(input)?;
         append_transaction_input(context, ledger, domain_input, own).await
+    }
+
+    /// Change an entry (014). `txid` is its current version and `input` the
+    /// whole entry as it should be, not a patch. Nothing in the `.bean` is
+    /// changed: the old version is reversed, on its date, and the corrected
+    /// entry added. Kept without being sent: the keys that aren't `ui-`, a
+    /// line's too where its account and amount stay, and the cost date and
+    /// total price of a line sent back as the API showed it.
+    ///
+    /// Answers the corrected entry, with its new txid. `alreadyExisted: true`
+    /// means nothing was written: the edit changes nothing, or it was made
+    /// already (a retry).
+    ///
+    /// Refused as `appendTransaction` is, and with `NO_SUCH_TRANSACTION`;
+    /// `NOT_CURRENT`, the entry was changed since, with `currentTxid` beside
+    /// the code (null: deleted); `NOT_EDITABLE`, a reversal, and for now an
+    /// entry from the bank feed; `BREAKS_BALANCE_ASSERTION`, a `balance` that
+    /// is right now would not be; `TOTAL_PRICE`, a total price (`@@`) not sent
+    /// back as it was. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn edit_transaction(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "txid")] transaction_identifier: TransactionIdentifier,
+        input: inputs::TransactionInput,
+    ) -> Result<AppendedTransaction> {
+        super::corrections::edit_transaction(context, transaction_identifier, input).await
+    }
+
+    /// Delete entries (014), at most 100, each deleted or refused on its own,
+    /// in the order given. Nothing in the `.bean` is removed: each entry is
+    /// reversed, on its date. Refused with `NO_SUCH_TRANSACTION`,
+    /// `NOT_CURRENT`, `NOT_EDITABLE` or `BREAKS_BALANCE_ASSERTION`, as
+    /// `editTransaction`. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn delete_transactions(
+        &self,
+        context: &Context<'_>,
+        items: Vec<super::corrections::DeleteInput>,
+    ) -> Result<Vec<super::corrections::TransactionDeletion>> {
+        super::corrections::delete_transactions(context, items).await
     }
 
     /// Open an account (FR-3 AC1), with its first metadata (011 unit 3):
@@ -667,10 +656,71 @@ impl MutationRoot {
     }
 }
 
+/// An entry as a client sends it, as the ledger takes it: the fields, and the
+/// entry's and its lines' own metadata.
+pub(super) fn entry_from(
+    input: inputs::TransactionInput,
+) -> Result<(TransactionInput, EntryMetadata)> {
+    let flag = match input.flag.as_str() {
+        "*" => Flag::Complete,
+        "!" => Flag::Incomplete,
+        other => {
+            return Err(async_graphql::Error::new(format!(
+                "flag must be \"*\" or \"!\", got \"{other}\""
+            ))
+            .extend_with(|_, extension| extension.set("code", "INVALID_FLAG")));
+        }
+    };
+
+    // 011 unit 4: the entry's and its lines' own keys, held to the rule
+    // every client write is.
+    let own = EntryMetadata {
+        entry: super::account::requested(input.metadata, Clearing::Refused)?,
+        postings: input
+            .postings
+            .iter()
+            .map(|posting| super::account::requested(posting.metadata.clone(), Clearing::Refused))
+            .collect::<Result<_>>()?,
+    };
+    let domain_input = TransactionInput {
+        date: input.date.0,
+        flag,
+        payee: input.payee,
+        narration: input.narration,
+        tags: input.tags,
+        links: input.links,
+        postings: input
+            .postings
+            .into_iter()
+            .map(|posting| PostingInput {
+                account: posting.account,
+                amount: posting.amount.map(|amount| Amount {
+                    number: amount.number.0,
+                    currency: amount.currency,
+                }),
+                cost: posting.cost.map(|cost| CostSpecification {
+                    amount: Some(Amount {
+                        number: cost.number.0,
+                        currency: cost.currency,
+                    }),
+                    date: None,
+                }),
+                price: posting.price.map(|price_input| {
+                    PriceSpecification::Unit(Amount {
+                        number: price_input.number.0,
+                        currency: price_input.currency,
+                    })
+                }),
+            })
+            .collect(),
+    };
+    Ok((domain_input, own))
+}
+
 /// Who entered a write (`docs/build-log/002-users-and-roles`, step 4): a
 /// person's user id, stamped as `entered-by`; none for the operator, whose
 /// writes stay exactly the records they were before people had keys.
-fn entered_by(context: &Context<'_>) -> Option<String> {
+pub(super) fn entered_by(context: &Context<'_>) -> Option<String> {
     match context
         .data::<crate::access_control::Caller>()
         .map(|caller| &caller.who)
@@ -698,7 +748,13 @@ pub(super) fn service_error_to_graphql(error: ServiceError) -> async_graphql::Er
         }
         _ => error.to_string(),
     };
-    async_graphql::Error::new(message).extend_with(|_, extension| extension.set("code", code))
+    async_graphql::Error::new(message).extend_with(|_, extension| {
+        extension.set("code", code);
+        // 014: what to load instead; null for an entry deleted since.
+        if let ServiceError::NotCurrent { current } = &error {
+            extension.set("currentTxid", current.clone());
+        }
+    })
 }
 
 /// Announce a just-written directive on the gossip topic (R1).

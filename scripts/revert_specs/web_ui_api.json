@@ -880,8 +880,8 @@
   },
   "WU-R61-append-drops-entry-metadata": {
     "file": "crates/gl-node/src/graphql/mutation.rs",
-    "old": "            entry: super::account::requested(input.metadata, Clearing::Refused)?,\n",
-    "new": "            entry: {\n                let _ = input.metadata;\n                ledger::model::Metadata::new()\n            },\n",
+    "old": "        entry: super::account::requested(input.metadata, Clearing::Refused)?,\n",
+    "new": "        entry: {\n            let _ = input.metadata;\n            ledger::model::Metadata::new()\n        },\n",
     "runs": [
       [
         "-p",

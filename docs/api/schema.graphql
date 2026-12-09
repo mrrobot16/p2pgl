@@ -579,6 +579,16 @@ scalar Date
 scalar Decimal
 
 """
+An entry to delete.
+"""
+input DeleteInput {
+	"""
+	Its current version.
+	"""
+	txid: TxId!
+}
+
+"""
 What `grantAccess` returns: the person and, this once, their key.
 """
 type GrantedAccess {
@@ -909,9 +919,39 @@ type MutationRoot {
 	
 	Appends are idempotent by economic content (FR-1 AC4), so a body the
 	ledger already holds records nothing new. Check `alreadyExisted` on the
-	payload to tell that case apart from a fresh insert (M-10).
+	payload to tell that case apart from a fresh insert (M-10). The content
+	of an entry changed since is refused, not `alreadyExisted`: it isn't in
+	the books (014; `NOT_CURRENT`, or `ENTRY_DELETED`).
 	"""
 	appendTransaction(input: TransactionInput!): AppendedTransaction!
+	"""
+	Change an entry (014). `txid` is its current version and `input` the
+	whole entry as it should be, not a patch. Nothing in the `.bean` is
+	changed: the old version is reversed, on its date, and the corrected
+	entry added. Kept without being sent: the keys that aren't `ui-`, a
+	line's too where its account and amount stay, and the cost date and
+	total price of a line sent back as the API showed it.
+	
+	Answers the corrected entry, with its new txid. `alreadyExisted: true`
+	means nothing was written: the edit changes nothing, or it was made
+	already (a retry).
+	
+	Refused as `appendTransaction` is, and with `NO_SUCH_TRANSACTION`;
+	`NOT_CURRENT`, the entry was changed since, with `currentTxid` beside
+	the code (null: deleted); `NOT_EDITABLE`, a reversal, and for now an
+	entry from the bank feed; `BREAKS_BALANCE_ASSERTION`, a `balance` that
+	is right now would not be; `TOTAL_PRICE`, a total price (`@@`) not sent
+	back as it was. A write key.
+	"""
+	editTransaction(txid: TxId!, input: TransactionInput!): AppendedTransaction!
+	"""
+	Delete entries (014), at most 100, each deleted or refused on its own,
+	in the order given. Nothing in the `.bean` is removed: each entry is
+	reversed, on its date. Refused with `NO_SUCH_TRANSACTION`,
+	`NOT_CURRENT`, `NOT_EDITABLE` or `BREAKS_BALANCE_ASSERTION`, as
+	`editTransaction`. A write key.
+	"""
+	deleteTransactions(items: [DeleteInput!]!): [TransactionDeletion!]!
 	"""
 	Open an account (FR-3 AC1), with its first metadata (011 unit 3):
 	`ui-` keys of Beancount's key form and at most 100 characters, each
@@ -1516,6 +1556,26 @@ type Transaction {
 	heard of them.
 	"""
 	enteredByName: String
+}
+
+"""
+What became of one entry of a `deleteTransactions`: deleted, or refused
+with a code, on its own.
+"""
+type TransactionDeletion {
+	txid: TxId!
+	ok: Boolean!
+	"""
+	Why not: `NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `NOT_EDITABLE`,
+	`BREAKS_BALANCE_ASSERTION`, or a refusal any write can get
+	(`RESOURCE_LIMIT_EXCEEDED`, …).
+	"""
+	code: String
+	message: String
+	"""
+	With `NOT_CURRENT`, the entry's version now; null if it was deleted.
+	"""
+	currentTxid: TxId
 }
 
 """

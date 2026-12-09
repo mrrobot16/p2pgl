@@ -463,5 +463,482 @@
         "a_record_costs_the_same_however_large_its_entry_is"
       ]
     ]
+  },
+  "CO-R33-the-entrys-typed-keys-dropped": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "    keep_keys(&version.metadata, &mut replacement.metadata);\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_keeps_what_a_client_cannot_send"
+      ]
+    ]
+  },
+  "CO-R34-a-lines-typed-keys-dropped": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            keep_keys(&old.metadata, &mut line.metadata);\n",
+    "new": "            let _ = (old, line);\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_keeps_what_a_client_cannot_send"
+      ]
+    ]
+  },
+  "CO-R35-the-cost-date-lost": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            line.cost = old.cost.clone();\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_keeps_what_a_client_cannot_send"
+      ]
+    ]
+  },
+  "CO-R36-a-changed-cost-put-back": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            && old.account == line.account\n            && shown_costs(old) == shown_costs(line)\n",
+    "new": "            && old.account == line.account\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_keeps_what_a_client_cannot_send"
+      ]
+    ]
+  },
+  "CO-R37-a-line-without-its-amount-loses-its-keys": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "                line.amount = Some(amount);\n",
+    "new": "                let _ = (line, amount);\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_keeps_what_a_client_cannot_send"
+      ]
+    ]
+  },
+  "CO-R38-lines-matched-by-account-and-amount-only": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "[&same_keys, &same_place, &same_line]",
+    "new": "[&same_line, &same_place, &same_line]",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "lines_alike_keep_each_its_own_keys"
+      ]
+    ]
+  },
+  "CO-R39-an-unchanged-entry-written-again": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "(current == Some(identifier) || made_from == Some(identifier))",
+    "new": "made_from == Some(identifier)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_is_made_once_and_from_the_current_version"
+      ]
+    ]
+  },
+  "CO-R40-a-retried-edit-refused": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "(current == Some(identifier) || made_from == Some(identifier))",
+    "new": "current == Some(identifier)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_is_made_once_and_from_the_current_version"
+      ]
+    ]
+  },
+  "CO-R41-an-old-version-changed": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            Some(current) if current == identifier => Ok(()),",
+    "new": "            Some(_) => Ok(()),",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_is_made_once_and_from_the_current_version"
+      ]
+    ]
+  },
+  "CO-R42-the-reversals-parents-chosen": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "self.stage_own_transaction(reversal, Some(&replaced_by), writer.sign)?",
+    "new": "self.stage_own_transaction(reversal, None, writer.sign)?",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edits_reversal_follows_the_corrected_entry"
+      ]
+    ]
+  },
+  "CO-R43-only-the-first-stamp-looked-at": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        self.stamp_in(2)?;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_with_room_for_one_record_writes_none"
+      ]
+    ]
+  },
+  "CO-R44-an-edit-breaks-an-assertion": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        Assertions::on(self, &accounts).check(&added(&version, Some(&replacement)))?;\n",
+    "new": "        let _ = Assertions::on(self, &accounts).check(&added(&version, Some(&replacement)));\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_change_that_breaks_an_assertion_is_refused"
+      ]
+    ]
+  },
+  "CO-R45-the-dates-not-looked-at": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "filter(|(date, _)| *date <= assertion.date)",
+    "new": "filter(|(date, _)| *date <= assertion.date || true)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_change_that_breaks_an_assertion_is_refused"
+      ]
+    ]
+  },
+  "CO-R46-a-delete-breaks-an-assertion": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        assertions.check(&added)?;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_change_that_breaks_an_assertion_is_refused"
+      ]
+    ]
+  },
+  "CO-R47-the-calls-earlier-deletes-not-counted": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        assertions.keep(&added);\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_change_that_breaks_an_assertion_is_refused"
+      ]
+    ]
+  },
+  "CO-R48-old-versions-keep-an-account-open": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    *postings -= 1;\n",
+    "new": "                    *postings -= 0;\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_corrected_date_does_not_keep_an_account_open"
+      ],
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "an_edit_shows_the_replacement_and_a_delete_nothing"
+      ]
+    ]
+  },
+  "CO-R49-a-delete-settles-nothing": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "others.take(MAXIMUM_SETTLED)",
+    "new": "others.take(0 * MAXIMUM_SETTLED)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_delete_settles_the_edit_that_lost"
+      ]
+    ]
+  },
+  "CO-R50-no-current-txid-beside-the-code": {
+    "file": "crates/gl-node/src/graphql/mutation.rs",
+    "old": "            extension.set(\"currentTxid\", current.clone());\n",
+    "new": "            let _ = current;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_edits_and_deletes_an_entry"
+      ]
+    ]
+  },
+  "CO-R51-a-deleted-entrys-retry-taken-for-done": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "                None => return Err(ServiceError::EntryDeleted),\n",
+    "new": "                None => {}\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_edits_and_deletes_an_entry"
+      ],
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_is_made_once_and_from_the_current_version"
+      ]
+    ]
+  },
+  "CO-R52-a-reversal-deleted": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if version.metadata.contains_key(REVERSES) {",
+    "new": "        if false && version.metadata.contains_key(REVERSES) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_entry_is_deleted_or_refused_on_its_own"
+      ]
+    ]
+  },
+  "CO-R53-a-bank-entry-deleted": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if version.links.iter().any(|link| link.starts_with(\"plaid-\")) {",
+    "new": "        if false && version.links.iter().any(|link| link.starts_with(\"plaid-\")) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_entry_is_deleted_or_refused_on_its_own"
+      ]
+    ]
+  },
+  "CO-R54-no-limit-on-deletes": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "    if items.len() > MAXIMUM_DELETIONS {",
+    "new": "    if items.len() > 10 * MAXIMUM_DELETIONS {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_entry_is_deleted_or_refused_on_its_own"
+      ]
+    ]
+  },
+  "CO-R55-a-change-not-sent-to-peers": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "        gossip_after_unlock(context, record).await;\n",
+    "new": "        let _ = record;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_edit_sends_both_records_in_order"
+      ]
+    ]
+  },
+  "CO-R56-the-room-not-looked-at": {
+    "file": "crates/gl-node/src/ledger_commit.rs",
+    "old": "        if needed.record_bytes() > headroom {",
+    "new": "        if false && needed.record_bytes() > headroom {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_change_that_does_not_fit_stages_nothing"
+      ]
+    ]
+  },
+  "CO-R57-each-delete-counted-alone": {
+    "file": "crates/gl-node/src/ledger_commit.rs",
+    "old": "        taken = needed;\n",
+    "new": "        let _ = &mut taken;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_change_that_does_not_fit_stages_nothing"
+      ]
+    ]
+  },
+  "CO-R58-an-old-versions-content-taken-for-there": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "                Some(current) if current == identifier => {}\n",
+    "new": "                Some(_) => {}\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_is_made_once_and_from_the_current_version"
+      ]
+    ]
+  },
+  "CO-R59-a-total-price-read-as-a-unit-price": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "(total_changed || version",
+    "new": "(false || version",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_total_price_is_kept_whole_or_refused"
+      ]
+    ]
+  },
+  "CO-R60-a-total-price-lost-with-the-account": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "[&same_keys, &same_place, &priced]",
+    "new": "[&same_keys, &same_place, &same_place]",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_total_price_is_kept_whole_or_refused"
+      ]
+    ]
+  },
+  "CO-R61-a-missing-narration-taken-for-a-change": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "text(&first.narration) == text(&second.narration)",
+    "new": "first.narration == second.narration",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_without_a_narration_is_unchanged_after_a_restart"
+      ]
+    ]
+  },
+  "CO-R62-the-corrected-entrys-accounts-not-looked-at": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "accounts_of([&version, &replacement])",
+    "new": "accounts_of([&version])",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_assertion_on_any_account_of_the_change_counts"
+      ]
+    ]
+  },
+  "CO-R63-the-entrys-own-day-left-out": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "assertion.date < entry.date",
+    "new": "assertion.date <= entry.date",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_assertion_on_any_account_of_the_change_counts"
+      ]
+    ]
+  },
+  "CO-R64-the-corrected-entry-named-by-another-id": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        self.stamp_identity(&mut replacement.metadata);\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "another_server_takes_an_edit"
+      ]
+    ]
+  },
+  "CO-R65-the-kept-keys-not-counted": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "let mut replacement = self.resolve_own_transaction(replacement)?;",
+    "new": "let mut replacement = self.validate_own_transaction(&replacement)?;",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_with_too_many_keys_is_refused"
+      ]
+    ]
+  },
+  "CO-R66-a-retry-answered-without-a-commit": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "    // With nothing written too: a change",
+    "new": "    if written.is_empty() {\n        return Ok(answer);\n    }\n    // With nothing written too: a change",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_retry_of_an_edit_that_was_not_written_writes_it"
+      ]
+    ]
+  },
+  "CO-R67-a-copied-total-price-read-as-a-unit-price": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "version.postings.iter().filter(is_total).any(copies)",
+    "new": "version.postings.iter().filter(is_total).any(|old| copies(old) && false)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_total_price_is_kept_whole_or_refused"
+      ]
+    ]
   }
 }

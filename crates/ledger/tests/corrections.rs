@@ -161,7 +161,8 @@ fn books(model: &ReadModel) -> Vec<String> {
             ..JournalFilter::default()
         };
         answers.push(format!(
-            "{account}: {:?} {:?} {:?} {}",
+            "{account}: {:?} {:?} {:?} {:?} {}",
+            model.latest_posting_date(account),
             model.account_balance(account, None),
             model.account_balance(account, Some(day(12))),
             model.accounts_with_lines_under(account),
@@ -268,7 +269,8 @@ fn counted_by_the_rules(records: &[Directive]) -> Vec<String> {
 /// An edit shows the replacement and not the old version or the reversal; a
 /// delete shows nothing. A replacement whose reversal hasn't arrived isn't
 /// shown, and one whose old version isn't held is an ordinary entry. The old
-/// version stays readable by its txid, and still binds an account's `close`.
+/// version stays readable by its txid, and no longer binds an account's
+/// `close`.
 ///
 /// Bug-catch: CO-R1 (a replacement counted alone), CO-R2 (a reversal shown),
 /// CO-R3 (an old version still counted), CO-R23 (the journal listing it).
@@ -291,7 +293,7 @@ fn an_edit_shows_the_replacement_and_a_delete_nothing() {
     let deleted = model(&[first, second, edit, delete]);
     assert_eq!(names(&deleted), Vec::<String>::new());
     assert!(deleted.trial_balance(day(31)).rows.is_empty());
-    assert_eq!(deleted.latest_posting_date("Assets:Bank"), Some(day(10)));
+    assert_eq!(deleted.latest_posting_date("Assets:Bank"), None);
 }
 
 /// A reversal that isn't exactly the old version negated changes nothing and

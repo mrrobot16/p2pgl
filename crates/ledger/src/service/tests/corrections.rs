@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::corrections::{reversal_of, NODE_KEYS, REPLACES, REVERSES};
+use rust_decimal::Decimal;
 
 /// `transaction` as another server's record at `lamport`, a child of `parent`.
 fn from_a_peer(mut transaction: Transaction, lamport: u64, parent: &str) -> Directive {
@@ -115,5 +116,629 @@ fn only_the_node_writes_a_corrections_keys() {
         assert_eq!(rebooted.dag().length(), before, "{key} at boot");
     }
     assert!(service.read_model().counts(&old));
+    remove_ledger_and_journal(&path);
+}
+
+// ── Unit 2: this node's own edits and deletes ────────────────────────────────
+
+const AT: &str = "2026-12-08T10:00:00Z";
+
+fn edit(
+    service: &mut LedgerService,
+    identifier: &str,
+    input: TransactionInput,
+) -> Result<EditOutcome, ServiceError> {
+    edit_with(service, identifier, input, EntryMetadata::default())
+}
+
+fn edit_with(
+    service: &mut LedgerService,
+    identifier: &str,
+    input: TransactionInput,
+    own: EntryMetadata,
+) -> Result<EditOutcome, ServiceError> {
+    let writer = ChangeWriter {
+        entered_by: None,
+        corrected_at: AT,
+        fits: &mut |_| Ok(()),
+        sign: &|_, _, _| None,
+    };
+    let outcome = service.edit_transaction_staged(identifier, input, own, writer)?;
+    service.persist_or_reload().expect("commits");
+    Ok(outcome)
+}
+
+fn delete(service: &mut LedgerService, identifiers: &[&str]) -> Vec<Result<String, ServiceError>> {
+    let writer = ChangeWriter {
+        entered_by: None,
+        corrected_at: AT,
+        fits: &mut |_| Ok(()),
+        sign: &|_, _, _| None,
+    };
+    let outcomes = service.delete_transactions_staged(identifiers, writer);
+    service.persist_or_reload().expect("commits");
+    outcomes
+}
+
+fn appended(service: &mut LedgerService, input: TransactionInput) -> String {
+    let outcome = service.append_transaction(input).expect("the entry");
+    outcome.transaction_identifier
+}
+
+/// `number` USD from `Equity:Opening` to `Assets:Cash`.
+fn cash_entry(date: NaiveDate, narration: &str, number: Decimal) -> TransactionInput {
+    let mut input = balanced_input();
+    input.date = date;
+    input.narration = Some(narration.to_owned());
+    for (posting, number) in input.postings.iter_mut().zip([number, -number]) {
+        posting.amount.as_mut().expect("an amount").number = number;
+    }
+    input
+}
+
+fn record(service: &LedgerService, identifier: &str) -> Transaction {
+    match service.get_directive(identifier) {
+        Some(Directive::Transaction(transaction)) => transaction.clone(),
+        other => panic!("{identifier}: {other:?}"),
+    }
+}
+
+fn cash(service: &LedgerService) -> Option<Decimal> {
+    let balance = service.read_model().account_balance("Assets:Cash", None);
+    balance.and_then(|entry| entry.balances.get("USD").copied())
+}
+
+/// `transaction` as the API shows it, sent back: no cost date, a total price as
+/// a unit price, and no metadata but what the caller adds.
+fn as_the_api_shows(transaction: &Transaction) -> TransactionInput {
+    let postings = transaction.postings.iter().map(|posting| PostingInput {
+        account: posting.account.clone(),
+        amount: posting.amount.clone(),
+        cost: posting
+            .cost
+            .as_ref()
+            .filter(|cost| cost.amount.is_some())
+            .map(|cost| CostSpecification {
+                amount: cost.amount.clone(),
+                date: None,
+            }),
+        price: posting.price.as_ref().map(|price| match price {
+            PriceSpecification::Unit(amount) | PriceSpecification::Total(amount) => {
+                PriceSpecification::Unit(amount.clone())
+            }
+        }),
+    });
+    TransactionInput {
+        date: transaction.date,
+        flag: transaction.flag,
+        payee: transaction.payee.clone(),
+        narration: transaction.narration.clone(),
+        tags: transaction.tags.clone(),
+        links: transaction.links.clone(),
+        postings: postings.collect(),
+    }
+}
+
+/// An edit keeps what the API can't send: a typed entry's keys and its lines',
+/// a cost's date, a total price. A line given another cost takes it and keeps
+/// its keys; one sent without its amount keeps them too. `ui-` keys are the
+/// client's to set, so one not sent goes.
+///
+/// Bug-catch: CO-R33 (the entry's keys dropped), CO-R34 (a line's), CO-R35
+/// (the cost date and `@@` lost), CO-R36 (a changed cost put back), CO-R37 (a
+/// line sent without its amount).
+#[test]
+fn an_edit_keeps_what_a_client_cannot_send() {
+    let (mut service, path) = setup_with_accounts();
+    append_to_file(
+        &path,
+        "\n2024-01-01 open Assets:Shares\n2024-01-01 open Assets:Euros\n\
+         \n2024-03-01 * \"Broker\" \"Bought\"\n  invoice: \"17\"\n  ui-id: \"a\"\n\
+         \x20 Assets:Shares  10 HOOL {20 USD, 2024-02-01}\n    lot: \"first\"\n\
+         \x20 Assets:Euros  100 EUR @@ 110 USD\n    desk: \"fx\"\n\
+         \x20 Assets:Cash  -310 USD\n    till: \"2\"\n",
+    );
+    let result = service.reconcile_file().expect("reconciles");
+    assert_eq!(result.new_directives, 3, "{result:?}");
+    let old = {
+        let journal = service.read_model().journal(None, None, None, 10, 0);
+        journal[0].transaction_identifier.clone()
+    };
+    let version = record(&service, &old);
+
+    let mut input = as_the_api_shows(&version);
+    input.narration = Some("Corrected".to_owned());
+    input.postings[2].amount = None;
+    let first = edit(&mut service, &old, input).expect("the edit");
+    let corrected = record(&service, &first.transaction_identifier);
+    assert_eq!(corrected.postings, version.postings);
+    assert_eq!(corrected.metadata.get("invoice"), Some(&"17".to_owned()));
+    assert_eq!(corrected.metadata.get("ui-id"), None);
+
+    let mut input = as_the_api_shows(&corrected);
+    let cost = input.postings[0].cost.as_mut().expect("a cost");
+    cost.amount.as_mut().expect("an amount").number = dec!(21);
+    input.postings[2].amount.as_mut().expect("an amount").number = dec!(-320);
+    let second = edit(&mut service, &first.transaction_identifier, input).expect("the edit");
+    let corrected = record(&service, &second.transaction_identifier);
+    let cost = corrected.postings[0].cost.as_ref().expect("a cost");
+    assert_eq!(cost.date, None);
+    assert_eq!(
+        cost.amount.as_ref().map(|amount| amount.number),
+        Some(dec!(21))
+    );
+    let lot = corrected.postings[0].metadata.get("lot");
+    assert_eq!(lot, Some(&"first".to_owned()));
+    assert!(corrected.postings[2].metadata.is_empty(), "another amount");
+    remove_ledger_and_journal(&path);
+}
+
+/// Two lines alike but for what the client may set keep each its own keys,
+/// whatever order they are sent in.
+///
+/// Bug-catch: CO-R38 (lines matched by account and amount only).
+#[test]
+fn lines_alike_keep_each_its_own_keys() {
+    let (mut service, path) = setup_with_accounts();
+    append_to_file(
+        &path,
+        "\n2024-03-01 * \"Twice\"\n\
+         \x20 Expenses:Food  5 USD\n    ui-product: \"tea\"\n    shelf: \"1\"\n\
+         \x20 Expenses:Food  5 USD\n    ui-product: \"coffee\"\n    shelf: \"2\"\n\
+         \x20 Assets:Cash  -10 USD\n",
+    );
+    service.reconcile_file().expect("reconciles");
+    let old = {
+        let journal = service.read_model().journal(None, None, None, 10, 0);
+        journal[0].transaction_identifier.clone()
+    };
+    let product = |name: &str| BTreeMap::from([("ui-product".to_owned(), name.to_owned())]);
+    let own = EntryMetadata {
+        entry: BTreeMap::new(),
+        postings: vec![product("coffee"), product("tea"), BTreeMap::new()],
+    };
+    let input = as_the_api_shows(&record(&service, &old));
+    let outcome = edit_with(&mut service, &old, input, own).expect("the edit");
+    let corrected = record(&service, &outcome.transaction_identifier);
+    let shelves: Vec<_> = corrected
+        .postings
+        .iter()
+        .map(|posting| posting.metadata.get("shelf").map(String::as_str))
+        .collect();
+    assert_eq!(shelves, [Some("2"), Some("1"), None]);
+    remove_ledger_and_journal(&path);
+}
+
+/// An edit that changes nothing writes nothing, and so does a retry, until
+/// the entry is changed again: then the version it names is an old one.
+///
+/// Bug-catch: CO-R39 (an unchanged entry written again), CO-R40 (a retry
+/// refused), CO-R41 (an old version edited), CO-R58 (an old version's content
+/// answered as already there).
+#[test]
+fn an_edit_is_made_once_and_from_the_current_version() {
+    let (mut service, path) = setup_with_accounts();
+    let date = make_date(2024, 1, 15);
+    let mut tagged = cash_entry(date, "First", dec!(100));
+    tagged.tags = vec!["one".to_owned(), "two".to_owned()];
+    let old = appended(&mut service, tagged.clone());
+    let before = service.dag().length();
+    tagged.tags.reverse();
+    tagged.postings[1].amount = None;
+    let unchanged = edit(&mut service, &old, tagged).expect("unchanged");
+    assert_eq!(
+        (unchanged.transaction_identifier, unchanged.written),
+        (old.clone(), vec![])
+    );
+
+    let second = cash_entry(date, "Second", dec!(80));
+    let made = edit(&mut service, &old, second.clone()).expect("the edit");
+    assert_eq!(service.dag().length(), before + 2);
+    let retried = edit(&mut service, &old, second.clone()).expect("the retry");
+    assert_eq!(retried.transaction_identifier, made.transaction_identifier);
+    assert_eq!(retried.written, Vec::<String>::new());
+    assert_eq!(service.dag().length(), before + 2);
+
+    let third = cash_entry(date, "Third", dec!(70));
+    let refused = edit(&mut service, &old, third.clone()).expect_err("an old version");
+    let current = match refused {
+        ServiceError::NotCurrent { current } => current,
+        other => panic!("{other}"),
+    };
+    assert_eq!(current.as_ref(), Some(&made.transaction_identifier));
+    let made = edit(&mut service, &made.transaction_identifier, third).expect("the edit");
+    let late = edit(&mut service, &old, second).expect_err("a late retry");
+    assert!(
+        matches!(late, ServiceError::NotCurrent { current: Some(_) }),
+        "{late}"
+    );
+    assert_eq!(cash(&service), Some(dec!(70)));
+
+    // The content of an old version isn't in the books, so not "there already".
+    let mut entered = cash_entry(date, "First", dec!(100));
+    entered.tags = vec!["one".to_owned(), "two".to_owned()];
+    let again = service.append_transaction(entered.clone());
+    assert!(
+        matches!(&again, Err(ServiceError::NotCurrent { current: Some(current) }) if *current == made.transaction_identifier),
+        "{again:?}"
+    );
+
+    delete(&mut service, &[&made.transaction_identifier])
+        .remove(0)
+        .expect("the delete");
+    assert_eq!(cash(&service), None);
+    let again = delete(&mut service, &[&made.transaction_identifier]).remove(0);
+    assert!(
+        matches!(again, Err(ServiceError::NotCurrent { current: None })),
+        "{again:?}"
+    );
+    // The very content of a deleted entry, any version of it: a late retry.
+    let late = service.append_transaction(entered);
+    assert!(matches!(late, Err(ServiceError::EntryDeleted)), "{late:?}");
+    let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).expect("reboot");
+    assert_eq!(cash(&rebooted), None);
+    remove_ledger_and_journal(&path);
+}
+
+/// The reversal names the corrected entry as its only parent, however many
+/// heads there are, so a peer never takes it without.
+///
+/// Bug-catch: CO-R42 (its parents chosen among the heads).
+#[test]
+fn an_edits_reversal_follows_the_corrected_entry() {
+    let (mut service, path) = setup_with_accounts();
+    let date = make_date(2024, 1, 15);
+    let old = appended(&mut service, cash_entry(date, "First", dec!(100)));
+    for number in 0..=MAXIMUM_PARENTS {
+        let mut head = record(&service, &old);
+        head.narration = Some(format!("Head {number}"));
+        head.metadata = BTreeMap::new();
+        service
+            .insert_remote_directive(from_a_peer(head, 5, ""))
+            .expect("a head");
+    }
+    let outcome = edit(&mut service, &old, cash_entry(date, "Second", dec!(80))).expect("edited");
+    let [replacement, reversal] = outcome.written.as_slice() else {
+        panic!("{outcome:?}");
+    };
+    let reversal = record(&service, reversal);
+    assert_eq!(reversal.parent_identifiers(), [replacement.as_str()]);
+    remove_ledger_and_journal(&path);
+}
+
+/// An edit writes both of its records or neither: one stamp short of the
+/// Lamport ceiling it is refused with nothing staged.
+///
+/// Bug-catch: CO-R43 (only the first stamp looked at).
+#[test]
+fn an_edit_with_room_for_one_record_writes_none() {
+    let (mut service, path) = setup_with_accounts();
+    let date = make_date(2024, 1, 15);
+    let old = appended(&mut service, cash_entry(date, "First", dec!(100)));
+    let before = service.dag().length();
+    service.lamport_clock = LAMPORT_CEILING - 3;
+    let refused = edit(&mut service, &old, cash_entry(date, "Second", dec!(80)));
+    assert!(
+        matches!(refused, Err(ServiceError::LamportCeiling { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(service.dag().length(), before);
+    remove_ledger_and_journal(&path);
+}
+
+/// A change that would break a `balance` that is right is refused: an amount,
+/// a date moved past it, a delete. One that leaves it right is taken, and so
+/// is any change to one that is wrong already. Within one call, a delete that
+/// makes an assertion right is looked at by the next.
+///
+/// Bug-catch: CO-R44 (an edit let through), CO-R45 (the dates not looked at),
+/// CO-R46 (a delete let through), CO-R47 (the call's earlier deletes not).
+#[test]
+fn a_change_that_breaks_an_assertion_is_refused() {
+    let (mut service, path) = setup_with_accounts();
+    let (before, after) = (make_date(2024, 1, 15), make_date(2024, 2, 15));
+    let right = appended(&mut service, cash_entry(before, "Right", dec!(100)));
+    let late = appended(&mut service, cash_entry(after, "Late", dec!(7)));
+    append_to_file(&path, "\n2024-02-01 balance Assets:Cash  100 USD\n");
+    service.reconcile_file().expect("the assertion is taken");
+    let breaks = |outcome: Result<EditOutcome, ServiceError>| {
+        let refused = outcome.expect_err("refused");
+        assert_eq!(refused.error_code(), "BREAKS_BALANCE_ASSERTION");
+        assert!(refused.to_string().contains("Assets:Cash"), "{refused}");
+    };
+    breaks(edit(
+        &mut service,
+        &right,
+        cash_entry(before, "Right", dec!(90)),
+    ));
+    breaks(edit(
+        &mut service,
+        &right,
+        cash_entry(after, "Right", dec!(100)),
+    ));
+    breaks(edit(
+        &mut service,
+        &late,
+        cash_entry(before, "Late", dec!(7)),
+    ));
+    let refused = delete(&mut service, &[&right]).remove(0);
+    let refused = refused.expect_err("a delete that breaks it");
+    assert_eq!(refused.error_code(), "BREAKS_BALANCE_ASSERTION");
+
+    let moved = make_date(2024, 1, 20);
+    edit(
+        &mut service,
+        &right,
+        cash_entry(moved, "Renamed", dec!(100)),
+    )
+    .expect("still right");
+    edit(&mut service, &late, cash_entry(after, "Late", dec!(8))).expect("after it");
+
+    let wrong = appended(&mut service, cash_entry(before, "Wrong", dec!(5)));
+    let more = appended(&mut service, cash_entry(before, "More", dec!(3)));
+    let more = edit(&mut service, &more, cash_entry(before, "More", dec!(-5)));
+    let more = more
+        .expect("wrong before and right after")
+        .transaction_identifier;
+    let third = appended(&mut service, cash_entry(before, "Third", dec!(5)));
+    // 100 + 5 - 5 + 5: the first delete makes it right, the second would not.
+    let outcomes = delete(&mut service, &[&wrong, &more, &third]);
+    let codes: Vec<_> = outcomes
+        .iter()
+        .map(|outcome| outcome.as_ref().err().map(ServiceError::error_code))
+        .collect();
+    let breaks = Some("BREAKS_BALANCE_ASSERTION");
+    assert_eq!(codes, [None, breaks, breaks]);
+    remove_ledger_and_journal(&path);
+}
+
+/// An entry typed into 2062 by mistake and corrected doesn't keep its account
+/// open until then, and the close binds: an entry dated after it is refused.
+/// An entry from before the close can still be corrected.
+///
+/// Bug-catch: CO-R48 (old versions and reversals counted).
+#[test]
+fn a_corrected_date_does_not_keep_an_account_open() {
+    let (mut service, path) = setup_with_accounts();
+    let (right, wrong) = (make_date(2024, 1, 15), make_date(2062, 1, 15));
+    let close = make_date(2024, 6, 30);
+    let old = appended(&mut service, cash_entry(wrong, "Typo", dec!(100)));
+    let cash_account = "Assets:Cash".to_owned();
+    let refused = service.close_account(cash_account.clone(), close);
+    assert!(
+        matches!(
+            refused,
+            Err(ServiceError::AccountHasLaterTransactions { .. })
+        ),
+        "{refused:?}"
+    );
+    let made = edit(&mut service, &old, cash_entry(right, "Typo", dec!(100))).expect("edited");
+    service.close_account(cash_account, close).expect("closes");
+    let mut rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).expect("reboot");
+    for service in [&mut service, &mut rebooted] {
+        let after = service.append_transaction(cash_entry(wrong, "After", dec!(1)));
+        assert!(
+            matches!(
+                after,
+                Err(ServiceError::Validation(
+                    ValidationError::AccountClosed { .. }
+                ))
+            ),
+            "{after:?}"
+        );
+    }
+    let last = &made.transaction_identifier;
+    edit(&mut service, last, cash_entry(right, "Fixed", dec!(90))).expect("a closed account's");
+    assert_eq!(cash(&service), Some(dec!(90)));
+    remove_ledger_and_journal(&path);
+}
+
+/// After two servers edited one entry, deleting the current version deletes
+/// the entry: the other edit doesn't come back.
+///
+/// Bug-catch: CO-R49 (the reversal settling nothing).
+#[test]
+fn a_delete_settles_the_edit_that_lost() {
+    let (mut service, path) = setup_with_accounts();
+    let date = make_date(2024, 1, 15);
+    let old = appended(&mut service, cash_entry(date, "First", dec!(100)));
+    let version = record(&service, &old);
+    let ours = edit(&mut service, &old, cash_entry(date, "Ours", dec!(80))).expect("edited");
+    let mut theirs = version.clone();
+    theirs.narration = Some("Theirs".to_owned());
+    theirs.metadata = BTreeMap::from([
+        (REPLACES.to_owned(), old.clone()),
+        (crate::corrections::EDIT_ORDER.to_owned(), "900".to_owned()),
+    ]);
+    let theirs = service
+        .insert_remote_directive(from_a_peer(theirs, 900, &old))
+        .expect("their edit")
+        .expect("new");
+    let reversal = reversal_of(&version, &old, Some(&theirs), &[], AT);
+    service
+        .insert_remote_directive(from_a_peer(reversal, 901, &theirs))
+        .expect("their reversal");
+    assert_eq!(cash(&service), Some(dec!(100)), "theirs is the later");
+    let refused = delete(&mut service, &[&ours.transaction_identifier]).remove(0);
+    assert!(
+        matches!(&refused, Err(ServiceError::NotCurrent { current: Some(current) }) if *current == theirs),
+        "{refused:?}"
+    );
+    delete(&mut service, &[&theirs]).remove(0).expect("deleted");
+    assert_eq!(cash(&service), None);
+    remove_ledger_and_journal(&path);
+}
+
+/// The first entry of `text`, typed into the file.
+fn typed(service: &mut LedgerService, path: &std::path::Path, text: &str) -> String {
+    append_to_file(path, text);
+    service.reconcile_file().expect("reconciles");
+    let journal = service.read_model().journal(None, None, None, 10, 0);
+    journal[0].transaction_identifier.clone()
+}
+
+/// The API shows a total price (`@@`) as it shows a unit price. Sent back as
+/// it was, it stays one, on another account too; with another amount or
+/// another price, or copied, it could mean either, so it is refused, or 110
+/// USD for 100 EUR would become 110 USD for each. The line can be taken out,
+/// and one with a price of its own added beside it.
+///
+/// Bug-catch: CO-R59 (a total price read as a unit price), CO-R60 (lost when
+/// the account changes), CO-R67 (a copy read as a unit price).
+#[test]
+fn a_total_price_is_kept_whole_or_refused() {
+    let (mut service, path) = setup_with_accounts();
+    let old = typed(
+        &mut service,
+        &path,
+        "\n2024-01-01 open Assets:Euros\n2024-01-01 open Assets:Other\n\
+         \n2024-03-01 * \"Bought\"\n  Assets:Euros  100 EUR @@ 110 USD\n  Assets:Cash  -110 USD\n",
+    );
+    let shown = as_the_api_shows(&record(&service, &old));
+    for changes_price in [false, true] {
+        let mut input = shown.clone();
+        if changes_price {
+            let price = dec!(115);
+            input.postings[0].price = Some(PriceSpecification::Unit(Amount {
+                number: price,
+                currency: "USD".to_owned(),
+            }));
+        } else {
+            input.postings[0].amount.as_mut().expect("an amount").number = dec!(120);
+        }
+        input.postings[1].amount = None;
+        let refused = edit(&mut service, &old, input).expect_err("either price");
+        assert_eq!(refused.error_code(), "TOTAL_PRICE", "{changes_price}");
+    }
+    let mut copied = shown.clone();
+    copied.postings[1].amount = None;
+    copied.postings.push(shown.postings[0].clone());
+    let refused = edit(&mut service, &old, copied.clone()).expect_err("a copy");
+    assert_eq!(refused.error_code(), "TOTAL_PRICE");
+    copied.postings[2].price = Some(PriceSpecification::Unit(Amount {
+        number: dec!(1.1),
+        currency: "USD".to_owned(),
+    }));
+    let both = edit(&mut service, &old, copied).expect("a price of its own");
+    assert_eq!(cash(&service), Some(dec!(-220)));
+    let old = both.transaction_identifier;
+
+    let mut input = shown;
+    input.postings[0].account = "Assets:Other".to_owned();
+    input.postings[1].amount = None;
+    let moved = edit(&mut service, &old, input).expect("another account");
+    assert_eq!(cash(&service), Some(dec!(-110)));
+    let mut input = as_the_api_shows(&record(&service, &moved.transaction_identifier));
+    input.postings[0] = PostingInput {
+        account: "Expenses:Food".to_owned(),
+        amount: None,
+        cost: None,
+        price: None,
+    };
+    edit(&mut service, &moved.transaction_identifier, input).expect("without the line");
+    remove_ledger_and_journal(&path);
+}
+
+/// A missing narration comes back from the file as an empty one: still no
+/// change.
+///
+/// Bug-catch: CO-R61 (a missing text and an empty one taken for two).
+#[test]
+fn an_entry_without_a_narration_is_unchanged_after_a_restart() {
+    let (mut service, path) = setup_with_accounts();
+    let mut input = balanced_input();
+    input.narration = None;
+    let old = appended(&mut service, input.clone());
+    let mut rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).expect("reboot");
+    let outcome = edit(&mut rebooted, &old, input).expect("unchanged");
+    assert_eq!(outcome.written, Vec::<String>::new());
+    remove_ledger_and_journal(&path);
+}
+
+/// What a change looks at: an assertion on an account only the corrected entry
+/// uses, or on the entry's own day; not one in another currency. Two lines
+/// that cancel out change nothing.
+///
+/// Bug-catch: CO-R62 (the corrected entry's accounts not looked at), CO-R63
+/// (the entry's own day left out).
+#[test]
+fn an_assertion_on_any_account_of_the_change_counts() {
+    let (mut service, path) = setup_with_accounts();
+    let date = make_date(2024, 1, 15);
+    let old = appended(&mut service, cash_entry(date, "First", dec!(100)));
+    append_to_file(
+        &path,
+        "\n2024-01-15 balance Assets:Cash  100 USD\n2024-01-15 balance Assets:Cash  0 EUR\n\
+         2024-01-20 balance Expenses:Food  0 USD\n",
+    );
+    service.reconcile_file().expect("the assertions are taken");
+    let refused = delete(&mut service, &[&old]).remove(0);
+    let refused = refused.expect_err("its own day's");
+    assert_eq!(refused.error_code(), "BREAKS_BALANCE_ASSERTION");
+    let mut food = cash_entry(date, "Food", dec!(100));
+    food.postings[1].account = "Expenses:Food".to_owned();
+    let refused = edit(&mut service, &old, food).expect_err("the new account's");
+    assert!(refused.to_string().contains("Expenses:Food"), "{refused}");
+
+    let mut twice = cash_entry(date, "Twice", dec!(100));
+    for number in [dec!(5), dec!(-5)] {
+        let mut line = twice.postings[0].clone();
+        line.amount.as_mut().expect("an amount").number = number;
+        twice.postings.push(line);
+    }
+    edit(&mut service, &old, twice).expect("the same balance");
+    remove_ledger_and_journal(&path);
+}
+
+/// Another server takes an edit's two records as they were written, in Format
+/// v2, and has the same books.
+///
+/// Bug-catch: CO-R64 (the corrected entry named by an id it doesn't get).
+#[test]
+fn another_server_takes_an_edit() {
+    let (first_path, second_path) = (boot_empty().1, boot_empty().1);
+    let boot = |path: &PathBuf, author: &str| {
+        LedgerService::boot_emitting(path, author.to_owned(), RecordFormat::V2).expect("boots")
+    };
+    let (mut first, mut second) = (boot(&first_path, "one"), boot(&second_path, "two"));
+    for account in ["Assets:Cash", "Equity:Opening"] {
+        let open = first.open_account(account.to_owned(), make_date(2024, 1, 1), vec![]);
+        open.expect("opens");
+    }
+    let date = make_date(2024, 1, 15);
+    let old = appended(&mut first, cash_entry(date, "First", dec!(100)));
+    let made = edit(&mut first, &old, cash_entry(date, "Second", dec!(80))).expect("edited");
+    delete(&mut first, &[&made.transaction_identifier])
+        .remove(0)
+        .expect("deleted");
+    let mut held = Vec::new();
+    for directive in first.dag().directives() {
+        let taken = second.insert_remote_directive(directive.clone());
+        taken.expect("a record").expect("new");
+        if matches!(directive, Directive::Transaction(_)) {
+            held.push(cash(&second).unwrap_or_default());
+        }
+    }
+    assert_eq!(held, [dec!(100), dec!(100), dec!(80), dec!(0)]);
+    remove_ledger_and_journal(&first_path);
+    remove_ledger_and_journal(&second_path);
+}
+
+/// The keys an edit keeps and those the node adds count towards the limit:
+/// past it the edit is refused with nothing staged, or peers would refuse it.
+///
+/// Bug-catch: CO-R65 (the corrected entry held to the rules without what it
+/// keeps).
+#[test]
+fn an_edit_with_too_many_keys_is_refused() {
+    let (mut service, path) = setup_with_accounts();
+    let keys: String = (0..95).map(|key| format!("  key{key}: \"x\"\n")).collect();
+    let text =
+        format!("\n2024-03-01 * \"Keys\"\n{keys}  Assets:Cash  5 USD\n  Equity:Opening  -5 USD\n");
+    let old = typed(&mut service, &path, &text);
+    let before = service.dag().length();
+    let refused = edit(&mut service, &old, balanced_input()).expect_err("97 and the envelope");
+    assert_eq!(refused.error_code(), "RESOURCE_LIMIT_EXCEEDED", "{refused}");
+    assert_eq!(service.dag().length(), before);
     remove_ledger_and_journal(&path);
 }

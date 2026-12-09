@@ -98,6 +98,19 @@ pub enum ServiceError {
     /// would verify and hide that verdict. Refused unless the operator set the
     /// override ([`LedgerService::set_write_despite_signature_verdict`]).
     SignatureVerdict { failed: usize },
+    /// 014: no transaction has the txid an edit or a delete names.
+    NoSuchTransaction { identifier: String },
+    /// 014: the version an edit or a delete names was changed since; `current`
+    /// is the entry's version now, none if it was deleted.
+    NotCurrent { current: Option<String> },
+    /// 014: the record an edit or a delete names can't be changed.
+    NotEditable { reason: &'static str },
+    /// 014: a `balance` assertion that passes now would fail after the change.
+    BreaksBalanceAssertion { account: String, date: NaiveDate },
+    /// 014: an edit changes a total price (`@@`), which the API can't write.
+    TotalPrice,
+    /// 014: an append of the very content of an entry deleted since.
+    EntryDeleted,
 }
 
 impl std::fmt::Display for ServiceError {
@@ -166,6 +179,29 @@ impl std::fmt::Display for ServiceError {
             ServiceError::InvalidTag { tag } => write!(formatter, "Invalid tag: {tag}"),
             ServiceError::InvalidLink { link } => write!(formatter, "Invalid link: {link}"),
             ServiceError::InvalidInput { message } => write!(formatter, "{message}"),
+            ServiceError::NoSuchTransaction { identifier } => {
+                write!(formatter, "No transaction {identifier}")
+            }
+            ServiceError::NotCurrent { current: Some(_) } => {
+                write!(formatter, "This entry was changed since: load it again")
+            }
+            ServiceError::NotCurrent { current: None } => {
+                write!(formatter, "This entry was deleted")
+            }
+            ServiceError::NotEditable { reason } => write!(formatter, "{reason}"),
+            ServiceError::BreaksBalanceAssertion { account, date } => write!(
+                formatter,
+                "The balance of {account} asserted on {date} would no longer be right"
+            ),
+            ServiceError::TotalPrice => write!(
+                formatter,
+                "A line of this entry has a total price (`@@`), which an edit can only keep as it \
+                 is, with its amount: delete the entry and enter it again"
+            ),
+            ServiceError::EntryDeleted => write!(
+                formatter,
+                "This very entry was entered before and deleted since: nothing was written"
+            ),
             ServiceError::DateOutOfRange { date } => {
                 write!(
                     formatter,
@@ -278,6 +314,12 @@ impl ServiceError {
             ServiceError::LamportCeiling { .. } => "LAMPORT_CEILING",
             ServiceError::LamportAdvance { .. } => "LAMPORT_ADVANCE",
             ServiceError::SignatureVerdict { .. } => "EVERY_SIGNATURE_FAILED",
+            ServiceError::NoSuchTransaction { .. } => "NO_SUCH_TRANSACTION",
+            ServiceError::NotCurrent { .. } => "NOT_CURRENT",
+            ServiceError::NotEditable { .. } => "NOT_EDITABLE",
+            ServiceError::BreaksBalanceAssertion { .. } => "BREAKS_BALANCE_ASSERTION",
+            ServiceError::TotalPrice => "TOTAL_PRICE",
+            ServiceError::EntryDeleted => "ENTRY_DELETED",
         }
     }
 }

@@ -25,7 +25,7 @@
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::corrections::Corrections;
 use crate::hash::compute_content_identifier;
@@ -1084,18 +1084,21 @@ pub struct ReadModel {
     transaction_identifier_index: HashMap<String, usize>,
     /// Postings index: `account → [txid]`.
     account_postings: HashMap<String, Vec<String>>,
-    /// Transaction dates per account: `account → {txn.date}`.
+    /// How many postings in the books as they are now (014) each account has
+    /// on each date: `account → date → postings`, no date with none.
     ///
     /// Maintained incrementally so the FR-3 AC2 close rule ("no transactions
     /// after the close date") is a lookup instead of a full-DAG scan on every
     /// local `close`, and so is T98's authoring exception
     /// ([`Self::holds_posting_in`]: a `close` whose interval already holds a
-    /// posting does not bind this node's writes). A set union over the same set `account_postings`
-    /// indexes, so it is order-insensitive: every path that puts a
+    /// posting does not bind this node's writes). An entry's old versions and
+    /// the reversals of them don't count, or one typed into 2062 by mistake
+    /// and corrected would keep its account open until then. Counts over the
+    /// records held, so it is order-insensitive: every path that puts a
     /// transaction into the DAG also calls [`Self::index_directive`], and
     /// every path that takes one out rebuilds the read model wholesale
     /// ([`Self::build`]), so the index cannot go stale in either direction.
-    posting_dates: HashMap<String, BTreeSet<NaiveDate>>,
+    posting_dates: HashMap<String, BTreeMap<NaiveDate, usize>>,
     /// Indexed postings whose amount is outside the amount cap
     /// ([`crate::limits::MAXIMUM_AMOUNT_MAGNITUDE`]); informational — see
     /// [`Self::over_cap_posting_count`].
@@ -1153,9 +1156,28 @@ impl ReadModel {
             .is_some_and(|indexed| indexed.counted)
     }
 
+    /// The current version of the entry `transaction_identifier` is a version
+    /// of (014): itself, for one never changed. None for a deleted entry, a
+    /// reversal, or a txid that isn't held.
+    pub fn current_version(&self, transaction_identifier: &str) -> Option<&str> {
+        let indexed = self.transaction(transaction_identifier)?;
+        if indexed.counted {
+            return Some(&indexed.transaction_identifier);
+        }
+        self.corrections
+            .live_versions(transaction_identifier)
+            .next()
+    }
+
+    /// The other live versions of the entry whose current version this is
+    /// (014): those a conflict left, the latest first.
+    pub(crate) fn others_live(&self, current: &str) -> impl Iterator<Item = &str> {
+        self.corrections.live_versions(current).skip(1)
+    }
+
     /// The transactions in the books as they are now (014), in the vector's
     /// order.
-    fn counted(&self) -> impl DoubleEndedIterator<Item = &IndexedTransaction> {
+    pub(crate) fn counted(&self) -> impl DoubleEndedIterator<Item = &IndexedTransaction> {
         self.transactions.iter().filter(|indexed| indexed.counted)
     }
 
@@ -1197,10 +1219,12 @@ impl ReadModel {
                     .entry(posting.account.clone())
                     .or_default()
                     .push(transaction_identifier.clone());
-                self.posting_dates
+                *self
+                    .posting_dates
                     .entry(posting.account.clone())
                     .or_default()
-                    .insert(transaction.date);
+                    .entry(transaction.date)
+                    .or_default() += 1;
             }
 
             // Store the transaction, noting when it lands out of the shared
@@ -1243,7 +1267,19 @@ impl ReadModel {
                 continue;
             }
             indexed.counted = counts;
+            let date = indexed.transaction.date;
             for posting in &indexed.transaction.postings {
+                let dates = self.posting_dates.entry(posting.account.clone());
+                let dates = dates.or_default();
+                let postings = dates.entry(date).or_default();
+                if counts {
+                    *postings += 1;
+                } else {
+                    *postings -= 1;
+                    if *postings == 0 {
+                        dates.remove(&date);
+                    }
+                }
                 let Some(amount) = &posting.amount else {
                     continue;
                 };
@@ -2059,18 +2095,23 @@ impl ReadModel {
         self.transactions.len()
     }
 
-    /// The latest date of any transaction with a posting on `account`.
+    /// The latest date of any transaction in the books as they are now (014)
+    /// with a posting on `account`.
     ///
-    /// `None` when the account has never been posted to. Backed by the
+    /// `None` when there is none. Backed by the
     /// [`posting_dates`](Self::posting_dates) index, so this is a lookup
     /// rather than a scan of every transaction.
     pub fn latest_posting_date(&self, account: &str) -> Option<NaiveDate> {
-        self.posting_dates.get(account)?.last().copied()
+        let dates = self.posting_dates.get(account)?;
+        dates.last_key_value().map(|(date, _)| *date)
     }
 
-    /// Whether a transaction with a posting on `account` is dated inside
+    /// Whether a transaction in the books as they are now (014) with a
+    /// posting on `account` is dated inside
     /// `range` (T98 / M-09, decision (54): the interval a `close` closes — see
-    /// [`crate::accounts::AccountState::deciding_close_interval`]).
+    /// [`crate::accounts::AccountState::deciding_close_interval`]). A peer that
+    /// reverses every entry after its back-dated `close` makes it bind: it
+    /// could delete them anyway, and an `open` undoes it.
     pub fn holds_posting_in(
         &self,
         account: &str,

@@ -67,6 +67,16 @@ every screen is covered.
   company's own nodes outside the signed ledger. Starts with a measured
   trial (SQLite against redb, 10,000 contacts and 50,000 receipts and
   drafts, 100 companies on a node, `scripts/measure_ledgers.sh`).
+  - **A person's screen settings** (the UI's item 25, 2026-12-08): one text of
+    a few KB per person and company, which the UI writes and reads (Home's
+    cards, their order, the period). A query for the caller's own and a
+    mutation that replaces it, for any key, read keys included; nobody else's
+    is reachable. In the store, never the `.bean`, synced between the
+    company's servers, the latest save winning. The UI comments on the exact
+    GraphQL before it is built; until then the browser keeps them.
+  - 015 must settle for it: every mutation needs a write key today, so this
+    one is an exception to that rule; the operator key is no person, so whose
+    settings it has; and what "latest" means when two servers' clocks differ.
 - **Sign-in (entry 013, before real users).** Email and password on
   gl-node unlock the person's existing key; no hosted service.
 - **Bank feed.** The 008 inbox serves the bank screen; bank rules are ledger

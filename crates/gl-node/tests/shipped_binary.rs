@@ -388,11 +388,20 @@ fn the_shipped_binary_serves_signs_stops_and_restarts() {
             .is_some_and(|signature| !signature.is_empty()),
         "the transaction is signed: {salary}"
     );
-    node.mutate(
-        r#"mutation { appendTransaction(input: { date: "2024-02-15", narration: "Rent", postings: [
-            { account: "Expenses:Rent", amount: { number: "1500", currency: "USD" } },
+    let rent = node.mutate(
+        r#"mutation { appendTransaction(input: { date: "2024-02-15", narration: "Wrong", postings: [
+            { account: "Expenses:Rent", amount: { number: "1600", currency: "USD" } },
             { account: "Assets:Cash" }] }) { txid } }"#,
     );
+    // 014: edited, so three signed records, of which the books count one.
+    let wrong = rent["data"]["appendTransaction"]["txid"]
+        .as_str()
+        .expect("a txid");
+    node.mutate(&format!(
+        r#"mutation {{ editTransaction(txid: "{wrong}", input: {{ date: "2024-02-15", narration: "Rent", postings: [
+            {{ account: "Expenses:Rent", amount: {{ number: "1500", currency: "USD" }} }},
+            {{ account: "Assets:Cash" }}] }}) {{ txid }} }}"#
+    ));
     let unbalanced = node.graphql(
         r#"mutation { appendTransaction(input: { date: "2024-03-01", narration: "Unbalanced", postings: [
             { account: "Assets:Cash", amount: { number: "1", currency: "USD" } },

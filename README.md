@@ -347,7 +347,8 @@ each once, values of at most 1,000 characters, not empty, no control
 character. They are part of the entry's content, so of its txid, and read
 back on `Transaction.metadata` and `Posting.metadata` (every key but the
 node's own, `entered-by` included). An entry never changes once written,
-so its metadata does not either; a later change is a correction.
+so its metadata does not either; `editTransaction` adds a corrected one
+(*Edited and deleted entries*).
 
 ```bash
 curl -s -X POST http://127.0.0.1:4000/graphql \
@@ -2472,8 +2473,51 @@ mutation {
 
 ### Edited and deleted entries
 
-The books show each entry as it is now (014). A change to an entry removes
-nothing from the `.bean`; it adds ordinary transactions:
+`editTransaction` changes an entry and `deleteTransactions` deletes some
+(014). Any write or admin key may change any entry; a read key can't.
+
+```graphql
+mutation { editTransaction(txid: "…", input: { … }) { txid alreadyExisted } }
+mutation { deleteTransactions(items: [{ txid: "…" }]) {
+  txid ok code message currentTxid } }
+```
+
+- **`txid` is the entry's current version,** and an edit answers the new one.
+  If someone changed the entry since you loaded it, you get `NOT_CURRENT`,
+  with `currentTxid` beside the code: the version to load, or null if the
+  entry was deleted.
+- **`input` is the whole entry as it should be,** not a patch: a tag or a
+  `ui-` key you leave out is gone.
+- **What the API can't send is kept:** keys that aren't `ui-` (typed into the
+  `.bean`, say), and a line's where its account and amount stay the same. A
+  line sent back with the amount, cost and price the API showed keeps its cost
+  date and its total price (`@@`), on another account too. The API shows
+  neither.
+- **`alreadyExisted: true` means nothing was written:** the edit changes
+  nothing, or it was made already and is still the entry's last change, so a
+  retry is safe.
+- **`deleteTransactions` takes at most 100,** each deleted or refused on its
+  own, in the order given.
+
+| Code | When |
+|---|---|
+| `NO_SUCH_TRANSACTION` | no transaction has that txid |
+| `NOT_CURRENT` | the entry was changed or deleted since |
+| `NOT_EDITABLE` | the txid is a reversal or, for now, an entry from the bank feed (one with a `plaid-` link) |
+| `BREAKS_BALANCE_ASSERTION` | a `balance` in the `.bean` that is right now would no longer be; the message names the account and the date. One already wrong doesn't stop a change |
+| `TOTAL_PRICE` | a line with a total price (`@@`) comes back with another amount or price, or twice, or is taken out while another line's price changes. The API shows 110 USD for 100 EUR as it shows 110 USD for each, so the node can't tell which is meant. Delete the entry and enter it again |
+| `ENTRY_DELETED` | `appendTransaction` with the very content of an entry deleted since, its `ui-id` included: a late retry |
+
+`appendTransaction` with the content of an entry's old version answers
+`NOT_CURRENT`, not `alreadyExisted: true`: that content isn't in the books.
+Give each entry a `ui-id` of its own, and two that look alike are two entries.
+
+An edit is also refused for whatever `appendTransaction` would refuse, such as
+a date after an account closed. An entry from before the close can still be
+corrected or deleted. A refused change writes nothing.
+
+The books show each entry as it is now. A change removes nothing from the
+`.bean`; it adds ordinary transactions, in one commit:
 
 - **the reversal,** every line of the old version negated, on its date. Its
   `reverses-txid` names that version, `replaced-by-txid` the corrected entry
@@ -2483,8 +2527,12 @@ nothing from the `.bean`; it adds ordinary transactions:
 
 The journal, the registers, the reports, `verify`'s `balance` assertions and
 the download use the current version only. `transaction(txid)` still answers
-an old one, and an account still can't close before its last posting, old
-versions included.
+an old one.
+
+`closeAccount` looks at current versions only, so an entry dated 2062 by
+mistake and then corrected doesn't keep its account open until then. The old
+version and its reversal stay in the node's own file, dated after the `close`,
+so `bean-check` on that file reports those two. The download has neither.
 
 The reversal is what makes a change count: until it arrives, the old version
 stands. One that isn't exactly the old version negated is an ordinary entry.
@@ -2503,7 +2551,7 @@ unless two servers had changed that entry at once.
 
 `transactionAppended` sends every record as it arrives, reversals and old
 versions included: take it as a sign to ask for the books again, not as a row
-to add. This version reads changes; the mutations that make them come next.
+to add.
 
 ### Downloading the books as a Beancount file
 

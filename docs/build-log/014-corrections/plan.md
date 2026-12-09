@@ -39,8 +39,10 @@ reverses the one that lost, so the node's own `.bean` stays off for that entry.
 This depends only on the set of records held, so every server agrees whatever
 order they arrive in. **The books are the current versions.** Reports,
 balances, `verify`'s assertions, the lists and the clean download use only
-those. The rule that an account can't close before its last posting still
-counts every record, since the file holds them all.
+those. So does the rule that an account can't close before its last posting
+(changed in step 2, for the UI session): the old version and its reversal may
+then follow the `close` in the node's own file, where `bean-check` reports
+them. The download has neither.
 
 ## The API (a company's endpoint)
 
@@ -104,19 +106,22 @@ extend type Transaction {
 - **What a client can't send is kept:** an entry's keys other than `ui-`, and
   those of a line whose account and amount stay the same.
 - **A retried edit** (the same `txid` and content) answers
-  `alreadyExisted: true` and writes nothing.
+  `alreadyExisted: true` and writes nothing, while it is the entry's last
+  change; after another it is `NOT_CURRENT`.
 - **Entering a deleted entry again:** `appendTransaction` with the very same
   content, `ui-id` included, is refused (`ENTRY_DELETED`): it is a late retry.
-  Posting a bank transaction again is a new version (below).
+  Posting a bank transaction again is a new version (below). With an old
+  version's content it is `NOT_CURRENT`.
 
 | Code | When |
 |---|---|
 | `NO_SUCH_TRANSACTION` | no such txid |
 | `NOT_CURRENT` | edited or deleted since; `currentTxid` says the current version (null: deleted) |
-| `NOT_EDITABLE` | the txid is a reversal |
+| `NOT_EDITABLE` | the txid is a reversal; until step 4, an entry with a `plaid-` link |
 | `BREAKS_BALANCE_ASSERTION` | an assertion that passes now would fail; the message names the account and date |
 | `BANK_LINE_CHANGED` | a bank transaction's date, bank line or `plaid-` link would change |
 | `BANK_NOT_CONNECTED` | a bank transaction can't go back to the inbox: pass `excludeFromInbox`, or connect the bank |
+| `TOTAL_PRICE` | a line with a total price (`@@`) comes back with another amount or price |
 | `ENTRY_DELETED` | `appendTransaction` with a deleted entry's very content |
 
 and every refusal `appendTransaction` has. `editTransaction` puts the code in
@@ -141,12 +146,13 @@ and every refusal `appendTransaction` has. `editTransaction` puts the code in
 ## What the UI session asked for (2026-12-08)
 - **Costs and prices (step 2):** the API can't tell `@` from `@@`, and has no
   cost date. A line sent back with the account, amount, cost and price the API
-  gave keeps its original cost and price whole.
+  gave keeps its original cost and price whole, on another account too. An
+  `@@` line changed otherwise is refused (`TOTAL_PRICE`).
 - **An edit that changes nothing (step 2)** writes nothing and answers the
   same txid, `alreadyExisted: true`.
 - **Closing an account (step 2):** only current entries should count, or one
-  typed 2062 by mistake and corrected blocks the close for good. If the
-  lifecycle rules can't allow it, the refusal gets a code of its own.
+  typed 2062 by mistake and corrected blocks the close for good. Done: the
+  lifecycle rules allow it.
 - **Place within a day (step 3):** an edited entry keeps its first version's
   place in the journal and registers.
 - **`entryHistory` with a reversal's txid (step 3)** answers its entry.
@@ -155,6 +161,9 @@ and every refusal `appendTransaction` has. `editTransaction` puts the code in
   transaction again continues the same entry: a version that names the delete
   it follows. One version is current, the later by `edit-order`, as of two
   edits. Tested across servers.
+- **For step 4:** once the bank sync looks at current entries only, an append
+  can answer it `NOT_CURRENT` or `ENTRY_DELETED`. `ENTRY_REFUSALS` in
+  `graphql/plaid.rs` has neither, so either would stop the whole sync.
 - **`TransactionDeletion.bankOutcome` (step 4):** `IN_INBOX`, `EXCLUDED`,
   `REMOVED_BY_BANK` or `WAITING_FOR_BANK_SERVER`; null for other entries.
 - **`Posting.bankLine` (step 4),** by the rule `BANK_LINE_CHANGED` uses. It

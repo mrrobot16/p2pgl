@@ -28,14 +28,24 @@ break compatibility.
   `incomeStatement`'s answer, all from one read of the books. Past 1,000
   values or 20,000 account balances it is refused (`TOO_MANY_GROUPS`), never
   cut short. Weighed like `incomeStatements`. README *Income Statement by project or payee*.
+- **Entries can be edited and deleted** (014 unit 2): `editTransaction` and
+  `deleteTransactions` (at most 100 a call), with a write key. An edit from an
+  old version is refused with the current one (`NOT_CURRENT`), and so is a
+  change that would break a `balance` assertion that is right now
+  (`BREAKS_BALANCE_ASSERTION`). An entry from the bank feed can't be changed
+  yet (`NOT_EDITABLE`), and a total price (`@@`) only kept as it is
+  (`TOTAL_PRICE`). `appendTransaction` with the very content of an entry
+  changed or deleted since is refused (`NOT_CURRENT`, `ENTRY_DELETED`).
+  `closeAccount` looks at current entries only, so a wrong date, once
+  corrected, doesn't keep an account open. README *Edited and deleted
+  entries*.
 - **The books show an edited entry as it is now, and not a deleted one** (014
   unit 1). An edit or a delete adds a reversal, and for an edit the corrected
   entry, to the `.bean`; the journal, the registers, the reports, `verify` and
-  the download use the current version only. The mutations come with the next
-  units. Only the node writes `reverses-txid`, `replaced-by-txid`,
-  `replaces-txid`, `edit-order`, `settles-txids` and `corrected-at`: an entry
-  typed into the `.bean` with one is refused. README *Edited and deleted
-  entries*.
+  the download use the current version only. Only the node writes
+  `reverses-txid`, `replaced-by-txid`, `replaces-txid`, `edit-order`,
+  `settles-txids` and `corrected-at`: an entry typed into the `.bean` with one
+  is refused. README *Edited and deleted entries*.
 
 ### Breaking
 

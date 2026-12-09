@@ -133,6 +133,33 @@ impl LedgerService {
         entered_by: Option<&str>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<AppendOutcome, ServiceError> {
+        let transaction = Self::own_transaction(input, own, entered_by)?;
+        let resolved = self.resolve_own_transaction(transaction)?;
+        let outcome = self.stage_own_transaction(resolved, None, sign)?;
+        // 014: the content of an entry changed or deleted since is held, but
+        // it isn't in the books, so "already there" would be wrong.
+        if outcome.already_existed {
+            let identifier = outcome.transaction_identifier.as_str();
+            match self.read_model.current_version(identifier) {
+                Some(current) if current == identifier => {}
+                None => return Err(ServiceError::EntryDeleted),
+                current => {
+                    return Err(ServiceError::NotCurrent {
+                        current: current.map(str::to_owned),
+                    })
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// The entry `input` and its own metadata describe, entered by
+    /// `entered_by`, with no envelope yet.
+    pub(super) fn own_transaction(
+        input: TransactionInput,
+        own: EntryMetadata,
+        entered_by: Option<&str>,
+    ) -> Result<Transaction, ServiceError> {
         let mut metadata = entered_by_metadata(entered_by)?;
         add_own_keys(&mut metadata, own.entry)?;
         if !own.postings.is_empty() && own.postings.len() != input.postings.len() {
@@ -151,15 +178,10 @@ impl LedgerService {
             add_own_keys(&mut line, own_postings.next().unwrap_or_default())?;
             posting_metadata.push(line);
         }
-        // H-04: a date the file grammar cannot read back would brick the next
-        // boot, so refuse it before anything is built, stamped, or persisted.
-        validate_ledger_date(input.date)?;
-
         // Build the Transaction from the input up-front (no envelope yet), so
-        // every check below runs on exactly the value that will be hashed,
-        // stamped, inserted and persisted — and so the shared `&Directive`
-        // validators the remote path uses can run here unchanged (L-02).
-        let directive = Directive::Transaction(Transaction {
+        // every check runs on exactly the value that will be hashed, stamped,
+        // inserted and persisted.
+        Ok(Transaction {
             date: input.date,
             flag: input.flag,
             payee: input.payee,
@@ -179,7 +201,22 @@ impl LedgerService {
                 })
                 .collect(),
             metadata,
-        });
+        })
+    }
+
+    /// Hold an entry this node is about to write, with no envelope yet, to
+    /// every rule for one: its elided amount filled in, or why it is refused.
+    pub(super) fn resolve_own_transaction(
+        &self,
+        transaction: Transaction,
+    ) -> Result<Transaction, ServiceError> {
+        // H-04: a date the file grammar cannot read back would brick the next
+        // boot, so refuse it before anything is stamped or persisted.
+        validate_ledger_date(transaction.date)?;
+
+        // The shared `&Directive` validators the remote path uses run here
+        // unchanged (L-02).
+        let directive = Directive::Transaction(transaction);
         // 011 unit 4: the keys of the entry and its lines, as the peer path
         // holds them: control characters and the metadata-key charset. Only
         // the metadata here: the other fields keep their own refusals below.
@@ -253,8 +290,18 @@ impl LedgerService {
         }
 
         // Validate (I1, I2, I3, I9). Returns resolved txn with elided posting filled.
-        let mut resolved = self.validate_own_transaction(transaction)?;
+        Ok(self.validate_own_transaction(transaction)?)
+    }
 
+    /// Stamp, sign and insert an entry already held to every rule, in memory
+    /// only. `parent` is the one record it names as its parent; without one
+    /// they are chosen ([`Self::choose_parents`]).
+    pub(super) fn stage_own_transaction(
+        &mut self,
+        mut resolved: Transaction,
+        parent: Option<&str>,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Result<AppendOutcome, ServiceError> {
         // The content id hashes the economic body only — the envelope stamped
         // next is excluded — so it is known before stamping, and the stamp
         // needs it to choose parents that cannot close a cycle (L-40).
@@ -268,6 +315,11 @@ impl LedgerService {
         // ceiling (H-07); nothing has been mutated yet, so the refusal costs
         // the caller an error and nothing else.
         self.stamp_transaction_envelope(&mut resolved.metadata, &content_identifier)?;
+        if let Some(parent) = parent {
+            resolved
+                .metadata
+                .insert(ENVELOPE_KEY_PARENTS.to_owned(), parent.to_owned());
+        }
 
         let (parents, lamport) = Self::envelope_parents_and_lamport(&resolved.metadata);
         if let Some(signature_hexadecimal) = sign(&content_identifier, parents, lamport) {
@@ -993,7 +1045,12 @@ impl LedgerService {
                 failed: self.signature_failed_total,
             });
         }
-        let next = self.lamport_clock.saturating_add(1);
+        self.stamp_in(1)
+    }
+
+    /// The value `steps` writes from now stamps, checked as [`Self::next_stamp`].
+    pub(super) fn stamp_in(&self, steps: u64) -> Result<u64, ServiceError> {
+        let next = self.lamport_clock.saturating_add(steps);
         checked_lamport(next, None).map_err(|_| ServiceError::LamportCeiling {
             next,
             author: self.highest_lamport_author(),
@@ -1158,7 +1215,7 @@ fn add_own_keys(metadata: &mut Metadata, fields: Metadata) -> Result<(), Service
     Ok(())
 }
 
-fn entered_by_metadata(entered_by: Option<&str>) -> Result<Metadata, ServiceError> {
+pub(super) fn entered_by_metadata(entered_by: Option<&str>) -> Result<Metadata, ServiceError> {
     let mut metadata = Metadata::new();
     if let Some(who) = entered_by {
         if who.trim().is_empty() {

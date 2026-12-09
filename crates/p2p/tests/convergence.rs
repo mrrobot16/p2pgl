@@ -313,6 +313,13 @@ fn stage_refusal_is_permanent(error: &ServiceError) -> bool {
         | ServiceError::Parse(_) => false,
         // L-114: only this node's own stamp refuses so — never a peer's record.
         ServiceError::SignatureVerdict { .. } => false,
+        // 014: only this node's own edits, deletes and appends.
+        ServiceError::NoSuchTransaction { .. }
+        | ServiceError::NotCurrent { .. }
+        | ServiceError::NotEditable { .. }
+        | ServiceError::BreaksBalanceAssertion { .. }
+        | ServiceError::TotalPrice
+        | ServiceError::EntryDeleted => false,
     }
 }
 

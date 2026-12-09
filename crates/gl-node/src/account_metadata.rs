@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use ledger::model::{Directive, Metadata};
 
 /// The prefix of every key a client may write.
-pub const CLIENT_KEY_PREFIX: &str = "ui-";
+pub use ledger::corrections::CLIENT_KEY_PREFIX;
 
 /// The longest key a client may write, in characters: a key is as much of
 /// the record as a value is.
