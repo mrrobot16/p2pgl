@@ -50,6 +50,9 @@ pub enum BankOutcome {
     /// This server holds no bank: the one that does puts it back in its
     /// inbox.
     WaitingForBankServer,
+    /// The bank withdrew it after it was booked (`Transaction.bankChange`,
+    /// unit 4b): it doesn't go back to the inbox.
+    RemovedByBank,
 }
 
 /// What became of one entry of a `deleteTransactions`: deleted, or refused
@@ -63,7 +66,8 @@ pub struct TransactionDeletion {
     /// `BREAKS_BALANCE_ASSERTION`, `BANK_NOT_CONNECTED` (an entry from the
     /// bank feed, on a server with banks of which none maps its bank's
     /// account: it couldn't go back to the inbox; `excludeFromInbox` deletes
-    /// it), or a refusal any write can get (`RESOURCE_LIMIT_EXCEEDED`, …).
+    /// it, and so does the bank having withdrawn it), or a refusal any write
+    /// can get (`RESOURCE_LIMIT_EXCEEDED`, …).
     pub code: Option<String>,
     pub message: Option<String>,
     /// With `NOT_CURRENT`, the entry's version now; null if it was deleted.
@@ -317,10 +321,23 @@ pub(super) async fn delete_transactions(
         }
         None => None,
     };
-    let (outcomes, from_the_bank) = change(context, |service, writer| {
+    let (outcomes, from_the_bank, withdrawn) = change(context, |service, writer| {
         let read_model = service.read_model();
+        // What the bank withdrew of the books' entries (unit 4b), read as
+        // late as can be.
+        let bank_changes = plaid.map(|plaid| plaid.bank_changes());
+        let removed_by_bank = |entry: &ledger::model::Transaction| {
+            bank_changes.as_ref().is_some_and(|changes| {
+                entry.links.iter().any(|link| {
+                    link.strip_prefix(ledger::corrections::BANK_LINK_PREFIX)
+                        .and_then(|identifier| changes.get(identifier))
+                        .is_some_and(|change| change.transaction.is_none())
+                })
+            })
+        };
         let mut refused = Vec::with_capacity(items.len());
         let mut from_the_bank = Vec::with_capacity(items.len());
+        let mut withdrawn = Vec::with_capacity(items.len());
         for item in &items {
             let identifier = item.transaction_identifier.0.as_str();
             let current = read_model.current_version(identifier) == Some(identifier);
@@ -331,6 +348,8 @@ pub(super) async fn delete_transactions(
                 .filter(|entry| is_from_the_bank_feed(entry))
                 .map(|entry| entry.postings.first().map(|line| line.account.as_str()));
             from_the_bank.push(bank_account.is_some());
+            let removed = entry.is_some_and(removed_by_bank);
+            withdrawn.push(removed);
             let not_mapped = |account: Option<&str>| {
                 let mapped = account.is_some_and(|account| {
                     banks
@@ -339,8 +358,10 @@ pub(super) async fn delete_transactions(
                 });
                 banks.is_some() && !mapped
             };
-            let not_connected =
-                current && !item.exclude_from_inbox && bank_account.is_some_and(not_mapped);
+            let not_connected = current
+                && !item.exclude_from_inbox
+                && !removed
+                && bank_account.is_some_and(not_mapped);
             refused.push(not_connected);
         }
         let deletions: Vec<Deletion<'_>> = items
@@ -360,18 +381,18 @@ pub(super) async fn delete_transactions(
             outcomes.push(if refused { None } else { staged.next() });
         }
         let written = outcomes.iter().flatten().flatten().cloned().collect();
-        Ok(((outcomes, from_the_bank), written))
+        Ok(((outcomes, from_the_bank, withdrawn), written))
     })
     .await?;
     let deleted_from_the_bank = outcomes
         .iter()
         .zip(&from_the_bank)
         .any(|(outcome, from_the_bank)| *from_the_bank && matches!(outcome, Some(Ok(_))));
-    if let (Some(plaid), Some(_), true) = (plaid, &banks, deleted_from_the_bank) {
+    if let (Some(plaid), true) = (plaid, deleted_from_the_bank) {
         super::bank_returns::put_back_deleted_now(plaid, super::plaid::ledger(context)?).await;
     }
-    let deletions = items.iter().zip(outcomes).zip(from_the_bank);
-    let deletions = deletions.map(|((item, outcome), from_the_bank)| {
+    let deletions = items.iter().zip(outcomes).zip(from_the_bank).zip(withdrawn);
+    let deletions = deletions.map(|(((item, outcome), from_the_bank), withdrawn)| {
         let Some(outcome) = outcome else {
             return TransactionDeletion {
                 transaction_identifier: item.transaction_identifier.clone(),
@@ -390,6 +411,7 @@ pub(super) async fn delete_transactions(
         let refusal = outcome.err();
         let bank_outcome = match (refusal.is_none() && from_the_bank, item.exclude_from_inbox) {
             (false, _) => None,
+            (true, _) if withdrawn => Some(BankOutcome::RemovedByBank),
             (true, true) => Some(BankOutcome::Excluded),
             (true, false) if banks.is_some() => Some(BankOutcome::InInbox),
             (true, false) => Some(BankOutcome::WaitingForBankServer),

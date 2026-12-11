@@ -15,10 +15,11 @@
 //! One [`BankInbox`] per folder at a time: `crate::plaid::PlaidService` holds
 //! the ledger's one instance behind a mutex for as long as the ledger runs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +97,27 @@ pub(crate) struct IgnoredTransaction {
     pub transaction: Option<InboxTransaction>,
 }
 
+/// What the bank did to a transaction booked in the books (014 unit 4b): sent
+/// it again with another date or amount, or withdrew it. The books keep what
+/// was booked until a person deletes the entry; its transaction then goes back
+/// to the inbox as the bank has it now, or not at all once withdrawn.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BankChange {
+    /// The transaction as the bank has it now; none: withdrawn.
+    #[serde(default)]
+    pub transaction: Option<InboxTransaction>,
+    /// When this node heard it (RFC 3339, UTC).
+    pub heard_at: String,
+}
+
+/// What the bank did to booked transactions, by Plaid transaction id.
+pub(crate) type BankChanges = BTreeMap<String, BankChange>;
+
+/// What the books have of a bank transaction: its entry's date and the bank
+/// line's amount (014 unit 4b).
+pub(crate) type BookedAs = (chrono::NaiveDate, Option<rust_decimal::Decimal>);
+
 /// What the inbox holds, by Plaid transaction id.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct InboxContents {
@@ -107,6 +129,14 @@ pub(crate) struct InboxContents {
     /// wrote, which reads and drops it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub returned: BTreeSet<String>,
+    /// What the bank did to transactions the books hold (014 unit 4b). Not in
+    /// a file an older node wrote, which reads and drops it.
+    #[serde(
+        default,
+        rename = "bankChanges",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub bank_changes: BankChanges,
 }
 
 impl InboxContents {
@@ -157,6 +187,88 @@ impl InboxContents {
             self.ignored.remove(identifier);
         }
         (updated, dropped)
+    }
+}
+
+impl InboxContents {
+    /// Note what the bank did to transactions the books hold, before Plaid's
+    /// changes are taken (014 unit 4b): one of `sent` whose date or amount
+    /// isn't what `booked` says the books have, as it is now; one `removed`,
+    /// withdrawn. One sent as the books have it clears what was noted; one
+    /// sent as noted already keeps when it was first heard. One the inbox
+    /// holds is [`Self::take_plaid_changes`]'s. How many were noted.
+    pub(crate) fn note_bank_changes<'a>(
+        &mut self,
+        item_identifier: &str,
+        sent: impl IntoIterator<Item = &'a crate::plaid::PostedTransaction>,
+        removed: &[String],
+        booked: impl Fn(&str) -> Option<BookedAs>,
+        heard_at: &str,
+    ) -> usize {
+        let mut noted = 0;
+        for transaction in sent {
+            let identifier = &transaction.transaction_identifier;
+            if self.holds(identifier) {
+                continue;
+            }
+            let Some((date, amount)) = booked(identifier) else {
+                continue;
+            };
+            let now = -transaction.amount;
+            if date == transaction.date && amount.is_none_or(|amount| amount == now) {
+                self.bank_changes.remove(identifier);
+                continue;
+            }
+            let Some(currency) = &transaction.currency else {
+                continue;
+            };
+            let transaction = InboxTransaction {
+                transaction_identifier: identifier.clone(),
+                item_identifier: item_identifier.to_owned(),
+                account_identifier: transaction.account_identifier.clone(),
+                date: transaction.date,
+                amount: now,
+                currency: currency.clone(),
+                payee: transaction.merchant_name.clone(),
+                description: transaction.name.clone(),
+                category: transaction.category.clone(),
+                fetched_at: heard_at.to_owned(),
+            };
+            let heard = self.bank_changes.get(identifier);
+            let heard = heard.and_then(|change| change.transaction.as_ref());
+            if heard.is_some_and(|heard| {
+                let fetched_at = heard.fetched_at.clone();
+                *heard
+                    == InboxTransaction {
+                        fetched_at,
+                        ..transaction.clone()
+                    }
+            }) {
+                continue;
+            }
+            let change = BankChange {
+                transaction: Some(transaction),
+                heard_at: heard_at.to_owned(),
+            };
+            self.bank_changes.insert(identifier.clone(), change);
+            noted += 1;
+        }
+        for identifier in removed {
+            if self.holds(identifier) || booked(identifier).is_none() {
+                continue;
+            }
+            let heard = self.bank_changes.get(identifier);
+            if heard.is_some_and(|change| change.transaction.is_none()) {
+                continue;
+            }
+            let change = BankChange {
+                transaction: None,
+                heard_at: heard_at.to_owned(),
+            };
+            self.bank_changes.insert(identifier.clone(), change);
+            noted += 1;
+        }
+        noted
     }
 }
 
@@ -227,9 +339,13 @@ pub(crate) struct BankInbox {
     contents: InboxContents,
     /// Transactions booked since this node started, newest last (in memory
     /// only): a fetch or `syncBank` running meanwhile read the books before
-    /// they were booked, and checks here so it does not take one again.
-    booked: std::collections::HashSet<String>,
+    /// they were booked, and checks here so it does not take one again, and
+    /// compares what the bank sends with what was booked (014 unit 4b).
+    booked: HashMap<String, BookedAs>,
     booked_order: std::collections::VecDeque<String>,
+    /// [`InboxContents::bank_changes`] as last written, for readers that
+    /// don't take the inbox (`Transaction.bankChange`).
+    published: Arc<RwLock<Arc<BankChanges>>>,
 }
 
 impl fmt::Debug for BankInbox {
@@ -250,21 +366,32 @@ impl BankInbox {
         sweep_leftover_temporary_files(folder);
         let path = folder.join(BANK_INBOX_FILE);
         let contents = read_inbox_file(&path)?.unwrap_or_default();
+        let published = Arc::new(RwLock::new(Arc::new(contents.bank_changes.clone())));
         Ok(Self {
             path,
             contents,
-            booked: std::collections::HashSet::new(),
+            booked: HashMap::new(),
             booked_order: std::collections::VecDeque::new(),
+            published,
         })
+    }
+
+    /// Where [`InboxContents::bank_changes`] is published as it is written.
+    pub(crate) fn published_bank_changes(&self) -> Arc<RwLock<Arc<BankChanges>>> {
+        Arc::clone(&self.published)
     }
 
     pub(crate) fn contents(&self) -> &InboxContents {
         &self.contents
     }
 
-    /// Remember that `transaction_id` was just booked (see [`Self::booked_lately`]).
-    pub(crate) fn note_booked(&mut self, transaction_identifier: &str) {
-        if self.booked.insert(transaction_identifier.to_owned()) {
+    /// Remember that `transaction_id` was just booked, `as` (see
+    /// [`Self::booked_lately`]).
+    pub(crate) fn note_booked(&mut self, transaction_identifier: &str, booked: BookedAs) {
+        let earlier = self
+            .booked
+            .insert(transaction_identifier.to_owned(), booked);
+        if earlier.is_none() {
             self.booked_order
                 .push_back(transaction_identifier.to_owned());
             if self.booked_order.len() > BOOKED_LATELY {
@@ -278,7 +405,7 @@ impl BankInbox {
     /// Forget that `transaction_identifier` was booked: its entry was deleted and it
     /// is back in the inbox (014 unit 4a), to be booked again.
     pub(crate) fn forget_booked(&mut self, transaction_identifier: &str) {
-        if self.booked.remove(transaction_identifier) {
+        if self.booked.remove(transaction_identifier).is_some() {
             self.booked_order
                 .retain(|booked| booked != transaction_identifier);
         }
@@ -287,7 +414,13 @@ impl BankInbox {
     /// Whether `transaction_id` was booked since this node started — after a
     /// fetch running now read the books.
     pub(crate) fn booked_lately(&self, transaction_identifier: &str) -> bool {
-        self.booked.contains(transaction_identifier)
+        self.booked.contains_key(transaction_identifier)
+    }
+
+    /// What was booked of `transaction_identifier` since this node started
+    /// (014 unit 4b).
+    pub(crate) fn booked_as(&self, transaction_identifier: &str) -> Option<BookedAs> {
+        self.booked.get(transaction_identifier).copied()
     }
 
     /// Change the inbox and store it: `change` works on a copy, which
@@ -313,6 +446,13 @@ impl BankInbox {
             return Err(InboxError::Full("too many ignored transactions"));
         }
         self.persist(&next)?;
+        if next.bank_changes != self.contents.bank_changes {
+            let changes = Arc::new(next.bank_changes.clone());
+            match self.published.write() {
+                Ok(mut published) => *published = changes,
+                Err(poisoned) => *poisoned.into_inner() = changes,
+            }
+        }
         self.contents = next;
         Ok(result)
     }
@@ -509,6 +649,81 @@ pub(crate) mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    /// 014 unit 4b: what the bank did to booked transactions is noted (one
+    /// changed, one withdrawn), not of one the inbox holds or the books don't,
+    /// is published as written, and survives a reopen. Sent again as noted, it
+    /// keeps when it was first heard; sent as the books have it, with no
+    /// currency, it is cleared.
+    ///
+    /// Bug-catch: CO-R134 (a change noted of one the inbox holds), CO-R138 (a
+    /// withdrawal), CO-R135 (not published), CO-R136 (not published at a
+    /// reopen), CO-R139 (a change heard again), CO-R145 (a withdrawal heard
+    /// again), CO-R140 (not cleared without a currency).
+    #[test]
+    fn what_the_bank_did_is_noted_published_and_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut inbox = BankInbox::open(directory.path()).unwrap();
+        let published = inbox.published_bank_changes();
+        let date = |day| chrono::NaiveDate::from_ymd_opt(2026, 11, day).unwrap();
+        let posted =
+            |identifier: &str, amount: rust_decimal::Decimal| crate::plaid::PostedTransaction {
+                transaction_identifier: identifier.to_owned(),
+                account_identifier: "acc1".to_owned(),
+                amount,
+                currency: Some("USD".to_owned()),
+                date: date(2),
+                name: None,
+                merchant_name: None,
+                category: None,
+            };
+        let sent = [
+            posted("t1", rust_decimal_macros::dec!(15.5)),
+            posted("t2", rust_decimal_macros::dec!(3)),
+        ];
+        let removed = ["t2".to_owned(), "t3".to_owned(), "t9".to_owned()];
+        let booked = |identifier: &str| {
+            (identifier != "t9").then_some((date(1), Some(rust_decimal_macros::dec!(-12.34))))
+        };
+        let noted = inbox
+            .update(|contents| {
+                contents
+                    .waiting
+                    .insert("t2".to_owned(), waiting("t2", "-3.00"));
+                contents.note_bank_changes("item", &sent, &removed, booked, "2026-12-01T10:00:00Z")
+            })
+            .unwrap();
+        assert_eq!(noted, 2);
+        let changes = std::sync::Arc::clone(&published.read().unwrap());
+        assert_eq!(changes.keys().collect::<Vec<_>>(), ["t1", "t3"]);
+        let now = changes["t1"]
+            .transaction
+            .as_ref()
+            .expect("the bank's version");
+        assert_eq!(now.amount.to_string(), "-15.5");
+        assert_eq!(now.date, date(2));
+        assert_eq!(changes["t3"].transaction, None);
+
+        let reopened = BankInbox::open(directory.path()).unwrap();
+        assert_eq!(reopened.contents().bank_changes, *changes);
+        let published = reopened.published_bank_changes();
+        assert_eq!(*published.read().unwrap().as_ref(), *changes);
+
+        let removed = ["t3".to_owned()];
+        let later = "2026-12-02T10:00:00Z";
+        let again = inbox.update(|contents| {
+            contents.note_bank_changes("item", &sent[..1], &removed, booked, later)
+        });
+        assert_eq!(again.unwrap(), 0);
+        assert_eq!(inbox.contents().bank_changes, *changes);
+        let mut agreeing = posted("t1", rust_decimal_macros::dec!(12.34));
+        (agreeing.date, agreeing.currency) = (date(1), None);
+        let cleared = inbox
+            .update(|contents| contents.note_bank_changes("item", [&agreeing], &[], booked, later));
+        assert_eq!(cleared.unwrap(), 0);
+        let keys: Vec<_> = inbox.contents().bank_changes.keys().collect();
+        assert_eq!(keys, ["t3"]);
     }
 
     /// 008: a file that is not an inbox of this format is refused, not read

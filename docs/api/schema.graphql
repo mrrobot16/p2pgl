@@ -161,6 +161,15 @@ type AppendedTransaction {
 	"""
 	enteredByName: String
 	"""
+	What the bank did to this entry's transaction after it was booked (014
+	unit 4b): sent it again with another date or amount, or withdrew it.
+	The books keep what was booked: deleted, the entry's transaction goes
+	back to the bank inbox as the bank has it now, or not at all once
+	withdrawn. Null when the bank did neither, on an entry not in the books
+	or not from the bank feed, and on a server without the company's banks.
+	"""
+	bankChange: BankChange
+	"""
 	`true` means this exact economic content was **already in the ledger**
 	— possibly appended by another author — and **nothing new was
 	recorded** by this call (M-10).
@@ -333,6 +342,41 @@ type BankBooking {
 }
 
 """
+A bank's change to a booked transaction, as `Transaction.bankChange` gives
+it (014 unit 4b).
+"""
+type BankChange {
+	kind: BankChangeKind!
+	"""
+	The bank's date now; null when removed.
+	"""
+	date: Date
+	"""
+	The bank's amount now, as the bank line would carry it (money out is
+	negative); null when removed.
+	"""
+	amount: Amount
+	"""
+	When this server heard it (RFC 3339, UTC).
+	"""
+	heardAt: String!
+}
+
+"""
+What the bank did to a booked transaction (014 unit 4b).
+"""
+enum BankChangeKind {
+	"""
+	Sent again with another date or amount.
+	"""
+	CHANGED
+	"""
+	Withdrawn: the bank no longer has it.
+	"""
+	REMOVED
+}
+
+"""
 What one `fetchBankTransactions` did.
 """
 type BankFetch {
@@ -425,6 +469,11 @@ enum BankOutcome {
 	inbox.
 	"""
 	WAITING_FOR_BANK_SERVER
+	"""
+	The bank withdrew it after it was booked (`Transaction.bankChange`,
+	unit 4b): it doesn't go back to the inbox.
+	"""
+	REMOVED_BY_BANK
 }
 
 """
@@ -1722,6 +1771,15 @@ type Transaction {
 	heard of them.
 	"""
 	enteredByName: String
+	"""
+	What the bank did to this entry's transaction after it was booked (014
+	unit 4b): sent it again with another date or amount, or withdrew it.
+	The books keep what was booked: deleted, the entry's transaction goes
+	back to the bank inbox as the bank has it now, or not at all once
+	withdrawn. Null when the bank did neither, on an entry not in the books
+	or not from the bank feed, and on a server without the company's banks.
+	"""
+	bankChange: BankChange
 }
 
 """
@@ -1736,7 +1794,8 @@ type TransactionDeletion {
 	`BREAKS_BALANCE_ASSERTION`, `BANK_NOT_CONNECTED` (an entry from the
 	bank feed, on a server with banks of which none maps its bank's
 	account: it couldn't go back to the inbox; `excludeFromInbox` deletes
-	it), or a refusal any write can get (`RESOURCE_LIMIT_EXCEEDED`, …).
+	it, and so does the bank having withdrawn it), or a refusal any write
+	can get (`RESOURCE_LIMIT_EXCEEDED`, …).
 	"""
 	code: String
 	message: String

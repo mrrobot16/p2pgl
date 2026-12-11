@@ -1,4 +1,4 @@
-use async_graphql::{ComplexObject, Context, SimpleObject};
+use async_graphql::{ComplexObject, Context, Enum, SimpleObject};
 
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 
@@ -72,6 +72,65 @@ impl Transaction {
     async fn entered_by_name(&self, context: &Context<'_>) -> Option<String> {
         name_of(context, self.entered_by.as_ref()?).await
     }
+
+    /// What the bank did to this entry's transaction after it was booked (014
+    /// unit 4b): sent it again with another date or amount, or withdrew it.
+    /// The books keep what was booked: deleted, the entry's transaction goes
+    /// back to the bank inbox as the bank has it now, or not at all once
+    /// withdrawn. Null when the bank did neither, on an entry not in the books
+    /// or not from the bank feed, and on a server without the company's banks.
+    async fn bank_change(&self, context: &Context<'_>) -> Option<BankChange> {
+        if !self.current {
+            return None;
+        }
+        let plaid = context.data_opt::<std::sync::Arc<crate::plaid::PlaidService>>()?;
+        let identifier = self
+            .links
+            .iter()
+            .find_map(|link| link.strip_prefix(ledger::corrections::BANK_LINK_PREFIX))?;
+        let changes = plaid.bank_changes();
+        let change = changes.get(identifier)?;
+        Some(match &change.transaction {
+            Some(transaction) => BankChange {
+                kind: BankChangeKind::Changed,
+                date: Some(DateScalar(transaction.date)),
+                amount: Some(Amount {
+                    number: DecimalScalar(transaction.amount),
+                    currency: transaction.currency.clone(),
+                }),
+                heard_at: change.heard_at.clone(),
+            },
+            None => BankChange {
+                kind: BankChangeKind::Removed,
+                date: None,
+                amount: None,
+                heard_at: change.heard_at.clone(),
+            },
+        })
+    }
+}
+
+/// What the bank did to a booked transaction (014 unit 4b).
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BankChangeKind {
+    /// Sent again with another date or amount.
+    Changed,
+    /// Withdrawn: the bank no longer has it.
+    Removed,
+}
+
+/// A bank's change to a booked transaction, as `Transaction.bankChange` gives
+/// it (014 unit 4b).
+#[derive(SimpleObject, Debug, Clone)]
+pub struct BankChange {
+    pub kind: BankChangeKind,
+    /// The bank's date now; null when removed.
+    pub date: Option<DateScalar>,
+    /// The bank's amount now, as the bank line would carry it (money out is
+    /// negative); null when removed.
+    pub amount: Option<Amount>,
+    /// When this server heard it (RFC 3339, UTC).
+    pub heard_at: String,
 }
 
 /// The name of a person, as this node's access list knows it.

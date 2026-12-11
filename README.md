@@ -2600,11 +2600,12 @@ link) is edited and deleted as any other, with three rules:
   Anything else is refused (`BANK_LINE_CHANGED`).
 - **A delete puts the bank transaction back in the bank inbox,** to be booked
   again, as the books had it: the date, the bank's line, the payee, the
-  narration as the description. With `excludeFromInbox: true` it goes among
-  the ignored instead (`ignoredBankTransactions`, once its account is mapped),
-  where `restoreBankTransactions` can bring it back. `bankOutcome` says which:
-  `IN_INBOX`, `EXCLUDED`, or `WAITING_FOR_BANK_SERVER` from a server that
-  holds no bank; null for any other entry.
+  narration as the description; as the bank has it now when the bank changed
+  it since (below). With `excludeFromInbox: true` it goes among the ignored
+  instead (`ignoredBankTransactions`, once its account is mapped), where
+  `restoreBankTransactions` can bring it back. `bankOutcome` says which:
+  `IN_INBOX`, `EXCLUDED`, `WAITING_FOR_BANK_SERVER` from a server that holds
+  no bank, or `REMOVED_BY_BANK` (below); null for any other entry.
 - **Booked again, it is the same entry:** its `entryId` stays, and
   `entryHistory` lists the delete and then a `POSTED_AGAIN` change. The
   version booked names the version deleted (`replaces-txid`) and the delete
@@ -2621,6 +2622,32 @@ and then account id. Each delete puts its transaction back once, and two
 servers' deletes of one version count as one: one Plaid removes from the inbox
 after that doesn't come back. Booked again, it is as the inbox has it then,
 Plaid's changes included.
+
+**What the bank does after it is booked.** The bank may later send a booked
+transaction with another date or amount, or withdraw it. The books never
+change by themselves: the entry stays as it was booked, and
+`Transaction.bankChange` says what the bank did. `kind` is `CHANGED`, with
+the bank's `date` and `amount` now, or `REMOVED`; `heardAt` is when the
+server with the banks heard it, at a `fetchBankTransactions` or a `syncBank`.
+Only that server knows: elsewhere, and on an entry the bank did neither to,
+it is null. It shows on the entry's current version, through edits, and goes
+once the bank sends the transaction as the books have it again. To follow
+the bank, delete the entry:
+
+- **Changed:** its transaction goes back to the inbox as the bank has it now,
+  and booked from there, the books take the bank's date and amount. It is
+  still the same entry, with a `POSTED_AGAIN` change.
+- **Removed:** `bankOutcome` is `REMOVED_BY_BANK`, and nothing goes back to
+  the inbox, nor among the ignored. The delete isn't refused when no bank
+  maps the account (`BANK_NOT_CONNECTED`): there is nothing to put back.
+
+A delete from another server follows what the bank said once it reaches the
+server with the banks, as long as that server heard it first. What it heard
+is kept in the bank inbox's file (`bankChanges`). 0.9.0 drops it when it
+writes that file. Back on 0.10.0, a change is heard again the next time the
+bank sends the transaction, but a withdrawal is not: the bank sends it once.
+Delete such an entry and its transaction goes back to the inbox as booked;
+ignore it there.
 
 The bank's line is the entry's first line, as `syncBank` and the bank inbox
 write it. An entry typed into the `.bean` with a `plaid-` link should have it

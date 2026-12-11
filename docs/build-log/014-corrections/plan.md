@@ -200,6 +200,58 @@ transaction, and `REMOVED_BY_BANK`.
 - **`ENTRY_REFUSALS`** has `NOT_CURRENT` and `ENTRY_DELETED`. A sync still
   skips a deleted entry's link: its transaction goes back through the inbox.
 
+### Unit 4b, as built (2026-12-09)
+
+What the bank does to a transaction after it is booked. QuickBooks Online
+keeps a booked transaction as it is when the bank changes it later, and a
+person decides: undo the match and match it again, or delete it. The
+maintainer chose that, for each case:
+
+- **The bank changes the date or amount: delete, book again.** The bank
+  server keeps the bank's latest version. Deleting the entry puts that version
+  in the inbox, and booking it again continues the entry (`POSTED_AGAIN`).
+  Nothing changes the books by itself.
+- **The bank withdraws it: as QBO, but flagged.** The entry stays until a
+  person deletes it. That delete answers `REMOVED_BY_BANK`, and nothing goes
+  back to the inbox.
+- **How the UI learns: a field on the entry.** `Transaction.bankChange`:
+  `CHANGED` with the bank's `date` and `amount`, or `REMOVED`, and `heardAt`.
+  It comes from the server with the banks; null elsewhere.
+
+As built:
+
+- **Noted** in `bank-inbox.json` (`bankChanges`, by Plaid id; written only
+  when not empty) at every page of a fetch and of a sync, before Plaid's
+  changes are taken for what waits. A transaction sent whose date or amount
+  isn't the books' is kept as the bank has it; one removed, as withdrawn. One
+  sent as the books have it clears what was noted. Not one the inbox holds,
+  nor one the books don't hold. The books' date and amount are the counted
+  record's (`held_imports` takes it before others); a deleted entry's are
+  its version deleted, so a change heard after a delete elsewhere is noted
+  against what goes back. One booked from the inbox while the fetch or sync
+  ran is as booked: the inbox remembers each booking's date and amount. One
+  heard again as noted keeps when it was first heard (`heardAt`), and a
+  resend as the books have it clears it even with no currency.
+- **Shown** from a copy the inbox publishes when it writes a change, so a
+  journal page reads it without waiting for the inbox. Only on the entry's
+  current version, found by its `plaid-` link: an edit keeps it.
+- **A delete:** withdrawn, `REMOVED_BY_BANK`, and never `BANK_NOT_CONNECTED`
+  (nothing goes back). The reconcile settles the delete, puts nothing back,
+  and forgets the record. Changed, the reconcile puts back the bank's version
+  (date, amount, currency, payee, description, category) under the bank as it
+  is mapped now, then forgets the record. A withdrawn one's delete is settled
+  even with no bank account mapped. One the inbox holds already is Plaid's to update, and
+  its record is forgotten too.
+- **Not done:** the fetch's *needs review* notes about booked transactions
+  stay as they were. A record of a transaction whose entry is gone some other
+  way stays until the bank sends it again; the file grows only with what the
+  bank changes of what the books hold. 0.9.0 drops `bankChanges` when it
+  writes the inbox. A change is noted again the next time the bank sends it,
+  but a withdrawal is gone: the bank sends it once, so a delete after puts the
+  transaction back in the inbox as booked. Unit 5's *To 0.10.0* says so.
+- **Bank changes read for a delete** are read when the delete is written; a
+  withdrawal heard a moment later is not seen by it.
+
 ## What the UI session asked for (2026-12-08)
 - **Costs and prices (step 2):** the API can't tell `@` from `@@`, and has no
   cost date. A line sent back with the account, amount, cost and price the API
@@ -237,11 +289,13 @@ transaction, and `REMOVED_BY_BANK`.
 3. **The history:** `entryId`, `entryHistory`, `deletedEntries`,
    `includeCorrected`.
 4. **The bank feed:** 4a the bank line kept, back to the inbox, excluded,
-   posting again; 4b Plaid's later changes.
+   posting again; 4b Plaid's later changes (`bankChange`,
+   `REMOVED_BY_BANK`).
 5. **Several servers, and the release:** three real nodes, a conflict and a
    restart; measured on 120,000 entries; `docs/OPERATIONS.md` *To 0.10.0*
    (every server of a company upgraded before the first edit; going back to
-   0.9.0 shows the reversals as entries).
+   0.9.0 shows the reversals as entries, and drops the bank inbox's `returned`
+   and `bankChanges`).
 
 ## Risks
 - **Step 1 is the riskiest:** every report reads the read model, and a version

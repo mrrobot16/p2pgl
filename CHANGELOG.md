@@ -55,6 +55,18 @@ break compatibility.
   same entry, and `entryHistory` shows a `POSTED_AGAIN` change. Only the node
   writes `follows-txid` and `excluded-from-inbox`. README *Entries from the
   bank feed*.
+- **What the bank did to a booked transaction** (014 unit 4b). When Plaid
+  later sends a booked transaction with another date or amount, or withdraws
+  it, the books keep it as booked and the new `Transaction.bankChange` says so:
+  `CHANGED` with the bank's date and amount now, or `REMOVED`, and `heardAt`.
+  Only the server with the banks fills it in. Deleted, a changed one goes back
+  to the bank inbox as the bank has it now, to be booked again; a removed one
+  doesn't go back, and `bankOutcome` is the new `REMOVED_BY_BANK`, never
+  refused `BANK_NOT_CONNECTED`. The bank inbox's file keeps what was heard
+  (`bankChanges`). **Rolling back:** 0.9.0 drops it, and a withdrawal heard
+  before isn't heard again (the bank sends it once): deleted later, its
+  transaction goes back to the bank inbox. README *Entries from the bank
+  feed*.
 - **What became of an entry** (014 unit 3), for any key. `entryHistory`, by any
   version's txid: its versions, and who changed it and when. `deletedEntries`:
   the latest deleted first. `journal` and `journalPage` take

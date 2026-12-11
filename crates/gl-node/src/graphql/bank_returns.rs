@@ -9,6 +9,10 @@
 //! once ([`InboxContents::returned`]), with every other delete of the same
 //! version; one whose bank account no bank connection maps now, or that finds
 //! the inbox full, waits.
+//!
+//! What the bank did since it was booked decides what goes back (unit 4b,
+//! [`InboxContents::bank_changes`]): the bank's version when it changed it,
+//! nothing when it withdrew it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -85,7 +89,9 @@ pub(super) async fn put_back_deleted(
     inbox: &mut BankInbox,
 ) -> Result<usize, PlaidError> {
     let owners = bank_accounts(plaid.connections().await?);
-    if owners.is_empty() {
+    // With no bank mapped, only a delete of what the bank withdrew is settled.
+    let changes = &inbox.contents().bank_changes;
+    if owners.is_empty() && changes.values().all(|change| change.transaction.is_some()) {
         return Ok(0);
     }
     let found = {
@@ -183,12 +189,18 @@ fn deleted(read_model: &ReadModel, entry: &DeletedEntry<'_>, fetched_at: &str) -
 /// those put back. One the inbox holds already is left as it is. Booking
 /// refuses one whose link another entry in the books holds
 /// (`ALREADY_BOOKED`), and drops it from the inbox.
+///
+/// One the bank withdrew isn't put back; one it changed goes back as the bank
+/// has it now (unit 4b). What the bank did is forgotten once handled.
 fn put_back(contents: &mut InboxContents, found: Found, owners: &BankAccounts) -> Vec<String> {
     contents.returned.extend(found.settled);
     let mut put_back = Vec::new();
     for mut deleted in found.deleted {
         let identifier = deleted.transaction.transaction_identifier.clone();
-        if contents.holds(&identifier) {
+        let change = contents.bank_changes.get(&identifier);
+        if contents.holds(&identifier) || change.is_some_and(|change| change.transaction.is_none())
+        {
+            contents.bank_changes.remove(&identifier);
             contents.returned.extend(deleted.deletes);
             continue;
         }
@@ -196,6 +208,10 @@ fn put_back(contents: &mut InboxContents, found: Found, owners: &BankAccounts) -
         let Some((item, account)) = owners.get(&deleted.account) else {
             continue;
         };
+        if let Some(now) = change.and_then(|change| change.transaction.clone()) {
+            deleted.transaction = now;
+        }
+        // The bank as it is mapped now: it may have been connected again.
         deleted.transaction.item_identifier = item.clone();
         deleted.transaction.account_identifier = account.clone();
         if deleted.excluded {
@@ -218,6 +234,7 @@ fn put_back(contents: &mut InboxContents, found: Found, owners: &BankAccounts) -
                 .waiting
                 .insert(identifier.clone(), deleted.transaction);
         }
+        contents.bank_changes.remove(&identifier);
         contents.returned.extend(deleted.deletes);
         put_back.push(identifier);
     }

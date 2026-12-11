@@ -132,4 +132,39 @@ to commit. The commit hash is filled in once the maintainer has committed.
   A fetch and a sync don't put deletes back first. After going back to 0.9.0
   and up again, a transaction Plaid removed since its delete comes back once
   (for unit 5's *To 0.10.0*).
-- **Commit:** (pending).
+- **Commit:** 83dd815 (on 593239a).
+
+## 2026-12-09 — Unit 4b: what the bank does after it is booked
+
+- **What changed:** the bank's later word on a booked transaction is kept
+  and shown, never applied to the books. Decided with QuickBooks Online's
+  way in view (`plan.md` *Unit 4b, as built*).
+  - The server with the banks notes, at each page of a fetch and of a sync,
+    a booked transaction the bank sends with another date or amount, and one
+    it withdraws (`bankChanges` in `bank-inbox.json`).
+  - `Transaction.bankChange` shows it: `CHANGED` with the bank's date and
+    amount, or `REMOVED`, and `heardAt`. Read from a copy the inbox
+    publishes, without waiting for the inbox.
+  - A delete of a changed one puts the bank's version back in the inbox. A
+    delete of a withdrawn one answers `REMOVED_BY_BANK`, puts nothing back,
+    and is never refused `BANK_NOT_CONNECTED`.
+- **The review** found no wrong books and no security issue. Fixed:
+  - A transaction booked while a fetch or sync ran wasn't followed. The
+    inbox now remembers each booking's date and amount.
+  - A deleted entry was compared with its earliest record; now with the
+    version deleted.
+  - A changed one went back under the bank it was heard from; now under the
+    bank as mapped now.
+  - A withdrawn one's delete waited while no bank account was mapped.
+  - A resend with no currency didn't clear; a resend as noted rewrote when
+    it was heard.
+  - The withdrawal is read inside the delete's write.
+  - The docs now say a withdrawal is lost after going back to 0.9.0.
+- **Gate:** `scripts/gate.sh` — 1,955 passed, 0 failed, 0 ignored (expected).
+- **Revert checks:** `scripts/revert_specs/corrections.json`:
+  - CO-R122 to R145 are new, and bite.
+  - CO-R104, R115 and BI-R18 (`bank_inbox.json`) were re-anchored, and bite.
+  - Tests that compare with the books forget the booking, as a restart does.
+- **Departures from the plan:** none in what the bank's word does. The
+  fetch's *needs review* notes on booked transactions stay as they were.
+- **Commit:** —

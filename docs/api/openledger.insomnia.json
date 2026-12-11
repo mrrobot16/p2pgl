@@ -726,6 +726,31 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_bank_change",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "What the bank did to an entry",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"BankChange\",\"query\":\"query BankChange($txid: TxId!) { transaction(txid: $txid) { txid date links bankChange { kind date amount { number currency } heardAt } } }\",\"variables\":{\"txid\":\"YOUR_TXID_HERE\"}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_entry_history",
       "_type": "request",
       "parentId": "fld_entries",

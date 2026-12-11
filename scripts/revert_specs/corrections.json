@@ -1446,8 +1446,8 @@
   },
   "CO-R104-refused-though-excluded": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "current && !item.exclude_from_inbox && bank_account",
-    "new": "current && bank_account",
+    "old": "                && !item.exclude_from_inbox\n",
+    "new": "",
     "runs": [
       [
         "-p",
@@ -1596,8 +1596,8 @@
   },
   "CO-R115-put-back-beside-what-the-inbox-holds": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "        if contents.holds(&identifier) {",
-    "new": "        if false && contents.holds(&identifier) {",
+    "old": "        if contents.holds(&identifier) || change",
+    "new": "        if false && contents.holds(&identifier) || change",
     "runs": [
       [
         "-p",
@@ -1689,6 +1689,356 @@
         "--bin",
         "gl-node",
         "what_the_books_hold_is_not_booked_again"
+      ]
+    ]
+  },
+  "CO-R122-a-fetch-notes-no-bank-change": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                    |identifier| booked.get(identifier).copied(),",
+    "new": "                    |_| None,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bank_change_shows_on_the_entry_and_goes_back_when_deleted"
+      ]
+    ]
+  },
+  "CO-R123-noted-though-the-books-agree": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "            if date == transaction.date && amount.is_none_or(|amount| amount == now) {",
+    "new": "            if false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bank_change_shows_on_the_entry_and_goes_back_when_deleted"
+      ]
+    ]
+  },
+  "CO-R124-still-shown-once-the-bank-agrees": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "                self.bank_changes.remove(identifier);\n                continue;",
+    "new": "                continue;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bank_change_shows_on_the_entry_and_goes_back_when_deleted"
+      ]
+    ]
+  },
+  "CO-R125-put-back-as-booked": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            deleted.transaction = now;",
+    "new": "            drop(now);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bank_change_shows_on_the_entry_and_goes_back_when_deleted"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_bank_says_after_a_delete_elsewhere_decides_what_goes_back"
+      ]
+    ]
+  },
+  "CO-R126-shown-after-booked-again": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        }\n        contents.bank_changes.remove(&identifier);\n        contents.returned.extend(deleted.deletes);",
+    "new": "        }\n        contents.returned.extend(deleted.deletes);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bank_change_shows_on_the_entry_and_goes_back_when_deleted"
+      ]
+    ]
+  },
+  "CO-R127-the-first-records-date-compared": {
+    "file": "crates/gl-node/src/graphql/plaid.rs",
+    "old": "                    if counted {\n                        occupied.insert(this);",
+    "new": "                    if false {\n                        occupied.insert(this);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bank_change_shows_on_the_entry_and_goes_back_when_deleted"
+      ]
+    ]
+  },
+  "CO-R128-a-removal-not-noted": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "            self.bank_changes.insert(identifier.clone(), change);\n            noted += 1;\n        }\n        noted",
+    "new": "            drop(change);\n            noted += 1;\n        }\n        noted",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transaction_the_bank_withdrew_is_deleted_without_going_back"
+      ]
+    ]
+  },
+  "CO-R129-the-delete-not-told": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "            (true, _) if withdrawn => Some(BankOutcome::RemovedByBank),\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transaction_the_bank_withdrew_is_deleted_without_going_back"
+      ]
+    ]
+  },
+  "CO-R130-refused-bank-not-connected": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "                && !removed\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transaction_the_bank_withdrew_is_deleted_without_going_back"
+      ]
+    ]
+  },
+  "CO-R131-a-withdrawn-one-put-back": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        if contents.holds(&identifier) || change.is_some_and(|change| change.transaction.is_none())",
+    "new": "        if contents.holds(&identifier)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transaction_the_bank_withdrew_is_deleted_without_going_back"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_bank_says_after_a_delete_elsewhere_decides_what_goes_back"
+      ]
+    ]
+  },
+  "CO-R132-a-deleted-entrys-change-not-noted": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "        } else if let Some(entry) = held.get(&import_link(identifier)) {",
+    "new": "        } else if let Some(entry) = held.get(&import_link(identifier)).filter(|entry| !entry.deleted) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_bank_says_after_a_delete_elsewhere_decides_what_goes_back"
+      ]
+    ]
+  },
+  "CO-R133-a-sync-notes-no-bank-change": {
+    "file": "crates/gl-node/src/graphql/plaid.rs",
+    "old": "                        |identifier| booked.get(identifier).copied(),",
+    "new": "                        |_| None,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_synchronize_notes_the_bank_changes_too"
+      ]
+    ]
+  },
+  "CO-R134-noted-of-one-the-inbox-holds": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "            let identifier = &transaction.transaction_identifier;\n            if self.holds(identifier) {\n                continue;\n            }\n",
+    "new": "            let identifier = &transaction.transaction_identifier;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_bank_did_is_noted_published_and_kept"
+      ]
+    ]
+  },
+  "CO-R135-not-published": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "            match self.published.write() {\n                Ok(mut published) => *published = changes,\n                Err(poisoned) => *poisoned.into_inner() = changes,\n            }",
+    "new": "            drop(changes);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_bank_did_is_noted_published_and_kept"
+      ]
+    ]
+  },
+  "CO-R136-not-published-at-a-reopen": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "Arc::new(RwLock::new(Arc::new(contents.bank_changes.clone())))",
+    "new": "Arc::new(RwLock::new(Arc::new(BankChanges::new())))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_bank_did_is_noted_published_and_kept"
+      ]
+    ]
+  },
+  "CO-R137-shown-on-an-old-version": {
+    "file": "crates/gl-node/src/graphql/types.rs",
+    "old": "        if !self.current {\n            return None;\n        }\n        let plaid",
+    "new": "        let plaid",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transaction_the_bank_withdrew_is_deleted_without_going_back"
+      ]
+    ]
+  },
+  "CO-R138-a-withdrawal-noted-of-one-the-inbox-holds": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "            if self.holds(identifier) || booked(identifier).is_none() {",
+    "new": "            if booked(identifier).is_none() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_bank_did_is_noted_published_and_kept"
+      ]
+    ]
+  },
+  "CO-R139-a-change-heard-again": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "            if heard.is_some_and(|heard| {",
+    "new": "            if false && heard.is_some_and(|heard| {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_bank_did_is_noted_published_and_kept"
+      ]
+    ]
+  },
+  "CO-R140-not-cleared-without-a-currency": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "            let Some((date, amount)) = booked(identifier) else {\n                continue;\n            };",
+    "new": "            let Some((date, amount)) = booked(identifier) else {\n                continue;\n            };\n            if transaction.currency.is_none() {\n                continue;\n            }",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_bank_did_is_noted_published_and_kept"
+      ]
+    ]
+  },
+  "CO-R141-booked-during-a-fetch-not-followed": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "        if let Some(lately) = inbox.booked_as(identifier) {",
+    "new": "        if let Some(lately) = None::<crate::bank_inbox::BookedAs> {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_was_booked_during_a_fetch_is_followed"
+      ]
+    ]
+  },
+  "CO-R142-compared-with-the-first-version": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    if !deleted.is_empty() {",
+    "new": "    if false && !deleted.is_empty() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_bank_says_after_a_delete_elsewhere_decides_what_goes_back"
+      ]
+    ]
+  },
+  "CO-R143-put-back-under-the-bank-heard-from": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        // The bank as it is mapped now: it may have been connected again.\n        deleted.transaction.item_identifier = item.clone();\n        deleted.transaction.account_identifier = account.clone();\n",
+    "new": "        deleted.transaction.item_identifier = item.clone();\n        deleted.transaction.account_identifier = account.clone();\n        if let Some(now) = change.and_then(|change| change.transaction.clone()) {\n            deleted.transaction = now;\n        }\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bank_change_shows_on_the_entry_and_goes_back_when_deleted"
+      ]
+    ]
+  },
+  "CO-R144-withdrawn-left-with-no-bank-mapped": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "    if owners.is_empty() && changes.values().all(|change| change.transaction.is_some()) {",
+    "new": "    if owners.is_empty() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_withdrawn_entry_is_settled_with_no_bank_mapped"
+      ]
+    ]
+  },
+  "CO-R145-a-withdrawal-heard-again": {
+    "file": "crates/gl-node/src/bank_inbox.rs",
+    "old": "            if heard.is_some_and(|change| change.transaction.is_none()) {",
+    "new": "            if false && heard.is_some_and(|change| change.transaction.is_none()) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_the_bank_did_is_noted_published_and_kept"
       ]
     ]
   }

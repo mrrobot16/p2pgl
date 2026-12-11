@@ -1084,6 +1084,8 @@ pub(crate) struct PlaidService {
     /// booked, and the ignored ones. Held from a check of the books to the
     /// write that follows it, so no transaction is booked twice.
     inbox: tokio::sync::Mutex<crate::bank_inbox::BankInbox>,
+    /// What the bank did to booked transactions, as the inbox last wrote it.
+    bank_changes: Arc<std::sync::RwLock<Arc<crate::bank_inbox::BankChanges>>>,
 }
 
 impl PlaidService {
@@ -1149,8 +1151,18 @@ impl PlaidService {
             closed: tokio::sync::RwLock::new(false),
             closing: std::sync::atomic::AtomicBool::new(false),
             syncing: std::sync::Mutex::default(),
+            bank_changes: inbox.published_bank_changes(),
             inbox: tokio::sync::Mutex::new(inbox),
         })
+    }
+
+    /// What the bank did to booked transactions (014 unit 4b), by Plaid
+    /// transaction id, without waiting for the inbox.
+    pub(crate) fn bank_changes(&self) -> Arc<crate::bank_inbox::BankChanges> {
+        match self.bank_changes.read() {
+            Ok(changes) => Arc::clone(&changes),
+            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
+        }
     }
 
     /// Wait for every connect and disconnect under way, then refuse new ones

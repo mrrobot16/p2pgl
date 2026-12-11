@@ -1,5 +1,6 @@
 //! Editing and deleting entries from the bank feed, and the bank inbox taking
-//! back what is deleted (`docs/build-log/014-corrections`, unit 4a).
+//! back what is deleted (`docs/build-log/014-corrections`, unit 4a), and what
+//! the bank does to a booked transaction (unit 4b).
 
 use serde_json::{json, Value};
 
@@ -350,4 +351,314 @@ async fn what_the_inbox_holds_is_not_put_back_again() {
     let body = run(&fixture.schema, Role::Write, IGNORED).await;
     let total = &body["data"]["ignoredBankTransactions"]["total"];
     assert_eq!(total, 1, "{body}");
+}
+
+/// Forget that t1 was booked from the inbox, as a restart does: what the bank
+/// sends is then compared with the books.
+async fn restart_forgets_t1(fixture: &Fixture) {
+    let plaid = fixture.plaid.as_ref().expect("Plaid on");
+    let mut open = plaid.open_inbox().await.expect("the inbox");
+    open.inbox.forget_booked("t1");
+}
+
+/// What `bankChange` says of `identifier`.
+async fn bank_change(fixture: &Fixture, identifier: &str) -> Value {
+    let query = format!(
+        r#"{{ transaction(txid: "{identifier}") {{ bankChange {{ kind date
+        amount {{ number currency }} heardAt }} }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &query).await;
+    assert!(body["errors"].is_null(), "{body}");
+    body["data"]["transaction"]["bankChange"].clone()
+}
+
+/// `kind`, `date` and `amount` of a `bankChange`, with `heardAt` set.
+fn change_said(change: &Value) -> Value {
+    assert!(
+        change["heardAt"].as_str().is_some_and(|at| !at.is_empty()),
+        "{change}"
+    );
+    json!([change["kind"], change["date"], change["amount"]])
+}
+
+/// Plaid sends a page with t1 as the bank has it now, and it is fetched.
+async fn bank_sends(fixture: &Fixture, amount: f64, date: &str) {
+    let modified = mock::synchronize_transaction("t1", "acc1", amount, date, false);
+    fixture
+        .mock
+        .synchronize_page(page(vec![], vec![modified], vec![]));
+    let body = operator(&fixture.schema, &fetch()).await;
+    assert!(body["errors"].is_null(), "{body}");
+}
+
+/// Plaid withdraws t1, and it is fetched.
+async fn bank_removes(fixture: &Fixture) {
+    fixture
+        .mock
+        .synchronize_page(page(vec![], vec![], vec!["t1"]));
+    let body = operator(&fixture.schema, &fetch()).await;
+    assert!(body["errors"].is_null(), "{body}");
+}
+
+/// The bank line of the entry linked to t1 in the books: its date and amount.
+async fn booked_t1(fixture: &Fixture) -> Value {
+    let journal = operator(&fixture.schema, crate::graphql::plaid::tests::JOURNAL).await;
+    let entries = journal["data"]["journal"].as_array().expect("a journal");
+    let mut linked = entries
+        .iter()
+        .filter(|entry| entry["links"] == json!(["plaid-t1"]));
+    let entry = linked.next().unwrap_or_else(|| panic!("{journal}"));
+    assert!(linked.next().is_none(), "{journal}");
+    json!([entry["date"], entry["postings"][0]["amount"]["number"]])
+}
+
+/// The bank changes a booked transaction's date and amount (unit 4b): the
+/// books keep what was booked, the entry shows what the bank has now, and
+/// sent again as the books have it, nothing. Deleted, it goes back to the
+/// bank inbox as the bank has it, and booked again, the books take the bank's
+/// version, with nothing left to show, after a restart too, under the bank as it
+/// is mapped now.
+///
+/// Bug-catch: CO-R122 (not noted), CO-R123 (noted though the books agree),
+/// CO-R124 (still shown once the bank agrees again), CO-R125 (put back as
+/// booked), CO-R126 (shown after it is booked again), CO-R127 (the first
+/// record's date and amount compared, not the counted one's), CO-R143 (put
+/// back under the bank it was heard from).
+#[tokio::test]
+async fn a_bank_change_shows_on_the_entry_and_goes_back_when_deleted() {
+    let fixture = waiting().await;
+    let first = book(&fixture).await;
+    assert_eq!(bank_change(&fixture, &first).await, Value::Null);
+    bank_sends(&fixture, 12.34, "2026-11-01").await;
+    assert_eq!(bank_change(&fixture, &first).await, Value::Null);
+
+    bank_sends(&fixture, 15.5, "2026-11-02").await;
+    let now = json!({ "number": "-15.5", "currency": "USD" });
+    let changed = json!(["CHANGED", "2026-11-02", now]);
+    assert_eq!(change_said(&bank_change(&fixture, &first).await), changed);
+    assert_eq!(booked_t1(&fixture).await, json!(["2026-11-01", "-12.34"]));
+    bank_sends(&fixture, 12.34, "2026-11-01").await;
+    assert_eq!(bank_change(&fixture, &first).await, Value::Null);
+    bank_sends(&fixture, 15.5, "2026-11-02").await;
+    // Heard from the bank's earlier connection.
+    {
+        let plaid = fixture.plaid.as_ref().expect("Plaid on");
+        let mut open = plaid.open_inbox().await.expect("the inbox");
+        let moved = open.inbox.update(|contents| {
+            let change = contents.bank_changes.get_mut("t1").expect("noted");
+            let heard = change.transaction.as_mut().expect("changed");
+            heard.item_identifier = "item-before".to_owned();
+        });
+        moved.expect("written");
+    }
+
+    let deleted = delete(&fixture, &first, false).await;
+    assert_eq!(deleted, json!([true, null, "IN_INBOX"]));
+    let body = run(&fixture.schema, Role::Write, INBOX).await;
+    let back = &body["data"]["bankInbox"]["transactions"][0];
+    assert_eq!(back["transactionId"], "t1", "{body}");
+    assert_eq!(back["date"], "2026-11-02");
+    assert_eq!(back["amount"], now);
+    assert_eq!(back["ledgerAccount"], "Assets:Bank:Checking");
+    let again = book(&fixture).await;
+    assert_eq!(booked_t1(&fixture).await, json!(["2026-11-02", "-15.5"]));
+    assert_eq!(bank_change(&fixture, &again).await, Value::Null);
+    restart_forgets_t1(&fixture).await;
+    bank_sends(&fixture, 15.5, "2026-11-02").await;
+    assert_eq!(bank_change(&fixture, &again).await, Value::Null);
+}
+
+/// The bank withdraws a booked transaction (unit 4b): the entry stays, shown
+/// removed on its current version, through an edit, until deleted; the delete
+/// says `REMOVED_BY_BANK`, isn't refused for an unmapped bank account, and
+/// nothing goes back to the inbox, even once the account is mapped again.
+///
+/// Bug-catch: CO-R128 (a removal not noted), CO-R129 (the delete not told),
+/// CO-R130 (refused `BANK_NOT_CONNECTED`), CO-R131 (put back once mapped),
+/// CO-R137 (shown on an old version).
+#[tokio::test]
+async fn a_transaction_the_bank_withdrew_is_deleted_without_going_back() {
+    let fixture = waiting().await;
+    let first = book(&fixture).await;
+    bank_removes(&fixture).await;
+    let removed = json!(["REMOVED", null, null]);
+    assert_eq!(change_said(&bank_change(&fixture, &first).await), removed);
+    assert_eq!(booked_t1(&fixture).await, json!(["2026-11-01", "-12.34"]));
+    let edit = format!(
+        r#"mutation {{ editTransaction(txid: "{first}", input: {{ date: "2026-11-01",
+        payee: "Corner Shop", links: ["plaid-t1"], postings: [{{ account: "Assets:Bank:Checking",
+        amount: {{ number: "-12.34", currency: "USD" }} }},
+        {{ account: "Expenses:Uncategorized" }}] }}) {{ txid }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &edit).await;
+    let entry = body["data"]["editTransaction"]["txid"].as_str();
+    let entry = entry.unwrap_or_else(|| panic!("{body}")).to_owned();
+    assert_eq!(bank_change(&fixture, &first).await, Value::Null);
+    assert_eq!(change_said(&bank_change(&fixture, &entry).await), removed);
+
+    let open = r#"mutation { openAccount(name: "Assets:Bank:Savings", date: "2026-01-01") }"#;
+    let body = operator(&fixture.schema, open).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let map = |account: &str, ledger_account: &str| {
+        format!(
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "{account}",
+            ledgerAccount: "{ledger_account}") {{ itemId }} }}"#
+        )
+    };
+    let body = operator(&fixture.schema, &map("acc2", "Assets:Bank:Savings")).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let unmap = format!(
+        r#"mutation {{ unmapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1")
+        {{ itemId }} }}"#
+    );
+    let body = operator(&fixture.schema, &unmap).await;
+    assert!(body["errors"].is_null(), "{body}");
+
+    let deleted = delete(&fixture, &entry, false).await;
+    assert_eq!(deleted, json!([true, null, "REMOVED_BY_BANK"]));
+    let body = operator(&fixture.schema, &map("acc1", "Assets:Bank:Checking")).await;
+    assert!(body["errors"].is_null(), "{body}");
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    let total = &body["data"]["ignoredBankTransactions"]["total"];
+    assert_eq!(total, 0, "{body}");
+}
+
+/// A delete from another server, and then the bank's word (unit 4b): changed,
+/// the bank's version goes back to the inbox, also when it is what an earlier
+/// version had; withdrawn, nothing does. This server restarted since each
+/// booking, so what the bank sends is compared with the books.
+///
+/// Bug-catch: CO-R132 (a deleted entry's change not noted), CO-R125 (the
+/// bank's version not put back), CO-R142 (compared with the first version,
+/// not the one deleted), CO-R131 (a withdrawn one put back).
+#[tokio::test]
+async fn what_the_bank_says_after_a_delete_elsewhere_decides_what_goes_back() {
+    let fixture = waiting().await;
+    let first = book(&fixture).await;
+    restart_forgets_t1(&fixture).await;
+    delete_elsewhere(&fixture, &first, false).await;
+    bank_sends(&fixture, 15.5, "2026-11-02").await;
+    let body = run(&fixture.schema, Role::Write, INBOX).await;
+    let back = &body["data"]["bankInbox"]["transactions"][0];
+    assert_eq!(back["transactionId"], "t1", "{body}");
+    assert_eq!(back["date"], "2026-11-02");
+    let now = json!({ "number": "-15.5", "currency": "USD" });
+    assert_eq!(back["amount"], now);
+
+    let again = book(&fixture).await;
+    restart_forgets_t1(&fixture).await;
+    delete_elsewhere(&fixture, &again, false).await;
+    bank_sends(&fixture, 12.34, "2026-11-01").await;
+    let body = run(&fixture.schema, Role::Write, INBOX).await;
+    let back = &body["data"]["bankInbox"]["transactions"][0];
+    assert_eq!(back["transactionId"], "t1", "{body}");
+    assert_eq!(back["date"], "2026-11-01");
+    let first_amount = json!({ "number": "-12.34", "currency": "USD" });
+    assert_eq!(back["amount"], first_amount);
+
+    let third = book(&fixture).await;
+    restart_forgets_t1(&fixture).await;
+    delete_elsewhere(&fixture, &third, false).await;
+    bank_removes(&fixture).await;
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    let total = &body["data"]["ignoredBankTransactions"]["total"];
+    assert_eq!(total, 0, "{body}");
+}
+
+/// A sync notes what the bank did to what it imported, as a fetch does (unit
+/// 4b).
+///
+/// Bug-catch: CO-R133 (a sync doesn't note it).
+#[tokio::test]
+async fn a_synchronize_notes_the_bank_changes_too() {
+    let fixture = crate::graphql::plaid::tests::mapped(true).await;
+    let synchronize =
+        format!(r#"mutation {{ syncBank(itemId: "{ITEM_IDENTIFIER}") {{ imported }} }}"#);
+    let sent = |amount: f64, date: &str| {
+        vec![mock::synchronize_transaction(
+            "t1", "acc1", amount, date, false,
+        )]
+    };
+    fixture
+        .mock
+        .synchronize_page(page(sent(12.34, "2026-11-01"), vec![], vec![]));
+    let body = operator(&fixture.schema, &synchronize).await;
+    assert_eq!(body["data"]["syncBank"]["imported"], 1, "{body}");
+    let journal = operator(&fixture.schema, "{ journal { txid links } }").await;
+    let entries = journal["data"]["journal"].as_array().expect("a journal");
+    let entry = entries
+        .iter()
+        .find(|entry| entry["links"] == json!(["plaid-t1"]))
+        .and_then(|entry| entry["txid"].as_str())
+        .unwrap_or_else(|| panic!("{journal}"))
+        .to_owned();
+    fixture
+        .mock
+        .synchronize_page(page(vec![], sent(15.5, "2026-11-02"), vec![]));
+    let body = operator(&fixture.schema, &synchronize).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let now = json!({ "number": "-15.5", "currency": "USD" });
+    let changed = json!(["CHANGED", "2026-11-02", now]);
+    assert_eq!(change_said(&bank_change(&fixture, &entry).await), changed);
+}
+
+/// What the bank inbox file holds of what the bank did, read from the disk.
+fn bank_changes_on_disk(fixture: &Fixture) -> crate::bank_inbox::BankChanges {
+    let inbox = crate::bank_inbox::BankInbox::open(fixture._directory.path()).expect("an inbox");
+    inbox.contents().bank_changes.clone()
+}
+
+/// A transaction booked while a fetch ran, after it read the books, is
+/// followed as it was booked (unit 4b): the bank's change and withdrawal of
+/// it are noted.
+///
+/// Bug-catch: CO-R141 (not followed).
+#[tokio::test]
+async fn what_was_booked_during_a_fetch_is_followed() {
+    let fixture = mapped(true).await;
+    {
+        let plaid = fixture.plaid.as_ref().expect("Plaid on");
+        let mut open = plaid.open_inbox().await.expect("the inbox");
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).expect("a date");
+        let amount = rust_decimal::Decimal::new(-5, 0);
+        open.inbox.note_booked("t7", (date, Some(amount)));
+        open.inbox.note_booked("t8", (date, Some(amount)));
+    }
+    let changed = mock::synchronize_transaction("t7", "acc1", 7.25, "2026-11-01", false);
+    fixture
+        .mock
+        .synchronize_page(page(vec![], vec![changed], vec!["t8"]));
+    let body = operator(&fixture.schema, &fetch()).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let changes = bank_changes_on_disk(&fixture);
+    assert_eq!(changes.keys().collect::<Vec<_>>(), ["t7", "t8"]);
+    let now = changes["t7"].transaction.as_ref().expect("changed");
+    assert_eq!(now.amount.to_string(), "-7.25");
+    assert_eq!(changes["t8"].transaction, None);
+}
+
+/// With no bank account mapped at all, the delete of an entry the bank
+/// withdrew is settled at once (unit 4b): nothing waits, and nothing is left
+/// noted.
+///
+/// Bug-catch: CO-R144 (left until a bank account is mapped).
+#[tokio::test]
+async fn a_withdrawn_entry_is_settled_with_no_bank_mapped() {
+    let fixture = waiting().await;
+    let entry = book(&fixture).await;
+    bank_removes(&fixture).await;
+    assert_eq!(bank_changes_on_disk(&fixture).len(), 1);
+    let unmap = format!(
+        r#"mutation {{ unmapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1")
+        {{ itemId }} }}"#
+    );
+    let body = operator(&fixture.schema, &unmap).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let deleted = delete(&fixture, &entry, false).await;
+    assert_eq!(deleted, json!([true, null, "REMOVED_BY_BANK"]));
+    assert!(bank_changes_on_disk(&fixture).is_empty());
+    let inbox = crate::bank_inbox::BankInbox::open(fixture._directory.path()).expect("an inbox");
+    assert_eq!(inbox.contents().returned.len(), 1);
 }

@@ -191,7 +191,7 @@ JSON
 
 At most 100, each deleted or refused on its own. An entry from the bank feed
 goes back to the bank inbox, or among the ignored with `excludeFromInbox`;
-`bankOutcome` says which.
+`bankOutcome` says which, and `REMOVED_BY_BANK` when the bank withdrew it.
 
 ```bash
 curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
@@ -203,6 +203,23 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   "variables": {
     "items": [{ "txid": "YOUR_TXID_HERE", "excludeFromInbox": false }]
   }
+}
+JSON
+```
+
+## What the bank did to an entry
+
+An entry from the bank feed that the bank changed or withdrew after it was
+booked, on the server with the company's banks; null otherwise.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($txid: TxId!) { transaction(txid: $txid) { txid date links bankChange { kind date amount { number currency } heardAt } } }",
+  "variables": { "txid": "YOUR_TXID_HERE" }
 }
 JSON
 ```

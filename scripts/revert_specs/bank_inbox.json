@@ -109,7 +109,7 @@
   },
   "BI-R18-a-booking-not-remembered": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "            inbox.note_booked(identifier);\n",
+    "old": "            inbox.note_booked(identifier, (date, Some(waiting_amount)));\n",
     "new": "",
     "runs": [["-p", "gl-node", "--bin", "gl-node", "one_transaction_twice_in_a_call_is_booked_once"]]
   },

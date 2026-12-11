@@ -694,13 +694,25 @@ pub(super) async fn synchronize_bank(
         // to it come to whichever fetch runs (008): taken here too, before the
         // page's place at Plaid is stored, or they would never come again.
         let taken = match plaid.open_inbox().await {
-            Ok(mut open) => open
-                .inbox
-                .update(|contents| {
+            Ok(mut open) => {
+                let booked =
+                    super::bank_inbox::booked_on_page(ledger, &suspense, &held, &open.inbox, &page)
+                        .await;
+                let heard_at =
+                    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                let taken = open.inbox.update(|contents| {
+                    contents.note_bank_changes(
+                        &item_identifier,
+                        page.added.iter().chain(&page.modified),
+                        &page.removed,
+                        |identifier| booked.get(identifier).copied(),
+                        &heard_at,
+                    );
                     contents
                         .take_plaid_changes(page.added.iter().chain(&page.modified), &page.removed)
-                })
-                .map_err(PlaidError::from),
+                });
+                taken.map_err(PlaidError::from)
+            }
             Err(error) => Err(error),
         };
         match taken {
@@ -761,7 +773,8 @@ pub(super) async fn held_imports(
     let records = read_model.with_link_prefix(ledger::corrections::BANK_LINK_PREFIX);
     let mut held: HashMap<String, HeldImport> = HashMap::new();
     // The links a record in the books carries: any other is a deleted
-    // entry's. The date and the amount are a version's: an edit keeps them.
+    // entry's. The date and the amount are a version's: an edit keeps them,
+    // posting again needn't (014 unit 4b), so the counted record's are taken.
     let mut in_the_books = HashSet::new();
     for indexed in records {
         let transaction = &indexed.transaction;
@@ -773,24 +786,43 @@ pub(super) async fn held_imports(
             if counted {
                 in_the_books.insert(link);
             }
-            let amount = transaction
-                .postings
-                .iter()
-                .find(|posting| posting.account != suspense)
-                .and_then(|posting| posting.amount.as_ref())
-                .map(|amount| amount.number);
-            held.entry(link.clone()).or_insert_with(|| HeldImport {
+            let amount = bank_amount(transaction, suspense);
+            let this = HeldImport {
                 date: transaction.date,
                 amount,
                 version: indexed.transaction_identifier.clone(),
                 deleted: true,
-            });
+            };
+            match held.entry(link.clone()) {
+                std::collections::hash_map::Entry::Vacant(vacant) => {
+                    vacant.insert(this);
+                }
+                std::collections::hash_map::Entry::Occupied(mut occupied) => {
+                    if counted {
+                        occupied.insert(this);
+                    }
+                }
+            }
         }
     }
     for (link, held) in &mut held {
         held.deleted = !in_the_books.contains(link);
     }
     held
+}
+
+/// The amount of an imported entry's bank line: its first line not on the
+/// suspense account.
+pub(super) fn bank_amount(
+    transaction: &ledger::model::Transaction,
+    suspense: &str,
+) -> Option<rust_decimal::Decimal> {
+    let line = transaction
+        .postings
+        .iter()
+        .find(|posting| posting.account != suspense);
+    line.and_then(|posting| posting.amount.as_ref())
+        .map(|amount| amount.number)
 }
 
 /// A sync that cannot go on: an error while nothing is stored (the next sync

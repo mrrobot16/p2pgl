@@ -133,6 +133,48 @@ fn note(
     notes.push(note);
 }
 
+/// What the books have of each transaction `page` sends or removes, deleted
+/// or not (014 unit 4b): what
+/// [`crate::bank_inbox::InboxContents::note_bank_changes`] compares with. One
+/// booked since `held` was read is as booked; a deleted entry's is its
+/// version deleted, which is what goes back. `inbox` is held: the books are
+/// read after it, as a reconcile does.
+pub(super) async fn booked_on_page(
+    ledger: &SharedLedger,
+    suspense: &str,
+    held: &HashMap<String, HeldImport>,
+    inbox: &crate::bank_inbox::BankInbox,
+    page: &crate::plaid::Page,
+) -> HashMap<String, crate::bank_inbox::BookedAs> {
+    let sent = page.added.iter().chain(&page.modified);
+    let sent = sent.map(|transaction| transaction.transaction_identifier.as_str());
+    let mut booked = HashMap::new();
+    let mut deleted = Vec::new();
+    for identifier in sent.chain(page.removed.iter().map(String::as_str)) {
+        if let Some(lately) = inbox.booked_as(identifier) {
+            booked.insert(identifier.to_owned(), lately);
+        } else if let Some(entry) = held.get(&import_link(identifier)) {
+            booked.insert(identifier.to_owned(), (entry.date, entry.amount));
+            if entry.deleted {
+                deleted.push((identifier, entry.version.as_str()));
+            }
+        }
+    }
+    if !deleted.is_empty() {
+        let ledger = ledger.read().await;
+        let read_model = ledger.read_model();
+        for (identifier, version) in deleted {
+            let Some(entry) = read_model.deleted_entry(version) else {
+                continue;
+            };
+            let transaction = &entry.version.transaction;
+            let amount = super::plaid::bank_amount(transaction, suspense);
+            booked.insert(identifier.to_owned(), (transaction.date, amount));
+        }
+    }
+    booked
+}
+
 /// Fetch what Plaid has for bank `item_id` since the last fetch — by either
 /// `fetchBankTransactions` or `syncBank`: they share the bank's place at
 /// Plaid, and one runs at a time (`SYNC_IN_PROGRESS`) — into the inbox.
@@ -201,6 +243,8 @@ pub(super) async fn fetch_bank_transactions(
                 }
             };
             let inbox = &mut open.inbox;
+            let suspense = plaid.suspense_account();
+            let booked = booked_on_page(ledger, suspense, &held, inbox, &page).await;
             let mut counts = fetch.clone();
             let booked_lately: std::collections::HashSet<String> = page
                 .added
@@ -211,7 +255,16 @@ pub(super) async fn fetch_bank_transactions(
                 .map(str::to_owned)
                 .collect();
             let written = inbox.update(|contents| {
-                // First, Plaid's changes to what already waits — sent again or
+                // What the bank did to what the books hold (014 unit 4b),
+                // shown on its entry until a person deletes it.
+                contents.note_bank_changes(
+                    &item_identifier,
+                    page.added.iter().chain(&page.modified),
+                    &page.removed,
+                    |identifier| booked.get(identifier).copied(),
+                    &now,
+                );
+                // Then, Plaid's changes to what already waits — sent again or
                 // modified, as it is now; removed, dropped — so what follows
                 // only adds what is new.
                 let (updated, dropped) = contents
@@ -900,6 +953,7 @@ async fn classify_one(
     };
     // Every account the entry needs, for a refusal that names each not open.
     let date = waiting.date;
+    let waiting_amount = waiting.amount;
     let mut needed = vec![bank_account.clone()];
     needed.extend(other_side.iter().map(|line| line.account.clone()));
     let given = |text: Option<String>, plaid: Option<String>| match text {
@@ -956,7 +1010,7 @@ async fn classify_one(
     };
     match booked {
         Ok(appended) => {
-            inbox.note_booked(identifier);
+            inbox.note_booked(identifier, (date, Some(waiting_amount)));
             leave(identifier);
             if appended.already_existed {
                 // The very same entry was in the books already: nothing new
