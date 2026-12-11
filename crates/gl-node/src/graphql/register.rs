@@ -78,6 +78,7 @@ fn row(account: &str, line: &RegisterLine<'_>) -> RegisterRow {
         other_accounts: other_accounts.into_iter().map(str::to_owned).collect(),
         entry_metadata: shown_metadata(&transaction.metadata),
         line_metadata: shown_metadata(&posting.metadata),
+        links: transaction.links.clone(),
     }
 }
 

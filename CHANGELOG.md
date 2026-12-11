@@ -67,6 +67,15 @@ break compatibility.
   before isn't heard again (the bank sends it once): deleted later, its
   transaction goes back to the bank inbox. README *Entries from the bank
   feed*.
+- **What the UI needs around corrections** (014 unit 4c, the UI's review).
+  `Posting.totalPrice` marks a total price (`@@`), which an edit keeps only as
+  it is (`TOTAL_PRICE`). `BREAKS_BALANCE_ASSERTION` gives the assertion's
+  account and date as fields: `assertionAccount` and `assertionDate` in an
+  edit's error, and on `TransactionDeletion`. `RegisterRow.bankChange` shows
+  what the bank did, as on `Transaction`. `journal` and
+  `journalPage(bankChanged: true)` list the entries the bank changed or
+  withdrew, and `bankInbox { bankChanged }` counts them. README *Edited and
+  deleted entries*, *Entries from the bank feed*.
 - **What became of an entry** (014 unit 3), for any key. `entryHistory`, by any
   version's txid: its versions, and who changed it and when. `deletedEntries`:
   the latest deleted first. `journal` and `journalPage` take

@@ -479,3 +479,82 @@ async fn a_history_lists_the_latest_hundred() {
     assert_eq!(versions[99]["txid"], version, "{body}");
     assert_eq!(changes[99]["to"], version, "{body}");
 }
+
+/// What the form needs to say before Save (014 unit 4c, the UI's review): a
+/// line's price is marked as a total (`@@`) or not, and a change that would
+/// break a `balance` names its account and date as fields, on an edit (in the
+/// error's extensions) and on a delete.
+///
+/// Bug-catch: CO-R150 (a total price shown as a unit price), CO-R151 (the
+/// edit's assertion not given), CO-R152 (the delete's).
+#[tokio::test]
+async fn a_total_price_and_a_broken_assertion_are_said_as_fields() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("ledger.bean");
+    std::fs::write(
+        &path,
+        "2024-01-01 open Assets:Cash\n2024-01-01 open Assets:Euros\n\
+         2024-01-01 open Expenses:Food\n\
+         \n2024-03-01 * \"Bought\"\n  Assets:Euros  100 EUR @@ 110 USD\n  Assets:Cash  -110 USD\n\
+         \n2024-03-01 * \"Changed\"\n  Assets:Euros  10 EUR @ 1.1 USD\n  Assets:Cash  -11 USD\n\
+         \n2024-03-02 * \"Lunch\"\n  Expenses:Food  10 USD\n  Assets:Cash  -10 USD\n\
+         \n2024-03-03 balance Assets:Cash  -131 USD\n",
+    )
+    .expect("written");
+    let service =
+        ledger::service::LedgerService::boot(&path, "test-node".to_owned()).expect("booted");
+    let ledger: SharedLedger = Arc::new(tokio::sync::RwLock::new(service));
+    let (schema, _) = schema(&ledger, None);
+    let body = run(
+        &schema,
+        "{ journal { txid narration postings { totalPrice } } }",
+        json!({}),
+    )
+    .await;
+    let entries = body["data"]["journal"].as_array();
+    let entries = entries.unwrap_or_else(|| panic!("{body}"));
+    let mut marked: Vec<Value> = entries
+        .iter()
+        .map(|entry| json!([entry["narration"], entry["postings"]]))
+        .collect();
+    marked.sort_by_key(ToString::to_string);
+    let line = |total: bool| json!({ "totalPrice": total });
+    assert_eq!(
+        marked,
+        [
+            json!(["Bought", [line(true), line(false)]]),
+            json!(["Changed", [line(false), line(false)]]),
+            json!(["Lunch", [line(false), line(false)]]),
+        ]
+    );
+    let lunch = entries.iter().find(|entry| entry["narration"] == "Lunch");
+    let lunch = lunch.expect("lunch")["txid"].clone();
+    let more = json!({
+        "date": "2024-03-02",
+        "narration": "Lunch",
+        "postings": [
+            { "account": "Expenses:Food", "amount": { "number": "20", "currency": "USD" } },
+            { "account": "Assets:Cash" },
+        ],
+    });
+    let body = run(&schema, EDIT, json!({ "txid": lunch, "input": more })).await;
+    let extensions = &body["errors"][0]["extensions"];
+    let said = json!([
+        extensions["code"],
+        extensions["assertionAccount"],
+        extensions["assertionDate"]
+    ]);
+    let assertion = json!(["BREAKS_BALANCE_ASSERTION", "Assets:Cash", "2024-03-03"]);
+    assert_eq!(said, assertion, "{body}");
+    let delete = "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items) \
+        { ok code assertionAccount assertionDate } }";
+    let body = run(&schema, delete, json!({ "items": [{ "txid": lunch }] })).await;
+    let deletion = &body["data"]["deleteTransactions"][0];
+    let said = json!([
+        deletion["code"],
+        deletion["assertionAccount"],
+        deletion["assertionDate"]
+    ]);
+    assert_eq!(said, assertion, "{body}");
+    assert_eq!(deletion["ok"], false);
+}

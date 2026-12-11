@@ -2508,8 +2508,8 @@ mutation { deleteTransactions(items: [{ txid: "…", excludeFromInbox: false }])
 | `NOT_EDITABLE` | the txid is a reversal |
 | `BANK_LINE_CHANGED` | an edit of an entry from the bank feed changes its date, its `plaid-` link, or the bank's line, which stays first with its account and amount; or an edit puts a `plaid-` link on another entry |
 | `BANK_NOT_CONNECTED` | a delete of an entry from the bank feed, on the server with the company's banks, where no bank maps the bank's account now: it couldn't go back to the inbox. Map the account again, or delete it with `excludeFromInbox` |
-| `BREAKS_BALANCE_ASSERTION` | a `balance` in the `.bean` that is right now would no longer be; the message names the account and the date. One already wrong doesn't stop a change |
-| `TOTAL_PRICE` | a line with a total price (`@@`) comes back with another amount or price, or twice, or is taken out while another line's price changes. The API shows 110 USD for 100 EUR as it shows 110 USD for each, so the node can't tell which is meant. Delete the entry and enter it again |
+| `BREAKS_BALANCE_ASSERTION` | a `balance` in the `.bean` that is right now would no longer be. Its account and date are `assertionAccount` and `assertionDate`: beside `code` in an edit's error, and on each refused delete. One already wrong doesn't stop a change |
+| `TOTAL_PRICE` | a line with a total price (`@@`, `Posting.totalPrice`) comes back priced with another amount or price, or twice; a line with a price is changed or added while a `@@` line is taken out; or a changed or new line repeats a `@@` line's price and cost. The API shows 110 USD for 100 EUR as it shows 110 USD for each, so the node can't tell which is meant. Keep a `@@` line exactly as it is, or delete the entry and enter it again |
 | `ENTRY_DELETED` | `appendTransaction` with the very content of an entry deleted since, its `ui-id` included: a late retry |
 
 `appendTransaction` with the content of an entry's old version answers
@@ -2630,9 +2630,12 @@ change by themselves: the entry stays as it was booked, and
 the bank's `date` and `amount` now, or `REMOVED`; `heardAt` is when the
 server with the banks heard it, at a `fetchBankTransactions` or a `syncBank`.
 Only that server knows: elsewhere, and on an entry the bank did neither to,
-it is null. It shows on the entry's current version, through edits, and goes
-once the bank sends the transaction as the books have it again. To follow
-the bank, delete the entry:
+it is null. It shows on the entry's current version, through edits, and on
+its register rows (`RegisterRow.bankChange`), and goes once the bank sends
+the transaction as the books have it again. `journal` and
+`journalPage(bankChanged: true)` list those entries, and
+`bankInbox { bankChanged }` counts them, for a note such as "3 posted
+transactions changed at your bank". To follow the bank, delete the entry:
 
 - **Changed:** its transaction goes back to the inbox as the bank has it now,
   and booked from there, the books take the bank's date and amount. It is

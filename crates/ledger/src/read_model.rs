@@ -1899,7 +1899,9 @@ fn page_of<'a>(
 /// entries carrying it; with `link_prefix`, those with a link that starts
 /// with it (unit 5b: the bank feed's `plaid-`); with `from` and `to`, those
 /// dated between them, inclusive; with `account`, those with a line on it.
-/// With `include_corrected` (014), old versions and reversals too.
+/// With `include_corrected` (014), old versions and reversals too. With
+/// `any_link` (014 unit 4c), only the entries in the books carrying one of
+/// those links, whatever `include_corrected`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JournalFilter<'a> {
     pub account: Option<&'a str>,
@@ -1908,6 +1910,7 @@ pub struct JournalFilter<'a> {
     pub link: Option<&'a str>,
     pub link_prefix: Option<&'a str>,
     pub include_corrected: bool,
+    pub any_link: Option<&'a HashSet<String>>,
 }
 
 /// A page of the journal and how many entries its filter matches before
@@ -1930,6 +1933,13 @@ impl JournalFilter<'_> {
                     .links
                     .iter()
                     .any(|carried| carried.starts_with(prefix))
+            })
+            && self.any_link.is_none_or(|links| {
+                indexed.counted
+                    && transaction
+                        .links
+                        .iter()
+                        .any(|carried| links.contains(carried))
             })
             && self.from.is_none_or(|from| transaction.date >= from)
             && self.to.is_none_or(|to| transaction.date <= to)

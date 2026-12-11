@@ -132,7 +132,7 @@ to commit. The commit hash is filled in once the maintainer has committed.
   A fetch and a sync don't put deletes back first. After going back to 0.9.0
   and up again, a transaction Plaid removed since its delete comes back once
   (for unit 5's *To 0.10.0*).
-- **Commit:** 83dd815 (on 593239a).
+- **Commit:** 00af8db (on 593239a).
 
 ## 2026-12-09 — Unit 4b: what the bank does after it is booked
 
@@ -167,4 +167,29 @@ to commit. The commit hash is filled in once the maintainer has committed.
   - Tests that compare with the books forget the booking, as a restart does.
 - **Departures from the plan:** none in what the bank's word does. The
   fetch's *needs review* notes on booked transactions stay as they were.
+- **Commit:** 2824a90 (on 00af8db).
+
+## 2026-12-11 — Unit 4c: the UI's review of 0.10.0
+
+- **What changed:** what the UI session asked for after reading 0.10.0 on
+  main (`plan.md` *Unit 4c, as built*):
+  - `editTransaction`'s schema text no longer says entries from the bank feed
+    can't be edited.
+  - `RegisterRow.bankChange`, as on `Transaction`.
+  - `journal` and `journalPage(bankChanged: true)` list the entries the bank
+    changed or withdrew, and `bankInbox { bankChanged }` counts them. The
+    ledger's journal filter has `any_link` for it.
+  - `Posting.totalPrice` marks a `@@` line; the README's `TOTAL_PRICE` row
+    gives every case.
+  - `BREAKS_BALANCE_ASSERTION` gives `assertionAccount` and `assertionDate`,
+    in an edit's error and on `TransactionDeletion`.
+- **The review** found nothing serious. Fixed: `bankChange` read an entry's
+  first `plaid-` link only, while the list matched any of them; both now
+  take any. Three wordings corrected.
+- **Gate:** `scripts/gate.sh` — 1,958 passed, 0 failed, 0 ignored (expected).
+- **Revert checks:** `scripts/revert_specs/corrections.json`:
+  - CO-R146 to R153 are new, and bite.
+  - CO-R137, and WU-R123 and WU-R141 in `web_ui_api.json`, were
+    re-anchored, and bite.
+- **Departures from the plan:** none; the plan had no unit 4c.
 - **Commit:** —

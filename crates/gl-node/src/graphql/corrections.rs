@@ -15,7 +15,7 @@ use security::signing::{SignableMessage, SignatureProvider};
 use super::broadcast::TransactionBroadcast;
 use super::mutation::{entered_by, entry_from, gossip_after_unlock, service_error_to_graphql};
 use super::query::{clamp_journal_limit, clamp_journal_offset, transaction_to_graphql};
-use super::scalars::TransactionIdentifier;
+use super::scalars::{DateScalar, TransactionIdentifier};
 use super::types::{name_of, AppendedTransaction, Transaction};
 use super::{inputs, SharedLedger};
 use crate::ledger_commit::{
@@ -76,6 +76,11 @@ pub struct TransactionDeletion {
     /// For an entry from the bank feed that was deleted, what became of its
     /// bank transaction; null for any other.
     pub bank_outcome: Option<BankOutcome>,
+    /// With `BREAKS_BALANCE_ASSERTION`, the account of the `balance` it would
+    /// break (unit 4c).
+    pub assertion_account: Option<String>,
+    /// With `BREAKS_BALANCE_ASSERTION`, that `balance`'s date.
+    pub assertion_date: Option<DateScalar>,
 }
 
 /// The most versions, and the most changes, one `entryHistory` lists.
@@ -406,6 +411,8 @@ pub(super) async fn delete_transactions(
                 ),
                 current_transaction_identifier: None,
                 bank_outcome: None,
+                assertion_account: None,
+                assertion_date: None,
             };
         };
         let refusal = outcome.err();
@@ -416,6 +423,13 @@ pub(super) async fn delete_transactions(
             (true, false) if banks.is_some() => Some(BankOutcome::InInbox),
             (true, false) => Some(BankOutcome::WaitingForBankServer),
         };
+        let assertion = match &refusal {
+            Some(ServiceError::BreaksBalanceAssertion { account, date }) => {
+                Some((account.clone(), DateScalar(*date)))
+            }
+            _ => None,
+        };
+        let (assertion_account, assertion_date) = assertion.unzip();
         TransactionDeletion {
             transaction_identifier: item.transaction_identifier.clone(),
             ok: refusal.is_none(),
@@ -426,6 +440,8 @@ pub(super) async fn delete_transactions(
                 _ => None,
             },
             bank_outcome,
+            assertion_account,
+            assertion_date,
         }
     });
     Ok(deletions.collect())

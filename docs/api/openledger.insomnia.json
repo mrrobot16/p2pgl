@@ -734,7 +734,7 @@
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"operationName\":\"BankChange\",\"query\":\"query BankChange($txid: TxId!) { transaction(txid: $txid) { txid date links bankChange { kind date amount { number currency } heardAt } } }\",\"variables\":{\"txid\":\"YOUR_TXID_HERE\"}}"
+        "text": "{\"operationName\":\"BankChange\",\"query\":\"query BankChange($txid: TxId!) { transaction(txid: $txid) { txid date links bankChange { kind date amount { number currency } heardAt } } journalPage(bankChanged: true, newestFirst: true) { total entries { txid date payee bankChange { kind } } } bankInbox { bankChanged } }\",\"variables\":{\"txid\":\"YOUR_TXID_HERE\"}}"
       },
       "headers": [
         {

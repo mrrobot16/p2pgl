@@ -224,6 +224,20 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+Every entry the bank changed or withdrew, and how many, for the bank
+transactions screen:
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "{ journalPage(bankChanged: true, newestFirst: true) { total entries { txid date payee bankChange { kind date amount { number currency } } } } bankInbox { bankChanged } }"
+}
+JSON
+```
+
 ## What became of an entry
 
 By the txid of any of its versions.

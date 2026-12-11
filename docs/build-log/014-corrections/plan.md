@@ -252,6 +252,29 @@ As built:
 - **Bank changes read for a delete** are read when the delete is written; a
   withdrawal heard a moment later is not seen by it.
 
+### Unit 4c, as built (2026-12-11)
+
+The UI session read 0.10.0 on main against its editing screens and asked for
+four things before the tag, and the schema's text was found stale; the
+maintainer took all of them:
+
+- **The schema's text:** `editTransaction` said an entry from the bank feed
+  can't be edited. It now says what the README says: kept bank line, else
+  `BANK_LINE_CHANGED`; only a reversal is `NOT_EDITABLE`.
+- **`RegisterRow.bankChange`,** as on `Transaction`, from the same published
+  copy, so a register page stays one request.
+- **The entries the bank changed:** `journal` and
+  `journalPage(bankChanged: true)` keep the entries in the books carrying a
+  link the bank changed or withdrew, whatever `includeCorrected`; and
+  `bankInbox { bankChanged }` counts them, the same filter, only when asked
+  for. The ledger's journal filter has `any_link` for it.
+- **`Posting.totalPrice`,** so the form knows a `@@` line before Save. The
+  README's `TOTAL_PRICE` row now gives every case: such a line changed or
+  repeated, and a priced line changed or added while one is taken out.
+- **`BREAKS_BALANCE_ASSERTION`'s account and date as fields:**
+  `assertionAccount` and `assertionDate`, in an edit's error extensions and on
+  `TransactionDeletion`. The message stays.
+
 ## What the UI session asked for (2026-12-08)
 - **Costs and prices (step 2):** the API can't tell `@` from `@@`, and has no
   cost date. A line sent back with the account, amount, cost and price the API
@@ -290,7 +313,7 @@ As built:
    `includeCorrected`.
 4. **The bank feed:** 4a the bank line kept, back to the inbox, excluded,
    posting again; 4b Plaid's later changes (`bankChange`,
-   `REMOVED_BY_BANK`).
+   `REMOVED_BY_BANK`); 4c the UI's review of 0.10.0.
 5. **Several servers, and the release:** three real nodes, a conflict and a
    restart; measured on 120,000 entries; `docs/OPERATIONS.md` *To 0.10.0*
    (every server of a company upgraded before the first edit; going back to

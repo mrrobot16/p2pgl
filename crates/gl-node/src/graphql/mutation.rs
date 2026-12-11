@@ -69,10 +69,14 @@ impl MutationRoot {
     ///
     /// Refused as `appendTransaction` is, and with `NO_SUCH_TRANSACTION`;
     /// `NOT_CURRENT`, the entry was changed since, with `currentTxid` beside
-    /// the code (null: deleted); `NOT_EDITABLE`, a reversal, and for now an
-    /// entry from the bank feed; `BREAKS_BALANCE_ASSERTION`, a `balance` that
-    /// is right now would not be; `TOTAL_PRICE`, a total price (`@@`) not sent
-    /// back as it was. A write key.
+    /// the code (null: deleted); `NOT_EDITABLE`, a reversal;
+    /// `BANK_LINE_CHANGED`, an entry from the bank feed whose date, `plaid-`
+    /// link or bank line (its first, `bankLine`) is changed, or a `plaid-`
+    /// link put on another entry;
+    /// `BREAKS_BALANCE_ASSERTION`, a `balance` that is right now would not be,
+    /// with `assertionAccount` and `assertionDate` beside the code;
+    /// `TOTAL_PRICE`, a total price (`@@`, `totalPrice`) not sent back as it
+    /// was. A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn edit_transaction(
         &self,
@@ -87,7 +91,8 @@ impl MutationRoot {
     /// in the order given. Nothing in the `.bean` is removed: each entry is
     /// reversed, on its date. Refused with `NO_SUCH_TRANSACTION`,
     /// `NOT_CURRENT`, `NOT_EDITABLE` or `BREAKS_BALANCE_ASSERTION`, as
-    /// `editTransaction`. A write key.
+    /// `editTransaction`, and an entry from the bank feed with
+    /// `BANK_NOT_CONNECTED`. A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn delete_transactions(
         &self,
@@ -753,6 +758,11 @@ pub(super) fn service_error_to_graphql(error: ServiceError) -> async_graphql::Er
         // 014: what to load instead; null for an entry deleted since.
         if let ServiceError::NotCurrent { current } = &error {
             extension.set("currentTxid", current.clone());
+        }
+        // 014 unit 4c: the assertion it would break.
+        if let ServiceError::BreaksBalanceAssertion { account, date } = &error {
+            extension.set("assertionAccount", account.clone());
+            extension.set("assertionDate", date.to_string());
         }
     })
 }

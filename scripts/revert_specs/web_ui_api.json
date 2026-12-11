@@ -1775,8 +1775,8 @@
   },
   "WU-R123-journal-page-unweighed": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "    /// total always matches the page. Weighed like `journal`. Any key.\n    #[graphql(complexity = \"journal_complexity(limit, child_complexity)\")]\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
-    "new": "    /// total always matches the page. Weighed like `journal`. Any key.\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
+    "old": "    /// total always matches the page. Weighed like `journal`. Any key.\n    /// `bankChanged`'s total is what `bankInbox { bankChanged }` counts.\n    #[graphql(complexity = \"journal_complexity(limit, child_complexity)\")]\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
+    "new": "    /// total always matches the page. Weighed like `journal`. Any key.\n    /// `bankChanged`'s total is what `bankInbox { bankChanged }` counts.\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
     "runs": [
       [
         "-p",
@@ -2025,8 +2025,8 @@
   },
   "WU-R141-journal-drops-link-prefix": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "            link_prefix,\n            include_corrected,\n        };\n        // M-45: postings are the bulk",
-    "new": "            link_prefix: link_prefix.filter(|_| false),\n            include_corrected,\n        };\n        // M-45: postings are the bulk",
+    "old": "            link_prefix,\n            include_corrected,\n            bank_changed,\n        };\n        // M-45: postings are the bulk",
+    "new": "            link_prefix: link_prefix.filter(|_| false),\n            include_corrected,\n            bank_changed,\n        };\n        // M-45: postings are the bulk",
     "runs": [
       [
         "-p",

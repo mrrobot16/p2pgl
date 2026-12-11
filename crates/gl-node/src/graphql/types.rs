@@ -15,7 +15,11 @@ pub struct Posting {
     pub account: String,
     pub amount: Amount,
     pub cost: Option<Amount>,
+    /// The price: per unit (`@`), or for the whole line when `totalPrice`.
     pub price: Option<Amount>,
+    /// Whether `price` is the line's total (`@@`), not per unit (014 unit
+    /// 4c). An edit keeps such a line only exactly as it is (`TOTAL_PRICE`).
+    pub total_price: bool,
     /// Every key of the line, sorted by key (011 unit 4).
     pub metadata: Vec<MetadataEntry>,
     /// Whether it is the bank's line of an entry from the bank feed (014
@@ -83,31 +87,44 @@ impl Transaction {
         if !self.current {
             return None;
         }
-        let plaid = context.data_opt::<std::sync::Arc<crate::plaid::PlaidService>>()?;
-        let identifier = self
-            .links
-            .iter()
-            .find_map(|link| link.strip_prefix(ledger::corrections::BANK_LINK_PREFIX))?;
-        let changes = plaid.bank_changes();
-        let change = changes.get(identifier)?;
-        Some(match &change.transaction {
-            Some(transaction) => BankChange {
-                kind: BankChangeKind::Changed,
-                date: Some(DateScalar(transaction.date)),
-                amount: Some(Amount {
-                    number: DecimalScalar(transaction.amount),
-                    currency: transaction.currency.clone(),
-                }),
-                heard_at: change.heard_at.clone(),
-            },
-            None => BankChange {
-                kind: BankChangeKind::Removed,
-                date: None,
-                amount: None,
-                heard_at: change.heard_at.clone(),
-            },
-        })
+        bank_change_of(context, &self.links)
     }
+}
+
+/// What the bank did to the transaction of an entry carrying `links` (014
+/// unit 4b), as the server with the banks heard it.
+fn bank_change_of(context: &Context<'_>, links: &[String]) -> Option<BankChange> {
+    let plaid = context.data_opt::<std::sync::Arc<crate::plaid::PlaidService>>()?;
+    bank_change_in(&plaid.bank_changes(), links)
+}
+
+/// What `changes` holds of the first of `links` the bank changed or withdrew:
+/// of any of them, as `journal(bankChanged: true)` lists an entry (unit 4c).
+pub(super) fn bank_change_in(
+    changes: &crate::bank_inbox::BankChanges,
+    links: &[String],
+) -> Option<BankChange> {
+    let change = links.iter().find_map(|link| {
+        let identifier = link.strip_prefix(ledger::corrections::BANK_LINK_PREFIX)?;
+        changes.get(identifier)
+    })?;
+    Some(match &change.transaction {
+        Some(transaction) => BankChange {
+            kind: BankChangeKind::Changed,
+            date: Some(DateScalar(transaction.date)),
+            amount: Some(Amount {
+                number: DecimalScalar(transaction.amount),
+                currency: transaction.currency.clone(),
+            }),
+            heard_at: change.heard_at.clone(),
+        },
+        None => BankChange {
+            kind: BankChangeKind::Removed,
+            date: None,
+            amount: None,
+            heard_at: change.heard_at.clone(),
+        },
+    })
 }
 
 /// What the bank did to a booked transaction (014 unit 4b).
@@ -217,6 +234,7 @@ pub struct MetadataMatch {
 /// One line of the account, with the account's balance just after it (011
 /// unit 6).
 #[derive(SimpleObject, Debug, Clone)]
+#[graphql(complex)]
 pub struct RegisterRow {
     /// The account this row is a line of: the one asked for, or with
     /// `subaccounts` (011 unit 6b) one under it.
@@ -255,6 +273,18 @@ pub struct RegisterRow {
     pub entry_metadata: Vec<MetadataEntry>,
     /// This line's metadata, as on `Posting`.
     pub line_metadata: Vec<MetadataEntry>,
+    /// The entry's links, for `bankChange`.
+    #[graphql(skip)]
+    pub links: Vec<String>,
+}
+
+#[ComplexObject]
+impl RegisterRow {
+    /// What the bank did to the entry's transaction after it was booked, as
+    /// `Transaction.bankChange` says (014 unit 4c).
+    async fn bank_change(&self, context: &Context<'_>) -> Option<BankChange> {
+        bank_change_of(context, &self.links)
+    }
 }
 
 /// A page of `journal` and how many entries its filters match (011 unit

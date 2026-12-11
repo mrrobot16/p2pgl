@@ -662,3 +662,75 @@ async fn a_withdrawn_entry_is_settled_with_no_bank_mapped() {
     let inbox = crate::bank_inbox::BankInbox::open(fixture._directory.path()).expect("an inbox");
     assert_eq!(inbox.contents().returned.len(), 1);
 }
+
+/// The entries the bank changed show it on their register rows too, and are
+/// listed and counted (014 unit 4c, the UI's review): `journalPage(bankChanged:
+/// true)` the current versions only, through an edit, and
+/// `bankInbox { bankChanged }` as many.
+///
+/// Bug-catch: CO-R146 (no badge on a register row), CO-R147 (the filter not
+/// applied), CO-R148 (an old version listed), CO-R149 (not counted).
+#[tokio::test]
+async fn bank_changes_show_on_register_rows_and_are_listed() {
+    let fixture = waiting().await;
+    let first = book(&fixture).await;
+    let listed = async |fixture: &Fixture| {
+        let query = r#"{ journalPage(bankChanged: true, includeCorrected: true)
+            { total entries { txid } } bankInbox { bankChanged } }"#;
+        let body = run(&fixture.schema, Role::Write, query).await;
+        let page = &body["data"]["journalPage"];
+        let entries = page["entries"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{body}"));
+        let entries: Vec<&Value> = entries.iter().map(|entry| &entry["txid"]).collect();
+        json!([
+            page["total"],
+            entries,
+            body["data"]["bankInbox"]["bankChanged"]
+        ])
+    };
+    assert_eq!(listed(&fixture).await, json!([0, [], 0]));
+    bank_sends(&fixture, 15.5, "2026-11-02").await;
+    assert_eq!(listed(&fixture).await, json!([1, [first], 1]));
+
+    let edit = format!(
+        r#"mutation {{ editTransaction(txid: "{first}", input: {{ date: "2026-11-01",
+        payee: "Corner Shop", links: ["plaid-t1"], postings: [{{ account: "Assets:Bank:Checking",
+        amount: {{ number: "-12.34", currency: "USD" }} }},
+        {{ account: "Expenses:Uncategorized" }}] }}) {{ txid }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &edit).await;
+    let edited = body["data"]["editTransaction"]["txid"].as_str();
+    let edited = edited.unwrap_or_else(|| panic!("{body}")).to_owned();
+    assert_eq!(listed(&fixture).await, json!([1, [edited], 1]));
+    let register = r#"{ register(account: "Assets:Bank:Checking") { txid bankChange { kind } } }"#;
+    let body = run(&fixture.schema, Role::Write, register).await;
+    let rows = body["data"]["register"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{body}"));
+    let row = rows.iter().find(|row| row["txid"] == edited.as_str());
+    let row = row.unwrap_or_else(|| panic!("{body}"));
+    assert_eq!(row["bankChange"], json!({ "kind": "CHANGED" }));
+}
+
+/// An entry with two `plaid-` links shows what the bank did to either, as
+/// `journal(bankChanged: true)` lists it by either (unit 4c, the review).
+///
+/// Bug-catch: CO-R153 (only the first link looked at).
+#[test]
+fn an_entry_shows_what_the_bank_did_to_any_of_its_links() {
+    let mut changes = crate::bank_inbox::BankChanges::new();
+    let withdrawn = crate::bank_inbox::BankChange {
+        transaction: None,
+        heard_at: "2026-12-01T10:00:00Z".to_owned(),
+    };
+    changes.insert("b".to_owned(), withdrawn);
+    let links = [
+        "invoice-1".to_owned(),
+        "plaid-a".to_owned(),
+        "plaid-b".to_owned(),
+    ];
+    let change = crate::graphql::types::bank_change_in(&changes, &links);
+    let kind = change.map(|change| change.kind);
+    assert_eq!(kind, Some(crate::graphql::types::BankChangeKind::Removed));
+}

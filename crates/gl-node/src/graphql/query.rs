@@ -437,7 +437,10 @@ impl QueryRoot {
     /// place within a day (014).
     ///
     /// The entries as they are now; with `includeCorrected`, every record:
-    /// their old versions and the reversals too, `current: false`.
+    /// their old versions and the reversals too, `current: false`. With
+    /// `bankChanged` (014 unit 4c), only the entries the bank changed or
+    /// withdrew since they were booked, as `bankChange` says: none on a server
+    /// without the company's banks.
     ///
     /// Weighted by the page it returns, not as one flat scan (M-45); see
     /// [`journal_complexity`].
@@ -453,6 +456,7 @@ impl QueryRoot {
         link_prefix: Option<String>,
         #[graphql(default)] newest_first: bool,
         #[graphql(default)] include_corrected: bool,
+        #[graphql(default)] bank_changed: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> Vec<Transaction> {
@@ -463,6 +467,7 @@ impl QueryRoot {
             link,
             link_prefix,
             include_corrected,
+            bank_changed,
         };
         // M-45: postings are the bulk of a row (up to 1,000 each), so they
         // are materialized only when the query selects them. The weight
@@ -476,6 +481,7 @@ impl QueryRoot {
     /// `journal`'s page and how many entries its filters match before
     /// `limit` and `offset` (011 unit 13), from one read of the books, so the
     /// total always matches the page. Weighed like `journal`. Any key.
+    /// `bankChanged`'s total is what `bankInbox { bankChanged }` counts.
     #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
     #[allow(clippy::too_many_arguments)]
     async fn journal_page(
@@ -488,6 +494,7 @@ impl QueryRoot {
         link_prefix: Option<String>,
         #[graphql(default)] newest_first: bool,
         #[graphql(default)] include_corrected: bool,
+        #[graphql(default)] bank_changed: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> super::types::JournalPage {
@@ -498,6 +505,7 @@ impl QueryRoot {
             link,
             link_prefix,
             include_corrected,
+            bank_changed,
         };
         // M-45, as `journal`: postings only when selected.
         let with_postings = context
@@ -1154,6 +1162,10 @@ fn posting_to_graphql(posting: &ledger::model::Posting) -> Posting {
             }),
         metadata: shown_metadata(&posting.metadata),
         bank_line: false,
+        total_price: matches!(
+            posting.price,
+            Some(ledger::model::PriceSpecification::Total(_))
+        ),
     }
 }
 
@@ -1201,6 +1213,20 @@ struct JournalArguments {
     link: Option<String>,
     link_prefix: Option<String>,
     include_corrected: bool,
+    bank_changed: bool,
+}
+
+/// The `plaid-` links of the entries the bank changed or withdrew since they
+/// were booked (014 unit 4c): none on a server without the company's banks.
+pub(super) fn bank_changed_links(context: &Context<'_>) -> std::collections::HashSet<String> {
+    let Some(plaid) = context.data_opt::<std::sync::Arc<crate::plaid::PlaidService>>() else {
+        return std::collections::HashSet::new();
+    };
+    let changes = plaid.bank_changes();
+    let links = changes
+        .keys()
+        .map(|identifier| super::plaid::import_link(identifier));
+    links.collect()
 }
 
 /// The page of the journal `filter` keeps and how many entries it matches,
@@ -1220,6 +1246,7 @@ async fn journal_page(
             total: 0,
         };
     };
+    let bank_changed = filter.bank_changed.then(|| bank_changed_links(context));
     let service = ledger.read().await;
     let page = service.read_model().journal_page(
         &ledger::read_model::JournalFilter {
@@ -1235,6 +1262,7 @@ async fn journal_page(
                 .as_deref()
                 .map(|prefix| prefix.strip_prefix('^').unwrap_or(prefix)),
             include_corrected: filter.include_corrected,
+            any_link: bank_changed.as_ref(),
         },
         newest_first,
         clamp_journal_limit(limit),

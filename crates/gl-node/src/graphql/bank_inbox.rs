@@ -94,6 +94,10 @@ pub struct BankInboxPage {
     /// An account with none waiting is not listed. By `itemId`, then
     /// `accountId`.
     pub waiting_by_account: Vec<InboxAccountCount>,
+    /// How many entries in the books the bank changed or withdrew since they
+    /// were booked (014 unit 4c), of every bank: `journalPage(bankChanged:
+    /// true)`'s total. Counted only when asked for.
+    pub bank_changed: usize,
 }
 
 /// How many transactions wait in one bank account (011 unit 2d).
@@ -463,6 +467,24 @@ pub(super) async fn bank_inbox(
         (first.date, &first.transaction_identifier)
             .cmp(&(second.date, &second.transaction_identifier))
     });
+    let bank_changed = if context.look_ahead().field("bankChanged").exists() {
+        let links = super::query::bank_changed_links(context);
+        if links.is_empty() {
+            0
+        } else {
+            let filter = ledger::read_model::JournalFilter {
+                any_link: Some(&links),
+                ..ledger::read_model::JournalFilter::default()
+            };
+            let service = ledger(context)?.read().await;
+            service
+                .read_model()
+                .journal_page(&filter, false, 0, 0)
+                .total
+        }
+    } else {
+        0
+    };
     let total = waiting.len();
     let transactions = waiting
         .into_iter()
@@ -474,6 +496,7 @@ pub(super) async fn bank_inbox(
         total,
         transactions,
         waiting_by_account,
+        bank_changed,
     })
 }
 

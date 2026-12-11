@@ -1918,8 +1918,8 @@
   },
   "CO-R137-shown-on-an-old-version": {
     "file": "crates/gl-node/src/graphql/types.rs",
-    "old": "        if !self.current {\n            return None;\n        }\n        let plaid",
-    "new": "        let plaid",
+    "old": "        if !self.current {\n            return None;\n        }\n        bank_change_of(context, &self.links)",
+    "new": "        bank_change_of(context, &self.links)",
     "runs": [
       [
         "-p",
@@ -2039,6 +2039,118 @@
         "--bin",
         "gl-node",
         "what_the_bank_did_is_noted_published_and_kept"
+      ]
+    ]
+  },
+  "CO-R146-no-badge-on-a-register-row": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        links: transaction.links.clone(),",
+    "new": "        links: Vec::new(),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "bank_changes_show_on_register_rows_and_are_listed"
+      ]
+    ]
+  },
+  "CO-R147-the-bank-changed-filter-not-applied": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "            any_link: bank_changed.as_ref(),",
+    "new": "            any_link: None,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "bank_changes_show_on_register_rows_and_are_listed"
+      ]
+    ]
+  },
+  "CO-R148-an-old-version-listed-as-bank-changed": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            && self.any_link.is_none_or(|links| {\n                indexed.counted\n                    && transaction",
+    "new": "            && self.any_link.is_none_or(|links| {\n                transaction",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "bank_changes_show_on_register_rows_and_are_listed"
+      ]
+    ]
+  },
+  "CO-R149-bank-changed-not-counted": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": ".field(\"bankChanged\").exists()",
+    "new": ".field(\"notAsked\").exists()",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "bank_changes_show_on_register_rows_and_are_listed"
+      ]
+    ]
+  },
+  "CO-R150-a-total-price-shown-as-a-unit-price": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        total_price: matches!(\n            posting.price,\n            Some(ledger::model::PriceSpecification::Total(_))\n        ),",
+    "new": "        total_price: false,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_total_price_and_a_broken_assertion_are_said_as_fields"
+      ]
+    ]
+  },
+  "CO-R151-the-edits-assertion-not-given": {
+    "file": "crates/gl-node/src/graphql/mutation.rs",
+    "old": "            extension.set(\"assertionAccount\", account.clone());\n            extension.set(\"assertionDate\", date.to_string());\n",
+    "new": "            let _ = (account, date);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_total_price_and_a_broken_assertion_are_said_as_fields"
+      ]
+    ]
+  },
+  "CO-R152-the-deletes-assertion-not-given": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "assertion.unzip();",
+    "new": "None::<(String, DateScalar)>.unzip();",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_total_price_and_a_broken_assertion_are_said_as_fields"
+      ]
+    ]
+  },
+  "CO-R153-only-the-first-link-looked-at": {
+    "file": "crates/gl-node/src/graphql/types.rs",
+    "old": "    let change = links.iter().find_map(|link| {\n        let identifier = link.strip_prefix(ledger::corrections::BANK_LINK_PREFIX)?;\n        changes.get(identifier)\n    })?;",
+    "new": "    let identifier = links\n        .iter()\n        .find_map(|link| link.strip_prefix(ledger::corrections::BANK_LINK_PREFIX))?;\n    let change = changes.get(identifier)?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_entry_shows_what_the_bank_did_to_any_of_its_links"
       ]
     ]
   }
