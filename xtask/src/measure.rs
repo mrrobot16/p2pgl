@@ -24,13 +24,19 @@ N-1 ledger folders, waits until every ledger answers, and reports:
   stop     seconds from SIGTERM to exit (every ledger compacts on the way out)
 
 Usage:
-  scripts/measure_ledgers.sh [--ledgers N] [--p2p] [--entries N] [--binary PATH]
+  scripts/measure_ledgers.sh [--ledgers N] [--p2p] [--entries N [--edits N]] [--binary PATH]
   scripts/measure_ledgers.sh --mesh [--ledgers N]   two nodes, each ledger meshed with its pair
 
 --p2p gives every ledger its own mesh and P2P endpoint (signing on, relays
 off, a random UDP port each), as production ledgers have; without it every
 ledger runs with P2P and signing off. --entries N types N transactions into
-every ledger's .bean before boot (P2P off only). HTTP and every mesh stay on
+every ledger's .bean before boot (P2P off only), and adds the time of three
+reads on the config file's ledger: a journal page, a register and a year's
+income statement. --edits N (014) then makes N corrections there through the
+API, an edit and a delete in turn, and restarts the node: it adds the time of
+the corrections, the memory after them, and the restart's boot, memory and
+reads. Without --edits a release before 0.10.0 is measured the same way
+(--binary), for comparison. HTTP and every mesh stay on
 loopback, but each P2P endpoint is the production one: it binds all interfaces
 and asks the network's gateway for a port mapping (UPnP / NAT-PMP / PCP), so
 --p2p and --mesh send those probes to the LAN (an outbound firewall such as
@@ -42,6 +48,7 @@ struct Options {
     ledgers: usize,
     peer_to_peer: bool,
     entries: usize,
+    edits: usize,
     mesh: bool,
     binary: PathBuf,
 }
@@ -51,6 +58,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
         ledgers: 100,
         peer_to_peer: false,
         entries: 0,
+        edits: 0,
         mesh: false,
         binary: crate::repository_root().join("target/release/gl-node"),
     };
@@ -73,6 +81,11 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
                     .parse()
                     .map_err(|_| "--entries takes a number")?
             }
+            "--edits" => {
+                options.edits = value("--edits")?
+                    .parse()
+                    .map_err(|_| "--edits takes a number")?
+            }
             // Made absolute here: the node runs in its own work directory.
             "--binary" => {
                 let raw = PathBuf::from(value("--binary")?);
@@ -92,6 +105,12 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
     }
     if options.ledgers == 0 {
         return Err("--ledgers must be at least 1".to_owned());
+    }
+    if options.edits > options.entries {
+        return Err("--edits corrects typed entries: give --entries at least as many".to_owned());
+    }
+    if options.edits > 0 && options.mesh {
+        return Err("--edits is for one node, not --mesh".to_owned());
     }
     Ok(options)
 }
@@ -336,7 +355,12 @@ struct Node {
 
 impl Node {
     fn start(binary: &Path, home: &Path, key: &str) -> Result<Node, String> {
-        let log = fs::File::create(home.join("node.log")).map_err(|error| error.to_string())?;
+        Node::start_logging(binary, home, key, "node.log")
+    }
+
+    /// Started with its output in `log`, in `home`.
+    fn start_logging(binary: &Path, home: &Path, key: &str, log: &str) -> Result<Node, String> {
+        let log = fs::File::create(home.join(log)).map_err(|error| error.to_string())?;
         let child = Command::new(binary)
             .current_dir(home)
             .env("GL_NODE_CONFIG", home.join("gl-node.config.json"))
@@ -395,28 +419,26 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 }
 
 /// Wait until every path answers 200 (with `key`), the node still running.
+/// A failure names the node's `log`.
 fn wait_for(
     node: &mut Node,
     port: u16,
     paths: &[String],
     key: &str,
-    home: &Path,
+    log: &Path,
     limit: Duration,
 ) -> Result<(), String> {
     let deadline = Instant::now() + limit;
     let mut pending: Vec<&String> = paths.iter().collect();
     while !pending.is_empty() {
         if !node.running() {
-            return Err(format!(
-                "gl-node exited during boot; see {}/node.log",
-                home.display()
-            ));
+            return Err(format!("gl-node exited during boot; see {}", log.display()));
         }
         if Instant::now() > deadline {
             return Err(format!(
-                "not every ledger answered within {} s; see {}/node.log",
+                "not every ledger answered within {} s; see {}",
                 limit.as_secs(),
-                home.display()
+                log.display()
             ));
         }
         pending.retain(|path| !answers(port, path, key));
@@ -524,6 +546,10 @@ fn run_one(options: &Options) -> Result<(), String> {
             "port": port,
             "auth": { "enabled": true, "apiKey": "" },
             "trustedProxies": ["127.0.0.1"],
+            "allowedHosts": ["127.0.0.1"],
+            // The operator key makes every request: its limit at the most,
+            // so --edits measures the node, not the rate limit.
+            "http": { "rateLimit": { "perKey": 6000 } },
         });
         if let (Some(fields), Some(extra)) = (
             configuration.as_object_mut(),
@@ -561,13 +587,18 @@ fn run_one(options: &Options) -> Result<(), String> {
             port,
             &paths,
             &key,
-            work,
+            &work.join("node.log"),
             Duration::from_secs(600),
         )?;
         let boot = started.elapsed();
         let process_identifier = node.child.id();
         let resident_booted = resident_kibibytes(process_identifier);
         let files = open_files(process_identifier);
+        let reads_booted = if options.entries > 0 {
+            Some(time_reads(port, &key, READS_CLIENTS)?)
+        } else {
+            None
+        };
 
         let write_started = Instant::now();
         for (index, name) in std::iter::once("default".to_owned())
@@ -584,25 +615,79 @@ fn run_one(options: &Options) -> Result<(), String> {
         }
         let write = write_started.elapsed();
         let resident_written = resident_kibibytes(process_identifier);
+        let corrected = if options.edits > 0 {
+            let started = Instant::now();
+            let made = correct(port, &key, options.edits)?;
+            Some((
+                made,
+                started.elapsed(),
+                resident_kibibytes(process_identifier),
+            ))
+        } else {
+            None
+        };
 
         let stop_started = Instant::now();
         let code = node.stop(Duration::from_secs(300))?;
         let stop = stop_started.elapsed();
-        println!(
-            "{}",
-            python_json(&[
-                ("ledgers", json!(options.ledgers)),
-                ("entries_per_ledger", json!(options.entries)),
-                ("p2p", json!(options.peer_to_peer)),
-                ("boot_seconds", json!(round(boot))),
-                ("rss_mib_booted", json!(mebibytes(resident_booted))),
-                ("rss_mib_after_writes", json!(mebibytes(resident_written))),
-                ("open_files", json!(files)),
-                ("write_seconds", json!(round(write))),
-                ("stop_seconds", json!(round(stop))),
-                ("exit_code", json!(code)),
-            ])
-        );
+        let mut fields = vec![
+            ("ledgers", json!(options.ledgers)),
+            ("entries_per_ledger", json!(options.entries)),
+            ("p2p", json!(options.peer_to_peer)),
+            ("boot_seconds", json!(round(boot))),
+            ("rss_mib_booted", json!(mebibytes(resident_booted))),
+            ("rss_mib_after_writes", json!(mebibytes(resident_written))),
+            ("open_files", json!(files)),
+            ("write_seconds", json!(round(write))),
+            ("stop_seconds", json!(round(stop))),
+            ("exit_code", json!(code)),
+        ];
+        if let Some(reads) = reads_booted {
+            fields.extend(read_fields("", reads));
+        }
+        if let Some(((edited, deleted), took, resident)) = corrected {
+            if code != 0 {
+                println!("{}", python_json(&fields));
+                return Err(format!(
+                    "gl-node exited {code}; see {}/node.log",
+                    work.display()
+                ));
+            }
+            let restarted = Instant::now();
+            let mut node = Node::start_logging(&options.binary, work, &key, "node-restarted.log")?;
+            wait_for(
+                &mut node,
+                port,
+                &paths,
+                &key,
+                &work.join("node-restarted.log"),
+                Duration::from_secs(600),
+            )?;
+            let boot_restarted = restarted.elapsed();
+            let resident_restarted = resident_kibibytes(node.child.id());
+            let reads = time_reads(port, &key, READS_CLIENTS + 10)?;
+            let code_restarted = node.stop(Duration::from_secs(300))?;
+            fields.extend([
+                ("edits", json!(edited)),
+                ("deletes", json!(deleted)),
+                ("corrections_seconds", json!(round(took))),
+                ("rss_mib_after_corrections", json!(mebibytes(resident))),
+                ("restart_boot_seconds", json!(round(boot_restarted))),
+                ("rss_mib_restarted", json!(mebibytes(resident_restarted))),
+            ]);
+            fields.extend(read_fields("restarted_", reads));
+            fields.push(("restarted_exit_code", json!(code_restarted)));
+            println!("{}", python_json(&fields));
+            return if code_restarted == 0 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "gl-node exited {code_restarted} after the restart; see {}/node-restarted.log",
+                    work.display()
+                ))
+            };
+        }
+        println!("{}", python_json(&fields));
         if code == 0 {
             Ok(())
         } else {
@@ -612,6 +697,100 @@ fn run_one(options: &Options) -> Result<(), String> {
             ))
         }
     })
+}
+
+/// The first simulated client of the timed reads, past every ledger's writer.
+const READS_CLIENTS: usize = 1_000_000;
+
+/// The first simulated client of the corrections, one per request.
+const CORRECTION_CLIENTS: usize = 2_000_000;
+
+/// The reads a person makes most, on the config file's ledger, in seconds:
+/// a journal page, a register (newest first) and a year's income statement.
+/// Each simulated client from `first_client` on reads once.
+fn time_reads(port: u16, key: &str, first_client: usize) -> Result<[f64; 3], String> {
+    let queries = [
+        "{ journalPage(limit: 100) { total entries { txid } } }",
+        r#"{ register(account: "Assets:Bank", limit: 100) { account } }"#,
+        r#"{ incomeStatement(from: "2025-01-01", to: "2025-12-31") { net { number currency } } }"#,
+    ];
+    let mut seconds = [0.0; 3];
+    for (index, query) in queries.iter().enumerate() {
+        let started = Instant::now();
+        graphql(port, "/graphql", key, query, &client(first_client + index))?;
+        seconds[index] = round(started.elapsed());
+    }
+    Ok(seconds)
+}
+
+fn read_fields(prefix: &str, seconds: [f64; 3]) -> Vec<(&'static str, Value)> {
+    let names: [&'static str; 3] = if prefix.is_empty() {
+        ["journal_page_seconds", "register_seconds", "report_seconds"]
+    } else {
+        [
+            "restarted_journal_page_seconds",
+            "restarted_register_seconds",
+            "restarted_report_seconds",
+        ]
+    };
+    names
+        .into_iter()
+        .zip(seconds.map(|second| json!(second)))
+        .collect()
+}
+
+/// `count` corrections on the config file's ledger, one request each: the
+/// first `count` typed entries, edited and deleted in turn. Answers how many
+/// of each.
+fn correct(port: u16, key: &str, count: usize) -> Result<(usize, usize), String> {
+    let mut entries = Vec::new();
+    while entries.len() < count {
+        let page = graphql(
+            port,
+            "/graphql",
+            key,
+            &format!(
+                "{{ journalPage(account: \"Expenses:Supplies\", limit: 100, offset: {}) {{ entries {{ txid date }} }} }}",
+                entries.len()
+            ),
+            &client(CORRECTION_CLIENTS + entries.len()),
+        )?;
+        let found = page["journalPage"]["entries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if found.is_empty() {
+            return Err(format!("only {} entries to correct", entries.len()));
+        }
+        entries.extend(found);
+    }
+    entries.truncate(count);
+    let (mut edited, mut deleted) = (0, 0);
+    for (index, entry) in entries.iter().enumerate() {
+        let transaction_identifier = entry["txid"].as_str().ok_or("an entry without a txid")?;
+        let date = entry["date"].as_str().ok_or("an entry without a date")?;
+        let caller = client(CORRECTION_CLIENTS + count + index);
+        if index % 2 == 0 {
+            let query = format!(
+                r#"mutation {{ editTransaction(txid: "{transaction_identifier}", input: {{ date: "{date}",
+                payee: "Supplier", narration: "Corrected {index}", postings: [
+                {{ account: "Expenses:Supplies", amount: {{ number: "1.00", currency: "USD" }} }},
+                {{ account: "Assets:Bank" }}] }}) {{ txid }} }}"#
+            );
+            graphql(port, "/graphql", key, &query, &caller)?;
+            edited += 1;
+        } else {
+            let query = format!(
+                r#"mutation {{ deleteTransactions(items: [{{ txid: "{transaction_identifier}" }}]) {{ ok code }} }}"#
+            );
+            let answer = graphql(port, "/graphql", key, &query, &caller)?;
+            if answer["deleteTransactions"][0]["ok"] != json!(true) {
+                return Err(format!("{transaction_identifier} not deleted: {answer}"));
+            }
+            deleted += 1;
+        }
+    }
+    Ok((edited, deleted))
 }
 
 #[cfg(unix)]
@@ -746,6 +925,7 @@ fn run_mesh(options: &Options) -> Result<(), String> {
                     "port": side.port,
                     "auth": { "enabled": true, "apiKey": "" },
                     "trustedProxies": ["127.0.0.1"],
+                    "allowedHosts": ["127.0.0.1"],
                     "signing": { "enabled": true },
                     "p2p": peer_to_peer_section(side, 0, peer),
                 }),
@@ -800,7 +980,7 @@ fn run_mesh(options: &Options) -> Result<(), String> {
                 side.port,
                 &paths,
                 &side.key,
-                &side.home,
+                &side.home.join("node.log"),
                 Duration::from_secs(120),
             )?;
         }
@@ -917,6 +1097,34 @@ mod tests {
         for bad in ["--p2pp", "--ledgers", "--ledgers ten", "--ledgers 0"] {
             assert!(parse(&arguments(bad)).is_err(), "{bad}");
         }
+    }
+
+    /// `--edits` corrects typed entries on one node: it needs `--entries` at
+    /// least as many, and is refused with `--mesh`.
+    ///
+    /// Bug-catch: accept `--edits 1000` without entries and the measurement
+    /// boots a node only to fail on its first correction, instead of at once.
+    #[test]
+    fn edits_need_as_many_typed_entries() {
+        let arguments =
+            |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_owned).collect() };
+        let options =
+            parse(&arguments("--ledgers 1 --entries 120000 --edits 1000")).expect("parses");
+        assert_eq!((options.entries, options.edits), (120_000, 1_000));
+        for bad in [
+            "--edits 10",
+            "--entries 5 --edits 6",
+            "--mesh --entries 9 --edits 9",
+            "--edits ten",
+        ] {
+            assert!(parse(&arguments(bad)).is_err(), "{bad}");
+        }
+        // The corrections' clients stay distinct addresses past every read's.
+        assert_ne!(client(READS_CLIENTS + 2), client(CORRECTION_CLIENTS));
+        assert_ne!(
+            client(CORRECTION_CLIENTS + 240_000),
+            client(CORRECTION_CLIENTS + 239_999)
+        );
     }
 
     /// Each simulated client is a distinct address, and the UDP ports chosen

@@ -275,6 +275,30 @@ maintainer took all of them:
   `assertionAccount` and `assertionDate`, in an edit's error extensions and on
   `TransactionDeletion`. The message stays.
 
+## Unit 5, as built (2026-12-12)
+
+- **Three real servers** (`shipped_binary.rs`,
+  `servers_settle_corrections_alike`, in every gate): one company on A, B
+  and C. An entry is edited on A with B and C stopped, then on B with A
+  stopped. Once all three are up, each shows the same books: one current
+  version of three, the same balance, `verify` ok. A delete on C reaches
+  every server, and B gives the same books after a restart. The join the
+  replication test made is shared with it.
+- **Measured** (`scripts/measure_ledgers.sh --edits N`, on `--entries`):
+  three timed reads (a journal page, a register, a year's income
+  statement) whenever entries are typed. `--edits` then makes N
+  corrections, an edit and a delete in turn, and restarts. On one ledger of
+  120,000 entries, 10 cores: boot 7.4–7.6 s (0.9.0: 7.4–7.8 s), about
+  1.1 GiB booted on both, the reads 0.2 s or less on both, 1,000
+  corrections in 33.4 s, and a restart in 4.7 s. The tool had stopped
+  working: a config with `trustedProxies` now needs `allowedHosts`. It
+  sets the operator key's limit to the most, 6,000 a minute.
+- **The upgrade rehearsal** edits and deletes after the upgrade. Then 0.9.0,
+  started on those files without the backup, keeps the balance and shows
+  five entries for two.
+- **The release:** 0.10.0 in `Cargo.toml` and the installer, the CHANGELOG's
+  heading, and `docs/OPERATIONS.md` *To 0.10.0*.
+
 ## What the UI session asked for (2026-12-08)
 - **Costs and prices (step 2):** the API can't tell `@` from `@@`, and has no
   cost date. A line sent back with the account, amount, cost and price the API

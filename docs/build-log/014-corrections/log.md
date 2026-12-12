@@ -192,4 +192,50 @@ to commit. The commit hash is filled in once the maintainer has committed.
   - CO-R137, and WU-R123 and WU-R141 in `web_ui_api.json`, were
     re-anchored, and bite.
 - **Departures from the plan:** none; the plan had no unit 4c.
+- **Commit:** 049b38e (on 2824a90).
+
+## 2026-12-12 — Unit 5: several servers, and the release
+
+- **What changed** (`plan.md` *Unit 5, as built*):
+  - Three real servers settle an edit made on each of two, and a delete on
+    a third, alike, after a restart too (`servers_settle_corrections_alike`,
+    every gate).
+  - `scripts/measure_ledgers.sh --edits N` times N corrections and a restart.
+    With `--entries`, it also times three reads. The tool works again: it
+    now sets `allowedHosts`.
+  - The upgrade rehearsal edits and deletes after the upgrade, and starts
+    0.9.0 on those files.
+  - 0.10.0: the version, the installer, the CHANGELOG heading and intro, and
+    `docs/OPERATIONS.md` *To 0.10.0*, with a sizing row.
+- **Measured,** one ledger of 120,000 entries, release build, 10 cores:
+
+  | | 0.9.0 | 0.10.0 |
+  |---|---|---|
+  | boot | 7.36, 7.77 s | 7.57, 7.35 s |
+  | memory booted | 1,108 MiB | 1,093–1,104 MiB |
+  | journal page, register, report | 0.03, 0.20, 0.04 s | 0.02, 0.19, 0.04 s |
+  | 1,000 corrections (500 edits, 500 deletes) | — | 33.4 s |
+  | restart after them | — | 4.72 s, 1,108 MiB |
+
+- **The upgrade rehearsal** passed against
+  `target/release-dist/0.9.0/gl-node-0.9.0-darwin-arm64`.
+- **The review** found nothing serious. Fixed:
+  - CO-R154 broke removing a version, not only the choice of one. It now
+    places each version by when that server first saw it, and A and B then
+    keep different versions.
+  - The test checks that one edit lost to the other.
+  - OPERATIONS: the boot times as measured. The rollback deletes `peerDetails`
+    left in a `ledger.json` or the config file, as README says. 0.9.0 drops
+    the inbox's two fields when it next writes the file, and the effect shows
+    back on 0.10.0.
+  - The tool names the restart's log and prints what it measured before an
+    error.
+- **Gate:** `scripts/gate.sh` — 1,960 passed, 0 failed, 0 ignored (expected).
+- **Revert checks:**
+  - CO-R154 (`corrections.json`): the current version chosen by when a
+    server first saw it. It bites: A keeps "Edited on B" and B "Edited on A".
+  - X-R11 (`tooling.json`): `--edits` without as many typed entries. It
+    bites.
+- **Departures from the plan:** the measurement is a tool option, not a
+  one-off. The rehearsal also starts 0.9.0 on the corrections' files.
 - **Commit:** —

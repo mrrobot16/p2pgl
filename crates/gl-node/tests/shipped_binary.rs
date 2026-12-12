@@ -1174,23 +1174,53 @@ fn free_datagram_ports(count: usize) -> Vec<u16> {
         .collect()
 }
 
-/// More servers join a company's mesh with invitations (005 step 5), on the
-/// shipped binary: node A adds `acme` in a mesh of its own and invites B; B
-/// joins and A accepts its reply; then B invites C, C joins, and A and B both
-/// accept C's reply (A taking it on stdin). An entry written on any one
-/// reaches the other two, all verifying — three nodes, each with its own key,
-/// over loopback.
-///
-/// Bug-catch: accept a reply without adding its node to the company's
-/// `bootstrapEndpointIds` and the accepting node refuses everything the new
-/// one sends; invite without the mesh's other servers and C refuses every
-/// record A wrote (it only knows B). Record no peer as heard from (011 unit
-/// 15) and A never says when it last heard from B.
-#[test]
-fn servers_join_a_company_and_all_of_them_replicate() {
-    let directories: Vec<tempfile::TempDir> = (0..3)
+/// `gl-node` with `arguments`, run beside `node` with `stdin` given: what it
+/// printed. It must succeed.
+fn run_gl_node(node: &Node, arguments: &[&str], stdin: Option<&str>) -> String {
+    use std::io::Write as _;
+    let mut child = node
+        .command(&node.binary)
+        .args(arguments)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run gl-node");
+    if let Some(line) = stdin {
+        writeln!(child.stdin.take().expect("stdin"), "{line}").expect("write stdin");
+    }
+    let output = child.wait_with_output().expect("gl-node");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "{arguments:?}: {stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout
+}
+
+/// The line of `text` that starts with `prefix`.
+fn line_with(text: &str, prefix: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| line.starts_with(prefix))
+        .unwrap_or_else(|| panic!("a {prefix} line in {text}"))
+        .to_owned()
+}
+
+/// Three empty folders for three servers.
+fn three_directories() -> Vec<tempfile::TempDir> {
+    (0..3)
         .map(|_| tempfile::tempdir().expect("tempdir"))
-        .collect();
+        .collect()
+}
+
+/// Three servers, a, b and c, each in one of `directories`, started and
+/// joined in company `acme` with invitations (005 step 5): A adds it in a
+/// mesh of its own and invites B; B joins and A accepts its reply; then B
+/// invites C, C joins, and A and B both accept C's reply (A taking it on
+/// stdin).
+fn three_servers_in_acme(directories: &[tempfile::TempDir]) -> Vec<Node> {
     let mut nodes: Vec<Node> = directories
         .iter()
         .map(|directory| {
@@ -1205,36 +1235,7 @@ fn servers_join_a_company_and_all_of_them_replicate() {
             .unwrap_or_else(|log| panic!("boot {label}: {log}"));
     }
     let (node_a, node_b, node_c) = (&nodes[0], &nodes[1], &nodes[2]);
-    let run_with = |node: &Node, arguments: &[&str], stdin: Option<&str>| {
-        use std::io::Write as _;
-        let mut child = node
-            .command(&node.binary)
-            .args(arguments)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("run gl-node");
-        if let Some(line) = stdin {
-            writeln!(child.stdin.take().expect("stdin"), "{line}").expect("write stdin");
-        }
-        let output = child.wait_with_output().expect("gl-node");
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        assert!(
-            output.status.success(),
-            "{arguments:?}: {stdout}{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        stdout
-    };
-    let run = |node: &Node, arguments: &[&str]| run_with(node, arguments, None);
-    let line_with = |text: &str, prefix: &str| {
-        text.lines()
-            .map(str::trim)
-            .find(|line| line.starts_with(prefix))
-            .unwrap_or_else(|| panic!("a {prefix} line in {text}"))
-            .to_owned()
-    };
+    let run = |node: &Node, arguments: &[&str]| run_gl_node(node, arguments, None);
     let ports = free_datagram_ports(3);
     let range = |port: u16| format!("{port}-{port}");
     let invite = |node: &Node| {
@@ -1270,21 +1271,61 @@ fn servers_join_a_company_and_all_of_them_replicate() {
     let reply_b = join(node_b, &invite(node_a), ports[1]);
     run(node_a, &["ledger", "accept", &reply_b]);
     let reply_c = join(node_c, &invite(node_b), ports[2]);
-    run_with(node_a, &["ledger", "accept", "-"], Some(&reply_c));
+    run_gl_node(node_a, &["ledger", "accept", "-"], Some(&reply_c));
     run(node_b, &["ledger", "accept", &reply_c]);
+    nodes
+}
 
-    let at = |node: &Node, query: &str| {
-        let body = json!({ "query": query }).to_string();
-        let (status, text) = http(
-            node.port,
-            "/ledgers/acme/graphql",
-            Some(&node.api_key),
-            Some(&body),
-        )
-        .expect("http");
-        assert_eq!(status, 200, "{text}");
-        serde_json::from_str::<Value>(&text).expect("JSON")
-    };
+/// `query` to company `acme` on `node`: its answer, which must be a 200.
+fn acme(node: &Node, query: &str) -> Value {
+    let body = json!({ "query": query }).to_string();
+    let (status, text) = http(
+        node.port,
+        "/ledgers/acme/graphql",
+        Some(&node.api_key),
+        Some(&body),
+    )
+    .expect("http");
+    assert_eq!(status, 200, "{text}");
+    serde_json::from_str::<Value>(&text).expect("JSON")
+}
+
+/// `query`'s answer on `node` once `holds` is true of it, within 90 s.
+fn once(node: &Node, query: &str, holds: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let answer = acme(node, query);
+        if holds(&answer) {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "never on the node on port {}: {query} gave {answer}",
+            node.port
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// More servers join a company's mesh with invitations (005 step 5), on the
+/// shipped binary: node A adds `acme` in a mesh of its own and invites B; B
+/// joins and A accepts its reply; then B invites C, C joins, and A and B both
+/// accept C's reply (A taking it on stdin). An entry written on any one
+/// reaches the other two, all verifying — three nodes, each with its own key,
+/// over loopback.
+///
+/// Bug-catch: accept a reply without adding its node to the company's
+/// `bootstrapEndpointIds` and the accepting node refuses everything the new
+/// one sends; invite without the mesh's other servers and C refuses every
+/// record A wrote (it only knows B). Record no peer as heard from (011 unit
+/// 15) and A never says when it last heard from B.
+#[test]
+fn servers_join_a_company_and_all_of_them_replicate() {
+    let directories = three_directories();
+    let mut nodes = three_servers_in_acme(&directories);
+    let (node_a, node_b, node_c) = (&nodes[0], &nodes[1], &nodes[2]);
+    let run = |node: &Node, arguments: &[&str]| run_gl_node(node, arguments, None);
+    let at = acme;
     let write = |node: &Node, date: &str, narration: &str| {
         let body = at(
             node,
@@ -1387,16 +1428,153 @@ fn servers_join_a_company_and_all_of_them_replicate() {
     }
 }
 
+/// 014 unit 5: corrections between real servers. Three servers share `acme`.
+/// An entry written on A reaches the others. A and B then each edit it while
+/// apart, the other servers stopped, so it has two versions made from one.
+/// Once all three run again, they settle on the same version, with the same
+/// books. C deletes it, every server shows it deleted, and B still does after
+/// a restart.
+///
+/// Bug-catch: CO-R154 (the current version chosen by when a server received
+/// it, so each server keeps another).
+#[test]
+fn servers_settle_corrections_alike() {
+    let directories = three_directories();
+    let mut nodes = three_servers_in_acme(&directories);
+    let change = |node: &Node, mutation: &str| {
+        let body = acme(node, mutation);
+        assert!(body.get("errors").is_none(), "{mutation}: {body}");
+        body
+    };
+    for account in ["Assets:Bank", "Expenses:Food"] {
+        change(
+            &nodes[0],
+            &format!(r#"mutation {{ openAccount(name: "{account}", date: "2026-01-01") }}"#),
+        );
+    }
+    let lunch = change(
+        &nodes[0],
+        r#"mutation { appendTransaction(input: { date: "2026-01-02", narration: "Lunch",
+            postings: [{ account: "Expenses:Food", amount: { number: "10", currency: "USD" } },
+            { account: "Assets:Bank" }] }) { txid } }"#,
+    );
+    let lunch = lunch["data"]["appendTransaction"]["txid"]
+        .as_str()
+        .expect("a txid")
+        .to_owned();
+    let has_lunch = |answer: &Value| {
+        answer["data"]["journal"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["narration"] == "Lunch"))
+    };
+    for node in &nodes[1..] {
+        once(node, "{ journal { narration } }", has_lunch);
+    }
+    let edit = |node: &Node, narration: &str, amount: &str| {
+        change(
+            node,
+            &format!(
+                r#"mutation {{ editTransaction(txid: "{lunch}", input: {{ date: "2026-01-02",
+                narration: "{narration}", postings: [{{ account: "Expenses:Food",
+                amount: {{ number: "{amount}", currency: "USD" }} }},
+                {{ account: "Assets:Bank" }}] }}) {{ txid }} }}"#
+            ),
+        );
+    };
+
+    // Two edits of one version, each made with the other server stopped.
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    assert_eq!(nodes[2].stop().code(), Some(0));
+    edit(&nodes[0], "Edited on A", "11");
+    assert_eq!(nodes[0].stop().code(), Some(0));
+    nodes[1]
+        .start("b-alone")
+        .unwrap_or_else(|log| panic!("boot b alone: {log}"));
+    edit(&nodes[1], "Edited on B", "12");
+    for (index, label) in [(0, "a-again"), (2, "c-again")] {
+        nodes[index]
+            .start(label)
+            .unwrap_or_else(|log| panic!("boot {label}: {log}"));
+    }
+    let books = format!(
+        r#"{{ journal {{ narration }} entryHistory(txid: "{lunch}") {{ currentTxid versionCount changes {{ kind applied }} }}
+        account(name: "Expenses:Food") {{ balances {{ number }} }} deletedEntries {{ total }}
+        verify {{ ok quarantined }} }}"#
+    );
+    let both_edits = |answer: &Value| answer["data"]["entryHistory"]["versionCount"] == 3;
+    let settled: Vec<Value> = nodes
+        .iter()
+        .map(|node| once(node, &books, both_edits)["data"].clone())
+        .collect();
+    assert_eq!(settled[0], settled[1], "A and B settled alike");
+    assert_eq!(settled[0], settled[2], "A and C settled alike");
+    let narrations = settled[0]["journal"].as_array().expect("a journal");
+    assert_eq!(narrations.len(), 1, "{settled:?}");
+    // The two edits were of one version, so one of them lost.
+    let lost = settled[0]["entryHistory"]["changes"]
+        .as_array()
+        .expect("changes")
+        .iter()
+        .filter(|change| change["applied"] == json!(false))
+        .count();
+    assert_eq!(lost, 1, "one edit lost to the other: {settled:?}");
+    let current = settled[0]["entryHistory"]["currentTxid"]
+        .as_str()
+        .expect("a current version")
+        .to_owned();
+    assert_eq!(
+        settled[0]["verify"],
+        json!({ "ok": true, "quarantined": [] })
+    );
+
+    // C deletes it, everywhere; B still has it deleted after a restart.
+    let deleted = change(
+        &nodes[2],
+        &format!(
+            r#"mutation {{ deleteTransactions(items: [{{ txid: "{current}" }}]) {{ ok code }} }}"#
+        ),
+    );
+    assert_eq!(
+        deleted["data"]["deleteTransactions"][0],
+        json!({ "ok": true, "code": null })
+    );
+    let gone = |answer: &Value| answer["data"]["deletedEntries"]["total"] == 1;
+    let after: Vec<Value> = nodes
+        .iter()
+        .map(|node| once(node, &books, gone)["data"].clone())
+        .collect();
+    assert_eq!(after[0], after[1]);
+    assert_eq!(after[0], after[2]);
+    assert_eq!(after[0]["journal"], json!([]));
+    assert_eq!(after[0]["entryHistory"]["currentTxid"], Value::Null);
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    nodes[1]
+        .start("b-restarted")
+        .unwrap_or_else(|log| panic!("boot b again: {log}"));
+    assert_eq!(
+        acme(&nodes[1], &books)["data"],
+        after[0],
+        "B after a restart"
+    );
+    for node in nodes.iter_mut() {
+        assert_eq!(node.stop().code(), Some(0));
+    }
+}
+
 /// The upgrade and rollback procedure of docs/OPERATIONS.md, from the previous
 /// release's binary (`GL_NODE_PREVIOUS_BINARY`) to this one: the previous
 /// version writes a ledger and a backup is taken; this version starts on those
-/// files with the balance unchanged and writes; the previous version starts on
-/// the restored backup with the pre-upgrade balance; and this version upgrades
-/// from there again. Skipped when the variable is unset — `release.sh
-/// --previous` sets it.
+/// files with the balance unchanged, writes, edits the entry made before the
+/// upgrade and deletes the one made after (014); the previous version, started
+/// on those files as they are, keeps the balance and shows the reversals as
+/// entries; the previous version starts on the restored backup with the
+/// pre-upgrade balance; and this version upgrades from there again. Skipped
+/// when the variable is unset — `release.sh --previous` sets it.
 ///
 /// Bug-catch: a release that cannot read the previous release's files, or
-/// writes files a restored backup does not undo, fails here before it ships.
+/// writes files a restored backup does not undo, or a correction the previous
+/// release cannot read (going back without the backup), fails here before it
+/// ships.
 #[test]
 fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     // Unset or empty (`release.sh` without `--previous`) means skip.
@@ -1428,7 +1606,11 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         r#"mutation { a1: openAccount(name: "Assets:Cash", date: "2024-01-01", currencies: ["USD"])
             a2: openAccount(name: "Income:Salary", date: "2024-01-01") }"#,
     );
-    post(&node, "2024-02-01", "Before the upgrade", "1000");
+    let before_upgrade = post(&node, "2024-02-01", "Before the upgrade", "1000")["data"]
+        ["appendTransaction"]["txid"]
+        .as_str()
+        .expect("txid")
+        .to_owned();
     assert_eq!(node.cash(), usd("1000"));
     assert_eq!(node.stop().code(), Some(0));
     std::fs::create_dir(&backup).expect("backup dir");
@@ -1444,8 +1626,50 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         .unwrap_or_else(|log| panic!("upgraded boot: {log}"));
     assert_eq!(node.cash(), usd("1000"), "the upgrade keeps the balance");
     node.assert_verified("after the upgrade");
-    post(&node, "2024-03-01", "After the upgrade", "500");
+    let after_upgrade = post(&node, "2024-03-01", "After the upgrade", "500")["data"]
+        ["appendTransaction"]["txid"]
+        .as_str()
+        .expect("txid")
+        .to_owned();
     assert_eq!(node.cash(), usd("1500"));
+    // A correction of each: the entry from before the upgrade edited, the one
+    // from after it deleted.
+    node.mutate(&format!(
+        r#"mutation {{ editTransaction(txid: "{before_upgrade}", input: {{ date: "2024-02-01",
+            narration: "Before the upgrade, edited", postings: [
+            {{ account: "Assets:Cash", amount: {{ number: "900", currency: "USD" }} }},
+            {{ account: "Income:Salary" }}] }}) {{ txid }} }}"#
+    ));
+    let deleted = node.mutate(&format!(
+        r#"mutation {{ deleteTransactions(items: [{{ txid: "{after_upgrade}" }}]) {{ ok code }} }}"#
+    ));
+    assert_eq!(
+        deleted["data"]["deleteTransactions"],
+        json!([{ "ok": true, "code": null }]),
+        "the delete after the upgrade"
+    );
+    assert_eq!(node.cash(), usd("900"), "the corrections after the upgrade");
+    node.assert_verified("after the corrections");
+    assert_eq!(node.stop().code(), Some(0));
+
+    // 2b. Going back without the backup: the previous release reads the
+    //     corrections' files with the balance kept, the reversals shown as
+    //     entries of their own (five entries where this release shows one).
+    node.binary = previous.clone();
+    node.start("previous-on-corrections")
+        .unwrap_or_else(|log| panic!("previous release on the corrections: {log}"));
+    assert_eq!(
+        node.cash(),
+        usd("900"),
+        "the previous release keeps the balance"
+    );
+    node.assert_verified("the previous release on the corrections");
+    let journal = node.graphql("{ journal { narration } }");
+    assert_eq!(
+        journal["data"]["journal"].as_array().map(Vec::len),
+        Some(5),
+        "two entries, a new version and two reversals: {journal}"
+    );
     assert_eq!(node.stop().code(), Some(0));
 
     // 3. Rollback: the previous release on the restored backup — the ledger

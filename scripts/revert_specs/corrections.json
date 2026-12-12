@@ -2153,5 +2153,19 @@
         "an_entry_shows_what_the_bank_did_to_any_of_its_links"
       ]
     ]
+  },
+  "CO-R154-the-current-version-chosen-by-arrival": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "    version.metadata.get(EDIT_ORDER)?.parse().ok()",
+    "new": "    static ARRIVALS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> = std::sync::LazyLock::new(Default::default);\n    let mut arrivals = ARRIVALS.lock().expect(\"arrivals\");\n    let next = arrivals.len() as u64;\n    Some(*arrivals.entry(format!(\"{version:?}\")).or_insert(next))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--test",
+        "shipped_binary",
+        "servers_settle_corrections_alike"
+      ]
+    ]
   }
 }

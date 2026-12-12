@@ -47,7 +47,7 @@ You'll see:
 ```
 INFO  loading configuration path=gl-node.config.json
 INFO  generated a new API key; clients send the file's contents as the X-Api-Key header (H-01) path=./data/api.key
-INFO  gl-node starting address=127.0.0.1:4000 version=0.9.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
+INFO  gl-node starting address=127.0.0.1:4000 version=0.10.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
 ```
 
 Every `/graphql` request needs that key in an `X-Api-Key` header — see [Using Auth](#using-auth). The first boot writes it to `./data/api.key` (readable by your account only); later boots read it back.
@@ -155,7 +155,7 @@ version, and nothing else (011 unit 8c):
 ```json
 {
   "status": "ok",
-  "version": "0.9.0"
+  "version": "0.10.0"
 }
 ```
 
@@ -169,7 +169,7 @@ curl -s -H "X-Api-Key: $GL_NODE_API_KEY" http://127.0.0.1:4000/health | jq .
   "status": "ok",
   "heads": 0,
   "peers": 0,
-  "version": "0.9.0",
+  "version": "0.10.0",
   "startAt": "2026-12-02T18:01:07.412Z",
   "finishedAt": "2026-12-02T18:01:09.880Z"
 }

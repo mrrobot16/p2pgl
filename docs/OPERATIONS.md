@@ -403,6 +403,41 @@ Roll back every node of the mesh, as you upgraded every node.
 Every release rehearses this upgrade and rollback from the previous release's
 binary, on one machine (`docs/RELEASE.md`).
 
+### To 0.10.0, the release with corrections (from 0.9.0)
+
+- **An installed server:** `openledger upgrade --version 0.10.0`. The
+  installer is unchanged since 0.9.0, so `--binary` alone works too.
+- **Upgrade every server of a company before anyone edits or deletes an
+  entry.** An edit or a delete adds ordinary transactions to the books (a
+  reversal, and the corrected entry), which 0.9.0 accepts from a peer. But
+  0.9.0 shows them as entries of their own: an edited entry is three entries
+  there, and a deleted one two. While the corrections follow one another its
+  balances stay right; when two servers change one entry before they sync,
+  0.10.0 keeps one change and 0.9.0 counts both, so its balances are wrong.
+- **One config key is added,** `p2p.peerDetails` in a company's `ledger.json`.
+  `setPeerDetails` writes it; nothing needs setting by hand.
+- **The bank server's `bank-inbox.json`** gains `returned` (the deletes of
+  entries from the bank feed it has handled, so each is handled once) and
+  `bankChanges` (what the bank later changed or withdrew). Nothing to do.
+- **Clients:** some unusual GraphQL is now refused (CHANGELOG *Breaking*):
+  `__typename` under an alias, a name over 128 bytes, query text over
+  256 KiB. The web UI's queries are well within these limits.
+- **Rolling back to 0.9.0:** follow *Rolling back* above, and restore the
+  backup taken before the upgrade. First, on each server, clear every peer's
+  details (`setPeerDetails`; clearing the last one removes the key), since
+  0.9.0 refuses a `ledger.json` with `p2p.peerDetails` and doesn't serve that
+  company. Then delete any `peerDetails` left in a `ledger.json` (a peer
+  taken off the list by hand leaves its details) and in the config file, the
+  `default` company's, which `setPeerDetails` doesn't change. Without the
+  backup, 0.9.0 does start on what 0.10.0 wrote: the balances are right, but
+  each correction shows as entries. And when 0.9.0 next writes the bank
+  inbox's file, it drops `returned` and `bankChanges`. After going back up to
+  0.10.0:
+  - a bank withdrawal heard before isn't heard again, since the bank sends it
+    once. Deleting that entry then puts its transaction back in the inbox;
+  - a transaction the bank removed since a delete comes back to the inbox
+    once.
+
 ### To 0.9.0 (from 0.8.0)
 
 - **An installed server:** `openledger upgrade --version 0.9.0`. The
@@ -854,6 +889,7 @@ is memory: every ledger's history lives in memory while the node runs.
 | Empty | about 1 MiB |
 | 10,000 entries | about 45 MiB |
 | 100,000 entries | about 450 MiB (estimated from the above) |
+| 120,000 entries, booted | about 1.1 GiB, the boot's share included (measured, 0.9.0 and 0.10.0 alike) |
 
 Booting adds memory that stays with the process: ledgers start in parallel, up
 to one per core, and each start uses about as much again as its ledger. On a
@@ -861,7 +897,10 @@ to one per core, and each start uses about as much again as its ledger. On a
 2 GiB server holds about 35 ledgers of 10,000 entries. These are measurements
 of one build on one machine
 (`docs/build-log/003-multi-ledger-node/notes/measurements.md`); check yours
-with `scripts/measure_ledgers.sh`.
+with `scripts/measure_ledgers.sh`. One ledger of 120,000 entries boots in
+7.4–7.8 s on 10 cores, 0.9.0 and 0.10.0 alike, and in 4.7 s when restarted
+after 1,000 corrections. An edit or a delete takes about 33 ms there. A journal page, a register and a year's income
+statement each answer in 0.2 s or less (014 unit 5, `--edits 1000`).
 
 - **Open files:** allow at least 4,096 (`ulimit -n`; systemd `LimitNOFILE`).
   A ledger with P2P uses about 5, and every HTTP connection one more.

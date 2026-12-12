@@ -7,6 +7,41 @@ break compatibility.
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-12
+
+Entries can be edited and deleted, from the app and on every server of a
+company, as in QuickBooks. Nothing in the books is changed or removed: a
+delete adds an entry that reverses the old one, and an edit adds that and
+the corrected entry. Lists and reports show each entry as it is now, and its
+history shows every version, who changed it and when. An entry from the bank
+feed can be edited, or deleted back to the bank inbox, and the books say when
+the bank later changed or withdrew one. Also: Profit and Loss by project or
+payee, and names for a company's other servers.
+
+**Status: pilot,** as 0.9.0. One change is under *Breaking*: some unusual
+GraphQL is now refused, which the web UI's queries never send. Everything
+else is additive for clients.
+
+**Upgrading:** from 0.9.0, `docs/OPERATIONS.md`, *To 0.10.0*. **Upgrade every
+server of a company before anyone edits or deletes an entry:** 0.9.0 shows a
+correction as entries of their own, and counts both of two servers' changes
+to one entry. With the installer, `openledger upgrade --version 0.10.0`. The
+installer is unchanged, so `--binary` alone works too.
+
+**Known limits.**
+
+- The 0.9.0 limits stand (below).
+- **Where two servers change one entry before they sync,** the node's own
+  `ledger.bean`, added up as plain Beancount, may be off for that entry. The
+  API, the reports and the download (`/ledgers/<name>/ledger.bean`) are
+  right.
+- **Not yet:** voiding an entry (keeping the row, at zero), restoring a
+  deleted entry, several changes as one with one undo, and closed periods.
+  An entry can be changed whatever its date. A line with a total price
+  (`@@`) can only be kept as it is.
+- **Measured** on one ledger of 120,000 entries (10 cores): boot, memory and
+  reads as 0.9.0's, and an edit or a delete in about 33 ms.
+
 ### Added
 
 - **The download opens with its title and currencies** (011 unit 24, the
