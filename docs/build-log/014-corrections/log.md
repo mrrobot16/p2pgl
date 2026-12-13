@@ -192,7 +192,7 @@ to commit. The commit hash is filled in once the maintainer has committed.
   - CO-R137, and WU-R123 and WU-R141 in `web_ui_api.json`, were
     re-anchored, and bite.
 - **Departures from the plan:** none; the plan had no unit 4c.
-- **Commit:** 049b38e (on 2824a90).
+- **Commit:** bad810b (on 2824a90).
 
 ## 2026-12-12 — Unit 5: several servers, and the release
 
@@ -238,4 +238,4 @@ to commit. The commit hash is filled in once the maintainer has committed.
     bites.
 - **Departures from the plan:** the measurement is a tool option, not a
   one-off. The rehearsal also starts 0.9.0 on the corrections' files.
-- **Commit:** —
+- **Commit:** 72030a7 (on bad810b), tagged v0.10.0.
