@@ -1,0 +1,224 @@
+# Plan: starting a company's books over (from intent.md, 2026-12-13)
+
+Status: draft (2026-12-13).
+
+## What a company's books are
+
+A company in `data/ledgers/<name>/` is its folder. Starting over replaces
+the **books**: the files that hold or depend on one history. The rest is
+the **company**, and stays.
+
+| | Books (archived, replaced) | Company (stays) |
+|---|---|---|
+| `ledger.bean` | the history | |
+| `ledger.bean.journal` | folded in when the ledger stops, so none is left | |
+| `bank-inbox.json` | the bank inbox | |
+| `iroh.secret` | this server's identity in that mesh | |
+| `ledger.json` | the p2p block and `auth.adminNodes` | every other setting |
+| `secrets.json` | the bank mappings of the time, without tokens (below) | the tokens, cursors and connections |
+
+Why each part goes with the books:
+
+- **A mesh is bound into every signature** (`p2p.meshId`, `config.rs`
+  `signature_domain()`): a `.bean` verifies only under its own `meshId`. So
+  the books carry their p2p block (`meshId`, `swarmTopic`,
+  `bootstrapEndpointIds`, `peerAddresses`, `joinFrom`, `peerDetails`), and
+  `auth.adminNodes`, which names that mesh's servers.
+- **One identity per mesh** (M-2, `ledger_runtime.rs`): one node id in two
+  meshes would tie them together. New books get a new `iroh.secret`; the
+  archive keeps the old one for a restore.
+- **Tokens never go into an archive** (007): a revoked token must not stay
+  on disk. The archive holds each connection's mappings only (account id,
+  ledger account, `importFrom`), as an entry of the company's encrypted
+  secret store, `archives/<id>/plaid/items/<item>/mappings`, deleted with
+  the archive.
+
+The listen port, the relay mode and the Plaid setting stay: the installer
+opened that port, and the new mesh uses it.
+
+## Archives
+
+`data/ledgers/<name>/archives/<YYYYMMDDTHHMMSSZ>-<kind>/`, where `<kind>` is
+the option, or `restore`:
+
+- `ledger.bean`, `bank-inbox.json` (if any), `iroh.secret`, `ledger.json` as
+  it was;
+- `archive.json`: the kind, when, `by` (the operator), the node id and
+  `meshId`, and counts (entries, accounts, people, bank connections).
+
+Made by `rename`s within the folder and an fsync of each directory, as
+`move_aside` does. Node-private (0600 files, 0700 folders), like the bank
+inbox. Never served as a ledger; ignored by `taken_ports` and by the
+conflict check, which look at served ledgers and `ledger.json` files at a
+folder's top.
+
+## Starting over
+
+`startLedgerOver(name, keep, confirmName)` on the node endpoint, under
+`NodeAdmin.busy`, like `removeLedger`:
+
+1. **Check, change nothing:** `name` is in `data/ledgers/` (`folder_name`
+   refuses `default`); `confirmName` equals `name` (`NAME_MISMATCH`); the
+   option is possible (below).
+2. **Read what is kept** from the running ledger: the people (the access
+   fold: user, name, role, `key-sha256`, `expires`, current grants only), the
+   label, the fiscal year start, the UI records of the kinds kept, and for
+   options 2–4 the accounts open now (earliest `open` date, the union of
+   their currencies, current metadata without `entered-by`, as
+   `clean_file_serialize` folds them).
+3. **Banks** (options 1, 3, 4, this server's connections): `disconnect`
+   each, Plaid `/item/remove` first, as `disconnectBank` does. One refused
+   stops here, `BANK_REMOVE_FAILED`, naming those already removed; the
+   books are not touched. Option 2 keeps them.
+4. **Stop** the ledger (`take`, `stop`: the journal is folded in, Plaid
+   closed).
+5. **Archive** the books (above), with a staging marker (`start-over.json`)
+   naming the step, so a crash is finished or undone at the next start.
+6. **New books:** a `ledger.json` with a new mesh (`meshId`, `swarmTopic` as
+   `new_mesh_settings` makes them, no peers, no `joinFrom`, no
+   `adminNodes`), a new `iroh.secret`; no `.bean` (boot makes an empty one).
+   Option 2: each connection's cursors forgotten, and an empty bank inbox.
+7. **Start** it (`ledger_runtime::start`, `serve`), then **write again** as
+   this server, through the service's own writers: each person's grant with
+   their user id and `key-sha256` (`record_access_event_staged`, `by:
+   operator`, a new nonce: their keys keep working, their user id, so `me`,
+   rate limits and `entered-by` stay theirs); the label; the fiscal year
+   start; the UI records kept; the accounts kept, one `open` each. One
+   commit.
+8. Remove the marker. Answer the archive's id, the new node id, and what was
+   kept and removed.
+
+| Option | Accounts | This server's bank connections | Bank inbox |
+|---|---|---|---|
+| `CLEAN_SLATE` | none | removed | empty |
+| `FETCH_AGAIN` | open ones kept | kept; cursors forgotten | empty, fetched again |
+| `KEEP_ACCOUNTS` | open ones kept | removed | empty |
+| `DROP_BANK_ACCOUNTS` | open ones kept, except those a connection maps | removed | empty |
+
+"Fetched again" reaches back as far as Plaid gives an item's history: the
+link token asks for no `days_requested`, so Plaid's default.
+
+## Restoring
+
+`restoreLedgerArchive(name, archive, confirmName)`:
+
+1. Check: the archive exists (`NO_SUCH_ARCHIVE`), `confirmName`; its
+   `meshId` isn't served by another ledger (`LEDGER_CONFLICT`); this server's
+   node id in the archive is among its `adminNodes`, when it has any and the
+   people differ (`NOT_AN_ADMIN_NODE`).
+2. Stop, and archive the current books (kind `restore`).
+3. Put back the archive's `.bean`, bank inbox, `iroh.secret`, and its p2p
+   block and `adminNodes` into the current `ledger.json`. The archive's
+   folder is then gone from the list: those books are current.
+4. Bank mappings: for each connection the company still has, with the same
+   item id, the archive's mappings put back and its cursors forgotten, so the
+   next fetch catches up (the books and the inbox skip what they hold).
+   Connections removed since stay removed.
+5. Start, and **add** what changed since, as this server: a grant for each
+   current person whose grant differs, a revoke for each person in the
+   archive but not current (a revoke voids a user id for good); the label
+   and fiscal year start if they differ.
+
+`deleteLedgerArchive(name, archive, confirmName)` deletes the folder and its
+secret-store entries for good. `ledgerArchives(name)` lists them, newest
+first. `GET /node/ledgers/<name>/archives/<id>/ledger.bean` serves an
+archive's file as it is, operator key only.
+
+## Files that change
+
+- `crates/gl-node/src/ledger_admin.rs`: the four mutations and the query, on
+  `NodeAdmin`, each with `CHANGE_COMPLEXITY`.
+- `crates/gl-node/src/start_over.rs` (new): reading what is kept, the
+  archive (layout, `archive.json`, the marker and its recovery), writing
+  again.
+- `crates/gl-node/src/plaid.rs`, `secret_store.rs`: disconnect all, forget
+  cursors, archived mappings in and out.
+- `crates/gl-node/src/bank_inbox.rs`: an empty inbox, the archived one put
+  back while the service is closed and reopened (the in-memory
+  `booked_lately` must go with it).
+- `crates/gl-node/src/service/authoring.rs`: writing a grant with a given
+  user id and `key-sha256` (the API's `change_access` always mints a key).
+- `crates/gl-node/src/ledger_cli.rs`, `deploy/install/install.sh`:
+  `openledger company start-over NAME --keep …`, `restore NAME ARCHIVE`,
+  `archives NAME`, `delete-archive NAME ARCHIVE`, each asking for the
+  company's name.
+- `docs/api/node-schema.graphql`, curl docs, Insomnia, README *Several
+  ledgers* (a new *Starting a company over*), `docs/OPERATIONS.md`,
+  CHANGELOG.
+
+## Order of work
+
+1. **Archives and a clean slate, without banks:** `startLedgerOver(CLEAN_SLATE)`,
+   refused `BANKS_CONNECTED` while this server holds a connection;
+   `ledgerArchives`; the people, label and fiscal year start written again;
+   the new mesh and identity; the marker and its recovery. The riskiest
+   unit: it stops a company and moves its books.
+2. **Restore and delete:** `restoreLedgerArchive` with the people's changes
+   since, `deleteLedgerArchive`, the archive's download.
+3. **Accounts and the app's records:** `KEEP_ACCOUNTS` (still without
+   banks), and the UI record kinds the UI session names as the company's
+   settings (asked before the unit).
+4. **Banks:** `FETCH_AGAIN`, removing connections for `CLEAN_SLATE`,
+   `KEEP_ACCOUNTS` and `DROP_BANK_ACCOUNTS`, archived mappings, a restore's
+   inbox and mappings.
+5. **The CLI and two servers:** the installer's commands; a shipped-binary
+   test with two servers: after a start-over the old one neither sends the
+   old books into the new ones nor receives them, an invitation brings it
+   into the new mesh, and a restore puts the company back in the old one.
+   OPERATIONS and the release.
+
+## Risks
+
+- **Moving the books (unit 1) is the riskiest step:** a crash between the
+  archive and the new start must not leave a company without books or with
+  two. The marker names the step; the next start finishes it or puts the
+  books back. A test stops the process at each step.
+- **People not written again** lock everyone out of the new books. The grants
+  are read before anything moves, and written in the first commit; a test
+  signs in with each kept key after the start and after a restart.
+- **A revoked key coming back** with a restore: a revoke is added for each
+  person not current, and a test uses the revoked key on the restored books.
+- **Removing banks is the one step a restore can't undo:** it runs before
+  the books move, so a refusal leaves the books as they were, and the app
+  must say so before the operator confirms.
+- **The other servers:** they keep the old mesh, which the new books' new
+  `meshId` and identity keep apart. A server that held the company's banks
+  stays on the old books with them; start over on the server that holds the
+  banks.
+- **An archive grows the folder:** archives are kept until deleted; the
+  folder's size is in `ledgerArchives`.
+
+## Alternatives rejected
+
+- **Removing and adding the company** (`removeLedger`, `addLedger`): loses its
+  people, label and banks, and the books leave the company.
+- **Copying the kept records as they are:** their signatures name the old
+  mesh, so they don't verify under the new one.
+- **Starting over in the same mesh:** the other servers send every old
+  record back (union merge).
+- **Keeping tokens in archives:** 007 deletes a removed connection's token.
+- **One `.bean` with a "start" record** that hides what came before: the file
+  would still hold, sync and add up the old books.
+
+## Proof
+
+- Tests (gl-node, the node endpoint and the ledger's schema): each option
+  gives the accounts, inbox and connections its row says, after a restart
+  too; each kept key signs in, with its user id; a restore gives the same
+  books, balances and `verify` as before the start-over, and the new books
+  after it; a key revoked between the two is refused on the restored books;
+  `NAME_MISMATCH`, `NO_SUCH_ARCHIVE`, `default` refused; a crash at each
+  step recovers.
+- Shipped binary (unit 5): two servers, the old mesh kept apart, a restore
+  back into it.
+- Revert checks: an archive without the journal folded in; the people not
+  written again; a key minted instead of `key-sha256` kept; the old `meshId`
+  kept; the old identity kept; no revoke on a restore; a token copied into
+  an archive; the inbox's in-memory bookings kept after "fetch again"; the
+  marker ignored at start.
+- Docs with each unit: README, CHANGELOG (*Added*), node schema, curl,
+  Insomnia; OPERATIONS in unit 5.
+
+## Open, to ask before the unit
+
+- Unit 3: the UI session's list of `ui-…` kinds that are company settings.

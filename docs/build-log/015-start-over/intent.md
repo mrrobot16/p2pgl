@@ -1,6 +1,6 @@
 # Intent: starting a company's books over
 
-Status: draft (2026-12-13).
+Status: approved (2026-12-13).
 
 ## Problem
 A company that tried the app with test data, or connected the wrong bank, has
@@ -55,6 +55,9 @@ Decided (maintainer, 2026-12-13):
    hold those books sync with it again, and **its bank inbox and mappings.**
    Bank connections stay as they are now: one removed since is linked again.
 10. **Every archive is kept** until the operator deletes it for good.
+11. **The app's own records:** the new books carry the kinds the UI names as
+    the company's settings (dimensions, bank rules, templates, say); those
+    about entries (reconciliations, cleared marks) stay in the archive.
 
 ## Who it is for
 A company's operator, after a trial with test data or a wrong bank, through
@@ -84,14 +87,9 @@ those. A key revoked between the two still doesn't work. A server still on
 the old mesh neither sends the old books into the new ones nor receives the
 new ones.
 
-## Open questions (for the plan)
-1. **The people written again:** where `auth.adminNodes` names other
-   servers, records written by this one don't count. Refuse, or write them
-   otherwise?
-2. **"Fetch again":** how the bank's history is asked for from the start,
-   and what happens to a bank transaction booked in an archive (it comes
-   back to the inbox, as new).
-3. **The label, fiscal year start and the UI's records:** which of them the
-   new books carry, written again.
-4. **Where archives live** in the company's folder, and how each is named
-   and listed (date, option, the reset's operator).
+## Open questions
+Answered by `plan.md` (2026-12-13): the people are written again with their
+user id and key hash, which works because the new books have no
+`adminNodes`; "fetch again" forgets the cursors; the label and fiscal year
+start are carried; archives live in the company's `archives/` folder. Left:
+the UI's list of record kinds (before unit 3).
