@@ -8,6 +8,23 @@ type AcceptedLedger {
 }
 
 """
+How `ledgerArchiveFile` gives an archive's books (015 unit 2).
+"""
+enum ArchiveFileForm {
+	"""
+	The `.bean` as archived: every record with its signature, as a
+	restore puts it back.
+	"""
+	AS_STORED
+	"""
+	A clean Beancount file, as a company's `/ledger.bean` gives its live
+	books: one `open` per account with its metadata, no signatures and
+	no access records.
+	"""
+	CLEAN
+}
+
+"""
 A company joined from an invitation, and the reply for the inviting
 server's operator to accept (step 5).
 """
@@ -30,7 +47,8 @@ type LedgerArchive {
 	"""
 	id: String!
 	"""
-	How the books were archived: `clean-slate`.
+	How the books were archived: `clean-slate`, or `restore` for the
+	books a restore replaced.
 	"""
 	kind: String!
 	"""
@@ -45,6 +63,28 @@ type LedgerArchive {
 	Those books' mesh.
 	"""
 	meshId: String
+	"""
+	Who archived them: `operator`. None for an archive from before 015
+	unit 2.
+	"""
+	by: String
+	"""
+	The entries the books held, an edited entry once. None while they
+	can't be read.
+	"""
+	entries: Int
+	"""
+	The accounts open in them.
+	"""
+	accounts: Int
+	"""
+	The people with access to them.
+	"""
+	people: Int
+	"""
+	The bytes the archive's files take on this server's disk.
+	"""
+	bytes: Float!
 }
 
 """
@@ -101,6 +141,25 @@ type NodeMutation {
 	"""
 	startLedgerOver(name: String!, keep: StartOverKeep!, confirmName: String!): StartedOver!
 	"""
+	Put company `name`'s archive `archive` back (015 unit 2): its current
+	books archived (`restore`), the archive's books, node id and mesh
+	current again, and the company's people as they are now — anyone
+	added or changed since written, anyone gone since revoked — with its
+	label and fiscal year start. `confirmName` must be the company's name
+	(`NAME_MISMATCH`). Refused, with nothing changed, as
+	`startLedgerOver` is, and with `NO_SUCH_ARCHIVE`, `LEDGER_CONFLICT`
+	(another company has its mesh or node id) or `NOT_AN_ADMIN_NODE` (its
+	`auth.adminNodes` leave this server out).
+	"""
+	restoreLedgerArchive(name: String!, archive: String!, confirmName: String!): RestoredArchive!
+	"""
+	Delete company `name`'s archive `archive` for good (015 unit 2), and
+	answer it as it was listed. `confirmName` must be the company's name
+	(`NAME_MISMATCH`). Refused with `NO_SUCH_ARCHIVE`, and with
+	`START_OVER_UNDER_WAY` while a start-over or restore is unfinished.
+	"""
+	deleteLedgerArchive(name: String!, archive: String!, confirmName: String!): LedgerArchive!
+	"""
 	Stop ledger `name` and start it again from its `ledger.json`.
 	"""
 	restartLedger(name: String!): LedgerInfo!
@@ -140,6 +199,13 @@ type NodeQuery {
 	Company `name`'s archived books (015), newest first.
 	"""
 	ledgerArchives(name: String!): [LedgerArchive!]!
+	"""
+	Company `name`'s archive `archive` as a file (015 unit 2): `AS_STORED`,
+	the `.bean` as archived, or `CLEAN`, a clean Beancount file of it.
+	`NO_SUCH_ARCHIVE` for an archive that isn't one; `READ_FAILED` for
+	books that don't read.
+	"""
+	ledgerArchiveFile(name: String!, archive: String!, form: ArchiveFileForm!): String!
 }
 
 """
@@ -160,6 +226,28 @@ type RemovedLedger {
 	The folder's new place; none when it had no folder left to move.
 	"""
 	movedTo: String
+}
+
+"""
+An archive put back (015 unit 2).
+"""
+type RestoredArchive {
+	"""
+	The company, served on the books put back, with their node id.
+	"""
+	ledger: LedgerInfo!
+	"""
+	The archive put back, as it was listed; it is no longer an archive.
+	"""
+	restored: LedgerArchive!
+	"""
+	Where the books it replaced went.
+	"""
+	archive: LedgerArchive!
+	"""
+	How many people the company has on the books put back.
+	"""
+	people: Int!
 }
 
 """

@@ -259,3 +259,58 @@ archive's file as it is, operator key only.
 - **`archive.json`'s `meshId` is the `meshId` setting,** null when it wasn't
   set. The archived `ledger.json` holds the `swarmTopic` such books are
   signed under, which is what a restore reads.
+
+## Unit 2, decided before the unit (2026-12-14)
+
+- **A restore while the company has bank connections is refused**
+  (`BANKS_CONNECTED`) until unit 4, which puts back the archive's inbox and
+  mappings.
+- **The download is both files:** the archived `.bean` as stored (every
+  record and its signature: what a restore uses), and the clean Beancount
+  file the app offers for live books, made from the archive.
+- **The counts are stored** in `archive.json` when an archive is made. An
+  archive from unit 1, which has none, has them worked out once, the first
+  time it is listed, and saved. The folder's size is measured on each
+  listing.
+
+## Unit 2, as built (2026-12-14)
+
+- **A restore uses the start-over's marker,** with `restore` naming the
+  archive to put back. While archiving, the company's own books are
+  archived first, then the archive's `.bean`, bank inbox and node key are
+  moved back and its folder removed. A crash is finished by the next start,
+  as for a start-over. A new node key is made only when the archive had
+  none.
+- **The writing phase revokes anyone the books hold who isn't kept,** for
+  both. After a start-over there is no one else, so it writes nothing; after
+  a restore, it revokes those removed since. The people are read through the
+  books' own `auth.adminNodes`.
+- **The mesh that comes back** is the archive's `meshId`, `swarmTopic`,
+  `bootstrapEndpointIds`, `joinFrom`, `peerAddresses`, `peerDetails`,
+  `relayMode`, `relayUrl` and `auth.adminNodes`. A key the archive lacks is
+  taken out. The port, signing and Plaid are the company's as they are now.
+- **`NOT_AN_ADMIN_NODE`** is refused whenever the archive's `auth.adminNodes`
+  leave this server out, not only when the people differ. Such a server
+  can't keep the restored books' people right, now or later, and whether
+  they differ would mean reading the archive before the refusal.
+- **`LEDGER_CONFLICT`** also covers an archive whose node key another
+  company on this node has (M-2), checked before anything stops.
+- **The download is a node-endpoint query,** `ledgerArchiveFile(name,
+  archive, form)`, not a GET route. The installer's HTTPS proxy forwards
+  only `/node/graphql`, and a new path would need every operator to
+  regenerate their proxy configuration.
+- **A delete renames the archive out of the list** (`.<id>.deleting`), then
+  removes it. The next delete removes what a crash left.
+- **`bytes`** is a GraphQL `Float`: GraphQL's `Int` is 32 bits.
+- **Books that couldn't start are never put back:** the archive's node key
+  and `.bean` are read before anything stops (`INVALID_INPUT`). A restore
+  whose books failed to start would leave the company unserved, and no
+  restore could undo it.
+- **Listing and downloading take `busy`,** as the changes do. Reading an
+  archive while a restore moved it away would have made a file there.
+- **The old mesh catches up after the restore.** The people are the
+  company's as they are now only until the servers that stayed on the old
+  books send what they changed since. Their revokes and grants count. The
+  README says so.
+- The relay staying (*Starting over*, above) is true of a start-over. A
+  restore takes the archive's relay with its mesh.

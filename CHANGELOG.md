@@ -26,6 +26,23 @@ break compatibility.
 
   `ledgerArchives(name)` lists a company's archives. README, *Starting a
   company over*.
+- **Restoring, downloading and deleting archived books** (015, unit 2), on
+  the node endpoint:
+  - `restoreLedgerArchive(name, archive, confirmName)` puts an archive's
+    books back, with their mesh and node id. The company's current books are
+    archived first, so a restore can be undone. The people are the company's
+    as they are now: anyone added since is written in, and anyone removed
+    since is revoked. The company's other servers that stayed on the old
+    books then send what they changed since, which counts too. Refused for
+    a company with bank connections, for an archive whose mesh or node key
+    another company has, and for books that wouldn't start.
+  - `ledgerArchiveFile(name, archive, form)` gives an archive's `.bean` as
+    stored, or a clean Beancount file of it.
+  - `deleteLedgerArchive(name, archive, confirmName)` deletes one for good.
+  - `ledgerArchives` now shows who made each archive, its entries, accounts
+    and people, and its size on disk.
+
+  README, *Restoring, downloading and deleting an archive*.
 
 ## [0.10.0] — 2026-12-12
 

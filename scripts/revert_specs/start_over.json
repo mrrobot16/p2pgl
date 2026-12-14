@@ -71,8 +71,8 @@
   },
   "SO-R6-the-name-not-checked": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "        if confirm_name != name {",
-    "new": "        if confirm_name != name && false {",
+    "old": "        Self::folder_name(name)?;\n        if confirm_name != name {",
+    "new": "        Self::folder_name(name)?;\n        if confirm_name != name && false {",
     "runs": [
       [
         "-p",
@@ -99,8 +99,8 @@
   },
   "SO-R8-no-new-node-key": {
     "file": "crates/gl-node/src/start_over.rs",
-    "old": "    if archive.join(NODE_KEY_FILE).symlink_metadata().is_ok() {",
-    "new": "    if false && archive.join(NODE_KEY_FILE).symlink_metadata().is_ok() {",
+    "old": "    if archive.join(NODE_KEY_FILE).symlink_metadata().is_ok()\n",
+    "new": "    if false && archive.join(NODE_KEY_FILE).symlink_metadata().is_ok()\n",
     "runs": [
       [
         "-p",
@@ -171,6 +171,176 @@
         "--bin",
         "gl-node",
         "a_start_over_the_node_refuses_changes_nothing"
+      ]
+    ]
+  },
+  "SO-R13-no-revoke-on-a-restore": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "        .filter(|person| !kept_users.contains(person.user.as_str()))",
+    "new": "        .filter(|person| false && !kept_users.contains(person.user.as_str()))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restored_archive_gives_back_its_books_with_the_people_as_they_are_now"
+      ]
+    ]
+  },
+  "SO-R14-the-archives-mesh-not-put-back": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "            match archived_mesh.and_then(|mesh| mesh.get(key)) {",
+    "new": "            match None::<&serde_json::Value> {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_puts_back_the_archives_mesh_and_keeps_the_rest"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restored_archive_gives_back_its_books_with_the_people_as_they_are_now"
+      ]
+    ]
+  },
+  "SO-R15-the-archives-books-not-put-back": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "        put_back(folder, &archives.join(restored))?;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restored_archive_gives_back_its_books_with_the_people_as_they_are_now"
+      ]
+    ]
+  },
+  "SO-R16-admin-nodes-not-looked-at": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        if let Some(nodes) = crate::start_over::admin_nodes_of(&archived) {",
+    "new": "        if let Some(nodes) = None::<std::collections::HashSet<String>> {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_the_node_refuses_changes_nothing"
+      ]
+    ]
+  },
+  "SO-R17-another-companys-mesh-not-looked-at": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        self.check_settings(name, &settings).await?;\n        self.refuse_with_banks(name, &folder, \"changed\").await?;\n        let restored = LedgerArchive::of(",
+    "new": "        self.refuse_with_banks(name, &folder, \"changed\").await?;\n        let restored = LedgerArchive::of(",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_the_node_refuses_changes_nothing"
+      ]
+    ]
+  },
+  "SO-R18-unit-ones-archives-never-counted": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "            crate::start_over::fill_counts(&folder);\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_archive_is_listed_downloaded_and_deleted_for_good"
+      ]
+    ]
+  },
+  "SO-R19-the-delete-leaves-the-files": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "    std::fs::remove_dir_all(&deleting).map_err(|error| failed(\"removing its files\", error))",
+    "new": "    Ok::<(), String>(()).map_err(|error: String| failed(\"removing its files\", std::io::Error::other(error)))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_archive_is_listed_downloaded_and_deleted_for_good"
+      ]
+    ]
+  },
+  "SO-R20-a-restore-cut-short-not-put-back": {
+    "edits": [
+      {
+        "file": "crates/gl-node/src/start_over.rs",
+        "old": "    // A restore: the archive's books go where the current ones were.\n    if let Some(restored) = &marker.restore {\n        put_back(folder, &archives.join(restored))?;\n    }\n",
+        "new": ""
+      },
+      {
+        "file": "crates/gl-node/src/start_over.rs",
+        "old": "        synchronize_folder(folder)\n            .map_err(|error| failed(\"syncing the company's folder\", error))?;\n    }\n",
+        "new": "        synchronize_folder(folder)\n            .map_err(|error| failed(\"syncing the company's folder\", error))?;\n        if let Some(restored) = &marker.restore {\n            put_back(folder, &archives.join(restored))?;\n        }\n    }\n"
+      }
+    ],
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_stopped_at_any_step_is_finished_by_the_next_start"
+      ]
+    ]
+  },
+  "SO-R21-a-delete-without-the-name": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        let folder = self.company_folder(name)?;\n        if confirm_name != name {",
+    "new": "        let folder = self.company_folder(name)?;\n        if confirm_name != name && false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_archive_is_listed_downloaded_and_deleted_for_good"
+      ]
+    ]
+  },
+  "SO-R22-another-companys-node-key-not-looked-at": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": ".filter(|other| *other != name)",
+    "new": ".filter(|other| *other != name && false)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_the_node_refuses_changes_nothing"
+      ]
+    ]
+  },
+  "SO-R23-the-archives-key-not-read-first": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "    let node = if key.symlink_metadata().is_ok() {",
+    "new": "    let node = if false && key.symlink_metadata().is_ok() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_the_node_refuses_changes_nothing"
       ]
     ]
   }

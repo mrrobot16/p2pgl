@@ -2430,7 +2430,8 @@ newMeshPorts: "4433-4532")` (a mesh of its own on a free UDP port of the
 range), either with `label` (the company's first label record, refused with
 `INVALID_INPUT` before anything is made),
 `removeLedger(name) { movedTo }`,
-`restartLedger(name)`, `startLedgerOver` and `ledgerArchives` (below), refusing with `INVALID_INPUT`, `LEDGER_EXISTS`,
+`restartLedger(name)`, `startLedgerOver`, `ledgerArchives`, `restoreLedgerArchive`,
+`ledgerArchiveFile` and `deleteLedgerArchive` (below), refusing with `INVALID_INPUT`, `LEDGER_EXISTS`,
 `NO_SUCH_LEDGER`, `LEDGER_CONFLICT`, `START_FAILED`, `MOVE_FAILED`,
 `BANKS_CONNECTED` (a ledger holding bank connections: disconnect them first,
 [Bank connections](#bank-connections-plaid)) or `BANKS_UNKNOWN`. One
@@ -2476,8 +2477,8 @@ mutation {
   `auth.adminNodes`. The company's other servers stay on the old books, apart
   from the new ones. To bring one into the new books, invite it again
   (`inviteLedger`).
-- **`ledgerArchives(name) { id kind at nodeId meshId }`** lists a company's
-  archives, newest first.
+- **`ledgerArchives(name)`** lists a company's archives, newest first
+  (below).
 - **A stop part-way is finished by the next start.** A
   `start-over.json` in the folder names the step reached. The node's next
   boot, or `restartLedger`, finishes the start-over before it serves the
@@ -2497,8 +2498,73 @@ mutation {
 - **`START_FAILED`, `MOVE_FAILED`:** the company stopped and isn't served
   again; the node's log says why.
 
-Restoring an archive, deleting one, the other `keep` options and the CLI's
-`openledger company start-over` come in later units of build-log 015.
+#### Restoring, downloading and deleting an archive
+
+Each archive can be put back, downloaded or deleted, on the node endpoint:
+
+```graphql
+query { ledgerArchives(name: "acme") { id kind at by entries accounts people bytes } }
+
+mutation {
+  restoreLedgerArchive(name: "acme", archive: "20261213T100000Z-clean-slate", confirmName: "acme") {
+    ledger { name served nodeId }
+    restored { id }
+    archive { id kind }
+    people
+  }
+}
+```
+
+- **`ledgerArchives`** shows, for each archive, who made it (`by`), what
+  its books held (`entries`, an edited entry once; `accounts` open;
+  `people` with access) and the `bytes` it takes. An archive from before
+  this release has its counts worked out the first time it is listed, and
+  shows no `by`.
+- **`restoreLedgerArchive(name, archive, confirmName)`** puts an archive's
+  books back:
+  - The company's current books are archived first, as kind `restore`, so
+    a restore can be undone by restoring that archive.
+  - The archive's `.bean`, bank inbox and node key are current again. Its
+    mesh comes back with them: `meshId`, `swarmTopic`, peers, relay and
+    `auth.adminNodes`. Every other setting stays as it is now. The
+    company's other servers never left those books, so they reconnect
+    without being invited again.
+  - **The people are the company's as they are now.** Anyone added or
+    changed since the start-over is written into the restored books, with
+    their user id and key. **Anyone in the archive who isn't a current
+    person is revoked**, so a person removed since can't get back in. The
+    label and fiscal year start are the current ones.
+  - **Then the old mesh catches up.** The company's other servers that
+    stayed on the old books send what they wrote since the start-over, and
+    it counts: a person they revoked stays revoked for good, and a person
+    they added can sign in. To keep the people as they are here, don't
+    change people on those servers while the company is started over.
+  - Refused, with nothing changed, as `startLedgerOver` is (`NAME_MISMATCH`,
+    `INVALID_INPUT`, `NO_SUCH_LEDGER`, `START_OVER_UNDER_WAY`,
+    `BANKS_CONNECTED`), and:
+    - `NO_SUCH_ARCHIVE`: no archive by that id.
+    - `LEDGER_CONFLICT`: another company on this node now has the
+      archive's mesh or node key.
+    - `NOT_AN_ADMIN_NODE`: the archive's `auth.adminNodes` leave this
+      server out, so no server would count the people it writes. Restore
+      it on one of its admin nodes.
+    - `INVALID_INPUT`: the archive's node key or `.bean` doesn't read, so
+      its books couldn't start.
+  - A restore stopped part-way is finished by the next boot or
+    `restartLedger`, as a start-over is.
+- **`ledgerArchiveFile(name, archive, form)`** gives an archive's books as
+  a file: `AS_STORED`, the `.bean` exactly as archived (every record, with
+  its signature), or `CLEAN`, a clean Beancount file like the company's
+  own `/ledger.bean`, titled with the archive's label. (A journal left in
+  an archive by a crash is in `CLEAN`, not in `AS_STORED`.) Listing and
+  downloading wait while a start-over, restore or delete runs.
+- **`deleteLedgerArchive(name, archive, confirmName)`** deletes an archive
+  for good, and answers it as it was listed. `confirmName` must be the
+  company's name. It is refused while a start-over or restore is
+  unfinished.
+
+The other `keep` options and the CLI's `openledger company start-over`
+come in later units of build-log 015.
 
 #### Naming a company's servers (`setPeerDetails`)
 

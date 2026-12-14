@@ -1088,6 +1088,7 @@ mod tests {
                 at: "2026-12-13T10:00:00Z".to_owned(),
                 node_identifier: None,
                 mesh_identifier: None,
+                ..start_over::ArchiveInformation::default()
             },
             "{}\n".to_owned(),
             start_over::Kept::default(),

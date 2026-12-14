@@ -18,6 +18,12 @@
 //! 2. **writing** — the company starts, and before anything is served,
 //!    [`write_kept`] writes what it keeps, in one commit, and removes the
 //!    file. A grant already written is not written again.
+//!
+//! A **restore** (unit 2) is the same with `restore` in the file: once the
+//! current books are archived, that archive's books are put back where they
+//! were ([`put_back`]), with its mesh in the settings ([`restored_settings`]),
+//! and the writing gives them the company's people as they are now — anyone
+//! the books hold who isn't one of them is revoked.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -63,10 +69,11 @@ pub(crate) struct KeptPerson {
 }
 
 /// What an archive is (`archive.json`), and what `ledgerArchives` lists.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ArchiveInformation {
-    /// How the books were archived: `clean-slate`.
+    /// How the books were archived: `clean-slate`, or `restore` for the
+    /// books an archive's restore replaced.
     pub kind: String,
     /// When, in UTC (RFC 3339).
     pub at: String,
@@ -76,6 +83,54 @@ pub(crate) struct ArchiveInformation {
     /// Those books' mesh.
     #[serde(rename = "meshId")]
     pub mesh_identifier: Option<String>,
+    /// Who archived them: `operator` (unit 2; none in unit 1's archives).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// What the books held (unit 2; worked out once for unit 1's archives,
+    /// [`fill_counts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<ArchiveCounts>,
+}
+
+/// What archived books hold, as they stood when archived.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) struct ArchiveCounts {
+    /// Entries as they are now (014: an edited entry counts once).
+    pub entries: u32,
+    /// Accounts open.
+    pub accounts: u32,
+    /// People with access.
+    pub people: u32,
+}
+
+/// What `service`'s books hold, people folded as `admin_nodes` says.
+pub(crate) fn count(
+    service: &LedgerService,
+    admin_nodes: Option<&HashSet<String>>,
+) -> ArchiveCounts {
+    let directives = service.current_directives();
+    let entries = directives
+        .iter()
+        .filter(|directive| matches!(directive, ledger::model::Directive::Transaction(_)))
+        .count();
+    let accounts = directives
+        .iter()
+        .filter_map(|directive| match directive {
+            ledger::model::Directive::Open(open) => Some(open.account.as_str()),
+            _ => None,
+        })
+        .filter(|account| service.accounts().is_open(account))
+        .collect::<HashSet<_>>()
+        .len();
+    let people = AccessList::fold(service.dag().access_records(), admin_nodes)
+        .users
+        .len();
+    let small = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    ArchiveCounts {
+        entries: small(entries),
+        accounts: small(accounts),
+        people: small(people),
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -97,6 +152,10 @@ struct Marker {
     /// The new books' `ledger.json`.
     settings: String,
     kept: Kept,
+    /// A restore: the archive whose books are put back once the current
+    /// ones are archived (unit 2). None: a start-over, on empty books.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore: Option<String>,
 }
 
 /// What `ledger` keeps across a start-over: every person on the access list
@@ -210,14 +269,16 @@ pub(crate) fn new_archive_identifier(
     identifier
 }
 
-/// Begin starting `folder`'s books over: write `start-over.json`, then
-/// [`finish_files`]. The company must be stopped.
+/// Begin starting `folder`'s books over — or, with `restore`, putting that
+/// archive's books back: write `start-over.json`, then [`finish_files`]. The
+/// company must be stopped.
 pub(crate) fn begin(
     folder: &Path,
     archive: &str,
     archive_information: ArchiveInformation,
     settings: String,
     kept: Kept,
+    restore: Option<&str>,
 ) -> Result<(), String> {
     let marker = Marker {
         version: 1,
@@ -226,6 +287,7 @@ pub(crate) fn begin(
         archive_information,
         settings,
         kept,
+        restore: restore.map(str::to_owned),
     };
     write_marker(folder, &marker)?;
     finish_files(folder)
@@ -283,13 +345,20 @@ pub(crate) fn finish_files(folder: &Path) -> Result<(), String> {
         synchronize_folder(folder)
             .map_err(|error| failed("syncing the company's folder", error))?;
     }
+    // A restore: the archive's books go where the current ones were.
+    if let Some(restored) = &marker.restore {
+        put_back(folder, &archives.join(restored))?;
+    }
     crate::ledger_admin::write_settings(&folder.join(crate::config::LEDGER_FILE), &marker.settings)
         .map_err(|error| failed("writing the new settings", error))?;
     // The new books are a new identity: a company that had a node key gets a
     // new one now, as `addLedger` makes one, so a company that signs without
     // replicating can start (a missing key is an operator error there). A run
-    // after a crash loads the key this one made.
-    if archive.join(NODE_KEY_FILE).symlink_metadata().is_ok() {
+    // after a crash finds the key this one made. A restore put the archive's
+    // key back; one is made only when the archive had none.
+    if archive.join(NODE_KEY_FILE).symlink_metadata().is_ok()
+        && folder.join(NODE_KEY_FILE).symlink_metadata().is_err()
+    {
         crate::p2p_service::load_or_create_secret_key(&folder.join(NODE_KEY_FILE)).map_err(
             |error| format!("starting the books over: making the new node key: {error}"),
         )?;
@@ -298,15 +367,19 @@ pub(crate) fn finish_files(folder: &Path) -> Result<(), String> {
     write_marker(folder, &marker)
 }
 
-/// Write what the company keeps into the books started over at
-/// `ledger_path`, as this server, in one commit, and end the start-over (the
-/// marker removed). Nothing to do without one. Called as the company starts,
-/// before anything is served: a person written again keeps their user id
-/// and key hash, so their key works on the new books.
+/// Write what the company keeps into the books started over or put back at
+/// `ledger_path`, as this server, in one commit, and end the start-over or
+/// restore (the marker removed). Nothing to do without one. Called as the
+/// company starts, before anything is served, with the books' own
+/// `admin_nodes`: a person written again keeps their user id and key hash,
+/// so their key works on these books; anyone the books hold who isn't kept
+/// is revoked — on a restore, someone removed since the start-over, whose
+/// key must not work again (on books started over there is no one else).
 pub(crate) async fn write_kept(
     ledger_path: &Path,
     ledger: &SharedLedger,
     signer: &Arc<dyn SignatureProvider>,
+    admin_nodes: Option<&HashSet<String>>,
 ) -> Result<(), String> {
     let Some(folder) = ledger_path.parent() else {
         return Ok(());
@@ -331,7 +404,7 @@ pub(crate) async fn write_kept(
     };
     let permit = acquire_write_permit(ledger).await;
     let mut service = ledger.write().await;
-    let written = read_kept(&service, None);
+    let written = read_kept(&service, admin_nodes);
     let record = |fields: &mut Metadata| {
         fields.insert("by".to_owned(), "operator".to_owned());
         fields.insert(
@@ -355,6 +428,24 @@ pub(crate) async fn write_kept(
         service
             .record_access_event_staged(today, "grant", fields, sign)
             .map_err(|error| format!("writing {}'s access again: {error}", person.user))?;
+    }
+    let kept_users: HashSet<&str> = marker
+        .kept
+        .people
+        .iter()
+        .map(|person| person.user.as_str())
+        .collect();
+    for person in written
+        .people
+        .iter()
+        .filter(|person| !kept_users.contains(person.user.as_str()))
+    {
+        let mut fields = Metadata::new();
+        fields.insert("user".to_owned(), person.user.clone());
+        record(&mut fields);
+        service
+            .record_access_event_staged(today, "revoke", fields, sign)
+            .map_err(|error| format!("revoking {}: {error}", person.user))?;
     }
     if let Some(label) = marker
         .kept
@@ -390,6 +481,304 @@ pub(crate) async fn write_kept(
     std::fs::remove_file(folder.join(MARKER_FILE))
         .and_then(|()| synchronize_folder(folder))
         .map_err(|error| format!("ending the start-over: {error}"))
+}
+
+/// Put `restored`'s books back in `folder`, whose own have been archived:
+/// its ledger files, its bank inbox, its node key. Then the archive's
+/// folder goes: those books are the company's again. Run again after a
+/// crash, each file is found moved or is moved.
+fn put_back(folder: &Path, restored: &Path) -> Result<(), String> {
+    let failed =
+        |what: &str, error: std::io::Error| format!("restoring the books: {what}: {error}");
+    if restored.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    for name in book_files(restored).map_err(|error| failed("listing the archive", error))? {
+        let target = folder.join(&name);
+        if target.symlink_metadata().is_ok() {
+            return Err(format!(
+                "restoring the books: {name} is both in the company's folder and in the archive being restored; one must be moved by hand"
+            ));
+        }
+        std::fs::rename(restored.join(&name), target)
+            .map_err(|error| failed(&format!("putting back {name}"), error))?;
+    }
+    synchronize_folder(folder).map_err(|error| failed("syncing the company's folder", error))?;
+    std::fs::remove_dir_all(restored)
+        .map_err(|error| failed("removing the archive put back", error))?;
+    if let Some(archives) = restored.parent() {
+        synchronize_folder(archives)
+            .map_err(|error| failed("syncing the archives folder", error))?;
+    }
+    Ok(())
+}
+
+/// The keys of a company's p2p settings that are its mesh's, not this
+/// server's: they go with the books.
+const MESH_KEYS: [&str; 8] = [
+    "meshId",
+    "swarmTopic",
+    "bootstrapEndpointIds",
+    "joinFrom",
+    "peerAddresses",
+    "peerDetails",
+    "relayMode",
+    "relayUrl",
+];
+
+/// The `ledger.json` of a company whose archived books are put back: the
+/// current one (`current`), with the archive's (`archived`) mesh — its
+/// [`MESH_KEYS`] and `auth.adminNodes`, each taken out when the archive had
+/// none. Everything else is the company's as it is now: the port the
+/// firewall opened, signing, Plaid.
+pub(crate) fn restored_settings(current: &str, archived: &str) -> Result<String, String> {
+    let read = |text: &str, whose: &str| -> Result<serde_json::Value, String> {
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|error| {
+            format!(
+                "the {whose} {} does not read: {error}",
+                crate::config::LEDGER_FILE
+            )
+        })?;
+        if value.is_object() {
+            Ok(value)
+        } else {
+            Err(format!(
+                "the {whose} {} is not an object",
+                crate::config::LEDGER_FILE
+            ))
+        }
+    };
+    let mut value = read(current, "company's")?;
+    let archived = read(archived, "archive's")?;
+    let settings = value.as_object_mut().expect("an object");
+    let archived_mesh = archived.get("p2p").and_then(serde_json::Value::as_object);
+    let has_mesh =
+        archived_mesh.is_some_and(|mesh| MESH_KEYS.iter().any(|key| mesh.contains_key(*key)));
+    if has_mesh || settings.contains_key("p2p") {
+        let peer_to_peer = settings
+            .entry("p2p")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or("the company's p2p settings are not an object")?;
+        for key in MESH_KEYS {
+            match archived_mesh.and_then(|mesh| mesh.get(key)) {
+                Some(archived_value) => {
+                    peer_to_peer.insert(key.to_owned(), archived_value.clone());
+                }
+                None => {
+                    peer_to_peer.remove(key);
+                }
+            }
+        }
+    }
+    let archived_admins = archived
+        .get("auth")
+        .and_then(|authentication| authentication.get("adminNodes"))
+        .cloned();
+    match archived_admins {
+        Some(nodes) => {
+            settings
+                .entry("auth")
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+                .ok_or("the company's auth settings are not an object")?
+                .insert("adminNodes".to_owned(), nodes);
+        }
+        None => {
+            if let Some(serde_json::Value::Object(authentication)) = settings.get_mut("auth") {
+                authentication.remove("adminNodes");
+            }
+        }
+    }
+    Ok(serde_json::to_string_pretty(&value).expect("JSON") + "\n")
+}
+
+/// Archive `identifier`'s folder in `folder`, if it is one: a name the
+/// node makes (letters, digits, `-`), a folder in `archives/` that is not
+/// a link, with an `archive.json`. Anything else is no archive.
+pub(crate) fn archive_folder(folder: &Path, identifier: &str) -> Option<PathBuf> {
+    let well_formed = !identifier.is_empty()
+        && identifier.len() <= 80
+        && identifier
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+        && !identifier.starts_with('-');
+    if !well_formed {
+        return None;
+    }
+    let path = folder.join(ARCHIVES_FOLDER).join(identifier);
+    let metadata = path.symlink_metadata().ok()?;
+    (metadata.is_dir() && path.join(ARCHIVE_FILE).is_file()).then_some(path)
+}
+
+/// Archive `identifier`'s description (`archive.json`).
+pub(crate) fn archive_information(folder: &Path, identifier: &str) -> Option<ArchiveInformation> {
+    let path = archive_folder(folder, identifier)?;
+    serde_json::from_str(&std::fs::read_to_string(path.join(ARCHIVE_FILE)).ok()?).ok()
+}
+
+/// An archive's books, read into memory and never served: its `.bean`
+/// and any journal, as boot reads them. None when it has no `.bean`.
+fn read_archived_books(archive: &Path) -> Result<Option<LedgerService>, String> {
+    let file = archive.join("ledger.bean");
+    if file.symlink_metadata().is_err() {
+        return Ok(None);
+    }
+    LedgerService::boot(&file, "archive".to_owned())
+        .map(Some)
+        .map_err(|error| format!("the archived books do not read: {error}"))
+}
+
+/// The archive's `auth.adminNodes`, from its `ledger.json`.
+fn archived_admin_nodes(archive: &Path) -> Option<HashSet<String>> {
+    admin_nodes_of(&std::fs::read_to_string(archive.join(crate::config::LEDGER_FILE)).ok()?)
+}
+
+/// The `auth.adminNodes` a `ledger.json`'s `text` names, if any, each in
+/// the canonical form access records carry, as the settings read them (an
+/// entry that isn't a node id is left as written: those settings don't
+/// load).
+pub(crate) fn admin_nodes_of(text: &str) -> Option<HashSet<String>> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let nodes = value.get("auth")?.get("adminNodes")?.as_array()?;
+    Some(
+        nodes
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(|raw| {
+                raw.parse::<iroh::EndpointId>()
+                    .map_or_else(|_| raw.to_owned(), |identifier| identifier.to_string())
+            })
+            .collect(),
+    )
+}
+
+/// Whether archive `path`'s books read, as the company's start would read
+/// them: its node key, when it has one, and its `.bean`. A restore checks
+/// before anything stops, so books that can't start are never put back.
+pub(crate) fn check_archived_books(path: &Path) -> Result<Option<String>, String> {
+    let key = path.join(NODE_KEY_FILE);
+    let node = if key.symlink_metadata().is_ok() {
+        let loaded = crate::p2p_service::load_secret_key(&key)
+            .map_err(|error| format!("the archive's node key does not load: {error}"))?;
+        Some(loaded.author_identifier())
+    } else {
+        None
+    };
+    read_archived_books(path)?;
+    Ok(node)
+}
+
+/// Give each archive in `folder` without counts — unit 1 made them — its
+/// counts, worked out once from its books and saved in its `archive.json`.
+/// An archive whose books don't read is left without; the next listing
+/// tries again.
+pub(crate) fn fill_counts(folder: &Path) {
+    for (identifier, mut information) in archives(folder) {
+        if information.counts.is_some() {
+            continue;
+        }
+        let Some(path) = archive_folder(folder, &identifier) else {
+            continue;
+        };
+        let counts = match read_archived_books(&path) {
+            Ok(Some(books)) => count(&books, archived_admin_nodes(&path).as_ref()),
+            Ok(None) => ArchiveCounts::default(),
+            Err(error) => {
+                tracing::warn!(%error, archive = %identifier, "an archive's counts could not be worked out");
+                continue;
+            }
+        };
+        information.counts = Some(counts);
+        let text = serde_json::to_string_pretty(&information).expect("JSON") + "\n";
+        if let Err(error) = crate::ledger_admin::write_settings(&path.join(ARCHIVE_FILE), &text) {
+            tracing::warn!(%error, archive = %identifier, "an archive's counts could not be saved");
+        }
+    }
+}
+
+/// The bytes an archive's files take, its folders not counted.
+pub(crate) fn archive_size(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
+/// Delete archive `identifier` in `folder` for good: renamed out of the
+/// list first (`archives/.<id>.deleting`), then removed, so a crash part-way
+/// leaves no half an archive listed; what one leaves is removed by the next
+/// delete.
+pub(crate) fn delete_archive(folder: &Path, identifier: &str) -> Result<(), String> {
+    let archives = folder.join(ARCHIVES_FOLDER);
+    let failed =
+        |what: &str, error: std::io::Error| format!("deleting the archive: {what}: {error}");
+    if let Ok(entries) = std::fs::read_dir(&archives) {
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && name.ends_with(".deleting") {
+                std::fs::remove_dir_all(entry.path())
+                    .map_err(|error| failed(&format!("removing {name}"), error))?;
+            }
+        }
+    }
+    let Some(path) = archive_folder(folder, identifier) else {
+        return Err(format!("no archive \"{identifier}\""));
+    };
+    let deleting = archives.join(format!(".{identifier}.deleting"));
+    std::fs::rename(&path, &deleting).map_err(|error| failed("taking it off the list", error))?;
+    synchronize_folder(&archives).map_err(|error| failed("syncing the archives folder", error))?;
+    std::fs::remove_dir_all(&deleting).map_err(|error| failed("removing its files", error))
+}
+
+/// How an archive's books are downloaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArchiveFile {
+    /// The `.bean` as archived: every record and its signature.
+    AsStored,
+    /// A clean Beancount file, as the company's `/ledger.bean` gives its
+    /// live books, titled `title` without a label.
+    Clean,
+}
+
+/// Archive `identifier`'s books as a file: as stored, or clean.
+pub(crate) fn archive_file(
+    folder: &Path,
+    identifier: &str,
+    form: ArchiveFile,
+    title: &str,
+) -> Result<String, String> {
+    let path =
+        archive_folder(folder, identifier).ok_or_else(|| format!("no archive \"{identifier}\""))?;
+    match form {
+        ArchiveFile::AsStored => match std::fs::read_to_string(path.join("ledger.bean")) {
+            Ok(text) => Ok(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(error) => Err(format!("the archived books do not read: {error}")),
+        },
+        ArchiveFile::Clean => {
+            let Some(books) = read_archived_books(&path)? else {
+                return Ok(ledger::serialize::clean_file_serialize(
+                    &[],
+                    &std::collections::BTreeMap::new(),
+                    title,
+                ));
+            };
+            let directives = books.current_directives();
+            let metadata = crate::account_metadata::current(books.dag().account_metadata_records());
+            let label = crate::company_label::current(books.dag().label_records());
+            Ok(ledger::serialize::clean_file_serialize(
+                &directives,
+                &metadata,
+                label.as_deref().unwrap_or(title),
+            ))
+        }
+    }
 }
 
 /// Whether a start-over is under way in `folder`.
@@ -458,7 +847,7 @@ fn create_private_folder(path: &PathBuf) -> std::io::Result<()> {
     }
 }
 
-/// Copy `from` to a new file `to`, readable by this user only, synced.
+/// Write `folder`'s entries to disk.
 fn synchronize_folder(folder: &Path) -> std::io::Result<()> {
     std::fs::File::open(folder)?.sync_all()
 }
@@ -482,6 +871,7 @@ pub(crate) fn begin_cut_short(
             archive_information,
             settings,
             kept,
+            restore: None,
         },
     )
 }
@@ -498,12 +888,11 @@ pub(crate) fn begin_writing_again(folder: &Path, kept: Kept) -> Result<(), Strin
             archive: "written-already".to_owned(),
             archive_information: ArchiveInformation {
                 kind: "clean-slate".to_owned(),
-                at: String::new(),
-                node_identifier: None,
-                mesh_identifier: None,
+                ..ArchiveInformation::default()
             },
             settings: String::new(),
             kept,
+            restore: None,
         },
     )
 }
@@ -589,6 +978,7 @@ mod tests {
             at: "2026-12-13T10:00:00Z".to_owned(),
             node_identifier: Some("old-node".to_owned()),
             mesh_identifier: Some("old-mesh".to_owned()),
+            ..ArchiveInformation::default()
         }
     }
 
@@ -684,6 +1074,7 @@ mod tests {
             information(),
             settings.clone(),
             Kept::default(),
+            None,
         )
         .expect("begun");
         std::fs::write(folder.join("ledger.json"), r#"{ "old": true }"#)
@@ -697,5 +1088,185 @@ mod tests {
         let none = tempfile::tempdir().expect("folder");
         finish_files(none.path()).expect("nothing to do");
         assert!(!none.path().join(ARCHIVES_FOLDER).exists());
+    }
+
+    /// 015 unit 2: the settings of books put back are the company's as they
+    /// are now — its port, signing, Plaid — with the archive's mesh: its
+    /// `meshId`, topic, peers, relay and `auth.adminNodes`, and none of the
+    /// current mesh's keys the archive didn't have.
+    ///
+    /// Bug-catch: SO-R14 (the archive's mesh not put back): the books put
+    /// back are signed under a mesh the company no longer names, and its
+    /// other servers never find them.
+    #[test]
+    fn a_restore_puts_back_the_archives_mesh_and_keeps_the_rest() {
+        let current = json!({
+            "signing": { "enabled": true },
+            "plaid": { "enabled": true },
+            "p2p": {
+                "enabled": true, "listenPort": 4440, "meshId": "new",
+                "swarmTopic": "openledger/new", "bootstrapEndpointIds": [],
+                "relayMode": "disabled"
+            },
+            "auth": {}
+        })
+        .to_string();
+        let archived = json!({
+            "signing": { "enabled": false },
+            "p2p": {
+                "enabled": true, "listenPort": 4999, "meshId": "old",
+                "swarmTopic": "openledger/old", "bootstrapEndpointIds": ["peer"],
+                "peerAddresses": { "peer": ["10.0.0.2:4440"] }, "relayMode": "custom",
+                "joinFrom": "peer"
+            },
+            "auth": { "adminNodes": ["peer", "me"] }
+        })
+        .to_string();
+        let restored: Value =
+            serde_json::from_str(&restored_settings(&current, &archived).expect("settings"))
+                .expect("JSON");
+        assert_eq!(
+            restored,
+            json!({
+                "signing": { "enabled": true },
+                "plaid": { "enabled": true },
+                "p2p": {
+                    "enabled": true, "listenPort": 4440, "meshId": "old",
+                    "swarmTopic": "openledger/old", "bootstrapEndpointIds": ["peer"],
+                    "peerAddresses": { "peer": ["10.0.0.2:4440"] }, "relayMode": "custom",
+                    "joinFrom": "peer"
+                },
+                "auth": { "adminNodes": ["peer", "me"] }
+            })
+        );
+
+        let back: Value =
+            serde_json::from_str(&restored_settings(&archived, "{}").expect("settings"))
+                .expect("JSON");
+        assert_eq!(
+            back,
+            json!({
+                "signing": { "enabled": false },
+                "p2p": { "enabled": true, "listenPort": 4999 },
+                "auth": {}
+            }),
+            "an archive with no mesh: none"
+        );
+        assert!(restored_settings("{}", "[]").is_err());
+    }
+
+    /// An archive of books to put back in `folder`.
+    fn archived_books(folder: &Path, identifier: &str) {
+        let archive = folder.join(ARCHIVES_FOLDER).join(identifier);
+        std::fs::create_dir_all(&archive).expect("the archive");
+        for (name, text) in [
+            ("ledger.bean", "old books\n"),
+            ("bank-inbox.json", "old inbox"),
+            ("iroh.secret", "old key"),
+            ("ledger.json", r#"{ "archived": true }"#),
+            (
+                ARCHIVE_FILE,
+                &serde_json::to_string(&information()).expect("JSON"),
+            ),
+        ] {
+            std::fs::write(archive.join(name), text).expect("write");
+        }
+    }
+
+    /// The archive's books put back, the company's own archived, the archive
+    /// put back gone, the new settings in, the marker on to writing.
+    fn assert_restored(folder: &Path, restored: &str, replaced: &str) {
+        for (name, text) in [
+            ("ledger.bean", "old books\n"),
+            ("bank-inbox.json", "old inbox"),
+            ("iroh.secret", "old key"),
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(folder.join(name)).expect("put back"),
+                text,
+                "{name}"
+            );
+        }
+        assert!(!folder.join(ARCHIVES_FOLDER).join(restored).exists());
+        let archive = folder.join(ARCHIVES_FOLDER).join(replaced);
+        assert_eq!(
+            std::fs::read_to_string(archive.join("ledger.bean")).expect("archived"),
+            "2026-01-01 open Assets:Bank\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(archive.join("iroh.secret")).expect("archived"),
+            "key"
+        );
+        assert!(archive.join("ledger.bean.journal").is_file());
+        assert_eq!(
+            std::fs::read_to_string(folder.join("ledger.json")).expect("settings"),
+            "{ \"restored\": true }\n"
+        );
+        let marker = read_marker(folder).expect("reads").expect("a marker");
+        assert_eq!(marker.phase, Phase::Writing);
+        assert_eq!(marker.restore.as_deref(), Some(restored));
+    }
+
+    /// 015 unit 2: a restore stopped at any step — before anything moved,
+    /// or with the company's books archived and some of the archive's put
+    /// back — is finished by the next start, and a second run changes
+    /// nothing.
+    ///
+    /// Bug-catch: SO-R20 (the archive's books not put back after a crash):
+    /// the company starts on no books, or half of each.
+    #[test]
+    fn a_restore_stopped_at_any_step_is_finished_by_the_next_start() {
+        let restored = "20261201T000000Z-clean-slate";
+        let replaced = "20261213T100000Z-restore";
+        let settings = "{ \"restored\": true }\n".to_owned();
+        let cut_short = |folder: &Path| {
+            write_marker(
+                folder,
+                &Marker {
+                    version: 1,
+                    phase: Phase::Archiving,
+                    archive: replaced.to_owned(),
+                    archive_information: information(),
+                    settings: settings.clone(),
+                    kept: Kept::default(),
+                    restore: Some(restored.to_owned()),
+                },
+            )
+            .expect("marker");
+        };
+
+        let before_any_move = company();
+        archived_books(before_any_move.path(), restored);
+        cut_short(before_any_move.path());
+        finish_files(before_any_move.path()).expect("finished");
+        assert_restored(before_any_move.path(), restored, replaced);
+        finish_files(before_any_move.path()).expect("again");
+        assert_restored(before_any_move.path(), restored, replaced);
+
+        let some_put_back = company();
+        let folder = some_put_back.path();
+        archived_books(folder, restored);
+        cut_short(folder);
+        let archive = folder.join(ARCHIVES_FOLDER).join(replaced);
+        std::fs::create_dir_all(&archive).expect("the archive");
+        for name in [
+            "ledger.bean",
+            "ledger.bean.journal",
+            "bank-inbox.json",
+            "iroh.secret",
+            "ledger.json",
+        ] {
+            std::fs::rename(folder.join(name), archive.join(name)).expect("archived");
+        }
+        std::fs::copy(archive.join("ledger.json"), folder.join("ledger.json")).expect("settings");
+        std::fs::write(
+            archive.join(ARCHIVE_FILE),
+            serde_json::to_string(&information()).expect("JSON"),
+        )
+        .expect("described");
+        let from = folder.join(ARCHIVES_FOLDER).join(restored);
+        std::fs::rename(from.join("ledger.bean"), folder.join("ledger.bean")).expect("one back");
+        finish_files(folder).expect("finished");
+        assert_restored(folder, restored, replaced);
     }
 }

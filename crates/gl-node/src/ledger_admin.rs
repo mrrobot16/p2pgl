@@ -174,7 +174,8 @@ pub(crate) struct LedgerArchive {
     /// Its folder's name in the company's `archives/`: when, and how.
     #[graphql(name = "id")]
     pub identifier: String,
-    /// How the books were archived: `clean-slate`.
+    /// How the books were archived: `clean-slate`, or `restore` for the
+    /// books a restore replaced.
     pub kind: String,
     /// When, in UTC (RFC 3339).
     pub at: String,
@@ -184,18 +185,73 @@ pub(crate) struct LedgerArchive {
     /// Those books' mesh.
     #[graphql(name = "meshId")]
     pub mesh_identifier: Option<String>,
+    /// Who archived them: `operator`. None for an archive from before 015
+    /// unit 2.
+    pub by: Option<String>,
+    /// The entries the books held, an edited entry once. None while they
+    /// can't be read.
+    pub entries: Option<u32>,
+    /// The accounts open in them.
+    pub accounts: Option<u32>,
+    /// The people with access to them.
+    pub people: Option<u32>,
+    /// The bytes the archive's files take on this server's disk.
+    pub bytes: f64,
 }
 
 impl LedgerArchive {
-    fn of(identifier: String, information: crate::start_over::ArchiveInformation) -> Self {
+    fn of(
+        identifier: String,
+        information: crate::start_over::ArchiveInformation,
+        bytes: u64,
+    ) -> Self {
+        let counts = information.counts;
         LedgerArchive {
             identifier,
             kind: information.kind,
             at: information.at,
             node_identifier: information.node_identifier,
             mesh_identifier: information.mesh_identifier,
+            by: information.by,
+            entries: counts.map(|counts| counts.entries),
+            accounts: counts.map(|counts| counts.accounts),
+            people: counts.map(|counts| counts.people),
+            #[allow(clippy::cast_precision_loss)]
+            bytes: bytes as f64,
         }
     }
+}
+
+/// How `ledgerArchiveFile` gives an archive's books (015 unit 2).
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchiveFileForm {
+    /// The `.bean` as archived: every record with its signature, as a
+    /// restore puts it back.
+    AsStored,
+    /// A clean Beancount file, as a company's `/ledger.bean` gives its live
+    /// books: one `open` per account with its metadata, no signatures and
+    /// no access records.
+    Clean,
+}
+
+/// A company's served books, about to be replaced.
+struct Replaced {
+    books: crate::graphql::SharedLedger,
+    configuration: LedgerConfiguration,
+    node_identifier: Option<String>,
+}
+
+/// An archive put back (015 unit 2).
+#[derive(SimpleObject, Debug, Clone)]
+pub(crate) struct RestoredArchive {
+    /// The company, served on the books put back, with their node id.
+    pub ledger: LedgerInformation,
+    /// The archive put back, as it was listed; it is no longer an archive.
+    pub restored: LedgerArchive,
+    /// Where the books it replaced went.
+    pub archive: LedgerArchive,
+    /// How many people the company has on the books put back.
+    pub people: usize,
 }
 
 /// A company started over (015): its books archived, and what it is now.
@@ -706,19 +762,17 @@ impl NodeAdmin {
         }
     }
 
-    /// Start company `name`'s books over (015): archive them, and start it on
-    /// empty books in a new mesh, with a new node id, keeping its people (each
-    /// key still works), its label and its fiscal year start. `confirm_name`
-    /// must be `name`. Refused, with nothing changed, for the config file's
-    /// company, a company not served, one holding bank connections, or new
-    /// settings that would not load.
-    pub(crate) async fn start_over(
+    /// The checks a start-over and a restore share, with nothing changed:
+    /// company `name` is in `ledgersDir`, `confirm_name` is its name, no
+    /// start-over or restore of it is under way, it is served, and its
+    /// `ledger.bean` is not a link (T82 allows one; the archive would hold the
+    /// link and leave the file it names in use). Its folder, its books, and
+    /// its `ledger.json` as it is.
+    async fn books_to_replace(
         &self,
         name: &str,
-        keep: StartOverKeep,
         confirm_name: &str,
-    ) -> Result<StartedOver, Refusal> {
-        let _busy = self.busy.lock().await;
+    ) -> Result<(PathBuf, Replaced, String), Refusal> {
         Self::folder_name(name)?;
         if confirm_name != name {
             return Err(refused(
@@ -731,7 +785,7 @@ impl NodeAdmin {
             return Err(refused(
                 "START_OVER_UNDER_WAY",
                 format!(
-                    "company \"{name}\" is still being started over; restartLedger finishes it"
+                    "company \"{name}\" is still being started over or restored; restartLedger finishes it"
                 ),
             ));
         }
@@ -742,13 +796,6 @@ impl NodeAdmin {
                 format!("this node serves no company named \"{name}\"; nothing was changed"),
             ));
         };
-        let current = std::fs::read_to_string(folder.join(LEDGER_FILE))
-            .map_err(|error| refused("INVALID_INPUT", format!("{LEDGER_FILE}: {error}")))?;
-        let settings = crate::start_over::new_books_settings(&current)
-            .map_err(|message| refused("INVALID_INPUT", message))?;
-        // T82 lets `ledger.bean` be a link; a start-over would archive the
-        // link and leave the file it names in use. Refused before anything
-        // stops.
         if Path::new(&configuration.ledger_path)
             .symlink_metadata()
             .is_ok_and(|metadata| metadata.file_type().is_symlink())
@@ -758,39 +805,83 @@ impl NodeAdmin {
                 format!("company \"{name}\"'s ledger.bean is a link; archive the file it names by hand; nothing was changed"),
             ));
         }
-        self.check_settings(name, &settings).await?;
-        self.refuse_with_banks(name, &folder, "changed").await?;
+        let current = std::fs::read_to_string(folder.join(LEDGER_FILE))
+            .map_err(|error| refused("INVALID_INPUT", format!("{LEDGER_FILE}: {error}")))?;
+        Ok((
+            folder,
+            Replaced {
+                books,
+                configuration,
+                node_identifier,
+            },
+            current,
+        ))
+    }
 
+    /// Archive company `name`'s books as `kind` and start it on new ones
+    /// with `settings` (015): empty books, or with `restore`, that archive's
+    /// books put back. What the company keeps — and the counts of the books
+    /// archived — is read once it has stopped: a revoke or grant in flight,
+    /// or one a peer sent in its last moments, is in by then, and nothing
+    /// writes any more. Its folder and the archive's id, the company served
+    /// again, the archive made, and how many people it kept.
+    async fn replace_books(
+        &self,
+        name: &str,
+        folder: &Path,
+        replaced: Replaced,
+        settings: String,
+        kind: &str,
+        restore: Option<&str>,
+    ) -> Result<(LedgerInformation, LedgerArchive, usize), Refusal> {
+        let Replaced {
+            books,
+            configuration,
+            node_identifier,
+        } = replaced;
         let at = chrono::Utc::now();
-        let kind = keep.as_archive_kind();
-        let archive = crate::start_over::new_archive_identifier(&folder, kind, at);
+        let archive = crate::start_over::new_archive_identifier(folder, kind, at);
+        if let Some(Taken::Running(Some(running))) = self.ledgers.take(name).await {
+            stop(name, *running).await;
+        }
+        let admin_nodes = configuration
+            .admin_node_identifiers()
+            .ok()
+            .flatten()
+            .map(|nodes| nodes.into_iter().collect::<std::collections::HashSet<_>>());
+        let (kept, counts) = {
+            let service = books.read().await;
+            (
+                crate::start_over::read_kept(&service, admin_nodes.as_ref()),
+                crate::start_over::count(&service, admin_nodes.as_ref()),
+            )
+        };
+        drop(books);
         let information = crate::start_over::ArchiveInformation {
             kind: kind.to_owned(),
             at: at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             node_identifier,
             mesh_identifier: configuration.peer_to_peer.mesh_identifier.clone(),
+            by: Some("operator".to_owned()),
+            counts: Some(counts),
         };
-        if let Some(Taken::Running(Some(running))) = self.ledgers.take(name).await {
-            stop(name, *running).await;
-        }
-        // Read once the company is stopped: a revoke or grant in flight, or
-        // one a peer sent in its last moments, is in the books by now, and
-        // nothing writes to them any more.
-        let kept = {
-            let admin_nodes = configuration
-                .admin_node_identifiers()
-                .ok()
-                .flatten()
-                .map(|nodes| nodes.into_iter().collect::<std::collections::HashSet<_>>());
-            crate::start_over::read_kept(&*books.read().await, admin_nodes.as_ref())
-        };
-        drop(books);
         let people = kept.people.len();
         let begun = {
-            let (folder, archive, information) =
-                (folder.clone(), archive.clone(), information.clone());
+            let (folder, archive, information, restore) = (
+                folder.to_path_buf(),
+                archive.clone(),
+                information.clone(),
+                restore.map(str::to_owned),
+            );
             tokio::task::spawn_blocking(move || {
-                crate::start_over::begin(&folder, &archive, information, settings, kept)
+                crate::start_over::begin(
+                    &folder,
+                    &archive,
+                    information,
+                    settings,
+                    kept,
+                    restore.as_deref(),
+                )
             })
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
@@ -806,29 +897,257 @@ impl NodeAdmin {
                 format!("company \"{name}\" was {reason}"),
             ));
         }
-        info!(ledger = %name, %archive, "books archived; starting over");
-        let ledger = self.start_again(name, &folder).await?;
+        info!(ledger = %name, %archive, restored = ?restore, "books archived; starting again");
+        let bytes = crate::start_over::archive_folder(folder, &archive)
+            .map_or(0, |path| crate::start_over::archive_size(&path));
+        let ledger = self.start_again(name, folder).await?;
+        Ok((
+            ledger,
+            LedgerArchive::of(archive, information, bytes),
+            people,
+        ))
+    }
+
+    /// Start company `name`'s books over (015): archive them, and start it on
+    /// empty books in a new mesh, with a new node id, keeping its people (each
+    /// key still works), its label and its fiscal year start. `confirm_name`
+    /// must be `name`. Refused, with nothing changed, for the config file's
+    /// company, a company not served, one holding bank connections, or new
+    /// settings that would not load.
+    pub(crate) async fn start_over(
+        &self,
+        name: &str,
+        keep: StartOverKeep,
+        confirm_name: &str,
+    ) -> Result<StartedOver, Refusal> {
+        let _busy = self.busy.lock().await;
+        let (folder, replaced, current) = self.books_to_replace(name, confirm_name).await?;
+        let settings = crate::start_over::new_books_settings(&current)
+            .map_err(|message| refused("INVALID_INPUT", message))?;
+        self.check_settings(name, &settings).await?;
+        self.refuse_with_banks(name, &folder, "changed").await?;
+        let (ledger, archive, people) = self
+            .replace_books(
+                name,
+                &folder,
+                replaced,
+                settings,
+                keep.as_archive_kind(),
+                None,
+            )
+            .await?;
         Ok(StartedOver {
             ledger,
-            archive: LedgerArchive::of(archive, information),
+            archive,
             people,
         })
     }
 
-    /// The archives of company `name`, newest first (015).
-    pub(crate) fn archives(&self, name: &str) -> Result<Vec<LedgerArchive>, Refusal> {
-        Self::folder_name(name)?;
-        let folder = self.folder(name);
-        if !folder.join(LEDGER_FILE).is_file() {
+    /// Put company `name`'s archive `archive` back (015 unit 2): its current
+    /// books archived (kind `restore`), the archive's books, node key and
+    /// mesh made current, and the company's people as they are now — anyone
+    /// added or changed since written, anyone gone since revoked — with its
+    /// label and fiscal year start. Refused, with nothing changed, as a
+    /// start-over is, and for an archive that isn't one (`NO_SUCH_ARCHIVE`),
+    /// whose mesh or node id another company has (`LEDGER_CONFLICT`), or
+    /// whose `auth.adminNodes` leave this server out (`NOT_AN_ADMIN_NODE`:
+    /// no server would count the people it writes).
+    pub(crate) async fn restore(
+        &self,
+        name: &str,
+        archive: &str,
+        confirm_name: &str,
+    ) -> Result<RestoredArchive, Refusal> {
+        let _busy = self.busy.lock().await;
+        let (folder, replaced, current) = self.books_to_replace(name, confirm_name).await?;
+        let no_such = || {
+            refused(
+                "NO_SUCH_ARCHIVE",
+                format!("company \"{name}\" has no archive \"{archive}\"; nothing was changed"),
+            )
+        };
+        let path = crate::start_over::archive_folder(&folder, archive).ok_or_else(no_such)?;
+        let information =
+            crate::start_over::archive_information(&folder, archive).ok_or_else(no_such)?;
+        let archived = std::fs::read_to_string(path.join(LEDGER_FILE)).map_err(|error| {
+            refused(
+                "INVALID_INPUT",
+                format!("the archive's {LEDGER_FILE}: {error}; nothing was changed"),
+            )
+        })?;
+        let settings = crate::start_over::restored_settings(&current, &archived)
+            .map_err(|message| refused("INVALID_INPUT", message))?;
+        // Books that could not start are never put back: the company would
+        // be left unserved, and no restore could undo it.
+        let archived_node = {
+            let path = path.clone();
+            tokio::task::spawn_blocking(move || crate::start_over::check_archived_books(&path))
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()))
+                .map_err(|error| {
+                    refused("INVALID_INPUT", format!("{error}; nothing was changed"))
+                })?
+        };
+        // M-2: one node id in two meshes would tie them together.
+        if let Some(node) = &archived_node {
+            let other = self
+                .node
+                .node_identifiers
+                .lock()
+                .expect("node ids lock")
+                .get(node)
+                .filter(|other| *other != name)
+                .cloned();
+            if let Some(other) = other {
+                return Err(refused(
+                    "LEDGER_CONFLICT",
+                    format!("the archive's node key is company \"{other}\"'s: one node id in two meshes would tie them together; nothing was changed"),
+                ));
+            }
+        }
+        if let Some(nodes) = crate::start_over::admin_nodes_of(&archived) {
+            if !archived_node
+                .as_ref()
+                .is_some_and(|node| nodes.contains(node))
+            {
+                return Err(refused(
+                    "NOT_AN_ADMIN_NODE",
+                    "the archive's auth.adminNodes leave this server's node id out, so no server would count the people it writes into the restored books; restore it on one of its admin nodes; nothing was changed".to_owned(),
+                ));
+            }
+        }
+        self.check_settings(name, &settings).await?;
+        self.refuse_with_banks(name, &folder, "changed").await?;
+        let restored = LedgerArchive::of(
+            archive.to_owned(),
+            information,
+            crate::start_over::archive_size(&path),
+        );
+        let (ledger, replaced_archive, people) = self
+            .replace_books(name, &folder, replaced, settings, "restore", Some(archive))
+            .await?;
+        Ok(RestoredArchive {
+            ledger,
+            restored,
+            archive: replaced_archive,
+            people,
+        })
+    }
+
+    /// Delete company `name`'s archive `archive` for good (015 unit 2).
+    /// `confirm_name` must be `name`. Refused while a start-over or restore
+    /// is under way, which may be putting it back.
+    pub(crate) async fn delete_archive(
+        &self,
+        name: &str,
+        archive: &str,
+        confirm_name: &str,
+    ) -> Result<LedgerArchive, Refusal> {
+        let _busy = self.busy.lock().await;
+        let folder = self.company_folder(name)?;
+        if confirm_name != name {
             return Err(refused(
-                "NO_SUCH_LEDGER",
-                format!("this node has no company named \"{name}\""),
+                "NAME_MISMATCH",
+                format!("confirmName must be the company's name, \"{name}\"; nothing was deleted"),
             ));
         }
-        Ok(crate::start_over::archives(&folder)
-            .into_iter()
-            .map(|(identifier, information)| LedgerArchive::of(identifier, information))
-            .collect())
+        if crate::start_over::under_way(&folder) {
+            return Err(refused(
+                "START_OVER_UNDER_WAY",
+                format!(
+                    "company \"{name}\" is still being started over or restored; restartLedger finishes it"
+                ),
+            ));
+        }
+        let (Some(path), Some(information)) = (
+            crate::start_over::archive_folder(&folder, archive),
+            crate::start_over::archive_information(&folder, archive),
+        ) else {
+            return Err(refused(
+                "NO_SUCH_ARCHIVE",
+                format!("company \"{name}\" has no archive \"{archive}\"; nothing was deleted"),
+            ));
+        };
+        let deleted = LedgerArchive::of(
+            archive.to_owned(),
+            information,
+            crate::start_over::archive_size(&path),
+        );
+        let (folder, identifier) = (folder.clone(), archive.to_owned());
+        tokio::task::spawn_blocking(move || {
+            crate::start_over::delete_archive(&folder, &identifier)
+        })
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()))
+        .map_err(|error| refused("DELETE_FAILED", error))?;
+        info!(ledger = %name, %archive, "archive deleted");
+        Ok(deleted)
+    }
+
+    /// Company `name`'s folder, when it has one with a `ledger.json`.
+    fn company_folder(&self, name: &str) -> Result<PathBuf, Refusal> {
+        Self::folder_name(name)?;
+        let folder = self.folder(name);
+        if folder.join(LEDGER_FILE).is_file() {
+            Ok(folder)
+        } else {
+            Err(refused(
+                "NO_SUCH_LEDGER",
+                format!("this node has no company named \"{name}\""),
+            ))
+        }
+    }
+
+    /// The archives of company `name`, newest first (015). An archive unit
+    /// 1 made has its counts worked out the first time it is listed. Under
+    /// `busy`, as a restore or delete is: one reading an archive while a
+    /// restore moved it away would make a file there.
+    pub(crate) async fn archives(&self, name: &str) -> Result<Vec<LedgerArchive>, Refusal> {
+        let _busy = self.busy.lock().await;
+        let folder = self.company_folder(name)?;
+        tokio::task::spawn_blocking(move || {
+            crate::start_over::fill_counts(&folder);
+            crate::start_over::archives(&folder)
+                .into_iter()
+                .map(|(identifier, information)| {
+                    let bytes = crate::start_over::archive_folder(&folder, &identifier)
+                        .map_or(0, |path| crate::start_over::archive_size(&path));
+                    LedgerArchive::of(identifier, information, bytes)
+                })
+                .collect()
+        })
+        .await
+        .map_err(|error| refused("INTERNAL", error.to_string()))
+    }
+
+    /// Company `name`'s archive `archive` as a file (015 unit 2): its `.bean`
+    /// as stored, or a clean Beancount file of it. Under `busy`, as
+    /// [`Self::archives`] is.
+    pub(crate) async fn archive_file(
+        &self,
+        name: &str,
+        archive: &str,
+        form: ArchiveFileForm,
+    ) -> Result<String, Refusal> {
+        let _busy = self.busy.lock().await;
+        let folder = self.company_folder(name)?;
+        if crate::start_over::archive_folder(&folder, archive).is_none() {
+            return Err(refused(
+                "NO_SUCH_ARCHIVE",
+                format!("company \"{name}\" has no archive \"{archive}\""),
+            ));
+        }
+        let (identifier, title) = (archive.to_owned(), name.to_owned());
+        let form = match form {
+            ArchiveFileForm::AsStored => crate::start_over::ArchiveFile::AsStored,
+            ArchiveFileForm::Clean => crate::start_over::ArchiveFile::Clean,
+        };
+        tokio::task::spawn_blocking(move || {
+            crate::start_over::archive_file(&folder, &identifier, form, &title)
+        })
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()))
+        .map_err(|error| refused("READ_FAILED", error))
     }
 
     /// Whether `settings` would load as company `name`'s `ledger.json`
@@ -1435,7 +1754,28 @@ impl NodeQuery {
         context: &Context<'_>,
         name: String,
     ) -> async_graphql::Result<Vec<LedgerArchive>> {
-        admin(context).archives(&name).map_err(Refusal::into_error)
+        admin(context)
+            .archives(&name)
+            .await
+            .map_err(Refusal::into_error)
+    }
+
+    /// Company `name`'s archive `archive` as a file (015 unit 2): `AS_STORED`,
+    /// the `.bean` as archived, or `CLEAN`, a clean Beancount file of it.
+    /// `NO_SUCH_ARCHIVE` for an archive that isn't one; `READ_FAILED` for
+    /// books that don't read.
+    #[graphql(complexity = "CHANGE_COMPLEXITY")]
+    async fn ledger_archive_file(
+        &self,
+        context: &Context<'_>,
+        name: String,
+        archive: String,
+        form: ArchiveFileForm,
+    ) -> async_graphql::Result<String> {
+        admin(context)
+            .archive_file(&name, &archive, form)
+            .await
+            .map_err(Refusal::into_error)
     }
 }
 
@@ -1502,6 +1842,47 @@ impl NodeMutation {
     ) -> async_graphql::Result<StartedOver> {
         admin(context)
             .start_over(&name, keep, &confirm_name)
+            .await
+            .map_err(Refusal::into_error)
+    }
+
+    /// Put company `name`'s archive `archive` back (015 unit 2): its current
+    /// books archived (`restore`), the archive's books, node id and mesh
+    /// current again, and the company's people as they are now — anyone
+    /// added or changed since written, anyone gone since revoked — with its
+    /// label and fiscal year start. `confirmName` must be the company's name
+    /// (`NAME_MISMATCH`). Refused, with nothing changed, as
+    /// `startLedgerOver` is, and with `NO_SUCH_ARCHIVE`, `LEDGER_CONFLICT`
+    /// (another company has its mesh or node id) or `NOT_AN_ADMIN_NODE` (its
+    /// `auth.adminNodes` leave this server out).
+    #[graphql(complexity = "CHANGE_COMPLEXITY")]
+    async fn restore_ledger_archive(
+        &self,
+        context: &Context<'_>,
+        name: String,
+        archive: String,
+        confirm_name: String,
+    ) -> async_graphql::Result<RestoredArchive> {
+        admin(context)
+            .restore(&name, &archive, &confirm_name)
+            .await
+            .map_err(Refusal::into_error)
+    }
+
+    /// Delete company `name`'s archive `archive` for good (015 unit 2), and
+    /// answer it as it was listed. `confirmName` must be the company's name
+    /// (`NAME_MISMATCH`). Refused with `NO_SUCH_ARCHIVE`, and with
+    /// `START_OVER_UNDER_WAY` while a start-over or restore is unfinished.
+    #[graphql(complexity = "CHANGE_COMPLEXITY")]
+    async fn delete_ledger_archive(
+        &self,
+        context: &Context<'_>,
+        name: String,
+        archive: String,
+        confirm_name: String,
+    ) -> async_graphql::Result<LedgerArchive> {
+        admin(context)
+            .delete_archive(&name, &archive, &confirm_name)
             .await
             .map_err(Refusal::into_error)
     }
@@ -2361,6 +2742,7 @@ mod tests {
                 at: "2026-12-13T10:00:00Z".to_owned(),
                 node_identifier,
                 mesh_identifier: Some("acme-books".to_owned()),
+                ..crate::start_over::ArchiveInformation::default()
             },
             settings,
             kept,
@@ -2426,6 +2808,418 @@ mod tests {
         let (status, after) = as_ana(&node, &ana_key).await;
         assert_eq!(status, StatusCode::OK, "{after}");
         assert_eq!(after["data"]["me"]["userId"], ana);
+        node.admin.stop_all().await;
+    }
+
+    const RESTORE: &str = "mutation($name: String!, $archive: String!, $confirm: String!) { restoreLedgerArchive(name: $name, archive: $archive, confirmName: $confirm) { ledger { name served nodeId label } restored { id kind } archive { id kind nodeId accounts people } people } }";
+    const ARCHIVES: &str = "query($name: String!) { ledgerArchives(name: $name) { id kind by entries accounts people bytes } }";
+    const ARCHIVE_FILE: &str = "query($name: String!, $archive: String!, $form: ArchiveFileForm!) { ledgerArchiveFile(name: $name, archive: $archive, form: $form) }";
+    const DELETE_ARCHIVE: &str = "mutation($name: String!, $archive: String!, $confirm: String!) { deleteLedgerArchive(name: $name, archive: $archive, confirmName: $confirm) { id people } }";
+
+    /// Start `acme` over: its archive's id, and its new node id.
+    async fn start_acme_over(node: &Node) -> (String, String) {
+        let started = node_query(
+            &node.application,
+            START_OVER,
+            json!({ "name": "acme", "confirm": "acme" }),
+        )
+        .await;
+        let answer = &started["data"]["startLedgerOver"];
+        (
+            answer["archive"]["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{started}"))
+                .to_owned(),
+            answer["ledger"]["nodeId"]
+                .as_str()
+                .expect("a node id")
+                .to_owned(),
+        )
+    }
+
+    /// The ids `ledgerArchives` lists for `acme`.
+    async fn archive_identifiers(node: &Node) -> Vec<String> {
+        let listed = node_query(&node.application, ARCHIVES, json!({ "name": "acme" })).await;
+        listed["data"]["ledgerArchives"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{listed}"))
+            .iter()
+            .map(|archive| archive["id"].as_str().expect("an id").to_owned())
+            .collect()
+    }
+
+    /// 015 unit 2: an archive put back is the company's books again — its
+    /// account, its node id, its mesh — with the company's people as they
+    /// are now: Cy, added after the start-over, signs in with his user id;
+    /// Ana, revoked after it, and Bo, revoked before, stay out; the label
+    /// set since is kept. The books it replaced are an archive of kind
+    /// `restore`, and the archive put back is no longer listed. After a
+    /// restart nothing changes, and the books replaced can be put back in
+    /// turn.
+    ///
+    /// Bug-catch: SO-R13 (no revoke on a restore) lets Ana's key in again;
+    /// SO-R14 (the archive's mesh not put back) leaves the books in the new
+    /// mesh, away from the company's other servers; SO-R15 (the archive's
+    /// books not put back) leaves the company on the books it had.
+    #[tokio::test]
+    async fn a_restored_archive_gives_back_its_books_with_the_people_as_they_are_now() {
+        let node = node().await;
+        let (old_node, (ana, ana_key), bo_key) = acme_with_people(&node).await;
+        let (archive, new_node) = start_acme_over(&node).await;
+        let (_, granted) = company_query(
+            &node,
+            "acme",
+            OPERATOR,
+            r#"mutation { grantAccess(name: "Cy", role: READ) { userId key } }"#,
+        )
+        .await;
+        let cy = granted["data"]["grantAccess"]["userId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{granted}"))
+            .to_owned();
+        let cy_key = granted["data"]["grantAccess"]["key"]
+            .as_str()
+            .expect("a key")
+            .to_owned();
+        for change in [
+            format!(r#"mutation {{ revokeAccess(userId: "{ana}") }}"#),
+            r#"mutation { setLabel(label: "Acme Inc") }"#.to_owned(),
+        ] {
+            let (_, body) = company_query(&node, "acme", OPERATOR, &change).await;
+            assert!(body["errors"].is_null(), "{change}: {body}");
+        }
+
+        let restored = node_query(
+            &node.application,
+            RESTORE,
+            json!({ "name": "acme", "archive": archive, "confirm": "acme" }),
+        )
+        .await;
+        let answer = &restored["data"]["restoreLedgerArchive"];
+        assert_eq!(answer["ledger"]["served"], true, "{restored}");
+        assert_eq!(answer["ledger"]["nodeId"], old_node.as_str(), "{restored}");
+        assert_eq!(answer["ledger"]["label"], "Acme Inc", "{restored}");
+        assert_eq!(answer["restored"]["id"], archive.as_str());
+        assert_eq!(answer["people"], 1, "Cy: {restored}");
+        let replaced = answer["archive"]["id"].as_str().expect("an id").to_owned();
+        assert_eq!(
+            answer["archive"],
+            json!({ "id": replaced, "kind": "restore", "nodeId": new_node, "accounts": 0, "people": 1 })
+        );
+        let folder = node.ledgers_directory().join("acme");
+        let settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(folder.join("ledger.json")).expect("settings"),
+        )
+        .expect("JSON");
+        assert_eq!(settings["p2p"]["meshId"], "acme-books", "{settings}");
+        assert_eq!(archive_identifiers(&node).await, vec![replaced.clone()]);
+
+        for when in ["restored", "restarted"] {
+            let (status, seen) = company_query(
+                &node,
+                "acme",
+                &cy_key,
+                "{ me { userId label } accounts { name } }",
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{when}: {seen}");
+            assert_eq!(seen["data"]["me"]["userId"], cy.as_str(), "{when}");
+            assert_eq!(
+                seen["data"]["accounts"],
+                json!([{ "name": "Assets:Bank" }]),
+                "{when}"
+            );
+            for key in [&ana_key, &bo_key] {
+                let (status, _) = as_ana(&node, key).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{when}: revoked");
+            }
+            let restarted = restart(&node.application, "acme").await;
+            assert_eq!(
+                restarted["data"]["restartLedger"]["served"], true,
+                "{restarted}"
+            );
+        }
+
+        let back = node_query(
+            &node.application,
+            RESTORE,
+            json!({ "name": "acme", "archive": replaced, "confirm": "acme" }),
+        )
+        .await;
+        assert_eq!(
+            back["data"]["restoreLedgerArchive"]["ledger"]["nodeId"],
+            new_node.as_str(),
+            "{back}"
+        );
+        let (status, seen) = company_query(&node, "acme", &cy_key, "{ accounts { name } }").await;
+        assert_eq!(status, StatusCode::OK, "{seen}");
+        assert_eq!(seen["data"]["accounts"], json!([]), "the new books again");
+        node.admin.stop_all().await;
+    }
+
+    /// 015 unit 2: a restore the node refuses changes nothing — the
+    /// company stays on its books, the archive stays listed — for the config
+    /// file's company, a wrong confirmName, an archive that isn't one (a path
+    /// included), an archive whose mesh another company now has, one whose
+    /// `auth.adminNodes` leave this server out, one whose node key doesn't
+    /// load, one whose node key another company now has, and a company with
+    /// bank connections.
+    ///
+    /// Bug-catch: SO-R16 (`auth.adminNodes` not looked at) puts back books
+    /// whose people this server can't keep right: no server counts what it
+    /// writes; SO-R17 (another company's mesh not looked at) and SO-R22
+    /// (another company's node key not looked at, M-2) stop the company and
+    /// leave it unserved; SO-R23 (the archive's key not read first) puts
+    /// back books that can't start, which no restore can then undo.
+    #[tokio::test]
+    async fn a_restore_the_node_refuses_changes_nothing() {
+        use crate::secret_store::{Secret, SecretStore, StoreKey};
+        let node = node().await;
+        let (_, (_, ana_key), _) = acme_with_people(&node).await;
+        let (archive, new_node) = start_acme_over(&node).await;
+        let folder = node.ledgers_directory().join("acme");
+        let archived_settings = folder.join("archives").join(&archive).join("ledger.json");
+        let refusal = |name: &'static str, archive: String, confirm: &'static str| {
+            let application = node.application.clone();
+            async move {
+                let refused = node_query(
+                    &application,
+                    RESTORE,
+                    json!({ "name": name, "archive": archive, "confirm": confirm }),
+                )
+                .await;
+                code(&refused).map(str::to_owned)
+            }
+        };
+        for (name, archive, confirm, expected) in [
+            ("default", archive.clone(), "default", "INVALID_INPUT"),
+            ("acme", archive.clone(), "acme-typo", "NAME_MISMATCH"),
+            (
+                "acme",
+                "20990101T000000Z-clean-slate".to_owned(),
+                "acme",
+                "NO_SUCH_ARCHIVE",
+            ),
+            ("acme", "../acme".to_owned(), "acme", "NO_SUCH_ARCHIVE"),
+        ] {
+            assert_eq!(
+                refusal(name, archive, confirm).await.as_deref(),
+                Some(expected),
+                "{name}"
+            );
+        }
+
+        // Beta signs in acme's old mesh: two companies can't sign under one.
+        let added = node_query(
+            &node.application,
+            "mutation($settings: String) { addLedger(name: \"beta\", settings: $settings) { name } }",
+            json!({ "settings": r#"{ "signing": { "enabled": true }, "p2p": { "meshId": "acme-books" } }"# }),
+        )
+        .await;
+        assert!(added["errors"].is_null(), "{added}");
+        assert_eq!(
+            refusal("acme", archive.clone(), "acme").await.as_deref(),
+            Some("LEDGER_CONFLICT")
+        );
+        let removed = node_query(
+            &node.application,
+            "mutation { removeLedger(name: \"beta\") { name } }",
+            json!({}),
+        )
+        .await;
+        assert!(removed["errors"].is_null(), "{removed}");
+
+        let original = std::fs::read_to_string(&archived_settings).expect("the archive's settings");
+        let mut outside: Value = serde_json::from_str(&original).expect("JSON");
+        outside["auth"] = json!({ "adminNodes": [new_node] });
+        std::fs::write(&archived_settings, outside.to_string()).expect("adminNodes");
+        assert_eq!(
+            refusal("acme", archive.clone(), "acme").await.as_deref(),
+            Some("NOT_AN_ADMIN_NODE")
+        );
+        std::fs::write(&archived_settings, &original).expect("as it was");
+
+        let archived_key = folder.join("archives").join(&archive).join("iroh.secret");
+        let key_bytes = std::fs::read(&archived_key).expect("the archive's key");
+        std::fs::write(&archived_key, "not a key").expect("a key that doesn't load");
+        assert_eq!(
+            refusal("acme", archive.clone(), "acme").await.as_deref(),
+            Some("INVALID_INPUT")
+        );
+        std::fs::write(&archived_key, &key_bytes).expect("as it was");
+
+        // Gamma now holds acme's old node key: two meshes, one node id.
+        let added = node_query(
+            &node.application,
+            "mutation($settings: String) { addLedger(name: \"gamma\", settings: $settings) { name } }",
+            json!({ "settings": r#"{ "signing": { "enabled": true }, "p2p": { "meshId": "gamma-books" } }"# }),
+        )
+        .await;
+        assert!(added["errors"].is_null(), "{added}");
+        if let Some(crate::ledgers::Taken::Running(Some(running))) =
+            node.ledgers.take("gamma").await
+        {
+            super::stop("gamma", *running).await;
+        }
+        std::fs::copy(
+            &archived_key,
+            node.ledgers_directory().join("gamma/iroh.secret"),
+        )
+        .expect("acme's old key");
+        let restarted = restart(&node.application, "gamma").await;
+        assert_eq!(
+            restarted["data"]["restartLedger"]["served"], true,
+            "{restarted}"
+        );
+        assert_eq!(
+            refusal("acme", archive.clone(), "acme").await.as_deref(),
+            Some("LEDGER_CONFLICT")
+        );
+        let removed = node_query(
+            &node.application,
+            "mutation { removeLedger(name: \"gamma\") { name } }",
+            json!({}),
+        )
+        .await;
+        assert!(removed["errors"].is_null(), "{removed}");
+
+        let key = StoreKey::generate();
+        let mut store = SecretStore::open(&folder, "acme", &key).expect("store");
+        store
+            .put("plaid/items/item1/access_token", &Secret::new("access-x"))
+            .expect("a connection");
+        assert_eq!(
+            refusal("acme", archive.clone(), "acme").await.as_deref(),
+            Some("BANKS_CONNECTED")
+        );
+
+        assert_eq!(archive_identifiers(&node).await, vec![archive]);
+        let (status, still) = as_ana(&node, &ana_key).await;
+        assert_eq!(status, StatusCode::OK, "{still}");
+        assert_eq!(still["data"]["accounts"], json!([]), "still the new books");
+        node.admin.stop_all().await;
+    }
+
+    /// 015 unit 2: an archive lists who made it, what its books held and its
+    /// size; it downloads as stored — every record, signed — or as a clean
+    /// Beancount file titled with the company's label; an archive from unit
+    /// 1, without counts, has them worked out and saved the first time it is
+    /// listed; and a delete takes it off the list and the disk for good,
+    /// after a wrong confirmName changed nothing.
+    ///
+    /// Bug-catch: SO-R18 (unit 1's archives never counted) lists them
+    /// without counts for good; SO-R19 (the delete leaves the files) keeps
+    /// what the operator deleted on the disk; SO-R21 (a delete without the
+    /// name) deletes an archive on one wrong request.
+    #[tokio::test]
+    async fn an_archive_is_listed_downloaded_and_deleted_for_good() {
+        let node = node().await;
+        acme_with_people(&node).await;
+        for change in [
+            r#"mutation { openAccount(name: "Equity:Opening", date: "2026-01-01") }"#,
+            r#"mutation { appendTransaction(input: { date: "2026-01-02", narration: "opening", postings: [
+                { account: "Assets:Bank", amount: { number: "100", currency: "USD" } },
+                { account: "Equity:Opening" }] }) { txid } }"#,
+        ] {
+            let (_, body) = company_query(&node, "acme", OPERATOR, change).await;
+            assert!(body["errors"].is_null(), "{change}: {body}");
+        }
+        let (archive, _) = start_acme_over(&node).await;
+        let folder = node.ledgers_directory().join("acme");
+        let described = folder.join("archives").join(&archive).join("archive.json");
+
+        let listed = node_query(&node.application, ARCHIVES, json!({ "name": "acme" })).await;
+        let first = &listed["data"]["ledgerArchives"][0];
+        assert_eq!(first["by"], "operator", "{listed}");
+        assert_eq!(
+            [&first["entries"], &first["accounts"], &first["people"]],
+            [&json!(1), &json!(2), &json!(1)],
+            "{listed}"
+        );
+        assert!(
+            first["bytes"].as_f64().is_some_and(|bytes| bytes > 0.0),
+            "{listed}"
+        );
+
+        let mut unit_one: Value =
+            serde_json::from_str(&std::fs::read_to_string(&described).expect("archive.json"))
+                .expect("JSON");
+        unit_one
+            .as_object_mut()
+            .expect("an object")
+            .remove("counts");
+        unit_one.as_object_mut().expect("an object").remove("by");
+        std::fs::write(&described, unit_one.to_string()).expect("as unit 1 wrote it");
+        let listed = node_query(&node.application, ARCHIVES, json!({ "name": "acme" })).await;
+        assert_eq!(
+            listed["data"]["ledgerArchives"][0]["accounts"], 2,
+            "{listed}"
+        );
+        assert_eq!(listed["data"]["ledgerArchives"][0]["by"], Value::Null);
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&described).expect("archive.json"))
+                .expect("JSON");
+        assert_eq!(saved["counts"]["entries"], 1, "saved: {saved}");
+
+        let file = |form: &'static str| {
+            let (application, archive) = (node.application.clone(), archive.clone());
+            async move {
+                let answer = node_query(
+                    &application,
+                    ARCHIVE_FILE,
+                    json!({ "name": "acme", "archive": archive, "form": form }),
+                )
+                .await;
+                answer["data"]["ledgerArchiveFile"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{form}: {answer}"))
+                    .to_owned()
+            }
+        };
+        let stored = file("AS_STORED").await;
+        assert_eq!(
+            stored,
+            std::fs::read_to_string(folder.join("archives").join(&archive).join("ledger.bean"))
+                .expect("the archived books")
+        );
+        assert!(stored.contains("openledger-access"), "every record");
+        let clean = file("CLEAN").await;
+        assert!(clean.contains("Acme"), "titled: {clean}");
+        assert!(clean.contains("open Assets:Bank"), "{clean}");
+        assert!(clean.contains("opening"), "{clean}");
+        assert!(!clean.contains("openledger-access"), "{clean}");
+
+        let refused = node_query(
+            &node.application,
+            DELETE_ARCHIVE,
+            json!({ "name": "acme", "archive": archive, "confirm": "acme-typo" }),
+        )
+        .await;
+        assert_eq!(code(&refused), Some("NAME_MISMATCH"), "{refused}");
+        assert_eq!(archive_identifiers(&node).await, vec![archive.clone()]);
+        let deleted = node_query(
+            &node.application,
+            DELETE_ARCHIVE,
+            json!({ "name": "acme", "archive": archive, "confirm": "acme" }),
+        )
+        .await;
+        assert_eq!(
+            deleted["data"]["deleteLedgerArchive"],
+            json!({ "id": archive, "people": 1 }),
+            "{deleted}"
+        );
+        assert!(archive_identifiers(&node).await.is_empty());
+        let left: Vec<_> = std::fs::read_dir(folder.join("archives"))
+            .expect("the archives folder")
+            .collect();
+        assert!(left.is_empty(), "nothing left on the disk");
+        let gone = node_query(
+            &node.application,
+            ARCHIVE_FILE,
+            json!({ "name": "acme", "archive": archive, "form": "AS_STORED" }),
+        )
+        .await;
+        assert_eq!(code(&gone), Some("NO_SUCH_ARCHIVE"), "{gone}");
         node.admin.stop_all().await;
     }
 

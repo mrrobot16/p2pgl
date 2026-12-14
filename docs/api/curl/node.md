@@ -97,9 +97,62 @@ curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "query($name: String!) { ledgerArchives(name: $name) { id kind at nodeId meshId } }",
+  "query": "query($name: String!) { ledgerArchives(name: $name) { id kind at by entries accounts people bytes nodeId meshId } }",
   "variables": {
     "name": "acme"
+  }
+}
+JSON
+```
+
+## Restore a company's archived books (its current books archived first)
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($name: String!, $archive: String!, $confirmName: String!) { restoreLedgerArchive(name: $name, archive: $archive, confirmName: $confirmName) { ledger { name served nodeId } restored { id } archive { id kind } people } }",
+  "variables": {
+    "name": "acme",
+    "archive": "20261213T100000Z-clean-slate",
+    "confirmName": "acme"
+  }
+}
+JSON
+```
+
+## Download an archive's books (`AS_STORED` or `CLEAN`)
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq -r '.data.ledgerArchiveFile' > acme-archive.bean
+{
+  "query": "query($name: String!, $archive: String!) { ledgerArchiveFile(name: $name, archive: $archive, form: CLEAN) }",
+  "variables": {
+    "name": "acme",
+    "archive": "20261213T100000Z-clean-slate"
+  }
+}
+JSON
+```
+
+## Delete an archive for good
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($name: String!, $archive: String!, $confirmName: String!) { deleteLedgerArchive(name: $name, archive: $archive, confirmName: $confirmName) { id kind at } }",
+  "variables": {
+    "name": "acme",
+    "archive": "20261213T100000Z-clean-slate",
+    "confirmName": "acme"
   }
 }
 JSON

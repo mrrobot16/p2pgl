@@ -719,7 +719,14 @@ async fn start_ledger(
     // served and before any task is spawned (003: a ledger is refused before
     // it has anything running). Until they are, the company is not served:
     // no one could sign in.
-    if let Err(error) = crate::start_over::write_kept(&ledger_path, &shared_ledger, &signer).await {
+    if let Err(error) = crate::start_over::write_kept(
+        &ledger_path,
+        &shared_ledger,
+        &signer,
+        admin_nodes.as_deref(),
+    )
+    .await
+    {
         error!(%error, "the books started over do not hold the company's people yet; this ledger is not served");
         return Err(StartFailed);
     }

@@ -39,4 +39,42 @@ to commit. The commit hash is filled in once the maintainer has committed.
   undone. The records are written before the company is served, and before
   any task starts. `archive.json` has no counts yet. A linked `ledger.bean`
   is refused. See `plan.md`, *Unit 1, as built*.
+- **Commit:** 3f2f34d (on fcdc6e4).
+
+## 2026-12-14 — Unit 2: restore, download and delete
+
+- **What changed:** `restoreLedgerArchive`, `ledgerArchiveFile` and
+  `deleteLedgerArchive` on the node endpoint; `ledgerArchives` shows `by`,
+  the counts and the size.
+  - `start_over.rs`: the marker's `restore`, putting an archive's books
+    back, the archive's mesh in the settings, revokes for anyone not kept,
+    counts (stored, or worked out once for unit 1's archives), the archive
+    as a file, and delete.
+  - `ledger_admin.rs`: the start-over's checks and its archiving shared with
+    the restore (`books_to_replace`, `replace_books`); the restore's own
+    refusals; delete, the file and the listing.
+  - `ledger_runtime.rs`: the books' `auth.adminNodes` passed to the writing.
+- **Decided before the unit:** a restore is refused with bank connections
+  until unit 4; the download is both the file as stored and a clean one; the
+  counts are stored.
+- **Review.** No crash leaves a company with no books or two, and no path
+  leaves its folder. Fixed:
+  - A listing or download racing a restore could make a file in the archive
+    being put back. Both now take `busy`.
+  - An archive whose node key or `.bean` doesn't read could be put back,
+    leaving the company unserved for good. It is now refused first.
+  - Admin node ids are compared in their canonical form, as the settings
+    read them.
+  - The node-key `LEDGER_CONFLICT` (M-2) now has a test and SO-R22.
+  - The README says the old mesh catches up after a restore.
+- **Not pinned by a test:** the books' own `auth.adminNodes` passed to the
+  writing. Only a grant written by a server outside `adminNodes` tells it
+  from none, and no test helper can write one.
+- **Gate:** `scripts/gate.sh` — 1,972 passed, 0 failed, 0 ignored (expected).
+- **Revert checks:** `scripts/revert_specs/start_over.json` — 23 of 23 bite
+  (SO-R1 to R23). SO-R6 and SO-R8 are re-anchored: the delete has a name
+  check too, and the key is now made only when the folder has none.
+- **Departures from the plan:** the download is a query, not a GET route;
+  `NOT_AN_ADMIN_NODE` doesn't wait for the people to differ. See `plan.md`,
+  *Unit 2, as built*.
 - **Commit:** (pending).

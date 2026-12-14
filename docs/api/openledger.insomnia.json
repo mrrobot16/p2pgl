@@ -1227,7 +1227,82 @@
       "url": "{{ _.base_url }}/node/graphql",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"query LedgerArchives($name: String!) { ledgerArchives(name: $name) { id kind at nodeId meshId } }\",\"variables\":{\"name\":\"acme\"},\"operationName\":\"LedgerArchives\"}"
+        "text": "{\"query\":\"query LedgerArchives($name: String!) { ledgerArchives(name: $name) { id kind at by entries accounts people bytes nodeId meshId } }\",\"variables\":{\"name\":\"acme\"},\"operationName\":\"LedgerArchives\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_restore_archive",
+      "_type": "request",
+      "parentId": "fld_node",
+      "name": "Restore a company's archived books (its current books archived first)",
+      "method": "POST",
+      "url": "{{ _.base_url }}/node/graphql",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation RestoreLedgerArchive($name: String!, $archive: String!, $confirmName: String!) { restoreLedgerArchive(name: $name, archive: $archive, confirmName: $confirmName) { ledger { name served nodeId } restored { id } archive { id kind } people } }\",\"variables\":{\"name\":\"acme\",\"archive\":\"20261213T100000Z-clean-slate\",\"confirmName\":\"acme\"},\"operationName\":\"RestoreLedgerArchive\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_archive_file",
+      "_type": "request",
+      "parentId": "fld_node",
+      "name": "Download an archive's books",
+      "method": "POST",
+      "url": "{{ _.base_url }}/node/graphql",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query LedgerArchiveFile($name: String!, $archive: String!) { ledgerArchiveFile(name: $name, archive: $archive, form: CLEAN) }\",\"variables\":{\"name\":\"acme\",\"archive\":\"20261213T100000Z-clean-slate\"},\"operationName\":\"LedgerArchiveFile\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_delete_archive",
+      "_type": "request",
+      "parentId": "fld_node",
+      "name": "Delete an archive for good",
+      "method": "POST",
+      "url": "{{ _.base_url }}/node/graphql",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation DeleteLedgerArchive($name: String!, $archive: String!, $confirmName: String!) { deleteLedgerArchive(name: $name, archive: $archive, confirmName: $confirmName) { id kind at } }\",\"variables\":{\"name\":\"acme\",\"archive\":\"20261213T100000Z-clean-slate\",\"confirmName\":\"acme\"},\"operationName\":\"DeleteLedgerArchive\"}"
       },
       "headers": [
         {
