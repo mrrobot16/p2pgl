@@ -22,6 +22,32 @@ type JoinedLedger {
 }
 
 """
+One of a company's archived books (015).
+"""
+type LedgerArchive {
+	"""
+	Its folder's name in the company's `archives/`: when, and how.
+	"""
+	id: String!
+	"""
+	How the books were archived: `clean-slate`.
+	"""
+	kind: String!
+	"""
+	When, in UTC (RFC 3339).
+	"""
+	at: String!
+	"""
+	This server's node id in those books' mesh.
+	"""
+	nodeId: String
+	"""
+	Those books' mesh.
+	"""
+	meshId: String
+}
+
+"""
 One ledger, as the node endpoint shows it.
 """
 type LedgerInfo {
@@ -62,6 +88,19 @@ type NodeMutation {
 	"""
 	removeLedger(name: String!): RemovedLedger!
 	"""
+	Start company `name`'s books over (015): its books — the `.bean`, the
+	bank inbox, its node id and mesh — archived in its folder's
+	`archives/`, and the company started on empty books in a mesh of its
+	own, with a new node id. It keeps its people, each key still working,
+	its label, its fiscal year start and its other settings; its other
+	servers stay on the archived books until invited again. `confirmName`
+	must be the company's name (`NAME_MISMATCH`). Refused, with nothing
+	changed, for `default` (`INVALID_INPUT`), a company not served
+	(`NO_SUCH_LEDGER`) and one holding bank connections
+	(`BANKS_CONNECTED`).
+	"""
+	startLedgerOver(name: String!, keep: StartOverKeep!, confirmName: String!): StartedOver!
+	"""
 	Stop ledger `name` and start it again from its `ledger.json`.
 	"""
 	restartLedger(name: String!): LedgerInfo!
@@ -97,6 +136,10 @@ type NodeQuery {
 	Every ledger the node holds, by name: served, or refused and why.
 	"""
 	ledgers: [LedgerInfo!]!
+	"""
+	Company `name`'s archived books (015), newest first.
+	"""
+	ledgerArchives(name: String!): [LedgerArchive!]!
 }
 
 """
@@ -117,6 +160,35 @@ type RemovedLedger {
 	The folder's new place; none when it had no folder left to move.
 	"""
 	movedTo: String
+}
+
+"""
+What a company keeps when its books start over (015).
+"""
+enum StartOverKeep {
+	"""
+	No accounts and no entries: the company keeps its people, its label
+	and its fiscal year start.
+	"""
+	CLEAN_SLATE
+}
+
+"""
+A company started over (015): its books archived, and what it is now.
+"""
+type StartedOver {
+	"""
+	The company, served on its new books, with its new node id.
+	"""
+	ledger: LedgerInfo!
+	"""
+	Where its books went.
+	"""
+	archive: LedgerArchive!
+	"""
+	How many people it kept, each with their key.
+	"""
+	people: Int!
 }
 
 """

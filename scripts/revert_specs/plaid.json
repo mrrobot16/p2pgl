@@ -74,7 +74,7 @@
   },
   "PL-R10-removal-ignores-connected-banks": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "match crate::plaid::connected_item_count(&folder) {",
+    "old": "match crate::plaid::connected_item_count(folder) {",
     "new": "match Ok::<usize, crate::secret_store::SecretStoreError>(0) {",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_ledger_with_connected_banks_is_not_removed"]
@@ -186,16 +186,16 @@
   },
   "PL-R24-removal-does-not-close": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "        if let Some(plaid) = &plaid {\n            plaid.close().await;\n        }\n        let banks = if on_disk {\n",
-    "new": "        let banks = if on_disk {\n",
+    "old": "        if let Some(plaid) = &plaid {\n            plaid.close().await;\n        }\n        let banks = if folder.symlink_metadata().is_ok() {\n",
+    "new": "        let banks = if folder.symlink_metadata().is_ok() {\n",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_removal_waits_for_a_connect_and_reopens_on_refusal"]
     ]
   },
   "PL-R25-refused-removal-does-not-reopen": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "            if let Some(plaid) = &plaid {\n                plaid.reopen().await;\n            }\n            return Err(refusal);\n",
-    "new": "            return Err(refusal);\n",
+    "old": "                if let Some(plaid) = &plaid {\n                    plaid.reopen().await;\n                }\n                Err(refusal)\n",
+    "new": "                Err(refusal)\n",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_removal_waits_for_a_connect_and_reopens_on_refusal"]
     ]

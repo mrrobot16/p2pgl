@@ -69,6 +69,42 @@ curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
 JSON
 ```
 
+## Start a company's books over (the old books archived)
+
+`confirmName` must be the company's name. Unit 1 of 015 offers `keep: CLEAN_SLATE`
+only, for a company with no bank connections.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($name: String!, $confirmName: String!) { startLedgerOver(name: $name, keep: CLEAN_SLATE, confirmName: $confirmName) { ledger { name served nodeId } archive { id kind at nodeId meshId } people } }",
+  "variables": {
+    "name": "acme",
+    "confirmName": "acme"
+  }
+}
+JSON
+```
+
+## A company's archived books
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($name: String!) { ledgerArchives(name: $name) { id kind at nodeId meshId } }",
+  "variables": {
+    "name": "acme"
+  }
+}
+JSON
+```
+
 ## Remove a ledger (moved aside, not deleted)
 
 ```bash

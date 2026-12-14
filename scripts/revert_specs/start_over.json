@@ -1,0 +1,177 @@
+{
+  "SO-R1-the-people-not-written-again": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "        if written.people.contains(person) {",
+    "new": "        if true || written.people.contains(person) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_company_started_over_keeps_its_people_on_empty_books_in_a_mesh_of_its_own"
+      ]
+    ]
+  },
+  "SO-R2-a-new-key-minted": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "fields.insert(\"key-sha256\".to_owned(), person.key_sha256.clone());",
+    "new": "fields.insert(\"key-sha256\".to_owned(), crate::access_list::new_record_nonce());",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_company_started_over_keeps_its_people_on_empty_books_in_a_mesh_of_its_own"
+      ]
+    ]
+  },
+  "SO-R3-the-old-mesh-kept": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "            \"meshId\".to_owned(),\n",
+    "new": "            \"meshIdUnused\".to_owned(),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_new_books_are_a_mesh_of_their_own_with_the_rest_kept"
+      ]
+    ]
+  },
+  "SO-R4-the-node-key-kept": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "const BOOK_FILES: [&str; 2] = [crate::bank_inbox::BANK_INBOX_FILE, NODE_KEY_FILE];",
+    "new": "const BOOK_FILES: [&str; 2] = [crate::bank_inbox::BANK_INBOX_FILE, \"not-a-book-file\"];",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_company_started_over_keeps_its_people_on_empty_books_in_a_mesh_of_its_own"
+      ]
+    ]
+  },
+  "SO-R5-the-marker-not-acted-on": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "    if marker.phase != Phase::Archiving {\n        return Ok(());",
+    "new": "    if true {\n        return Ok(());",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_stopped_at_any_step_is_finished_by_the_next_start"
+      ]
+    ]
+  },
+  "SO-R6-the-name-not-checked": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        if confirm_name != name {",
+    "new": "        if confirm_name != name && false {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_the_node_refuses_changes_nothing"
+      ]
+    ]
+  },
+  "SO-R7-a-restart-that-does-not-finish-it": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        crate::start_over::finish_files(&folder).map_err(|error| refused(\"MOVE_FAILED\", error))?;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_cut_short_is_finished_by_a_restart"
+      ]
+    ]
+  },
+  "SO-R8-no-new-node-key": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "    if archive.join(NODE_KEY_FILE).symlink_metadata().is_ok() {",
+    "new": "    if false && archive.join(NODE_KEY_FILE).symlink_metadata().is_ok() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_company_started_over_keeps_its_people_on_empty_books_in_a_mesh_of_its_own"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_stopped_at_any_step_is_finished_by_the_next_start"
+      ]
+    ]
+  },
+  "SO-R9-boot-does-not-finish-it": {
+    "file": "crates/gl-node/src/main.rs",
+    "old": "                    start_over::finish_files(&path)?;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_cut_short_is_finished_at_boot"
+      ]
+    ]
+  },
+  "SO-R10-what-the-books-hold-not-looked-at": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "        if written.people.contains(person) {",
+    "new": "        if false && written.people.contains(person) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_finished_twice_writes_nothing_twice"
+      ]
+    ]
+  },
+  "SO-R11-a-settings-copy-already-there-kept": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "        std::fs::read_to_string(folder.join(crate::config::LEDGER_FILE))\n            .and_then(|old| {",
+    "new": "        std::fs::read_to_string(partial.join(crate::config::LEDGER_FILE))\n            .or_else(|_| std::fs::read_to_string(folder.join(crate::config::LEDGER_FILE)))\n            .and_then(|old| {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_stopped_at_any_step_is_finished_by_the_next_start"
+      ]
+    ]
+  },
+  "SO-R12-a-linked-ledger-bean-taken": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": ".is_ok_and(|metadata| metadata.file_type().is_symlink())",
+    "new": ".is_ok_and(|metadata| metadata.file_type().is_symlink() && false)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_the_node_refuses_changes_nothing"
+      ]
+    ]
+  }
+}

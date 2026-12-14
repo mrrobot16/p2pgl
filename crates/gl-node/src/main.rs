@@ -31,6 +31,7 @@ mod rate_limit;
 mod request_guard;
 mod request_log;
 mod secret_store;
+mod start_over;
 #[cfg(test)]
 mod test_support;
 mod user_cli;
@@ -582,7 +583,10 @@ async fn start_ledgers(
                     error!(dir = %configuration.ledgers_directory, "a folder or file named \"default\" in ledgersDir is ignored: \"default\" is the config file's own ledger");
                     continue;
                 }
+                // 015: a start-over a stop cut short is finished before
+                // the folder's settings are read.
                 let loaded = folder.and_then(|path| {
+                    start_over::finish_files(&path)?;
                     config::LedgerConfiguration::load_folder(&path)
                         .map_err(|error| error.to_string())
                 });
@@ -1051,6 +1055,85 @@ mod tests {
     use graphql::broadcast::TransactionBroadcast;
     use p2p::orphan_buffer::OrphanBuffer;
     use tokio::sync::RwLock;
+
+    /// 015: a start-over that a stop cut short before anything moved — the
+    /// node killed just after `start-over.json` was written — is finished at
+    /// the next boot: the books archived, the company served on new ones,
+    /// the marker gone.
+    ///
+    /// Bug-catch: SO-R9 (boot reads the folder without finishing it): the
+    /// company is served on its old books, its marker left behind, and the
+    /// next start-over is refused for good.
+    #[tokio::test]
+    async fn a_start_over_cut_short_is_finished_at_boot() {
+        // Under the working directory, where a ledger's paths must resolve.
+        let directory = tempfile::Builder::new()
+            .prefix(".test-boot-")
+            .tempdir_in(".")
+            .expect("temp dir");
+        let company = directory.path().join("ledgers/acme");
+        std::fs::create_dir_all(&company).expect("the company's folder");
+        std::fs::write(company.join("ledger.json"), "{}\n").expect("settings");
+        std::fs::write(
+            company.join("ledger.bean"),
+            "2026-01-01 open Assets:Bank USD\n",
+        )
+        .expect("books");
+        let archive = "20261213T100000Z-clean-slate";
+        start_over::begin_cut_short(
+            &company,
+            archive,
+            start_over::ArchiveInformation {
+                kind: "clean-slate".to_owned(),
+                at: "2026-12-13T10:00:00Z".to_owned(),
+                node_identifier: None,
+                mesh_identifier: None,
+            },
+            "{}\n".to_owned(),
+            start_over::Kept::default(),
+        )
+        .expect("the marker");
+
+        let file = tempfile::NamedTempFile::new().expect("config file");
+        std::fs::write(file.path(), r#"{ "ledgerPath": "./data/ledger.bean" }"#).expect("write");
+        let mut configuration =
+            NodeConfiguration::load_from_path(&file.path().to_path_buf()).expect("config");
+        configuration.ledger_path = directory
+            .path()
+            .join("default.bean")
+            .to_string_lossy()
+            .into_owned();
+        configuration.ledgers_directory = directory
+            .path()
+            .join("ledgers")
+            .to_string_lossy()
+            .into_owned();
+        let settings = ledger_runtime::NodeSettings {
+            authentication_enabled: true,
+            operator_key: "operator".to_owned(),
+            graphiql: false,
+            health_shows_version: false,
+            node_identifiers: ledger_runtime::NodeIdentifiers::default(),
+            plaid: Arc::default(),
+        };
+        let served = ledgers::Ledgers::new(
+            true,
+            "operator".to_owned(),
+            64,
+            rate_limit::RateLimiter::graphql(),
+        );
+        start_ledgers(&configuration, &settings, &served).await;
+
+        assert!(served.books_of("acme").await.is_some(), "acme served");
+        assert_eq!(
+            std::fs::read_to_string(company.join("archives").join(archive).join("ledger.bean"))
+                .expect("the old books archived"),
+            "2026-01-01 open Assets:Bank USD\n"
+        );
+        let books = std::fs::read_to_string(company.join("ledger.bean")).unwrap_or_default();
+        assert!(!books.contains("Assets:Bank"), "new books: {books}");
+        assert!(!company.join("start-over.json").exists(), "the marker gone");
+    }
 
     /// H-01: a node with the default auth section serves with the key its key
     /// file holds — generated on the first boot, the same on the next — and a

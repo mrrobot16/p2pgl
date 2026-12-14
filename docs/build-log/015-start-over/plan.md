@@ -1,6 +1,6 @@
 # Plan: starting a company's books over (from intent.md, 2026-12-13)
 
-Status: draft (2026-12-13).
+Status: approved (2026-12-13).
 
 ## What a company's books are
 
@@ -222,3 +222,40 @@ archive's file as it is, operator key only.
 ## Open, to ask before the unit
 
 - Unit 3: the UI session's list of `ui-…` kinds that are company settings.
+
+## Unit 1, as built (2026-12-13)
+
+- **A stop part-way is always finished, never undone.** `start-over.json`
+  holds everything the new books need: the archive's id and description, the
+  new `ledger.json`, and the people, label and fiscal year start read before
+  anything moved. It is in one of two phases:
+  - **`archiving`:** the books move into `archives/.<id>.partial/`, which is
+    renamed to `archives/<id>/` once whole. Then the new `ledger.json` and a
+    new node key are written. `start_over::finish_files` runs this at boot
+    and at `restartLedger`, before the settings are read; a rerun picks up
+    where the last run stopped.
+  - **`writing`:** `ledger_runtime::start` writes the kept records before the
+    company is served, in one commit, then removes the marker. A person
+    already written the same way is not written twice.
+
+  A start-over with a marker left is refused with `START_OVER_UNDER_WAY`.
+  Restarting the company finishes it.
+- **The new node key** is made only when the books had one, as `addLedger`
+  does. A company that signs without replicating can't start without one.
+- **The records are written before the company is served,** not after
+  `serve`, so no request sees new books without their people.
+- **`archive.json`** holds the kind, the time, the node id and the `meshId`.
+  The `by`, the counts and the folder's size are left to unit 2, with the
+  download.
+- **The answer:** `StartedOver { ledger archive people }`, where `people` is
+  how many were written again.
+- **What is kept is read after the company stops,** so a grant or revoke in
+  flight, or one a peer sent in the last moments, is in it.
+- **The old `ledger.json` is copied again on every run**, through a
+  temporary file. A copy a crash cut short is never the archive's.
+- **A company whose `ledger.bean` is a link** (T82) is refused with
+  `INVALID_INPUT`: the archive would hold the link, and the file it names
+  would stay in use.
+- **`archive.json`'s `meshId` is the `meshId` setting,** null when it wasn't
+  set. The archived `ledger.json` holds the `swarmTopic` such books are
+  signed under, which is what a restore reads.

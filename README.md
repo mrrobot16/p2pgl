@@ -2429,8 +2429,8 @@ nodeId listenPort } }`, `addLedger(name, settings)` or `addLedger(name,
 newMeshPorts: "4433-4532")` (a mesh of its own on a free UDP port of the
 range), either with `label` (the company's first label record, refused with
 `INVALID_INPUT` before anything is made),
-`removeLedger(name) { movedTo }` and
-`restartLedger(name)`, refusing with `INVALID_INPUT`, `LEDGER_EXISTS`,
+`removeLedger(name) { movedTo }`,
+`restartLedger(name)`, `startLedgerOver` and `ledgerArchives` (below), refusing with `INVALID_INPUT`, `LEDGER_EXISTS`,
 `NO_SUCH_LEDGER`, `LEDGER_CONFLICT`, `START_FAILED`, `MOVE_FAILED`,
 `BANKS_CONNECTED` (a ledger holding bank connections: disconnect them first,
 [Bank connections](#bank-connections-plaid)) or `BANKS_UNKNOWN`. One
@@ -2438,6 +2438,67 @@ change runs at a time, to the end even if the request is cut short.
 Behind the installer's HTTPS proxy it is off until the operator turns it
 on (`openledger node-endpoint on`, optionally `--from` addresses only;
 OPERATIONS, *The node endpoint in a browser*).
+
+#### Starting a company over (`startLedgerOver`)
+
+The operator can start a company's books over: the company gets empty books
+and keeps its people, label and fiscal year. Nothing is deleted. The old
+books are archived in the company's folder, to restore later. On the node
+endpoint:
+
+```graphql
+mutation {
+  startLedgerOver(name: "acme", keep: CLEAN_SLATE, confirmName: "acme") {
+    ledger { name served nodeId }
+    archive { id kind at nodeId meshId }
+    people
+  }
+}
+```
+
+- **`confirmName` must be the company's name** (`NAME_MISMATCH`), so a
+  typo or a wrong company does nothing.
+- **What the company keeps:** each person with their user id, role and
+  expiry, so **each key keeps working**. Also the label, the fiscal year
+  start, and every setting in `ledger.json` except the mesh. `people` is how
+  many were written into the new books. This server writes them again, as
+  the operator (`by: operator`), because a record's signature names its mesh.
+  They are read once the company has stopped, so a change made a moment
+  before is in. A revoke made on another server and not yet received here
+  isn't: revoke that person again on the new books.
+- **What goes into the archive:** the `.bean` (its journal folded in first),
+  the bank inbox, the node key and `ledger.json` as it was. They go to
+  **`ledgersDir/<name>/archives/<UTC time>-<kind>/`**, with an
+  `archive.json` that says what it is. The archive's folders are 0700, so
+  only the node's user can read what is in them.
+- **The new books are a mesh of their own:** a new `meshId` and
+  `swarmTopic`, a new node key, and no peers, `joinFrom` or
+  `auth.adminNodes`. The company's other servers stay on the old books, apart
+  from the new ones. To bring one into the new books, invite it again
+  (`inviteLedger`).
+- **`ledgerArchives(name) { id kind at nodeId meshId }`** lists a company's
+  archives, newest first.
+- **A stop part-way is finished by the next start.** A
+  `start-over.json` in the folder names the step reached. The node's next
+  boot, or `restartLedger`, finishes the start-over before it serves the
+  company.
+- **Refused, with nothing changed:**
+  - `INVALID_INPUT`: the `default` company, a name that isn't one, or a
+    company whose `ledger.bean` is a link (archive the file it names by
+    hand).
+  - `NO_SUCH_LEDGER`: a company that isn't served.
+  - `START_OVER_UNDER_WAY`: a start-over that hasn't finished (restart the
+    company to finish it).
+  - `BANKS_CONNECTED`: a company with bank connections. Disconnect them
+    first; the bank options come in a later release.
+  - `INVALID_INPUT` or `LEDGER_CONFLICT`: the company's `ledger.json`
+    doesn't load, or the new books' settings would conflict with another
+    company's.
+- **`START_FAILED`, `MOVE_FAILED`:** the company stopped and isn't served
+  again; the node's log says why.
+
+Restoring an archive, deleting one, the other `keep` options and the CLI's
+`openledger company start-over` come in later units of build-log 015.
 
 #### Naming a company's servers (`setPeerDetails`)
 

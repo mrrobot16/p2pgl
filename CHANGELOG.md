@@ -7,6 +7,26 @@ break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- **Starting a company's books over** (build-log 015, unit 1). On the node
+  endpoint, `startLedgerOver(name, keep: CLEAN_SLATE, confirmName)` gives a
+  company empty books. Nothing is deleted:
+  - The old books are archived in the company's folder, under
+    `archives/<UTC time>-<kind>/`: the `.bean`, the bank inbox, the node key
+    and `ledger.json`.
+  - The company keeps its people, and every key keeps working. It also keeps
+    its label, fiscal year start and other settings.
+  - The new books are a mesh of their own, with a new node id. The company's
+    other servers stay on the old books until they are invited again.
+  - `confirmName` must be the company's name (`NAME_MISMATCH`).
+  - A company with bank connections is refused (`BANKS_CONNECTED`).
+  - A start-over stopped part-way is finished by the next boot or
+    `restartLedger`.
+
+  `ledgerArchives(name)` lists a company's archives. README, *Starting a
+  company over*.
+
 ## [0.10.0] — 2026-12-12
 
 Entries can be edited and deleted, from the app and on every server of a

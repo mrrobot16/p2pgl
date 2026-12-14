@@ -544,6 +544,30 @@ impl Ledgers {
         states
     }
 
+    /// Served ledger `name`'s books, settings and node id (015): what a
+    /// start-over reads what the company keeps from.
+    pub(crate) async fn books_of(
+        &self,
+        name: &str,
+    ) -> Option<(
+        crate::graphql::SharedLedger,
+        LedgerConfiguration,
+        Option<String>,
+    )> {
+        match &*self.get(name).await? {
+            Served::Running { running, .. } => {
+                let guard = running.lock().await;
+                let running = guard.as_ref()?;
+                Some((
+                    running.health.ledger.clone(),
+                    running.configuration.clone(),
+                    running.node_identifier.clone(),
+                ))
+            }
+            Served::Failed(_) => None,
+        }
+    }
+
     /// Served ledger `name`'s schema, for a change the node endpoint makes
     /// through it as the operator (`addLedger`'s label, 011 unit 2); none for
     /// a ledger not served, or built from parts.

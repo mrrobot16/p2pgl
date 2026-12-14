@@ -714,6 +714,16 @@ async fn start_ledger(
                        the journal is intact and will be folded in by a later write");
     }
 
+    // 015: books started over are given what the company keeps — its people,
+    // label and fiscal year start — as this server, before anything is
+    // served and before any task is spawned (003: a ledger is refused before
+    // it has anything running). Until they are, the company is not served:
+    // no one could sign in.
+    if let Err(error) = crate::start_over::write_kept(&ledger_path, &shared_ledger, &signer).await {
+        error!(%error, "the books started over do not hold the company's people yet; this ledger is not served");
+        return Err(StartFailed);
+    }
+
     // H-13 (d): the P2P tasks start only now — with the author id set, the
     // signer installed and the operator input finalised — so the first
     // directive this node ever serves or gossips already carries its identity.

@@ -593,8 +593,8 @@
     "edits": [
       {
         "file": "crates/gl-node/src/ledger_admin.rs",
-        "old": "        if let Some(Taken::Running(Some(running))) = self.ledgers.take(name).await {\n            stop(name, *running).await;\n        }",
-        "new": ""
+        "old": "        if let Some(Taken::Running(Some(running))) = self.ledgers.take(name).await {\n            stop(name, *running).await;\n        }\n        match ledger_runtime::start(name, &configuration, &self.node).await {",
+        "new": "        match ledger_runtime::start(name, &configuration, &self.node).await {"
       },
       {
         "file": "crates/gl-node/src/ledger_admin.rs",

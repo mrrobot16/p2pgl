@@ -1194,6 +1194,56 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_start_over",
+      "_type": "request",
+      "parentId": "fld_node",
+      "name": "Start a company's books over (the old books archived)",
+      "method": "POST",
+      "url": "{{ _.base_url }}/node/graphql",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation StartLedgerOver($name: String!, $confirmName: String!) { startLedgerOver(name: $name, keep: CLEAN_SLATE, confirmName: $confirmName) { ledger { name served nodeId } archive { id kind at nodeId meshId } people } }\",\"variables\":{\"name\":\"acme\",\"confirmName\":\"acme\"},\"operationName\":\"StartLedgerOver\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_ledger_archives",
+      "_type": "request",
+      "parentId": "fld_node",
+      "name": "A company's archived books",
+      "method": "POST",
+      "url": "{{ _.base_url }}/node/graphql",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query LedgerArchives($name: String!) { ledgerArchives(name: $name) { id kind at nodeId meshId } }\",\"variables\":{\"name\":\"acme\"},\"operationName\":\"LedgerArchives\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_remove",
       "_type": "request",
       "parentId": "fld_node",
