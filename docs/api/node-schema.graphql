@@ -138,8 +138,9 @@ type NodeMutation {
 	`archives/`, and the company started on empty books in a mesh of its
 	own, with a new node id. It keeps its people, each key still working,
 	its label, its fiscal year start and its other settings; its other
-	servers stay on the archived books until invited again. `confirmName`
-	must be the company's name (`NAME_MISMATCH`). An option that removes
+	servers stay on the archived books until the company is removed there
+	and they are invited again. `confirmName` must be the company's name
+	(`NAME_MISMATCH`). An option that removes
 	this server's bank connections, at Plaid for good, needs `removeBanks:
 	true` too (`BANKS_CONNECTED`, listing them, without it); `FETCH_AGAIN`
 	keeps them. Refused, with nothing changed, for `default`

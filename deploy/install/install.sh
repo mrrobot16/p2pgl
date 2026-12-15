@@ -50,7 +50,7 @@ umask 077
 
 # The release this script installs by default; scripts/release.sh checks it
 # is the version being released.
-RELEASE_VERSION="0.10.0"
+RELEASE_VERSION="0.11.0"
 REPO_URL="https://github.com/accounting-app/p2pgl"
 # The project image's runtime base (Dockerfile, `AS runtime`) — release.sh
 # checks they are the same — and Caddy, both pinned by digest (L-10).
@@ -490,6 +490,21 @@ usage="usage:
   openledger company list            every company: served or not and why, its port and node id
   openledger company restart NAME    picks up an edited ledger.json
   openledger company remove NAME     stops it; its folder moves to ledgers/.removed/ (nothing deleted)
+  openledger company start-over NAME --keep WHAT [--remove-banks] [--confirm NAME]
+                                     its books archived, and it starts again on empty ones with the
+                                     same people; WHAT: clean-slate (no accounts), keep-accounts,
+                                     fetch-again (the accounts, and the banks' history fetched again)
+                                     or drop-bank-accounts; all but fetch-again remove its banks at
+                                     Plaid, for good, only with --remove-banks
+  openledger company archives NAME   its archived books: their size, and what is in them
+  openledger company restore NAME ARCHIVE [--confirm NAME]
+                                     puts an archive's books back (the current ones archived first)
+  openledger company archive-file NAME ARCHIVE [--clean] > FILE
+                                     an archive's books as a file: as stored, or clean Beancount
+  openledger company delete-archive NAME ARCHIVE [--confirm NAME]
+                                     deletes an archive, for good
+                                     (start-over, restore and delete-archive ask for the company's
+                                     name on a terminal; --confirm NAME gives it in a script)
   openledger person add COMPANY --name NAME --role read|write|admin [--expires YYYY-MM-DD]
   openledger person list COMPANY
   openledger person rename COMPANY USER_ID --name NAME
@@ -532,6 +547,11 @@ land() {  # temporary file (in the file's folder), file, mode
 # No -i: nothing here reads stdin, and docker exec -i would swallow a
 # script's input (`while read …; do openledger …; done < list`).
 node() { docker exec openledger-node gl-node "$@"; }
+# A command that asks for the company's name: with the terminal, when there is
+# one to ask on; without one the node's command wants --confirm.
+node_asking() {
+  if [[ -t 0 && -t 1 && -t 2 ]]; then docker exec -it openledger-node gl-node "$@"; else node "$@"; fi
+}
 # A line handed to the node on its stdin, never on a command line (ps).
 node_line() { local line=$1; shift; printf '%s\n' "$line" | docker exec -i openledger-node gl-node "$@"; }
 backups=/var/lib/openledger/backups
@@ -908,6 +928,8 @@ case "$what" in
             node ledger list ;;
       restart|remove) [[ $# -eq 1 ]] || fail "company $action takes one NAME"
                       node ledger "$action" "$1" ;;
+      start-over|restore|delete-archive) node_asking ledger "$action" "$@" ;;
+      archives|archive-file) node ledger "$action" "$@" ;;
       *) fail "unknown company command $action
 $usage" ;;
     esac ;;

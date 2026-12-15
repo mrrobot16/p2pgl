@@ -1738,6 +1738,19 @@ impl NodeAdmin {
     }
 }
 
+/// `refusal` of `change` to company `name`, in the node's log: a start-over
+/// or a restore can outlast its request, and whoever asked is then told to
+/// look there (015 unit 5).
+fn logged(change: &str, name: &str, refusal: Refusal) -> Refusal {
+    warn!(
+        ledger = ?name,
+        code = refusal.code,
+        "{change} refused: {:?}",
+        refusal.message
+    );
+    refusal
+}
+
 /// `refusal`, saying which banks were removed before it came, when some
 /// were: that is for good, whatever stopped the start-over after.
 fn with_banks_removed(refusal: Refusal, removed: &[String]) -> Refusal {
@@ -2123,8 +2136,9 @@ impl NodeMutation {
     /// `archives/`, and the company started on empty books in a mesh of its
     /// own, with a new node id. It keeps its people, each key still working,
     /// its label, its fiscal year start and its other settings; its other
-    /// servers stay on the archived books until invited again. `confirmName`
-    /// must be the company's name (`NAME_MISMATCH`). An option that removes
+    /// servers stay on the archived books until the company is removed there
+    /// and they are invited again. `confirmName` must be the company's name
+    /// (`NAME_MISMATCH`). An option that removes
     /// this server's bank connections, at Plaid for good, needs `removeBanks:
     /// true` too (`BANKS_CONNECTED`, listing them, without it); `FETCH_AGAIN`
     /// keeps them. Refused, with nothing changed, for `default`
@@ -2143,7 +2157,7 @@ impl NodeMutation {
         admin(context)
             .start_over(&name, keep, &confirm_name, remove_banks)
             .await
-            .map_err(Refusal::into_error)
+            .map_err(|refusal| logged("a start-over", &name, refusal).into_error())
     }
 
     /// Put company `name`'s archive `archive` back (015 unit 2): its current
@@ -2168,7 +2182,7 @@ impl NodeMutation {
         admin(context)
             .restore(&name, &archive, &confirm_name)
             .await
-            .map_err(Refusal::into_error)
+            .map_err(|refusal| logged("a restore", &name, refusal).into_error())
     }
 
     /// Delete company `name`'s archive `archive` for good (015 unit 2), and
@@ -2186,7 +2200,7 @@ impl NodeMutation {
         admin(context)
             .delete_archive(&name, &archive, &confirm_name)
             .await
-            .map_err(Refusal::into_error)
+            .map_err(|refusal| logged("an archive's delete", &name, refusal).into_error())
     }
 
     /// Stop ledger `name` and start it again from its `ledger.json`.
@@ -2956,6 +2970,48 @@ mod tests {
             json!([{ "userId": ana }]),
             "{people}"
         );
+        node.admin.stop_all().await;
+    }
+
+    /// 015 unit 5: a start-over, a restore or an archive's delete that is
+    /// refused is in the node's log, with the code and why: the request may
+    /// have timed out before the answer. A name sent with a line break can't
+    /// start a line there.
+    ///
+    /// Bug-catch: SO-R56 (the refusals not logged): a start-over whose bank
+    /// Plaid won't remove, after its request timed out, leaves no trace.
+    #[tokio::test]
+    async fn a_refused_start_over_or_restore_is_in_the_nodes_log() {
+        let node = node().await;
+        let (_, logged) = crate::test_support::capture_logs("warn", async {
+            for mutation in [
+                "startLedgerOver(name: \"acme\", keep: CLEAN_SLATE, confirmName: \"amce\") { people }",
+                "restoreLedgerArchive(name: \"acme\", archive: \"OLD\", confirmName: \"amce\") { people }",
+                "deleteLedgerArchive(name: \"acme\\nforged\", archive: \"OLD\", confirmName: \"x\") { id }",
+            ] {
+                let answer = node_query(
+                    &node.application,
+                    &format!("mutation {{ {mutation} }}"),
+                    json!({}),
+                )
+                .await;
+                assert!(answer["errors"][0].is_object(), "{answer}");
+            }
+        })
+        .await;
+        let lines: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains(" refused: "))
+            .collect();
+        assert_eq!(lines.len(), 3, "{logged}");
+        for (line, change) in lines
+            .iter()
+            .zip(["a start-over", "a restore", "an archive's delete"])
+        {
+            assert!(line.contains(&format!("{change} refused: ")), "{line}");
+        }
+        assert!(lines[0].contains("NAME_MISMATCH"), "{logged}");
+        assert!(!logged.lines().any(|line| line.starts_with("forged")));
         node.admin.stop_all().await;
     }
 

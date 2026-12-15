@@ -216,9 +216,23 @@ fn render(command: &UserCommand, data: &Value) -> String {
     }
 }
 
-/// The bound on a response the CLI reads: an access list of thousands of
-/// people fits many times over.
-const MAXIMUM_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+/// How long [`exchange`] waits for the node's answer, and how much of it it
+/// reads.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExchangeLimits {
+    pub wait: Duration,
+    pub bytes: u64,
+}
+
+impl Default for ExchangeLimits {
+    /// An access list of thousands of people fits many times over.
+    fn default() -> Self {
+        ExchangeLimits {
+            wait: Duration::from_secs(60),
+            bytes: 4 * 1024 * 1024,
+        }
+    }
+}
 
 /// `--ledger NAME` taken out of `args` (003), anywhere in them, with the rest:
 /// the ledger the command is for — `default`, the config file's own, unless
@@ -264,6 +278,7 @@ pub(crate) fn exchange(
     path: &str,
     api_key: Option<&str>,
     body: &Value,
+    limits: ExchangeLimits,
 ) -> Result<Value, String> {
     let address = format!("{host}:{port}");
     let authority = if host.contains(':') {
@@ -279,7 +294,7 @@ pub(crate) fn exchange(
     let mut stream = TcpStream::connect_timeout(&socket_address, Duration::from_secs(5))
         .map_err(|error| format!("could not reach the node at {address}: {error}"))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(60)))
+        .set_read_timeout(Some(limits.wait))
         .map_err(|error| error.to_string())?;
     let payload = body.to_string();
     let mut request = format!(
@@ -297,7 +312,7 @@ pub(crate) fn exchange(
         .map_err(|error| format!("sending to the node: {error}"))?;
     let mut raw = Vec::new();
     (&mut stream)
-        .take(MAXIMUM_RESPONSE_BYTES)
+        .take(limits.bytes)
         .read_to_end(&mut raw)
         .map_err(|error| format!("reading the node's answer: {error}"))?;
     let (status, content) = split_response(&raw)?;
@@ -399,7 +414,14 @@ pub fn execute_on(
     api_key: Option<&str>,
     command: &UserCommand,
 ) -> Result<String, String> {
-    let answer = exchange(host, port, path, api_key, &request_body(command)?)?;
+    let answer = exchange(
+        host,
+        port,
+        path,
+        api_key,
+        &request_body(command)?,
+        ExchangeLimits::default(),
+    )?;
     if let Some(errors) = graphql_errors(&answer) {
         return Err(errors);
     }
@@ -655,6 +677,7 @@ mod tests {
                 "/graphql",
                 Some(&person),
                 &json!({ "query": "{ verify { ok } }" }),
+                super::ExchangeLimits::default(),
             )
         })
         .await

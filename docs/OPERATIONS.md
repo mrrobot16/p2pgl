@@ -33,6 +33,8 @@ browser*).
 | See the companies | `openledger company list` — served or not and why, port, node id, label |
 | Pick up an edited `ledger.json` | `openledger company restart acme` |
 | A company leaves | `openledger company remove acme` — its folder moves to `ledgers/.removed/`, nothing deleted |
+| Start a company's books over | `openledger company start-over acme --keep keep-accounts` — its books go into an archive and it starts again on empty ones, with the same people. Read *Starting a company over* first |
+| Its archived books | `openledger company archives acme` lists them; `… restore acme ARCHIVE` puts one back, `… archive-file acme ARCHIVE --clean > old.bean` writes one to a file, `… delete-archive acme ARCHIVE` deletes one for good |
 | Give someone access | `openledger person add acme --name "Ana Ruiz" --role write [--expires 2026-12-31]` — prints their key once |
 | See, rename, revoke | `openledger person list acme`, `… rename acme USER_ID --name …`, `… revoke acme USER_ID` |
 | Another server for a company | `openledger invite acme`, then `openledger join` there and `openledger accept` on every server already serving it — below |
@@ -327,6 +329,8 @@ connecting node, so admitting or removing one needs no restart.
 | `ledger.bean.lock` | A lock held while the node runs | No |
 | `ledgersDir/<name>/` (`data/ledgers/…`) | Each other ledger's folder: its `ledger.json`, `.bean`, journal and `iroh.secret`, the same files as above | **Yes**, every folder, its key apart like the node's |
 | `ledgersDir/.removed/` | Removed ledgers' folders, whole (*Adding a company*) | Yes, for as long as you must keep a former client's books |
+| `ledgersDir/<name>/archives/<UTC time>-<kind>/` | A company's books from before a start-over or a restore: its `.bean`, bank inbox, `iroh.secret` and `ledger.json` then, and `banks.json`, what its bank accounts were mapped to (no token) (*Starting a company over*) | **Yes** (it is in `data/`), for as long as you may need those books |
+| `ledgersDir/<name>/start-over.json` | There only while a start-over or a restore is under way; the next start of the node finishes it | With the folder; never delete it by hand |
 | `ledgersDir/<name>/secrets.json` | A company's bank tokens (Plaid), encrypted under `GL_NODE_SECRETS_KEY` | **Yes** (it is in `data/`); the key apart, in `/opt/openledger/secrets.env` — *Bank connections (Plaid)* |
 | `ledgersDir/<name>/bank-inbox.json` | A company's bank-feed inbox (008): bank transactions fetched and not yet booked, and the ignored ones; plain, owner-only, on the bank node only | **Yes** (it is in `data/`): Plaid does not send a transaction again once fetched, so one lost with the inbox before it was booked must be entered by hand from the bank statement. If the file cannot be read the company is not served (`docker logs openledger-node` names it): restore it from the last backup, or move it aside — the company is served again, and what it held must be entered by hand |
 
@@ -402,6 +406,28 @@ left on an older release may refuse records a newer one writes.
 Roll back every node of the mesh, as you upgraded every node.
 Every release rehearses this upgrade and rollback from the previous release's
 binary, on one machine (`docs/RELEASE.md`).
+
+### To 0.11.0, the release with starting over (from 0.10.0)
+
+- **An installed server:** `openledger upgrade --version 0.11.0`. The
+  `openledger` command has new `company` commands, so use the release's
+  installer: with `--binary` alone the node is upgraded but the command stays
+  0.10.0's (add `--installer` with 0.11.0's `install.sh`).
+- **No config key** is added or changed.
+- **Records are written as before,** so a mesh can be upgraded one server at a
+  time. Only the server that starts a company over needs 0.11.0: its other
+  servers see nothing of it.
+- **Rolling back to 0.10.0:** follow *Rolling back* above. The backup taken
+  before the upgrade has each company on the books it had then; with
+  `openledger rollback`, a start-over made since is in the data moved aside.
+  By hand, put back each company's whole folder. Banks removed since stay
+  removed at Plaid (*Starting a company over*, the last part).
+  - Without the backup, 0.10.0 serves a company that started over on its new
+    books, and leaves its archives alone: it can neither list nor restore
+    them. First check that no start-over is unfinished: every company is
+    served (`openledger company list`), and no
+    `data/ledgers/<name>/start-over.json` is left. 0.10.0 doesn't know that
+    file and could serve the company on empty books.
 
 ### To 0.10.0, the release with corrections (from 0.9.0)
 
@@ -806,6 +832,81 @@ change still runs to the end on the node: run `gl-node ledger list` before
 trying again. A node that crashed in the middle of an add can leave a
 `data/ledgers/.adding-<name>-…` folder; it was never served, no boot reads
 it, and it can be deleted.
+
+## Starting a company over
+
+A company whose books went wrong, or that was set up to try things out, can
+start again on empty books without being added again. Its people keep their
+keys, and its old books go into an archive you can put back (README,
+*Starting a company over*).
+
+1. **Choose the server.** If the company's banks are connected, use the server
+   that holds them: only it can remove them or fetch their history again.
+2. **Choose what to keep** with `--keep`:
+
+   | `--keep` | Accounts | Bank connections |
+   |---|---|---|
+   | `clean-slate` | none | removed |
+   | `keep-accounts` | those open now | removed |
+   | `fetch-again` | those open now | kept, and their history fetched again into the bank inbox |
+   | `drop-bank-accounts` | those open now, except the ones a bank is connected to | removed |
+
+   Removing a bank connection is **for good**: it is removed at Plaid, and
+   restoring the archive doesn't bring it back. The bank must be connected
+   again. So the command refuses, and names the banks, until you add
+   `--remove-banks`.
+3. **Start over:** `openledger company start-over acme --keep keep-accounts`,
+   and type the company's name. It prints the archive's name and the
+   company's new node id. The company is away for a moment; the others keep
+   serving.
+4. **The company's other servers** stay on the old books, and nothing passes
+   between the old and the new. People who use them still see the old books,
+   and someone you revoke here can still sign in there, until you revoke them
+   there too. To bring each one into the new books:
+   - there, disconnect any banks it holds (`disconnectBank`), then
+     `openledger company remove acme` (its folder moves to
+     `ledgers/.removed/`, nothing deleted);
+   - then invite it as a new server (*Joining a second server*).
+
+**To put the old books back:** `openledger company archives acme` lists the
+archives, and `openledger company restore acme ARCHIVE` puts one back. The
+books in use go into an archive first, so a restore can be undone too. The
+servers that stayed on the old books sync with this one again on their own,
+and what they changed meanwhile counts, people included. A server you had
+moved to the new books doesn't: there, remove the company, move its old
+folder back to `ledgers/acme/`, and run `openledger company restart acme`. Of
+the two `ledgers/.removed/acme-<UTC time>/` folders it then has, the old
+books are in the earlier one.
+
+**Archives take disk space,** here and in every backup, until you delete them:
+`openledger company archives acme` shows each one's size. To keep books to
+read, or for an accountant, `openledger company archive-file acme ARCHIVE
+--clean > acme-old.bean` before you delete them. That file can't be restored:
+to be able to, keep a copy of the archive's whole folder,
+`data/ledgers/acme/archives/ARCHIVE/`, as safe as a backup (it holds a node
+key).
+
+**If the command says the request ran past its limit,** the node is still at
+work: removing banks at Plaid can take a while. `openledger company archives
+acme` waits for it, and may run past the limit too; ask again until it
+answers. A new archive means the start-over went through. Without one it was
+refused, and `openledger logs` says why.
+
+**If the server stops half-way,** the node finishes the start-over when it
+next starts, before it serves the company; if the company isn't served,
+`openledger company restart acme` tries again. There is one exception: a stop
+while banks are still being removed. The company is then on its old books,
+without the banks removed so far. Run the command again.
+
+**A backup from before a start-over** has the company on its old books.
+Restoring by hand, put back the company's whole folder from the backup,
+`ledger.json` and `iroh.secret` included: the old books don't go with the new
+mesh and key. The backup also still lists the banks the start-over removed,
+whose syncs then fail: disconnect them (`disconnectBank`) and connect them
+again.
+
+Without the installer, the same commands are `gl-node ledger start-over`,
+`archives`, `restore`, `archive-file` and `delete-archive`.
 
 ## Bank connections (Plaid)
 

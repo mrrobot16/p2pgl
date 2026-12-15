@@ -4,7 +4,8 @@
 # vzNAT network): each installed by deploy/install/install.sh, the company
 # added on A, invited, joined from B, accepted on A — all with `openledger` —
 # then entries written on each reach the other, a person added on A works on
-# B, and B serves while A is stopped and A catches up when it is back.
+# B, B serves while A is stopped and A catches up when it is back, and A
+# starts the company over, puts it back (015 unit 5) and syncs with B again.
 #
 #   scripts/rehearse_join.sh [--keep] [TEMPLATE]   (default: ubuntu-24.04)
 #
@@ -143,5 +144,23 @@ for side in A B; do
   check "$side verifies, nothing quarantined" \
     grep -q '"ok":true,"quarantined":\[\]' <("$side" '{ verify { ok quarantined } }')
 done
+
+step "acme started over on A, then put back"
+if in_vm "$vm_a" sudo openledger company start-over acme --keep keep-accounts </dev/null >/dev/null 2>&1; then
+  fail "a start-over without the company's name"
+fi
+started=$(in_vm "$vm_a" sudo openledger company start-over acme --keep keep-accounts --confirm acme) \
+  || fail "start-over failed on A: $started"
+archive=$(sed -n 's/^ *old books: archived as //p' <<< "$started")
+check "A's books are archived ($archive)" \
+  grep -q "^$archive " <(in_vm "$vm_a" sudo openledger company archives acme)
+check "Ana's key works on the new books, which are empty" \
+  grep -q '"journal":\[\]' <(A '{ journal { narration } }')
+check "Ana writes on B, still on the old books" \
+  grep -q txid <(B "$(txn 2026-01-05 'while A was started over')")
+check "the archive downloads as Beancount" \
+  grep -q '"written on A"' <(in_vm "$vm_a" sudo openledger company archive-file acme "$archive" --clean)
+in_vm "$vm_a" sudo openledger company restore acme "$archive" --confirm acme >/dev/null || fail "restore failed on A"
+check "A, back on the old books, catches up with B" arrives A "while A was started over"
 
 printf '\nREHEARSAL PASSED: join on %s\n' "$template"

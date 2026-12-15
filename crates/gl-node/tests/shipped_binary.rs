@@ -1177,6 +1177,18 @@ fn free_datagram_ports(count: usize) -> Vec<u16> {
 /// `gl-node` with `arguments`, run beside `node` with `stdin` given: what it
 /// printed. It must succeed.
 fn run_gl_node(node: &Node, arguments: &[&str], stdin: Option<&str>) -> String {
+    let output = output_of_gl_node(node, arguments, stdin);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "{arguments:?}: {stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout
+}
+
+/// [`run_gl_node`], whether it succeeds or not.
+fn output_of_gl_node(node: &Node, arguments: &[&str], stdin: Option<&str>) -> std::process::Output {
     use std::io::Write as _;
     let mut child = node
         .command(&node.binary)
@@ -1189,14 +1201,7 @@ fn run_gl_node(node: &Node, arguments: &[&str], stdin: Option<&str>) -> String {
     if let Some(line) = stdin {
         writeln!(child.stdin.take().expect("stdin"), "{line}").expect("write stdin");
     }
-    let output = child.wait_with_output().expect("gl-node");
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(
-        output.status.success(),
-        "{arguments:?}: {stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    stdout
+    child.wait_with_output().expect("gl-node")
 }
 
 /// The line of `text` that starts with `prefix`.
@@ -1215,62 +1220,77 @@ fn three_directories() -> Vec<tempfile::TempDir> {
         .collect()
 }
 
+/// A server in each of `directories`, started and serving no company yet.
+fn servers_in(directories: &[tempfile::TempDir]) -> Vec<Node> {
+    directories
+        .iter()
+        .zip(["a", "b", "c"])
+        .map(|(directory, label)| {
+            let mut node = Node::new(
+                this_binary(),
+                &directory.path().canonicalize().expect("canonical"),
+            );
+            node.start(label)
+                .unwrap_or_else(|log| panic!("boot {label}: {log}"));
+            node
+        })
+        .collect()
+}
+
+/// `port` as the range `--new-mesh` takes.
+fn port_range(port: u16) -> String {
+    format!("{port}-{port}")
+}
+
+/// An invitation to `acme`, written by `node`.
+fn invite_to_acme(node: &Node) -> String {
+    line_with(
+        &run_gl_node(
+            node,
+            &["ledger", "invite", "acme", "--address", "127.0.0.1"],
+            None,
+        ),
+        "openledger-invite-v1.",
+    )
+}
+
+/// `node` joins `acme` on `port` with `invitation`: its reply, to accept.
+fn join_acme(node: &Node, invitation: &str, port: u16) -> String {
+    line_with(
+        &run_gl_node(
+            node,
+            &[
+                "ledger",
+                "join",
+                invitation,
+                "--address",
+                "127.0.0.1",
+                "--new-mesh",
+                &port_range(port),
+            ],
+            None,
+        ),
+        "openledger-reply-v1.",
+    )
+}
+
 /// Three servers, a, b and c, each in one of `directories`, started and
 /// joined in company `acme` with invitations (005 step 5): A adds it in a
 /// mesh of its own and invites B; B joins and A accepts its reply; then B
 /// invites C, C joins, and A and B both accept C's reply (A taking it on
 /// stdin).
 fn three_servers_in_acme(directories: &[tempfile::TempDir]) -> Vec<Node> {
-    let mut nodes: Vec<Node> = directories
-        .iter()
-        .map(|directory| {
-            Node::new(
-                this_binary(),
-                &directory.path().canonicalize().expect("canonical"),
-            )
-        })
-        .collect();
-    for (node, label) in nodes.iter_mut().zip(["a", "b", "c"]) {
-        node.start(label)
-            .unwrap_or_else(|log| panic!("boot {label}: {log}"));
-    }
+    let nodes = servers_in(directories);
     let (node_a, node_b, node_c) = (&nodes[0], &nodes[1], &nodes[2]);
     let run = |node: &Node, arguments: &[&str]| run_gl_node(node, arguments, None);
     let ports = free_datagram_ports(3);
-    let range = |port: u16| format!("{port}-{port}");
-    let invite = |node: &Node| {
-        line_with(
-            &run(
-                node,
-                &["ledger", "invite", "acme", "--address", "127.0.0.1"],
-            ),
-            "openledger-invite-v1.",
-        )
-    };
-    let join = |node: &Node, invitation: &str, port: u16| {
-        line_with(
-            &run(
-                node,
-                &[
-                    "ledger",
-                    "join",
-                    invitation,
-                    "--address",
-                    "127.0.0.1",
-                    "--new-mesh",
-                    &range(port),
-                ],
-            ),
-            "openledger-reply-v1.",
-        )
-    };
     run(
         node_a,
-        &["ledger", "add", "acme", "--new-mesh", &range(ports[0])],
+        &["ledger", "add", "acme", "--new-mesh", &port_range(ports[0])],
     );
-    let reply_b = join(node_b, &invite(node_a), ports[1]);
+    let reply_b = join_acme(node_b, &invite_to_acme(node_a), ports[1]);
     run(node_a, &["ledger", "accept", &reply_b]);
-    let reply_c = join(node_c, &invite(node_b), ports[2]);
+    let reply_c = join_acme(node_c, &invite_to_acme(node_b), ports[2]);
     run_gl_node(node_a, &["ledger", "accept", "-"], Some(&reply_c));
     run(node_b, &["ledger", "accept", &reply_c]);
     nodes
@@ -1278,14 +1298,14 @@ fn three_servers_in_acme(directories: &[tempfile::TempDir]) -> Vec<Node> {
 
 /// `query` to company `acme` on `node`: its answer, which must be a 200.
 fn acme(node: &Node, query: &str) -> Value {
+    acme_as(node, &node.api_key, query)
+}
+
+/// [`acme`], with a person's `key`.
+fn acme_as(node: &Node, key: &str, query: &str) -> Value {
     let body = json!({ "query": query }).to_string();
-    let (status, text) = http(
-        node.port,
-        "/ledgers/acme/graphql",
-        Some(&node.api_key),
-        Some(&body),
-    )
-    .expect("http");
+    let (status, text) =
+        http(node.port, "/ledgers/acme/graphql", Some(key), Some(&body)).expect("http");
     assert_eq!(status, 200, "{text}");
     serde_json::from_str::<Value>(&text).expect("JSON")
 }
@@ -1428,6 +1448,201 @@ fn servers_join_a_company_and_all_of_them_replicate() {
     }
 }
 
+/// 015 unit 5: a company started over between two real servers, with the CLI.
+/// A and B share `acme`; A starts it over. From then on the two are apart:
+/// nothing B writes into the old books reaches A, and nothing A writes into
+/// the new ones reaches B. A restore puts A back in the old books, and the
+/// two sync again without an invitation. Started over once more, A invites B
+/// into the new books: B can't join while it holds the old ones, so it
+/// removes the company first. Ana's key, made before any of it, works on both
+/// servers at the end.
+///
+/// Bug-catch: SO-R51 (the new books in the old mesh under the old key, so B
+/// sends the old books into them) and SO-R52 (a restore that doesn't put the
+/// old mesh back, so A and B never sync again).
+#[test]
+fn a_company_started_over_leaves_its_other_server_until_invited_or_restored() {
+    let directories: Vec<tempfile::TempDir> = (0..2)
+        .map(|_| tempfile::tempdir().expect("tempdir"))
+        .collect();
+    let mut nodes = servers_in(&directories);
+    let (node_a, node_b) = (&nodes[0], &nodes[1]);
+    let run = |node: &Node, arguments: &[&str]| run_gl_node(node, arguments, None);
+    let ports = free_datagram_ports(3);
+    let write = |node: &Node, key: &str, narration: &str| {
+        let answer = acme_as(
+            node,
+            key,
+            &format!(
+                r#"mutation {{ appendTransaction(input: {{ date: "2026-02-01", narration: "{narration}", postings: [
+                    {{ account: "Assets:Bank", amount: {{ number: "10", currency: "USD" }} }},
+                    {{ account: "Income:Sales" }}] }}) {{ txid }} }}"#
+            ),
+        );
+        assert!(answer.get("errors").is_none(), "{answer}");
+    };
+    const JOURNAL: &str = "{ journal { narration } }";
+    let narrations = |answer: &Value| -> Vec<String> {
+        let mut found: Vec<String> = answer["data"]["journal"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["narration"].as_str().map(str::to_owned))
+            .collect();
+        assert!(answer.get("errors").is_none(), "{answer}");
+        found.sort();
+        found
+    };
+    let shows = |node: &Node, expected: &[&str]| {
+        once(node, JOURNAL, |answer| narrations(answer) == expected);
+    };
+    let archived_as = |printed: &str| {
+        line_with(printed, "old books: archived as ")
+            .trim_start_matches("old books: archived as ")
+            .to_owned()
+    };
+
+    run(
+        node_a,
+        &["ledger", "add", "acme", "--new-mesh", &port_range(ports[0])],
+    );
+    let reply = join_acme(node_b, &invite_to_acme(node_a), ports[1]);
+    run(node_a, &["ledger", "accept", &reply]);
+    for account in ["Assets:Bank", "Income:Sales"] {
+        let opened = acme(
+            node_a,
+            &format!(r#"mutation {{ openAccount(name: "{account}", date: "2026-01-01") }}"#),
+        );
+        assert!(opened.get("errors").is_none(), "{opened}");
+    }
+    let added = run(
+        node_a,
+        &[
+            "user", "--ledger", "acme", "add", "--name", "Ana", "--role", "write",
+        ],
+    );
+    let ana = line_with(&added, "key:")
+        .trim_start_matches("key:")
+        .trim()
+        .to_owned();
+    write(node_a, &ana, "before");
+    shows(node_b, &["before"]);
+
+    // Without a terminal or the name, nothing happens.
+    let unconfirmed = output_of_gl_node(
+        node_a,
+        &["ledger", "start-over", "acme", "--keep", "keep-accounts"],
+        None,
+    );
+    assert_eq!(unconfirmed.status.code(), Some(2));
+    assert_eq!(
+        run(node_a, &["ledger", "archives", "acme"]),
+        "acme has no archives.\n"
+    );
+
+    let old = archived_as(&run(
+        node_a,
+        &[
+            "ledger",
+            "start-over",
+            "acme",
+            "--keep",
+            "keep-accounts",
+            "--confirm",
+            "acme",
+        ],
+    ));
+    shows(node_a, &[]);
+    write(node_a, &ana, "new on A");
+    write(node_b, &ana, "old on B");
+    // Synced, either would cross within a second or two.
+    std::thread::sleep(Duration::from_secs(10));
+    shows(node_a, &["new on A"]);
+    shows(node_b, &["before", "old on B"]);
+
+    run(
+        node_a,
+        &["ledger", "restore", "acme", &old, "--confirm", "acme"],
+    );
+    shows(node_a, &["before", "old on B"]);
+    write(node_a, &ana, "together again");
+    shows(node_b, &["before", "old on B", "together again"]);
+
+    let old = archived_as(&run(
+        node_a,
+        &[
+            "ledger",
+            "start-over",
+            "acme",
+            "--keep",
+            "keep-accounts",
+            "--confirm",
+            "acme",
+        ],
+    ));
+    write(node_a, &ana, "new on A");
+    let invitation = invite_to_acme(node_a);
+    let range = port_range(ports[2]);
+    let refused = output_of_gl_node(
+        node_b,
+        &[
+            "ledger",
+            "join",
+            &invitation,
+            "--address",
+            "127.0.0.1",
+            "--new-mesh",
+            &range,
+        ],
+        None,
+    );
+    assert!(
+        !refused.status.success()
+            && String::from_utf8_lossy(&refused.stderr).contains("(LEDGER_EXISTS)"),
+        "{refused:?}"
+    );
+    run(node_b, &["ledger", "remove", "acme"]);
+    let reply = join_acme(node_b, &invitation, ports[2]);
+    run(node_a, &["ledger", "accept", &reply]);
+    shows(node_b, &["new on A"]);
+    write(node_b, &ana, "new on B");
+    shows(node_a, &["new on A", "new on B"]);
+    for node in [node_a, node_b] {
+        let verify = acme(node, "{ verify { ok quarantined } }");
+        assert_eq!(
+            verify["data"]["verify"],
+            json!({ "ok": true, "quarantined": [] }),
+            "{verify}"
+        );
+    }
+
+    // The old books, whole, from the archive; then gone.
+    let clean = run(node_a, &["ledger", "archive-file", "acme", &old, "--clean"]);
+    assert!(
+        clean.contains("\"together again\"") && !clean.contains("\"new on A\""),
+        "{clean}"
+    );
+    run(
+        node_a,
+        &[
+            "ledger",
+            "delete-archive",
+            "acme",
+            &old,
+            "--confirm",
+            "acme",
+        ],
+    );
+    let listed = run(node_a, &["ledger", "archives", "acme"]);
+    assert!(
+        !listed.contains(&old) && listed.contains("-restore"),
+        "{listed}"
+    );
+    for node in &mut nodes {
+        assert_eq!(node.stop().code(), Some(0));
+    }
+}
+
 /// 014 unit 5: corrections between real servers. Three servers share `acme`.
 /// An entry written on A reaches the others. A and B then each edit it while
 /// apart, the other servers stopped, so it has two versions made from one.
@@ -1565,16 +1780,17 @@ fn servers_settle_corrections_alike() {
 /// release's binary (`GL_NODE_PREVIOUS_BINARY`) to this one: the previous
 /// version writes a ledger and a backup is taken; this version starts on those
 /// files with the balance unchanged, writes, edits the entry made before the
-/// upgrade and deletes the one made after (014); the previous version, started
-/// on those files as they are, keeps the balance and shows the reversals as
-/// entries; the previous version starts on the restored backup with the
+/// upgrade and deletes the one made after (014), and starts a company over
+/// (015); the previous version, started on those files as they are, keeps the
+/// balance, shows the corrections as this one does, and serves the company on
+/// its new books; the previous version starts on the restored backup with the
 /// pre-upgrade balance; and this version upgrades from there again. Skipped
 /// when the variable is unset — `release.sh --previous` sets it.
 ///
 /// Bug-catch: a release that cannot read the previous release's files, or
 /// writes files a restored backup does not undo, or a correction the previous
-/// release cannot read (going back without the backup), fails here before it
-/// ships.
+/// release cannot read, or a started-over company it cannot serve (going back
+/// without the backup), fails here before it ships.
 #[test]
 fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     // Unset or empty (`release.sh` without `--previous`) means skip.
@@ -1650,14 +1866,68 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     );
     assert_eq!(node.cash(), usd("900"), "the corrections after the upgrade");
     node.assert_verified("after the corrections");
+    // A company added and started over (015), with an entry in each books.
+    let run = |node: &Node, arguments: &[&str]| run_gl_node(node, arguments, None);
+    let in_acme = |node: &Node, narration: &str| {
+        let written = acme(
+            node,
+            &format!(
+                r#"mutation {{ appendTransaction(input: {{ date: "2026-02-01", narration: "{narration}", postings: [
+                    {{ account: "Assets:Bank", amount: {{ number: "10", currency: "USD" }} }},
+                    {{ account: "Income:Sales" }}] }}) {{ txid }} }}"#
+            ),
+        );
+        assert!(written.get("errors").is_none(), "{written}");
+    };
+    let port = free_datagram_ports(1)[0];
+    run(
+        &node,
+        &["ledger", "add", "acme", "--new-mesh", &port_range(port)],
+    );
+    let added = run(
+        &node,
+        &[
+            "user", "--ledger", "acme", "add", "--name", "Ana", "--role", "read",
+        ],
+    );
+    let ana = line_with(&added, "key:")
+        .trim_start_matches("key:")
+        .trim()
+        .to_owned();
+    let opened = acme(
+        &node,
+        r#"mutation { a1: openAccount(name: "Assets:Bank", date: "2026-01-01")
+            a2: openAccount(name: "Income:Sales", date: "2026-01-01") }"#,
+    );
+    assert!(opened.get("errors").is_none(), "{opened}");
+    in_acme(&node, "in the old books");
+    run(
+        &node,
+        &[
+            "ledger",
+            "start-over",
+            "acme",
+            "--keep",
+            "keep-accounts",
+            "--confirm",
+            "acme",
+        ],
+    );
+    in_acme(&node, "in the new books");
     assert_eq!(node.stop().code(), Some(0));
 
     // 2b. Going back without the backup: the previous release reads the
-    //     corrections' files with the balance kept, the reversals shown as
-    //     entries of their own (five entries where this release shows one).
+    //     corrections' files as this one does, and serves the company on its
+    //     new books, to a person's key too, the archive left where it is.
     node.binary = previous.clone();
-    node.start("previous-on-corrections")
-        .unwrap_or_else(|log| panic!("previous release on the corrections: {log}"));
+    node.start("previous-on-this-releases-files")
+        .unwrap_or_else(|log| panic!("previous release on this one's files: {log}"));
+    let journal = acme_as(&node, &ana, "{ journal { narration } verify { ok } }");
+    assert_eq!(
+        journal["data"],
+        json!({ "journal": [{ "narration": "in the new books" }], "verify": { "ok": true } }),
+        "{journal}"
+    );
     assert_eq!(
         node.cash(),
         usd("900"),
@@ -1667,10 +1937,14 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     let journal = node.graphql("{ journal { narration } }");
     assert_eq!(
         journal["data"]["journal"].as_array().map(Vec::len),
-        Some(5),
-        "two entries, a new version and two reversals: {journal}"
+        Some(1),
+        "one entry, edited; the other deleted: {journal}"
     );
     assert_eq!(node.stop().code(), Some(0));
+    let archives: Vec<_> = std::fs::read_dir(directory.join("data/ledgers/acme/archives"))
+        .expect("the archives")
+        .collect();
+    assert_eq!(archives.len(), 1, "{archives:?}");
 
     // 3. Rollback: the previous release on the restored backup — the ledger
     //    files deleted first, as the procedure says.

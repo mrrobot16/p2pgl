@@ -637,5 +637,189 @@
         "bank_work_waits_for_plaid_when_it_is_off"
       ]
     ]
+  },
+  "SO-R45-remove-banks-not-sent": {
+    "file": "crates/gl-node/src/ledger_cli.rs",
+    "old": "\"confirm\": confirm, \"removeBanks\": remove_banks },",
+    "new": "\"confirm\": confirm, \"removeBanks\": *remove_banks && false },",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "start_over_and_archive_commands_parse_as_the_usage_says"
+      ]
+    ]
+  },
+  "SO-R46-keep-taken-for-another": {
+    "file": "crates/gl-node/src/ledger_cli.rs",
+    "old": "    (\"drop-bank-accounts\", \"DROP_BANK_ACCOUNTS\"),\n];",
+    "new": "    (\"drop-bank-accounts\", \"KEEP_ACCOUNTS\"),\n];",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "start_over_and_archive_commands_parse_as_the_usage_says"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_cli_starts_a_company_over_and_handles_its_archives"
+      ]
+    ]
+  },
+  "SO-R47-the-name-filled-in": {
+    "file": "crates/gl-node/src/ledger_cli.rs",
+    "old": "    if confirm.is_none() {\n",
+    "new": "    if confirm.is_none() {\n        *confirm = Some(what.split(\" \").next().unwrap_or_default().trim_end_matches(\"'s\").to_owned());\n    }\n    if confirm.is_none() {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_companys_name_is_typed_again_before_anything_is_sent"
+      ]
+    ]
+  },
+  "SO-R48-an-archives-file-cut": {
+    "file": "crates/gl-node/src/ledger_cli.rs",
+    "old": "            bytes: u64::MAX,",
+    "new": "            bytes: usual.bytes,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_cli_starts_a_company_over_and_handles_its_archives"
+      ]
+    ]
+  },
+  "SO-R49-clean-ignored": {
+    "file": "crates/gl-node/src/ledger_cli.rs",
+    "old": "if *clean { \"CLEAN\" } else { \"AS_STORED\" }",
+    "new": "if *clean && false { \"CLEAN\" } else { \"AS_STORED\" }",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_cli_starts_a_company_over_and_handles_its_archives"
+      ]
+    ]
+  },
+  "SO-R50-the-installed-command-drops-its-options": {
+    "file": "deploy/install/install.sh",
+    "old": "node_asking ledger \"$action\" \"$@\" ;;",
+    "new": "node_asking ledger \"$action\" \"$1\" ;;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_installed_command_hands_its_company_commands_over_whole"
+      ]
+    ]
+  },
+  "SO-R51-the-new-books-in-the-old-mesh": {
+    "edits": [
+      {
+        "file": "crates/gl-node/src/start_over.rs",
+        "old": "pub(crate) fn new_books_settings(text: &str) -> Result<String, String> {\n",
+        "new": "pub(crate) fn new_books_settings(text: &str) -> Result<String, String> {\n    if !text.is_empty() {\n        return Ok(text.to_owned());\n    }\n"
+      },
+      {
+        "file": "crates/gl-node/src/start_over.rs",
+        "old": "const BOOK_FILES: [&str; 2] = [crate::bank_inbox::BANK_INBOX_FILE, NODE_KEY_FILE];",
+        "new": "const BOOK_FILES: [&str; 1] = [crate::bank_inbox::BANK_INBOX_FILE];"
+      }
+    ],
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--test",
+        "shipped_binary",
+        "a_company_started_over_leaves_its_other_server_until_invited_or_restored"
+      ]
+    ]
+  },
+  "SO-R52-a-restore-not-back-in-the-old-mesh": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "            match archived_mesh.and_then(|mesh| mesh.get(key)) {",
+    "new": "            match None::<&serde_json::Value> {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--test",
+        "shipped_binary",
+        "a_company_started_over_leaves_its_other_server_until_invited_or_restored"
+      ]
+    ]
+  },
+  "SO-R53-banks-removed-with-an-option-that-keeps-them": {
+    "file": "crates/gl-node/src/ledger_cli.rs",
+    "old": "    if remove_banks && keep == Some(\"FETCH_AGAIN\") {",
+    "new": "    if false && remove_banks && keep == Some(\"FETCH_AGAIN\") {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "start_over_and_archive_commands_parse_as_the_usage_says"
+      ]
+    ]
+  },
+  "SO-R54-a-refusal-handed-over-as-it-is": {
+    "file": "crates/gl-node/src/ledger_cli.rs",
+    "old": "fn explained(command: &LedgerCommand, error: String) -> String {\n",
+    "new": "fn explained(command: &LedgerCommand, error: String) -> String {\n    if !error.is_empty() {\n        return error;\n    }\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_refusal_says_what_to_do_on_the_command_line"
+      ]
+    ]
+  },
+  "SO-R55-a-unit-skipped": {
+    "file": "crates/gl-node/src/ledger_cli.rs",
+    "old": "    for unit in [\"B\", \"KiB\", \"MiB\"] {",
+    "new": "    for unit in [\"B\", \"KiB\"] {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_size_reads_as_a_person_says_it"
+      ]
+    ]
+  },
+  "SO-R56-refusals-not-logged": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "fn logged(change: &str, name: &str, refusal: Refusal) -> Refusal {\n",
+    "new": "fn logged(change: &str, name: &str, refusal: Refusal) -> Refusal {\n    if !change.is_empty() {\n        return refusal;\n    }\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_refused_start_over_or_restore_is_in_the_nodes_log"
+      ]
+    ]
   }
 }

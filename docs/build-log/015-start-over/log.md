@@ -158,3 +158,47 @@ to commit. The commit hash is filled in once the maintainer has committed.
   account not open is cleared after any start-over; Plaid off with banks is
   refused; `FETCH_AGAIN` always fetches into the inbox. See `plan.md`,
   *Unit 4, as built*.
+- **Commit:** 83883d4 (on 91414f0).
+
+## 2026-12-15 — Unit 5: the command line, two servers, and the 0.11.0 release
+
+- **What changed:**
+  - `ledger_cli.rs`: `gl-node ledger start-over`, `archives`, `restore`,
+    `archive-file` and `delete-archive`. The company's name is typed on a
+    terminal or given with `--confirm`; `--remove-banks` removes the banks.
+    `user_cli.rs`: how long a command waits, and how much it reads, is the
+    command's own.
+  - `install.sh`: the same commands as `openledger company …`.
+  - `shipped_binary.rs`: two real servers kept apart by a start-over, synced
+    again by a restore, and joined in the new books by an invitation. The
+    upgrade rehearsal starts a company over.
+  - `rehearse_join.sh`: a start-over and a restore on two VMs.
+  - 0.11.0: the version, the installer, the CHANGELOG heading and intro, and
+    `docs/OPERATIONS.md`, *Starting a company over* and *To 0.11.0*.
+- **Found:** a server can't join the new books while it holds the old ones,
+  which the README didn't say. It does now, with the steps.
+- **Review.** Fixed:
+  - The docs said the node finishes a start-over the server stopped half-way.
+    It doesn't while banks are still being removed: nothing has moved yet.
+  - After a request ran past the limit, the command sent the operator to
+    `archives`, which waits for the same work and can run past it too. Both
+    now say so, and a refused start-over or restore is in the node's log
+    (SO-R56).
+  - `--keep fetch-again --remove-banks` asked as if the banks went, though
+    that option keeps them. The pair is refused (SO-R53).
+  - Refusals named API calls the command line doesn't have (SO-R54).
+  - OPERATIONS: a backup restored by hand needs the company's whole folder; a
+    downloaded file can't be restored; which removed folder has the old books.
+  - The upgrade rehearsal's company signs, has a mesh and a person.
+- **The upgrade rehearsal** passed against
+  `target/release-dist/0.10.0/gl-node-0.10.0-darwin-arm64`.
+- **Not run:** `scripts/rehearse_join.sh`. It needs VM images and downloads,
+  which the dev machine's firewall asks about. The question was tried on a
+  terminal with `gl-node` itself, but not through `docker exec -it`.
+- **Not pinned by a test:** how long a command waits for its answer.
+- **Gate:** `scripts/gate.sh` — 1,989 passed, 0 failed, 0 ignored (expected).
+- **Revert checks:** `scripts/revert_specs/start_over.json` — 56 of 56 bite
+  (SO-R1 to R56).
+- **Departures from the plan:** a download command was added. See `plan.md`,
+  *Unit 5, as built*.
+- **Commit:** —

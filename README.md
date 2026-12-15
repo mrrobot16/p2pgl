@@ -47,7 +47,7 @@ You'll see:
 ```
 INFO  loading configuration path=gl-node.config.json
 INFO  generated a new API key; clients send the file's contents as the X-Api-Key header (H-01) path=./data/api.key
-INFO  gl-node starting address=127.0.0.1:4000 version=0.10.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
+INFO  gl-node starting address=127.0.0.1:4000 version=0.11.0 ledger=my-ledger.bean auth_enabled=true p2p_enabled=false graphiql=false
 ```
 
 Every `/graphql` request needs that key in an `X-Api-Key` header — see [Using Auth](#using-auth). The first boot writes it to `./data/api.key` (readable by your account only); later boots read it back.
@@ -155,7 +155,7 @@ version, and nothing else (011 unit 8c):
 ```json
 {
   "status": "ok",
-  "version": "0.10.0"
+  "version": "0.11.0"
 }
 ```
 
@@ -169,7 +169,7 @@ curl -s -H "X-Api-Key: $GL_NODE_API_KEY" http://127.0.0.1:4000/health | jq .
   "status": "ok",
   "heads": 0,
   "peers": 0,
-  "version": "0.10.0",
+  "version": "0.11.0",
   "startAt": "2026-12-02T18:01:07.412Z",
   "finishedAt": "2026-12-02T18:01:09.880Z"
 }
@@ -2395,6 +2395,11 @@ gl-node ledger accept REPLY                                   # … and its repl
 gl-node ledger list                            # every ledger: served, or not and why, and its label
 gl-node ledger restart acme                    # picks up an edited ledger.json
 gl-node ledger remove acme                     # stops it; moves its folder aside
+gl-node ledger start-over acme --keep keep-accounts   # its books archived, and started again (below)
+gl-node ledger archives acme                   # its archived books
+gl-node ledger restore acme ARCHIVE            # puts an archive's books back
+gl-node ledger archive-file acme ARCHIVE --clean > old.bean   # an archive's books as a file
+gl-node ledger delete-archive acme ARCHIVE     # deletes an archive, for good
 ```
 
 - **`add`** writes the folder and its `ledger.json` (0700 and 0600) under a
@@ -2513,14 +2518,18 @@ mutation {
 - **The new books are a mesh of their own:** a new `meshId` and
   `swarmTopic`, a new node key, and no peers, `joinFrom` or
   `auth.adminNodes`. The company's other servers stay on the old books, apart
-  from the new ones. To bring one into the new books, invite it again
+  from the new ones. To bring one into the new books, remove the company there
+  first (`removeLedger`, which deletes nothing): `joinLedger` refuses a company
+  the server already has a folder for (`LEDGER_EXISTS`). Then invite it again
   (`inviteLedger`).
 - **`ledgerArchives(name)`** lists a company's archives, newest first
   (below).
-- **A stop part-way is finished by the next start.** A
-  `start-over.json` in the folder names the step reached. The node's next
-  boot, or `restartLedger`, finishes the start-over before it serves the
-  company.
+- **A stop part-way is finished by the next start.** From the moment the
+  books move, a `start-over.json` in the folder names the step reached. The
+  node's next boot, or `restartLedger`, finishes the start-over before it
+  serves the company. A stop before that, while banks are being removed,
+  leaves the company on its books, without the banks removed so far: start
+  over again.
 - **Refused, with nothing changed:**
   - `INVALID_INPUT`: the `default` company, a name that isn't one, or a
     company whose `ledger.bean` is a link (archive the file it names by
@@ -2565,9 +2574,7 @@ mutation {
 - **`ledgerArchives`** shows, for each archive, who made it (`by`), what
   its books held (`entries`, an edited entry once; `accounts` open;
   `people` with access; `banks`, this server's bank connections then) and
-  the `bytes` it takes. An archive from before
-  this release has its counts worked out the first time it is listed, and
-  shows no `by`.
+  the `bytes` it takes.
 - **`restoreLedgerArchive(name, archive, confirmName)`** puts an archive's
   books back:
   - The company's current books are archived first, as kind `restore`, so
@@ -2621,8 +2628,33 @@ mutation {
   company's name. It is refused while a start-over or restore is
   unfinished.
 
-The CLI's `openledger company start-over` comes in the last unit of
-build-log 015.
+#### Starting over and archives on the command line
+
+`gl-node ledger` does all of this on the node's machine, and so does
+`openledger company` on a server set up by the installer:
+
+```bash
+openledger company start-over acme --keep keep-accounts
+openledger company archives acme
+openledger company restore acme 20261213T100000Z-keep-accounts
+openledger company archive-file acme 20261213T100000Z-keep-accounts --clean > old-books.bean
+openledger company delete-archive acme 20261213T100000Z-keep-accounts
+```
+
+- **`--keep`** is `clean-slate`, `keep-accounts`, `fetch-again` or
+  `drop-bank-accounts`: the API's `keep`, above.
+- **`--remove-banks`** is `removeBanks: true`. Without it, an option that
+  would remove the company's bank connections is refused, naming them. With
+  `--keep fetch-again`, which keeps them, it is refused.
+- **`start-over`, `restore` and `delete-archive` ask for the company's name**
+  on a terminal. A script gives it with `--confirm acme`. With neither, the
+  command does nothing and exits with code 2.
+- **`archive-file`** writes the file to standard output: the `.bean` as
+  stored, or a clean Beancount file with `--clean`.
+- **A start-over can outlast `http.requestTimeoutSeconds`,** when it removes
+  several banks, say. The command then says so, and the node goes on with it.
+  `archives` answers once the node is done: a new archive means it went
+  through. Without one, the node's log says why it didn't.
 
 #### Naming a company's servers (`setPeerDetails`)
 

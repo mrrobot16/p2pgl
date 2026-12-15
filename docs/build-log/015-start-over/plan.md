@@ -417,3 +417,34 @@ earliest `open` date.
   connections are brought in line once Plaid is on. A bank description that
   doesn't open is left as it is, with a warning, and its cursors are still
   forgotten.
+
+## Unit 5, decided before the unit (2026-12-15)
+
+- **The company's name is asked for on a terminal, or given with `--confirm
+  NAME`.** With neither, the command is refused and nothing is sent.
+- **Removing banks takes `--remove-banks`.** Without it the node refuses and
+  names them, as the API does without `removeBanks: true`; the command
+  doesn't ask a second question.
+- **An archive can be downloaded from the terminal** too: `archive-file NAME
+  ARCHIVE [--clean]`, to standard output.
+- **One commit, with the 0.11.0 release in it.**
+
+## Unit 5, as built (2026-12-15)
+
+- **The question is asked by `gl-node` itself,** not by the installer's
+  command, which hands it the terminal (`docker exec -it`) when there is one.
+  So there is one question, and a test of it. What is typed goes to the node,
+  which judges it (`NAME_MISMATCH`).
+- **A join is refused while the server holds the company's old books**
+  (`LEDGER_EXISTS`), so another server is brought into the new books by
+  removing the company there first. The README said only to invite it again;
+  the README, CHANGELOG and OPERATIONS now say both steps.
+- **The commands wait past the node's own limit on a request** (300 s at
+  most), so the operator sees the node's answer, not a cut connection. An
+  archive's file has no size limit; other answers keep 4 MiB.
+- **The upgrade rehearsal** starts a company over on 0.11.0 and then runs
+  0.10.0 on the same files: it serves the new books and leaves the archive.
+  Its check of 014's corrections expected 0.9.0's five entries; 0.10.0 shows
+  one.
+- **`scripts/rehearse_join.sh`** also starts the company over and restores it
+  with `openledger company`, on its two VMs.

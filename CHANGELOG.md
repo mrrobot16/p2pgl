@@ -7,8 +7,42 @@ break compatibility.
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-15
+
+A company's books can be started over. The books in use go into an archive,
+and the company starts again on empty ones, with the same people and keys. It
+can keep its accounts, and its bank connections with their history fetched
+again. Any archive can be put back, downloaded or deleted later. All of it
+works from the node endpoint and from the command line.
+
+**Status: pilot,** as 0.10.0. Everything is additive for clients.
+
+**Upgrading:** from 0.10.0, `docs/OPERATIONS.md`, *To 0.11.0*. No config key
+changes, and a mesh can be upgraded one server at a time. Use `openledger
+upgrade --version 0.11.0`: the installer changes (the `openledger company`
+commands), so `--binary` alone leaves the old command in place.
+
+**Known limits.**
+
+- The 0.10.0 limits stand (below).
+- **A start-over is for one server.** The company's other servers stay on the
+  old books until the company is removed there and they are invited again.
+- **Bank connections a start-over removes are gone for good,** at Plaid too.
+  A restore brings back what their accounts were mapped to only for banks
+  still connected.
+- **Archives stay on the server's disk,** and in its backups, until deleted.
+
 ### Added
 
+- **The command line for starting over and archives** (015, unit 5):
+  `openledger company start-over`, `archives`, `restore`, `archive-file` and
+  `delete-archive` on an installed server, and the same under `gl-node
+  ledger`. `start-over`, `restore` and `delete-archive` ask for the company's
+  name on a terminal, or take `--confirm NAME`. Bank connections are removed
+  only with `--remove-banks`. A start-over, restore or delete the node
+  refuses is in its log too, since the request may have timed out first.
+  README, *Starting over and archives on the command line*;
+  `docs/OPERATIONS.md`, *Starting a company over*.
 - **Starting a company's books over** (build-log 015, unit 1). On the node
   endpoint, `startLedgerOver(name, keep: CLEAN_SLATE, confirmName)` gives a
   company empty books. Nothing is deleted:
@@ -18,9 +52,9 @@ break compatibility.
   - The company keeps its people, and every key keeps working. It also keeps
     its label, fiscal year start and other settings.
   - The new books are a mesh of their own, with a new node id. The company's
-    other servers stay on the old books until they are invited again.
+    other servers stay on the old books until the company is removed there
+    and they are invited again.
   - `confirmName` must be the company's name (`NAME_MISMATCH`).
-  - A company with bank connections is refused (`BANKS_CONNECTED`).
   - A start-over stopped part-way is finished by the next boot or
     `restartLedger`.
 
@@ -34,12 +68,12 @@ break compatibility.
     as they are now: anyone added since is written in, and anyone removed
     since is revoked. The company's other servers that stayed on the old
     books then send what they changed since, which counts too. Refused for
-    a company with bank connections, for an archive whose mesh or node key
-    another company has, and for books that wouldn't start.
+    an archive whose mesh or node key another company has, and for books that
+    wouldn't start.
   - `ledgerArchiveFile(name, archive, form)` gives an archive's `.bean` as
     stored, or a clean Beancount file of it.
   - `deleteLedgerArchive(name, archive, confirmName)` deletes one for good.
-  - `ledgerArchives` now shows who made each archive, its entries, accounts
+  - `ledgerArchives` shows who made each archive, its entries, accounts
     and people, and its size on disk.
 
   README, *Restoring, downloading and deleting an archive*.
@@ -50,7 +84,7 @@ break compatibility.
     the archive. The answer's `accounts` says how many were kept. An account
     too big to write again as one `open` is refused by name
     (`INVALID_INPUT`), with nothing changed.
-  - Every start-over now keeps the app's dimensions (`ui-dimension` and
+  - Every start-over keeps the app's dimensions (`ui-dimension` and
     `ui-dimension-value` records), and a restore writes the current ones
     into the restored books.
 
@@ -63,16 +97,16 @@ break compatibility.
     connection is mapped to.
   - `CLEAN_SLATE`, `KEEP_ACCOUNTS` and `DROP_BANK_ACCOUNTS` remove this
     server's bank connections at Plaid, for good, only with `removeBanks:
-    true`. Without it they are refused `BANKS_CONNECTED`, as before, now
-    naming the banks. The banks go after every other check and before the
+    true`. Without it they are refused `BANKS_CONNECTED`, naming the banks.
+    The banks go after every other check and before the
     books move; one Plaid won't remove stops it (`BANK_REMOVE_FAILED`). The
     answer's `removedBanks` names them.
   - Each archive keeps its bank mappings (never a token) in `banks.json`;
     `ledgerArchives` shows `banks`.
-  - A restore is no longer refused with bank connections: each bank the
-    archive had gets its mappings back, a mapping to an account the restored
-    books lack is cleared, and each bank fetches again from the start at its
-    next sync.
+  - A restore keeps the company's bank connections: each bank the archive
+    had gets its mappings back, a mapping to an account the restored books
+    lack is cleared, and each bank fetches again from the start at its next
+    sync.
 
   README, *Starting a company over*.
 

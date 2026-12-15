@@ -1875,7 +1875,7 @@ const MINIMUM_HTTP_TIMEOUT_SECONDS: u64 = 1;
 /// GraphQL request against this node (the body limit is 2 MiB and the query
 /// complexity is capped), so a larger value is not a tuning choice — it is the
 /// control being switched off.
-const MAXIMUM_HTTP_TIMEOUT_SECONDS: u64 = 300;
+pub(crate) const MAXIMUM_HTTP_TIMEOUT_SECONDS: u64 = 300;
 
 /// Floor on `http.maxConnections` (M-13).
 ///
