@@ -2198,3 +2198,32 @@ to commit. The commit hash is filled in once the maintainer has committed.
   WU-R236, beside them.
 - **Gate:** `scripts/gate.sh` — 1,938 passed, 0 failed, 0 ignored.
 - **Commit:** not yet (on 2f4b4e7).
+
+## 2026-12-15 — Unit 26: when an entry was entered (the UI's item 26)
+
+- **Built:** as the plan's *Unit 26*. `entered-at` in an entry's body,
+  `Transaction.enteredAt`, and a retry looked for by its content without the
+  time (`LedgerService::held_entry`, and an index of its own in the read model).
+  `access_record::is_node_key` is now the one list of keys no client may set.
+- **Departure from the UI's wording:** the time is part of the txid. The plan
+  says why, and what it costs a retry.
+- **Tests:** five in `service/tests/entered_at.rs`, and
+  `an_entry_says_when_it_was_entered` through the API. Extended: a booking and a
+  webhook's import, the size estimate, three servers settling corrections, and
+  the upgrade rehearsal, which passed against
+  `target/release-dist/0.10.0/gl-node-0.10.0-darwin-arm64`.
+- **Review (subagent).** Fixed:
+  - A restored bank server importing again would have counted a transaction
+    twice. Imports now have no time (WU-R308).
+  - An entry in quarantine, sent again, was a second entry once the first was
+    repaired. It now takes the first one's time (WU-R302).
+  - A typed `entered-at` was refused, which broke the documented repairs. It is
+    accepted.
+  - Two revert checks caught nothing: WU-R298, whose test entries were in the
+    same order both ways, and U-R61, whose line no longer decided anything.
+- **Left as it is:** where two entries differ only by their time, a retry finds
+  the first one indexed, even if that one was deleted (`ENTRY_DELETED`).
+- **Revert checks:** WU-R297 to WU-R308, 12 in all, each bites; so do CO-R20,
+  CO-R51, CO-R58, SO-R31, U-R54, U-R61 and WU-R60, whose anchors moved.
+- **Gate:** `scripts/gate.sh` — 1,995 passed, 0 failed, 0 ignored (expected).
+- **Commit:** —

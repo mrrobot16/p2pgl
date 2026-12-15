@@ -7,8 +7,7 @@
 use super::*;
 use crate::corrections::{
     is_from_the_bank_feed, reversal_of, ChangeKind, BANK_LINK_PREFIX, CLIENT_KEY_PREFIX,
-    CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS, MAXIMUM_SETTLED, NODE_KEYS, REPLACES,
-    REVERSES,
+    CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS, MAXIMUM_SETTLED, REPLACES, REVERSES,
 };
 use crate::read_model::ExactAmount;
 use crate::weights::{resolve_elided, sum_weights};
@@ -23,6 +22,16 @@ pub struct ChangeWriter<'a> {
     pub fits: &'a mut dyn FnMut(&[Directive]) -> Result<(), ServiceError>,
     /// Signs a record, given its txid, parents and Lamport time.
     pub sign: &'a dyn Fn(&str, &str, &str) -> Option<String>,
+}
+
+impl<'a> ChangeWriter<'a> {
+    /// How the version this change makes was entered.
+    fn entered(&self) -> Entered<'a> {
+        Entered {
+            by: self.entered_by,
+            at: Some(self.corrected_at),
+        }
+    }
 }
 
 /// An entry to delete.
@@ -59,7 +68,7 @@ impl LedgerService {
         writer: ChangeWriter<'_>,
     ) -> Result<EditOutcome, ServiceError> {
         let version = self.version_to_change(identifier)?.clone();
-        let replacement = Self::own_transaction(input, own, writer.entered_by)?;
+        let replacement = Self::own_transaction(input, own, writer.entered())?;
         // Its size before its lines are matched, which costs their number
         // squared; again below, with what it keeps.
         let directive = Directive::Transaction(replacement);
@@ -186,7 +195,7 @@ impl LedgerService {
                 reason: "Only an entry from the bank feed can be posted again",
             });
         }
-        let posted = Self::own_transaction(input, own, writer.entered_by)?;
+        let posted = Self::own_transaction(input, own, writer.entered())?;
         if bank_links(&posted) != bank_links(&version) {
             return Err(ServiceError::BankLineChanged);
         }
@@ -283,11 +292,9 @@ fn accounts_of<'a>(entries: impl IntoIterator<Item = &'a Transaction>) -> HashSe
 
 /// The keys of an entry or a line that the node doesn't write.
 fn own_keys(metadata: &Metadata) -> impl Iterator<Item = (&String, &String)> {
-    metadata.iter().filter(|(key, _)| {
-        !key.starts_with("openledger-")
-            && *key != crate::access_record::ENTERED_BY
-            && !NODE_KEYS.contains(&key.as_str())
-    })
+    metadata
+        .iter()
+        .filter(|(key, _)| !crate::access_record::is_node_key(key))
 }
 
 fn is_client_key((key, _): &(&String, &String)) -> bool {

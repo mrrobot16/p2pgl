@@ -155,7 +155,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "query($account: String, $from: Date, $to: Date, $link: String, $limit: Int!, $offset: Int!) { journal(account: $account, from: $from, to: $to, link: $link, limit: $limit, offset: $offset) { txid date flag payee narration tags links enteredBy enteredByName metadata { key value } postings { account amount { number currency } metadata { key value } } } }",
+  "query": "query($account: String, $from: Date, $to: Date, $link: String, $limit: Int!, $offset: Int!) { journal(account: $account, from: $from, to: $to, link: $link, limit: $limit, offset: $offset) { txid date flag payee narration tags links enteredBy enteredByName enteredAt metadata { key value } postings { account amount { number currency } metadata { key value } } } }",
   "variables": {
     "account": null,
     "from": null,
@@ -198,7 +198,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "query($txid: TxId!) { transaction(txid: $txid) { txid date flag payee narration postings { account amount { number currency } } author signature parents enteredByName } }",
+  "query": "query($txid: TxId!) { transaction(txid: $txid) { txid date flag payee narration postings { account amount { number currency } } author signature parents enteredByName enteredAt } }",
   "variables": {
     "txid": "0000000000000000000000000000000000000000000000000000000000000000"
   }

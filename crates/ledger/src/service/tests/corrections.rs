@@ -103,8 +103,12 @@ fn only_the_node_writes_a_corrections_keys() {
             entry: BTreeMap::from([(key.to_owned(), old.clone())]),
             postings: vec![],
         };
-        let refused =
-            service.append_transaction_staged_with(balanced_input(), own, None, |_, _, _| None);
+        let refused = service.append_transaction_staged_with(
+            balanced_input(),
+            own,
+            Entered::default(),
+            |_, _, _| None,
+        );
         assert!(
             matches!(refused, Err(ServiceError::InvalidInput { .. })),
             "{key}"
@@ -831,6 +835,9 @@ fn an_entry_from_the_bank_feed_is_posted_again_after_its_delete() {
     let again = record(&service, &posted.transaction_identifier);
     assert_eq!(again.metadata.get(REPLACES), Some(&bank));
     assert_eq!(again.metadata.get(FOLLOWS), Some(&delete));
+    // 011 unit 26: entered when it was posted again.
+    let entered_at = again.metadata.get(crate::access_record::ENTERED_AT);
+    assert_eq!(entered_at.map(String::as_str), Some(AT));
     let current = service.read_model().current_version(&bank);
     assert_eq!(current, Some(posted.transaction_identifier.as_str()));
     assert_eq!(

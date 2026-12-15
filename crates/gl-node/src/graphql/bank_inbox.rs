@@ -1029,7 +1029,10 @@ async fn classify_one(
         Some(deleted) => {
             super::corrections::post_again(context, &deleted.version, entry, own).await
         }
-        None => super::mutation::append_transaction_input(context, ledger, entry, own).await,
+        None => {
+            let now = super::mutation::now_in_utc();
+            super::mutation::append_transaction_input(context, ledger, entry, own, Some(now)).await
+        }
     };
     match booked {
         Ok(appended) => {
@@ -1691,7 +1694,7 @@ mod tests {
     }
 
     const BOOKED: &str =
-        "{ journal { flag payee narration links enteredBy postings { account amount { number currency } } } }";
+        "{ journal { flag payee narration links enteredBy enteredAt postings { account amount { number currency } } } }";
 
     fn booked(journal: &Value, transaction_identifier: &str) -> Vec<Value> {
         journal["data"]["journal"]
@@ -1732,6 +1735,7 @@ mod tests {
         assert_eq!(entry["payee"], "Corner Shop");
         assert_eq!(entry["narration"], "Printer paper");
         assert_eq!(entry["enteredBy"], "u_0123456789abcdef");
+        assert!(entry["enteredAt"].is_string(), "{entry}");
         let amount = |account: &str| {
             entry["postings"]
                 .as_array()

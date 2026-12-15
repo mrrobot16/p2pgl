@@ -201,4 +201,4 @@ to commit. The commit hash is filled in once the maintainer has committed.
   (SO-R1 to R56).
 - **Departures from the plan:** a download command was added. See `plan.md`,
   *Unit 5, as built*.
-- **Commit:** —
+- **Commit:** 7c5004d (on 83883d4).

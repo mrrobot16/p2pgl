@@ -1101,6 +1101,7 @@ pub fn transaction_to_graphql(
             .metadata
             .get(ledger::access_record::ENTERED_BY)
             .cloned(),
+        entered_at: entered_at(&transaction.metadata),
         parents: transaction
             .metadata
             .get("openledger-parents")
@@ -1117,6 +1118,20 @@ pub fn transaction_to_graphql(
             .unwrap_or_default(),
         metadata: shown_metadata(&transaction.metadata),
     }
+}
+
+/// When the record `metadata` is of was written: an entry's own time, or on a
+/// reversal that of its change.
+fn entered_at(metadata: &ledger::model::Metadata) -> Option<String> {
+    let of_the_change = || {
+        metadata
+            .get(ledger::corrections::CORRECTED_AT)
+            .map(String::as_str)
+            .filter(|at| ledger::access_record::is_time(at))
+    };
+    ledger::access_record::entered_at(metadata)
+        .or_else(of_the_change)
+        .map(str::to_owned)
 }
 
 /// `metadata` as a client reads it (011 units 3 and 4): every key but the

@@ -84,6 +84,7 @@ mod tests {
             signature: None,
             parents: vec![],
             entered_by: None,
+            entered_at: None,
             metadata: vec![],
         }
     }

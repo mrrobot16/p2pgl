@@ -27,8 +27,9 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::access_record::entered_at;
 use crate::corrections::{Change, Corrections, History, REPLACED_BY};
-use crate::hash::compute_content_identifier;
+use crate::hash::{compute_content_identifier, hexadecimal, untimed_digest};
 use crate::model::*;
 use crate::validate::amount_within_cap;
 use crate::wide::I256;
@@ -1075,6 +1076,10 @@ pub struct ReadModel {
     out_of_display_order: bool,
     /// Transaction lookup by txid.
     transaction_identifier_index: HashMap<String, usize>,
+    /// Each entry with an `entered-at`, by the digest its txid would have
+    /// without one: how a retry finds it (011 unit 26). Not an entry's later
+    /// versions, whose correction keys no new entry carries.
+    untimed_index: HashMap<[u8; 32], usize>,
     /// Postings index: `account → [txid]`.
     account_postings: HashMap<String, Vec<String>>,
     /// How many postings in the books as they are now (014) each account has
@@ -1107,6 +1112,7 @@ impl ReadModel {
             account_balances: HashMap::new(),
             transactions: Vec::new(),
             transaction_identifier_index: HashMap::new(),
+            untimed_index: HashMap::new(),
             out_of_display_order: false,
             account_postings: HashMap::new(),
             posting_dates: HashMap::new(),
@@ -1146,8 +1152,28 @@ impl ReadModel {
                 .transaction_identifier_index
                 .insert(indexed.transaction_identifier.clone(), index);
         }
+        let mut places = vec![0; order.len()];
+        for (place, &index) in order.iter().enumerate() {
+            places[index] = place;
+        }
+        for index in model.untimed_index.values_mut() {
+            *index = places[*index];
+        }
 
         model
+    }
+
+    /// The txid of the entry held that is `transaction` but for the time it
+    /// was entered: what a retry of it finds (011 unit 26). `transaction` has
+    /// its author and format, if its id covers them.
+    pub fn entry_but_for_its_time(&self, transaction: &Transaction) -> Option<&str> {
+        let digest = untimed_digest(transaction);
+        // One written before entries had times is held under this very id.
+        let index = self
+            .transaction_identifier_index
+            .get(&hexadecimal(&digest))
+            .or_else(|| self.untimed_index.get(&digest))?;
+        Some(&self.transactions[*index].transaction_identifier)
     }
 
     /// Whether the record is in the books as they are now (014): not an
@@ -1359,6 +1385,12 @@ impl ReadModel {
             self.transaction_identifier_index
                 .insert(transaction_identifier.clone(), index);
             self.transactions.push(indexed);
+            if entered_at(&transaction.metadata).is_some()
+                && !crate::corrections::has_node_key(&transaction.metadata)
+            {
+                let digest = untimed_digest(transaction);
+                self.untimed_index.entry(digest).or_insert(index);
+            }
             // A correction may move records the model already has.
             if self.correct(&transaction_identifier, transaction) || self.is_out_of_place(index) {
                 self.out_of_display_order = true;

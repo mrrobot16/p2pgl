@@ -15,7 +15,7 @@ use crate::ledger_commit::{
 };
 
 use ledger::model::{Amount, CostSpecification, Flag, Metadata, PriceSpecification};
-use ledger::service::{EntryMetadata, PostingInput, ServiceError, TransactionInput};
+use ledger::service::{Entered, EntryMetadata, PostingInput, ServiceError, TransactionInput};
 use security::signing::{SignableMessage, SignatureProvider};
 
 /// GraphQL mutation root.
@@ -53,7 +53,7 @@ impl MutationRoot {
         })?;
 
         let (domain_input, own) = entry_from(input)?;
-        append_transaction_input(context, ledger, domain_input, own).await
+        append_transaction_input(context, ledger, domain_input, own, Some(now_in_utc())).await
     }
 
     /// Change an entry (014). `txid` is its current version and `input` the
@@ -722,6 +722,11 @@ pub(super) fn entry_from(
     Ok((domain_input, own))
 }
 
+/// The time, as a record carries it.
+pub(super) fn now_in_utc() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 /// Who entered a write (`docs/build-log/002-users-and-roles`, step 4): a
 /// person's user id, stamped as `entered-by`; none for the operator, whose
 /// writes stay exactly the records they were before people had keys.
@@ -798,12 +803,14 @@ pub(super) async fn gossip_after_unlock(
 /// `appendTransaction`'s write path, for an entry already in domain form: the
 /// API's own and the ones a bank import makes (`crate::graphql::plaid`, 007),
 /// so both are refused, signed, journaled, published and gossiped alike, and
-/// carry the caller as `enteredBy`.
+/// carry the caller as `enteredBy`. `entered_at` is the time ([`now_in_utc`]),
+/// or none (011 unit 26).
 pub(super) async fn append_transaction_input(
     context: &Context<'_>,
     ledger: &SharedLedger,
     domain_input: TransactionInput,
     own: EntryMetadata,
+    entered_at: Option<String>,
 ) -> Result<AppendedTransaction> {
     // T44: single writer from here until the commit is finished.
     let permit = acquire_write_permit(ledger).await;
@@ -814,7 +821,7 @@ pub(super) async fn append_transaction_input(
     // `refuse_if_local_write_cannot_fit`.
     if let Err(error) = refuse_if_local_write_cannot_fit(
         &service,
-        LocalWrite::Transaction(&domain_input, &own),
+        LocalWrite::Transaction(&domain_input, &own, entered_at.as_deref()),
         entered_by.as_deref(),
         signer.as_deref(),
     ) {
@@ -829,7 +836,10 @@ pub(super) async fn append_transaction_input(
         .append_transaction_staged_with(
             domain_input,
             own,
-            entered_by.as_deref(),
+            Entered {
+                by: entered_by.as_deref(),
+                at: entered_at.as_deref(),
+            },
             |identifier, parents, lamport| {
                 signer.as_ref().and_then(|provider| {
                     provider.sign(&SignableMessage {

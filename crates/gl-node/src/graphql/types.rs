@@ -62,8 +62,15 @@ pub struct Transaction {
     /// with a node's operator key, typed into the `.bean`, or written before
     /// people had keys.
     pub entered_by: Option<String>,
+    /// When this version was entered, in UTC, by the clock of the server it
+    /// was entered on, as `EntryChange.at` (011 unit 26):
+    /// `2026-12-15T20:41:40Z`. It goes with `enteredBy`: on an edited entry,
+    /// both are the edit's, and the first version's are in `entryHistory`. On
+    /// a reversal, when the change was made. Null: imported by `syncBank`,
+    /// typed into the `.bean`, or written before 0.11.0.
+    pub entered_at: Option<String>,
     /// Every key of the entry but the node's own (`openledger-…`), sorted by
-    /// key (011 unit 4): `entered-by` among them.
+    /// key (011 unit 4): `entered-by` and `entered-at` among them.
     pub metadata: Vec<MetadataEntry>,
 }
 

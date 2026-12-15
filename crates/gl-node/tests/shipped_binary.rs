@@ -1712,7 +1712,7 @@ fn servers_settle_corrections_alike() {
             .unwrap_or_else(|log| panic!("boot {label}: {log}"));
     }
     let books = format!(
-        r#"{{ journal {{ narration }} entryHistory(txid: "{lunch}") {{ currentTxid versionCount changes {{ kind applied }} }}
+        r#"{{ journal {{ narration }} entryHistory(txid: "{lunch}") {{ currentTxid versionCount changes {{ kind applied }} versions {{ enteredAt }} }}
         account(name: "Expenses:Food") {{ balances {{ number }} }} deletedEntries {{ total }}
         verify {{ ok quarantined }} }}"#
     );
@@ -1723,6 +1723,12 @@ fn servers_settle_corrections_alike() {
         .collect();
     assert_eq!(settled[0], settled[1], "A and B settled alike");
     assert_eq!(settled[0], settled[2], "A and C settled alike");
+    // 011 unit 26: each version's time, the same on every server.
+    let versions = settled[0]["entryHistory"]["versions"].as_array();
+    assert!(
+        versions.is_some_and(|all| all.iter().all(|version| version["enteredAt"].is_string())),
+        "{settled:?}"
+    );
     let narrations = settled[0]["journal"].as_array().expect("a journal");
     assert_eq!(narrations.len(), 1, "{settled:?}");
     // The two edits were of one version, so one of them lost.
@@ -1848,6 +1854,20 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         .expect("txid")
         .to_owned();
     assert_eq!(node.cash(), usd("1500"));
+    // 011 unit 26: the previous release wrote no time, and sending its entry
+    // again, with one now, is still no second entry.
+    let again = post(&node, "2024-02-01", "Before the upgrade", "1000");
+    assert_eq!(
+        again["data"]["appendTransaction"]["txid"], before_upgrade,
+        "{again}"
+    );
+    assert_eq!(node.cash(), usd("1500"));
+    let times = node.graphql("{ journal { enteredAt } }");
+    let times = &times["data"]["journal"];
+    assert!(
+        times[0]["enteredAt"].is_null() && times[1]["enteredAt"].is_string(),
+        "{times}"
+    );
     // A correction of each: the entry from before the upgrade edited, the one
     // from after it deleted.
     node.mutate(&format!(

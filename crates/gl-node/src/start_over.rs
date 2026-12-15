@@ -321,11 +321,7 @@ pub(crate) fn read_accounts(service: &LedgerService) -> Vec<KeptAccount> {
                 .get(account)
                 .into_iter()
                 .flatten()
-                .filter(|(key, _)| {
-                    key.as_str() != ledger::access_record::ENTERED_BY
-                        && !ledger::corrections::NODE_KEYS.contains(&key.as_str())
-                        && !key.starts_with("openledger-")
-                })
+                .filter(|(key, _)| !ledger::access_record::is_node_key(key))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             Some(KeptAccount {

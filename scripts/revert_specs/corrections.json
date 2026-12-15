@@ -285,8 +285,8 @@
     ]
   },
   "CO-R20-a-client-sets-a-corrections-key": {
-    "file": "crates/ledger/src/service/authoring.rs",
-    "old": "            || crate::corrections::NODE_KEYS.contains(&key.as_str())\n",
+    "file": "crates/ledger/src/access_record.rs",
+    "old": "        || crate::corrections::NODE_KEYS.contains(&key)\n",
     "new": "",
     "runs": [
       [
@@ -708,8 +708,8 @@
   },
   "CO-R51-a-deleted-entrys-retry-taken-for-done": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "                None => return Err(ServiceError::EntryDeleted),\n",
-    "new": "                None => {}\n",
+    "old": "            None => Err(ServiceError::EntryDeleted),",
+    "new": "            None => Ok(AppendOutcome {\n                transaction_identifier: held.to_owned(),\n                already_existed: true,\n            }),",
     "runs": [
       [
         "-p",
@@ -812,8 +812,8 @@
   },
   "CO-R58-an-old-versions-content-taken-for-there": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "                Some(current) if current == identifier => {}\n",
-    "new": "                Some(_) => {}\n",
+    "old": "Some(current) if current == held => Ok(AppendOutcome {",
+    "new": "Some(_) => Ok(AppendOutcome {",
     "runs": [
       [
         "-p",

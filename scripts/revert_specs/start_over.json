@@ -444,8 +444,8 @@
   },
   "SO-R31-the-nodes-own-keys-kept": {
     "file": "crates/gl-node/src/start_over.rs",
-    "old": "key.as_str() != ledger::access_record::ENTERED_BY",
-    "new": "true || key.as_str() != ledger::access_record::ENTERED_BY",
+    "old": ".filter(|(key, _)| !ledger::access_record::is_node_key(key))",
+    "new": ".filter(|(key, _)| true || !ledger::access_record::is_node_key(key))",
     "runs": [
       [
         "-p",

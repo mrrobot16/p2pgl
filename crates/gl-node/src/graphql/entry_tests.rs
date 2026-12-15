@@ -91,9 +91,13 @@ async fn the_ui_writes_entries_and_lines_with_their_own_metadata() {
     let body = send(&node, APPEND, json!({ "input": tile("9b1d") })).await;
     let appended = &body["data"]["appendTransaction"];
     assert_eq!(appended["alreadyExisted"], false, "{body}");
+    // `entered-at` first (unit 26), then the entry's own.
+    assert_eq!(appended["metadata"][0]["key"], "entered-at");
     assert_eq!(
-        appended["metadata"],
-        entries(&[("ui-id", "9b1d"), ("ui-type", "EXPENSE")])
+        appended["metadata"].as_array().expect("metadata")[1..],
+        *entries(&[("ui-id", "9b1d"), ("ui-type", "EXPENSE")])
+            .as_array()
+            .expect("entries")
     );
     assert_eq!(
         appended["postings"][0]["metadata"],
@@ -119,7 +123,7 @@ async fn the_ui_writes_entries_and_lines_with_their_own_metadata() {
         entries(&[("ui-product", "P-104")])
     );
     assert_eq!(
-        written[0]["metadata"][1],
+        written[0]["metadata"][2],
         json!({ "key": "ui-type", "value": "EXPENSE" })
     );
 

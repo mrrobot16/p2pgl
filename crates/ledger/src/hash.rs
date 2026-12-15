@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use sha2::{Digest, Sha256};
 
-use crate::model::Directive;
+use crate::model::{Directive, Transaction};
 use crate::serialize::economic_canonical_serialize;
 
 /// The envelope key that marks a record as Format v2: identity v2 and
@@ -74,6 +74,23 @@ pub fn compute_content_identifier_with_envelope(
     directive: &Directive,
     envelope: &BTreeMap<String, String>,
 ) -> String {
+    hexadecimal(&content_digest(directive, envelope))
+}
+
+/// The digest of the txid `transaction` would have without its `entered-at`
+/// (011 unit 26): the same for one entry sent twice.
+pub(crate) fn untimed_digest(transaction: &Transaction) -> [u8; 32] {
+    let mut untimed = transaction.clone();
+    untimed.metadata.remove(crate::access_record::ENTERED_AT);
+    let directive = Directive::Transaction(untimed);
+    content_digest(&directive, directive.metadata())
+}
+
+pub(crate) fn hexadecimal(digest: &[u8; 32]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn content_digest(directive: &Directive, envelope: &BTreeMap<String, String>) -> [u8; 32] {
     let canonical = economic_canonical_serialize(directive);
     let hash = match RecordFormat::of_envelope(envelope) {
         RecordFormat::V1 => Sha256::digest(canonical.as_bytes()),
@@ -88,7 +105,7 @@ pub fn compute_content_identifier_with_envelope(
             hasher.finalize()
         }
     };
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+    hash.into()
 }
 
 #[cfg(test)]

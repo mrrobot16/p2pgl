@@ -128,6 +128,59 @@ async fn a_bookkeeper_edits_and_deletes_an_entry() {
     assert_eq!(books(&node).await[0], json!([]));
 }
 
+/// 011 unit 26: an entry says when it was entered, and a retry answers with
+/// the first time. On an edited entry it is the edit's, beside who made it,
+/// and the first version keeps its own in the history; on a reversal, the
+/// change's. A client can't send it.
+///
+/// Bug-catch: WU-R304 (no time written), WU-R305 (a reversal without one).
+#[tokio::test]
+async fn an_entry_says_when_it_was_entered() {
+    const ENTER: &str = "mutation($input: TransactionInput!) { appendTransaction(input: $input) \
+        { txid alreadyExisted enteredAt } }";
+    const HISTORY: &str = "query($txid: TxId!) { entryHistory(txid: $txid) \
+        { versions { enteredAt } changes { at } } \
+        journal(includeCorrected: true) { narration enteredAt } }";
+    let node = with_accounts().await;
+    let now = || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let time = |value: &Value| value.as_str().expect("a time").to_owned();
+    let lunch = json!({ "input": entry("Lunch", "12.50", &[]) });
+
+    let before = now();
+    let body = send(&node, ENTER, lunch.clone()).await;
+    let first = body["data"]["appendTransaction"].clone();
+    let entered = time(&first["enteredAt"]);
+    assert!(before <= entered && entered <= now(), "{body}");
+    // Past the second, or a new time would be the same one.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let body = send(&node, ENTER, lunch).await;
+    let retry = &body["data"]["appendTransaction"];
+    assert_eq!(retry["alreadyExisted"], true, "{body}");
+    assert_eq!(retry["txid"], first["txid"]);
+    assert_eq!(retry["enteredAt"], first["enteredAt"]);
+
+    let change = json!({ "txid": first["txid"], "input": entry("Dinner", "21.00", &[]) });
+    let body = send(&node, EDIT, change).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let body = send(&node, HISTORY, json!({ "txid": first["txid"] })).await;
+    let history = &body["data"]["entryHistory"];
+    let edited = &history["changes"][0]["at"];
+    assert!(time(edited) > entered, "{body}");
+    assert_eq!(
+        history["versions"],
+        json!([{ "enteredAt": entered }, { "enteredAt": edited }])
+    );
+    let journal = body["data"]["journal"].as_array().expect("a journal");
+    let reversal = journal.iter().find(|row| row["narration"] == "Reversal");
+    assert_eq!(reversal.map(|row| &row["enteredAt"]), Some(edited));
+
+    let mut forged = entry("Forged", "1.00", &[]);
+    forged["metadata"] = json!([{ "key": "entered-at", "value": "2020-01-01T00:00:00Z" }]);
+    let body = send(&node, ENTER, json!({ "input": forged })).await;
+    let code = &body["errors"][0]["extensions"]["code"];
+    assert_eq!(code, "INVALID_INPUT", "{body}");
+}
+
 /// Each entry of a `deleteTransactions` is deleted or refused on its own:
 /// one changed since, one that isn't there, a reversal, one named twice. One
 /// from the bank feed is deleted, on a server with no bank: the one with the

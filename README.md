@@ -346,7 +346,7 @@ follows (*Account metadata*, below): `ui-` keys of at most 100 characters,
 each once, values of at most 1,000 characters, not empty, no control
 character. They are part of the entry's content, so of its txid, and read
 back on `Transaction.metadata` and `Posting.metadata` (every key but the
-node's own, `entered-by` included). An entry never changes once written,
+node's own; `entered-by` and `entered-at` are shown). An entry never changes once written,
 so its metadata does not either; `editTransaction` adds a corrected one
 (*Edited and deleted entries*).
 
@@ -1804,6 +1804,26 @@ retried through *another* node is a second record — retry through the node
 that timed out. Another node of the mesh can write any `entered-by` it likes,
 as it can write any record: it names who entered a record, it does not prove
 it.
+
+**When it was entered** (0.11.0). Every entry made through the API, or booked
+from the bank inbox, carries its time in UTC, by the clock of the server it was
+entered on:
+`entered-at: "2026-12-15T20:41:40Z"`, signed with it, the same on every server.
+`Transaction.enteredAt` shows it.
+
+- **On an edited entry it is the edit's time,** as `enteredBy` is who made the
+  edit. The first version's are in `entryHistory`. On a reversal it is when the
+  change was made.
+- **It is null** for what `syncBank` or a webhook imports, for a line typed into
+  the `.bean`, and for an entry written before 0.11.0.
+- **A retry is still one entry.** The same content by the same person through
+  the same node, however much later, answers `alreadyExisted: true` with the
+  first txid and the first time. But the node has to have the first: on a server
+  just restored from a backup, one sent again before its peers have caught it up
+  is a second entry.
+- **A client can't send it.** In the `.bean` it is a line like any other: leave
+  it when a repair has you remove an entry's `openledger-*` lines, since it is
+  part of the txid, and take it out when you copy an entry to make a new one.
 
 The same operations are in the API, for an admin key: `grantAccess(name, role,
 expires, userId)` (returns `userId` and `key`), `revokeAccess(userId)`,

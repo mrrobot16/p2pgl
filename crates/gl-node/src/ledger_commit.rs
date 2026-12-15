@@ -489,8 +489,8 @@ where
 /// input, before any envelope exists.
 pub(crate) enum LocalWrite<'a> {
     /// `appendTransaction`, with the entry's and its lines' own metadata (011
-    /// unit 4).
-    Transaction(&'a TransactionInput, &'a EntryMetadata),
+    /// unit 4) and when it is entered (unit 26).
+    Transaction(&'a TransactionInput, &'a EntryMetadata, Option<&'a str>),
     /// `openAccount`.
     Open {
         account: &'a str,
@@ -671,8 +671,8 @@ fn local_write_record_bytes(
         envelope.insert(ledger::access_record::ENTERED_BY.to_owned(), who.to_owned());
     }
     let (mut directive, is_transaction) = match write {
-        LocalWrite::Transaction(input, own) => {
-            let body = Transaction {
+        LocalWrite::Transaction(input, own, entered_at) => {
+            let mut body = Transaction {
                 date: input.date,
                 flag: input.flag,
                 payee: input.payee.clone(),
@@ -693,7 +693,18 @@ fn local_write_record_bytes(
                     .collect(),
                 metadata: own.entry.clone(),
             };
+            let keys = [
+                (ledger::access_record::ENTERED_BY, entered_by),
+                (ledger::access_record::ENTERED_AT, entered_at),
+            ];
+            for (key, value) in keys {
+                let value = value.map(|value| (key.to_owned(), value.to_owned()));
+                body.metadata.extend(value);
+            }
             let resolved = service.validate_own_transaction(&body).ok()?;
+            if service.held_entry(&resolved).is_some() {
+                return None;
+            }
             (Directive::Transaction(resolved), true)
         }
         LocalWrite::Open {
@@ -1901,15 +1912,22 @@ mod tests {
             entry: Metadata::from([("ui-id".to_owned(), "7c2e5d1a".to_owned())]),
             postings: lines,
         };
+        // 011 unit 26: and when it was entered.
+        const AT: &str = "2026-12-15T20:41:40Z";
+        let entered = ledger::service::Entered {
+            by: person,
+            at: Some(AT),
+        };
         let predicted = local_write_record_bytes(
             &service,
-            LocalWrite::Transaction(&input, &own),
+            LocalWrite::Transaction(&input, &own, Some(AT)),
             person,
             Some(&signer),
         )
         .expect("predictable");
+        let again = (input.clone(), own.clone());
         let identifier = service
-            .append_transaction_staged_with(input, own, person, sign(true))
+            .append_transaction_staged_with(input, own, entered, sign(true))
             .unwrap()
             .transaction_identifier;
         assert!(
@@ -1921,6 +1939,17 @@ mod tests {
             "the fixture signs"
         );
         assert_eq!(predicted, record_of(&service, &identifier), "transaction");
+        // 011 unit 26: sent again later, it is that entry, whatever its time.
+        assert_eq!(
+            local_write_record_bytes(
+                &service,
+                LocalWrite::Transaction(&again.0, &again.1, Some("2026-12-15T20:41:41Z")),
+                person,
+                Some(&signer)
+            ),
+            None,
+            "a later retry is the duplicate"
+        );
         service.persist_or_reload().unwrap();
 
         // Review I-1: the operator's entry has the bare body's id; a person's
@@ -1930,7 +1959,7 @@ mod tests {
         service.append_transaction(input.clone()).unwrap();
         let predicted = local_write_record_bytes(
             &service,
-            LocalWrite::Transaction(&input, &EntryMetadata::default()),
+            LocalWrite::Transaction(&input, &EntryMetadata::default(), None),
             person,
             Some(&signer),
         )
@@ -1947,7 +1976,7 @@ mod tests {
         assert_eq!(
             local_write_record_bytes(
                 &service,
-                LocalWrite::Transaction(&input, &EntryMetadata::default()),
+                LocalWrite::Transaction(&input, &EntryMetadata::default(), None),
                 person,
                 Some(&signer)
             ),

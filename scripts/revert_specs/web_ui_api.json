@@ -861,8 +861,8 @@
   },
   "WU-R60-open-sets-node-keys": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "        if key == crate::access_record::ENTERED_BY\n            || crate::corrections::NODE_KEYS.contains(&key.as_str())\n            || key.starts_with(\"openledger-\")\n",
-    "new": "        if false && key.starts_with(\"openledger-\")\n",
+    "old": "        if crate::access_record::is_node_key(&key) {",
+    "new": "        if false && crate::access_record::is_node_key(&key) {",
     "runs": [
       [
         "-p",
@@ -4192,6 +4192,167 @@
         "ledger",
         "--lib",
         "the_clean_file_names_its_title_and_currencies"
+      ]
+    ]
+  },
+  "WU-R297-a-retry-not-looked-for": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "let Some(held) = self.held_entry(&resolved) else {",
+    "new": "let Some(held) = self.held_entry(&resolved).filter(|_| false) else {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_retry_is_the_first_entry_whenever_it_was_entered"
+      ]
+    ]
+  },
+  "WU-R298-the-retry-index-left-at-boot": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            *index = places[*index];",
+    "new": "            let _ = places[*index];",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_retry_is_the_first_entry_whenever_it_was_entered"
+      ]
+    ]
+  },
+  "WU-R299-an-entry-without-a-time-not-found": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            .get(&hexadecimal(&digest))",
+    "new": "            .get(&hexadecimal(&digest))\n            .filter(|_| false)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_retry_is_the_first_entry_whenever_it_was_entered"
+      ]
+    ]
+  },
+  "WU-R300-an-edit-keeps-the-old-time": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": ".filter(|(key, _)| !crate::access_record::is_node_key(key))",
+    "new": ".filter(|(key, _)| key.as_str() == \"entered-at\" || !crate::access_record::is_node_key(key))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_edit_has_its_own_time"
+      ]
+    ]
+  },
+  "WU-R301-a-client-sets-the-time": {
+    "file": "crates/ledger/src/access_record.rs",
+    "old": "        || key == ENTERED_AT\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "no_client_says_when_an_entry_was_entered"
+      ]
+    ]
+  },
+  "WU-R302-a-second-entry-beside-the-one-held-back": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "            self.take_the_time_held_back(&mut resolved);\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_held_back_and_sent_again_is_one"
+      ]
+    ]
+  },
+  "WU-R303-any-text-read-as-a-time": {
+    "file": "crates/ledger/src/access_record.rs",
+    "old": ".is_ok_and(|time| time.format(ENTERED_AT_FORM).to_string() == value)",
+    "new": ".is_ok_and(|time| time.format(ENTERED_AT_FORM).to_string() == value)\n        || true",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "no_client_says_when_an_entry_was_entered"
+      ]
+    ]
+  },
+  "WU-R304-no-time-written": {
+    "file": "crates/gl-node/src/graphql/mutation.rs",
+    "old": "                at: entered_at.as_deref(),",
+    "new": "                at: None,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_entry_says_when_it_was_entered"
+      ]
+    ]
+  },
+  "WU-R305-a-reversal-without-its-time": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        .or_else(of_the_change)\n",
+    "new": "        .or_else(|| of_the_change().filter(|_| false))\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_entry_says_when_it_was_entered"
+      ]
+    ]
+  },
+  "WU-R306-the-estimate-without-the-time": {
+    "file": "crates/gl-node/src/ledger_commit.rs",
+    "old": "(ledger::access_record::ENTERED_AT, entered_at),",
+    "new": "(ledger::access_record::ENTERED_AT, entered_at.filter(|_| false)),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "l71_the_pre_stage_estimate_is_the_staged_record"
+      ]
+    ]
+  },
+  "WU-R307-the-estimate-counts-a-retry": {
+    "file": "crates/gl-node/src/ledger_commit.rs",
+    "old": "if service.held_entry(&resolved).is_some() {",
+    "new": "if false && service.held_entry(&resolved).is_some() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "l71_the_pre_stage_estimate_is_the_staged_record"
+      ]
+    ]
+  },
+  "WU-R308-an-import-given-a-time": {
+    "file": "crates/gl-node/src/graphql/plaid.rs",
+    "old": "                Default::default(),\n                None,\n",
+    "new": "                Default::default(),\n                Some(super::mutation::now_in_utc()),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_webhook_syncs_the_bank_on_its_own"
       ]
     ]
   }

@@ -2043,6 +2043,89 @@ inactive accounts (left out, or opened and closed); balances as
 opening-balance entries against equity, and on which date; accounts the
 books already have; a currency per account; QuickBooks account numbers.
 
+## Unit 26: when an entry was entered (the UI's item 26)
+
+Built 2026-12-15, as below. The UI can still comment before the release.
+
+The transaction's window lists each edit and delete with its time
+(`EntryChange.at`), but its first line, *Entered by Ana*, has none.
+
+```graphql
+# Transaction gains:
+"""
+When this version was entered, in UTC, by the clock of the server it was
+entered on, as `EntryChange.at`: `2026-12-15T20:41:40Z`. It goes with
+`enteredBy`: on an edited entry, both are the edit's; the first version's
+are in `entryHistory`. On a reversal, when the change was made. Null:
+imported by `syncBank`, typed into the `.bean`, or written before 0.11.0.
+"""
+enteredAt: String
+```
+
+Nothing else in the schema changes: no new argument, and no error code.
+
+- **Where it is kept:** `entered-at`, in the entry's body beside
+  `entered-by`, so it is signed with the entry and is the same on every
+  server. It is also listed in `metadata`, and kept in the clean download, as
+  `entered-by` is.
+- **Who writes it:** the node, on every entry that `appendTransaction` and
+  `classifyBankTransactions` (a split too) make, on an edit's replacement, and
+  on a bank transaction posted again. A client that sends the key is refused.
+- **Not on what `syncBank` or a webhook imports.** A bank server restored from
+  a backup may import a transaction again before its peers send back the first.
+  Alike, the two are one record, as before; with two times they would both
+  count. The UI didn't ask for a time on these.
+- **A line typed into the `.bean` may carry it.** The repair of a damaged record
+  is to remove its `openledger-*` lines, which keeps its txid only if the time
+  stays. (First built as a refusal, as for `entered-by`; changed after review.)
+- **A retry is still one entry.** The UI asked that the time not be part of
+  the txid, so that sending an entry twice doesn't write it twice. It has to
+  be part of it (below), so the node looks for the entry first: the same
+  content by the same person on the same server, whatever its time, answers
+  `alreadyExisted: true` with the txid and the time of the first. This holds
+  for an entry written before 0.11.0 too. One changed or deleted since is
+  refused as today (`NOT_CURRENT`, `ENTRY_DELETED`). One the node holds back in
+  its quarantine gets the time it has there, so it is that record again.
+- **An edit that changes nothing** still writes nothing: the time isn't
+  compared.
+- **Reading it:** shown only if it is a UTC time in the form above. A book
+  may hold an `entered-at` someone typed; anything else there gives null, and
+  stays in `metadata` until the entry is edited.
+- **What the time costs a retry.** The node has to hold the first entry to find
+  it. Where it doesn't, the same content is now a second entry, and used to
+  merge with the first: on a server restored from a backup until its peers catch
+  it up (OPERATIONS already says to make no write then); on 0.10.0 started on
+  0.11.0's files; and where two servers with `format.idv2: false` each take the
+  same content. All three are rare, and the extra entry can be deleted.
+- **Servers on 0.10.0** take these entries and sync them on, showing the key
+  as ordinary metadata. One that edits such an entry copies the old time to
+  the new version. So, as for corrections, every server of a company is
+  upgraded before it is relied on.
+- **Rejected:**
+  - *An `openledger-` key outside the txid*, as the UI's wording suggests. A
+    server refuses a record with one it doesn't know, so 0.10.0 would stop
+    syncing with 0.11.0. The signature wouldn't cover it either, so whoever
+    passes the entry on could change it.
+  - *A third record format*, with the time signed but outside the txid: the
+    same break between versions, for one field.
+  - *A record of its own for each entry's time*: twice the records.
+- **Cost:** about 40 bytes an entry in the file, and in memory one more id
+  for each entry that has a time, to find a retry without reading the books.
+- **Proof:**
+  - Each write path gives a time; two servers show the same one, before and
+    after a restart.
+  - The same entry sent twice, a second apart, is one entry with the first
+    time; so after a restart, and for one written without a time.
+  - Two people entering the same thing are still two entries.
+  - A retry of an entry since edited or deleted gets today's refusals.
+  - The key sent by a client is refused; one that isn't a time reads as null.
+  - A repaired entry keeps its txid and its time, and one held back and sent
+    again is one entry.
+  - The upgrade rehearsal: an entry from 0.10.0 has null and, sent again, is
+    still one; 0.10.0 reads a file that 0.11.0 wrote.
+  - **Measured** on 10,000 entries (release build, one machine): 37 bytes an
+    entry in the file, 2 to 4 MB more memory in all, and no slower start.
+
 ## Risks
 
 - **Corrections are the riskiest step:** they touch the read model,

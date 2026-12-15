@@ -13,7 +13,8 @@ A company's books can be started over. The books in use go into an archive,
 and the company starts again on empty ones, with the same people and keys. It
 can keep its accounts, and its bank connections with their history fetched
 again. Any archive can be put back, downloaded or deleted later. All of it
-works from the node endpoint and from the command line.
+works from the node endpoint and from the command line. Each entry now says
+when it was entered.
 
 **Status: pilot,** as 0.10.0. Everything is additive for clients.
 
@@ -31,9 +32,18 @@ commands), so `--binary` alone leaves the old command in place.
   A restore brings back what their accounts were mapped to only for banks
   still connected.
 - **Archives stay on the server's disk,** and in its backups, until deleted.
+- **An entry sent again to a server just restored from a backup,** before its
+  peers have caught it up, is a second entry. Until 0.10.0 the same content
+  from the same person there was one.
 
 ### Added
 
+- **When an entry was entered** (011 unit 26): `Transaction.enteredAt`, in UTC,
+  on every entry made through the API or booked from the bank inbox, the same on
+  every server. On an edited entry it is the edit's time. Null on one imported
+  by `syncBank`, typed into the `.bean`, or written before 0.11.0. Sending an
+  entry twice is still one entry, with its first time. The time is a new key in
+  the file, `entered-at`, which a client can't send.
 - **The command line for starting over and archives** (015, unit 5):
   `openledger company start-over`, `archives`, `restore`, `archive-file` and
   `delete-archive` on an installed server, and the same under `gl-node

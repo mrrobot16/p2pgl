@@ -368,7 +368,9 @@ nobody has restored is not yet a backup.
 4. **On a mesh, make no write on this node until it has caught up.** Its own
    records written after the backup now exist only on its peers; a write made
    before they come back can re-issue sequence numbers (lamport) this node has
-   already signed — the duplicate the audits' M-18 fix exists to prevent. Wait
+   already signed — the duplicate the audits' M-18 fix exists to prevent. An
+   entry entered again before its first copy comes back is in the books twice
+   (since 0.11.0 each carries its own time), and is deleted like any other. Wait
    until `{ verify { nodesChecked } }` on this node equals a
    peer's, then resume writes.
 
@@ -414,9 +416,13 @@ binary, on one machine (`docs/RELEASE.md`).
   installer: with `--binary` alone the node is upgraded but the command stays
   0.10.0's (add `--installer` with 0.11.0's `install.sh`).
 - **No config key** is added or changed.
-- **Records are written as before,** so a mesh can be upgraded one server at a
-  time. Only the server that starts a company over needs 0.11.0: its other
-  servers see nothing of it.
+- **Entries get a new key,** `entered-at`, when they were entered. 0.10.0 takes
+  such an entry from a peer and keeps it, so a mesh can be upgraded one server
+  at a time. But an edit made on 0.10.0 copies the old version's time to the
+  new one, and what 0.10.0 enters has none: upgrade every server before
+  relying on the times.
+- **Only the server that starts a company over needs 0.11.0** for that: its
+  other servers see nothing of it.
 - **Rolling back to 0.10.0:** follow *Rolling back* above. The backup taken
   before the upgrade has each company on the books it had then; with
   `openledger rollback`, a start-over made since is in the data moved aside.
@@ -428,6 +434,9 @@ binary, on one machine (`docs/RELEASE.md`).
     served (`openledger company list`), and no
     `data/ledgers/<name>/start-over.json` is left. 0.10.0 doesn't know that
     file and could serve the company on empty books.
+  - Without the backup, an entry written on 0.11.0 and sent again to 0.10.0 is a
+    second entry: 0.10.0 doesn't look past the time. A client's late retry can
+    do that.
 
 ### To 0.10.0, the release with corrections (from 0.9.0)
 

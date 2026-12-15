@@ -13,7 +13,9 @@ use ledger::service::{ChangeWriter, Deletion, LedgerService, ServiceError};
 use security::signing::{SignableMessage, SignatureProvider};
 
 use super::broadcast::TransactionBroadcast;
-use super::mutation::{entered_by, entry_from, gossip_after_unlock, service_error_to_graphql};
+use super::mutation::{
+    entered_by, entry_from, gossip_after_unlock, now_in_utc, service_error_to_graphql,
+};
 use super::query::{clamp_journal_limit, clamp_journal_offset, transaction_to_graphql};
 use super::scalars::{DateScalar, TransactionIdentifier};
 use super::types::{name_of, AppendedTransaction, Transaction};
@@ -474,7 +476,7 @@ async fn change<T>(
     let mut service = ledger.write().await;
     let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
     let entered_by = entered_by(context);
-    let corrected_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let corrected_at = now_in_utc();
     let (answer, written) = {
         let mut fits = room_for_changes(&service);
         let writer = ChangeWriter {

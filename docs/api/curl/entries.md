@@ -77,7 +77,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid date narration alreadyExisted enteredByName metadata { key value } postings { account amount { number currency } metadata { key value } } } }",
+  "query": "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid date narration alreadyExisted enteredByName enteredAt metadata { key value } postings { account amount { number currency } metadata { key value } } } }",
   "variables": {
     "input": {
       "date": "2026-01-15",
@@ -157,7 +157,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "mutation($txid: TxId!, $input: TransactionInput!) { editTransaction(txid: $txid, input: $input) { txid date narration alreadyExisted enteredByName metadata { key value } postings { account amount { number currency } bankLine metadata { key value } } } }",
+  "query": "mutation($txid: TxId!, $input: TransactionInput!) { editTransaction(txid: $txid, input: $input) { txid date narration alreadyExisted enteredByName enteredAt metadata { key value } postings { account amount { number currency } bankLine metadata { key value } } } }",
   "variables": {
     "txid": "YOUR_TXID_HERE",
     "input": {

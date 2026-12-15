@@ -638,11 +638,15 @@ pub(super) async fn synchronize_bank(
                     },
                 ],
             };
+            // An import has no time (011 unit 26). A server restored from
+            // a backup may import it again before its peers send back the
+            // first, and alike, the two are one record.
             match super::mutation::append_transaction_input(
                 context,
                 ledger,
                 entry,
                 Default::default(),
+                None,
             )
             .await
             {
@@ -1957,7 +1961,7 @@ pub(super) mod tests {
             deliver(&fixture, &headers, body).await,
             axum::http::StatusCode::OK
         );
-        let journal = "{ journal { links enteredBy } }";
+        let journal = "{ journal { links enteredBy enteredAt } }";
         let imported = eventually(async || {
             operator(&fixture.schema, journal)
                 .await
@@ -1975,6 +1979,7 @@ pub(super) mod tests {
             .unwrap()
             .clone();
         assert!(entry["enteredBy"].is_null(), "{entry}");
+        assert!(entry["enteredAt"].is_null(), "{entry}");
     }
 
     /// Plaid's error webhook keeps its code on the bank, for the app.

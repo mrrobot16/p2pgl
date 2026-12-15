@@ -62,7 +62,7 @@ fn an_entry_and_its_lines_carry_their_own_metadata() {
                 service.append_transaction_staged_with(
                     balanced_input(),
                     refused.clone(),
-                    None,
+                    Entered::default(),
                     |_, _, _| None
                 ),
                 Err(ServiceError::InvalidInput { .. })
@@ -76,7 +76,7 @@ fn an_entry_and_its_lines_carry_their_own_metadata() {
         .append_transaction_staged_with(
             balanced_input(),
             with("a", product.clone()),
-            None,
+            Entered::default(),
             |_, _, _| None,
         )
         .expect("written");
@@ -84,7 +84,7 @@ fn an_entry_and_its_lines_carry_their_own_metadata() {
         .append_transaction_staged_with(
             balanced_input(),
             with("b", product.clone()),
-            None,
+            Entered::default(),
             |_, _, _| None,
         )
         .expect("written");
@@ -92,7 +92,7 @@ fn an_entry_and_its_lines_carry_their_own_metadata() {
         .append_transaction_staged_with(
             balanced_input(),
             with("a", product.clone()),
-            None,
+            Entered::default(),
             |_, _, _| None,
         )
         .expect("the same entry");
@@ -166,7 +166,7 @@ fn a_write_leaves_room_for_the_envelope_it_will_carry() {
                 service.append_transaction_staged_with(
                     balanced_input(),
                     too_many,
-                    None,
+                    Entered::default(),
                     |_, _, _| None
                 ),
                 Err(ServiceError::ResourceLimitExceeded { .. })
@@ -217,7 +217,7 @@ fn a_write_leaves_room_for_the_envelope_it_will_carry() {
                     entry: client_keys(entry_room),
                     postings: vec![],
                 },
-                None,
+                Entered::default(),
                 |_, _, _| None,
             )
             .expect("an entry at the most keys that fit");

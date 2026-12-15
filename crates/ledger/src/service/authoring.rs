@@ -29,6 +29,16 @@ pub struct EntryMetadata {
     pub postings: Vec<Metadata>,
 }
 
+/// Who enters an entry, and when: the keys the node writes into its body.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Entered<'a> {
+    /// The person ([`crate::access_record::ENTERED_BY`]); none for the
+    /// operator.
+    pub by: Option<&'a str>,
+    /// The time, in UTC ([`crate::access_record::ENTERED_AT`]).
+    pub at: Option<&'a str>,
+}
+
 /// A single posting in a transaction input.
 #[derive(Debug, Clone)]
 pub struct PostingInput {
@@ -121,46 +131,104 @@ impl LedgerService {
         entered_by: Option<&str>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<AppendOutcome, ServiceError> {
-        self.append_transaction_staged_with(input, EntryMetadata::default(), entered_by, sign)
+        let entered = Entered {
+            by: entered_by,
+            at: None,
+        };
+        self.append_transaction_staged_with(input, EntryMetadata::default(), entered, sign)
     }
 
     /// [`Self::append_transaction_staged_by`] with the entry's and its lines'
-    /// own metadata (011 unit 4), part of the body and so of the id.
+    /// own metadata (011 unit 4), part of the body and so of the id. So is
+    /// when it was entered (unit 26), but not for a retry: an entry that
+    /// differs from one held by its time alone is that one.
     pub fn append_transaction_staged_with(
         &mut self,
         input: TransactionInput,
         own: EntryMetadata,
-        entered_by: Option<&str>,
+        entered: Entered<'_>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<AppendOutcome, ServiceError> {
-        let transaction = Self::own_transaction(input, own, entered_by)?;
-        let resolved = self.resolve_own_transaction(transaction)?;
-        let outcome = self.stage_own_transaction(resolved, None, sign)?;
+        let transaction = Self::own_transaction(input, own, entered)?;
+        let mut resolved = self.resolve_own_transaction(transaction)?;
+        let Some(held) = self.held_entry(&resolved) else {
+            self.take_the_time_held_back(&mut resolved);
+            return self.stage_own_transaction(resolved, None, sign);
+        };
         // 014: the content of an entry changed or deleted since is held, but
         // it isn't in the books, so "already there" would be wrong.
-        if outcome.already_existed {
-            let identifier = outcome.transaction_identifier.as_str();
-            match self.read_model.current_version(identifier) {
-                Some(current) if current == identifier => {}
-                None => return Err(ServiceError::EntryDeleted),
-                current => {
-                    return Err(ServiceError::NotCurrent {
-                        current: current.map(str::to_owned),
-                    })
-                }
-            }
+        match self.read_model.current_version(held) {
+            Some(current) if current == held => Ok(AppendOutcome {
+                transaction_identifier: held.to_owned(),
+                already_existed: true,
+            }),
+            None => Err(ServiceError::EntryDeleted),
+            current => Err(ServiceError::NotCurrent {
+                current: current.map(str::to_owned),
+            }),
         }
-        Ok(outcome)
     }
 
-    /// The entry `input` and its own metadata describe, entered by
-    /// `entered_by`, with no envelope yet.
+    /// The txid of the entry held that `transaction` would only repeat: its
+    /// content, entered by the same person on this node, whenever that was
+    /// (011 unit 26).
+    pub fn held_entry(&self, transaction: &Transaction) -> Option<&str> {
+        let mut stamped = transaction.clone();
+        self.stamp_identity(&mut stamped.metadata);
+        self.read_model.entry_but_for_its_time(&stamped)
+    }
+
+    /// Where this node's quarantine holds `transaction` but for its time, give
+    /// it that time (011 unit 26). It is then the same record, which takes the
+    /// place of the one held back, and not a second entry once that is repaired.
+    fn take_the_time_held_back(&self, transaction: &mut Transaction) {
+        let key = crate::access_record::ENTERED_AT;
+        if self.quarantined.is_empty() || !transaction.metadata.contains_key(key) {
+            return;
+        }
+        let mut stamped = transaction.clone();
+        self.stamp_identity(&mut stamped.metadata);
+        let digest = crate::hash::untimed_digest(&stamped);
+        let time = self
+            .live_quarantine()
+            .find_map(|(_, directive)| match directive {
+                Directive::Transaction(held)
+                    if held.date == transaction.date
+                        && held.narration == transaction.narration
+                        && crate::hash::untimed_digest(held) == digest =>
+                {
+                    Some(held.metadata.get(key).cloned())
+                }
+                _ => None,
+            });
+        match time {
+            Some(Some(time)) => {
+                transaction.metadata.insert(key.to_owned(), time);
+            }
+            Some(None) => {
+                transaction.metadata.remove(key);
+            }
+            None => {}
+        }
+    }
+
+    /// The entry `input` and its own metadata describe, entered as `entered`
+    /// says, with no envelope yet.
     pub(super) fn own_transaction(
         input: TransactionInput,
         own: EntryMetadata,
-        entered_by: Option<&str>,
+        entered: Entered<'_>,
     ) -> Result<Transaction, ServiceError> {
-        let mut metadata = entered_by_metadata(entered_by)?;
+        let mut metadata = entered_by_metadata(entered.by)?;
+        if let Some(at) = entered.at {
+            if !crate::access_record::is_time(at) {
+                return Err(ServiceError::InvalidInput {
+                    message: format!("not a time in UTC, as 2026-12-15T20:41:40Z is: {at:?}"),
+                });
+            }
+            let key = crate::access_record::ENTERED_AT.to_owned();
+            metadata.insert(key, at.to_owned());
+        }
         add_own_keys(&mut metadata, own.entry)?;
         if !own.postings.is_empty() && own.postings.len() != input.postings.len() {
             return Err(ServiceError::InvalidInput {
@@ -1198,14 +1266,11 @@ impl LedgerService {
 /// anything is stamped if it holds a control character or is blank, since it
 /// is written to the file as a quoted value like any other.
 /// `fields`, a record's own metadata (011 units 3 and 4), added to
-/// `metadata`: never `entered-by`, a correction's key (014) or an envelope
-/// key, which the node writes.
+/// `metadata`: never a key only the node writes
+/// ([`crate::access_record::is_node_key`]).
 fn add_own_keys(metadata: &mut Metadata, fields: Metadata) -> Result<(), ServiceError> {
     for (key, value) in fields {
-        if key == crate::access_record::ENTERED_BY
-            || crate::corrections::NODE_KEYS.contains(&key.as_str())
-            || key.starts_with("openledger-")
-        {
+        if crate::access_record::is_node_key(&key) {
             return Err(ServiceError::InvalidInput {
                 message: format!("a record's own metadata may not set `{key}`: the node writes it"),
             });

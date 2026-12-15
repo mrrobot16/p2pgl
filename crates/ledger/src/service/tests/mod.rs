@@ -8,6 +8,7 @@ mod authoring;
 mod boot;
 mod commit;
 mod corrections;
+mod entered_at;
 mod entry_metadata;
 mod label_record;
 mod lamport;
