@@ -2564,6 +2564,71 @@ impl PlaidService {
         info!(item_id = %item_identifier, "bank disconnected");
         Ok(true)
     }
+
+    /// Bring this ledger's connections in line with books started over or
+    /// put back (015 unit 4), before the ledger is served: each account of a
+    /// bank in `mappings` (a restored archive's) mapped as it was there, a
+    /// mapping to a ledger account that isn't open (`is_open`) cleared, so
+    /// nothing is imported to an account the books lack, and with
+    /// `forget_cursors` each bank's sync cursors forgotten, so its next fetch
+    /// reads its history again (what the books or the inbox hold is
+    /// skipped). Running it twice changes nothing more.
+    pub(crate) async fn after_start_over(
+        &self,
+        mappings: &[BankConnection],
+        forget_cursors: bool,
+        is_open: impl Fn(&str) -> bool,
+    ) -> Result<(), PlaidError> {
+        let mut store = self.store.lock().await;
+        let items: Vec<String> = item_identifiers(store.names());
+        for item_identifier in &items {
+            // One description that doesn't open or read is left as it is,
+            // as `connections` lists it bare: it must not keep the company
+            // from being served. Its cursors are still forgotten.
+            let described = match store.get(&information_name(item_identifier)) {
+                Ok(Some(text)) => serde_json::from_str::<BankConnection>(text.expose()).ok(),
+                Ok(None) => None,
+                Err(error) => {
+                    warn!(item_id = %item_identifier, %error, "a stored bank description does not open; its mappings are left as they are");
+                    None
+                }
+            };
+            if let Some(mut connection) = described {
+                let archived = mappings
+                    .iter()
+                    .find(|bank| &bank.item_identifier == item_identifier);
+                let before = connection.clone();
+                for account in &mut connection.accounts {
+                    if let Some(was) = archived.and_then(|bank| {
+                        bank.accounts
+                            .iter()
+                            .find(|old| old.account_identifier == account.account_identifier)
+                    }) {
+                        account.ledger_account.clone_from(&was.ledger_account);
+                        account.import_from = was.import_from;
+                    }
+                    if account
+                        .ledger_account
+                        .as_deref()
+                        .is_some_and(|ledger_account| !is_open(ledger_account))
+                    {
+                        account.ledger_account = None;
+                        account.import_from = None;
+                    }
+                }
+                if connection != before {
+                    let text = serde_json::to_string(&connection)
+                        .map_err(|error| PlaidError::Unexpected(error.to_string()))?;
+                    store.put(&information_name(item_identifier), &Secret::new(text))?;
+                }
+            }
+            if forget_cursors {
+                store.remove(&cursor_name(item_identifier))?;
+                store.remove(&complete_cursor_name(item_identifier))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -55,6 +55,26 @@ break compatibility.
     into the restored books.
 
   README, *Starting a company over*.
+- **Starting over and restoring with bank connections** (015, unit 4):
+  - `keep: FETCH_AGAIN` keeps the accounts and this server's bank
+    connections, and fetches each bank's transactions again at once, from
+    the start, into an empty bank inbox.
+  - `keep: DROP_BANK_ACCOUNTS` keeps every account but those a bank
+    connection is mapped to.
+  - `CLEAN_SLATE`, `KEEP_ACCOUNTS` and `DROP_BANK_ACCOUNTS` remove this
+    server's bank connections at Plaid, for good, only with `removeBanks:
+    true`. Without it they are refused `BANKS_CONNECTED`, as before, now
+    naming the banks. The banks go after every other check and before the
+    books move; one Plaid won't remove stops it (`BANK_REMOVE_FAILED`). The
+    answer's `removedBanks` names them.
+  - Each archive keeps its bank mappings (never a token) in `banks.json`;
+    `ledgerArchives` shows `banks`.
+  - A restore is no longer refused with bank connections: each bank the
+    archive had gets its mappings back, a mapping to an account the restored
+    books lack is cleared, and each bank fetches again from the start at its
+    next sync.
+
+  README, *Starting a company over*.
 
 ## [0.10.0] — 2026-12-12
 

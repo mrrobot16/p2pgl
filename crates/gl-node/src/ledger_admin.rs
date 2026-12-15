@@ -27,6 +27,7 @@
 //! stopped. The config file's own ledger (`default`) changes only with the
 //! node.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -161,6 +162,13 @@ pub(crate) enum StartOverKeep {
     /// its earliest date, with its currencies and metadata — and all a clean
     /// slate keeps. Closed accounts stay in the archive.
     KeepAccounts,
+    /// What `KEEP_ACCOUNTS` keeps, and the bank connections too (unit 4):
+    /// each one's transactions fetched again from the start, into an empty
+    /// bank inbox, at once.
+    FetchAgain,
+    /// What `KEEP_ACCOUNTS` keeps but the accounts a bank connection is
+    /// mapped to (unit 4); the connections removed.
+    DropBankAccounts,
 }
 
 impl StartOverKeep {
@@ -169,19 +177,28 @@ impl StartOverKeep {
         match self {
             StartOverKeep::CleanSlate => "clean-slate",
             StartOverKeep::KeepAccounts => "keep-accounts",
+            StartOverKeep::FetchAgain => "fetch-again",
+            StartOverKeep::DropBankAccounts => "drop-bank-accounts",
         }
     }
 
-    /// Whether the accounts open now are kept.
+    /// Whether the accounts open now are kept (some of them, for
+    /// `DROP_BANK_ACCOUNTS`).
     fn keeps_accounts(self) -> bool {
-        matches!(self, StartOverKeep::KeepAccounts)
+        !matches!(self, StartOverKeep::CleanSlate)
+    }
+
+    /// Whether the bank connections are kept.
+    fn keeps_banks(self) -> bool {
+        matches!(self, StartOverKeep::FetchAgain)
     }
 }
 
-/// How a company's books are replaced: started over, or an archive put back.
+/// How a company's books are replaced: started over, leaving out the
+/// accounts named (`DROP_BANK_ACCOUNTS`), or an archive put back.
 #[derive(Clone, Copy)]
 enum Replacement<'a> {
-    StartOver(StartOverKeep),
+    StartOver(StartOverKeep, &'a BTreeSet<String>),
     Restore(&'a str),
 }
 
@@ -212,6 +229,9 @@ pub(crate) struct LedgerArchive {
     pub accounts: Option<u32>,
     /// The people with access to them.
     pub people: Option<u32>,
+    /// This server's bank connections when they were archived (0 before 015
+    /// unit 4).
+    pub banks: Option<u32>,
     /// The bytes the archive's files take on this server's disk.
     pub bytes: f64,
 }
@@ -233,6 +253,7 @@ impl LedgerArchive {
             entries: counts.map(|counts| counts.entries),
             accounts: counts.map(|counts| counts.accounts),
             people: counts.map(|counts| counts.people),
+            banks: counts.map(|counts| counts.banks),
             #[allow(clippy::cast_precision_loss)]
             bytes: bytes as f64,
         }
@@ -280,8 +301,12 @@ pub(crate) struct StartedOver {
     pub archive: LedgerArchive,
     /// How many people it kept, each with their key.
     pub people: usize,
-    /// How many accounts it kept (`KEEP_ACCOUNTS`; 0 otherwise).
+    /// How many accounts it kept (0 for `CLEAN_SLATE`).
     pub accounts: usize,
+    /// The bank connections removed from this server, by the bank's name
+    /// (its item id when it has none): at Plaid, for good.
+    #[graphql(name = "removedBanks")]
+    pub removed_banks: Vec<String>,
 }
 
 /// What [`NodeAdmin::replace_books`] did: the company served again, the
@@ -848,9 +873,10 @@ impl NodeAdmin {
 
     /// Archive company `name`'s books and start it on new ones with
     /// `settings` (015), as `how` says: started over (empty books, or its
-    /// accounts kept), or an archive's books put back. What the company keeps
-    /// — and the counts of the books archived — is read once it has stopped:
-    /// a revoke or grant in flight, or one a peer sent in its last moments, is
+    /// accounts kept), or an archive's books put back; `banks` says what
+    /// becomes of its bank connections (unit 4). What the company keeps — and
+    /// the counts of the books archived — is read once it has stopped: a
+    /// revoke or grant in flight, or one a peer sent in its last moments, is
     /// in by then, and nothing writes any more.
     async fn replace_books(
         &self,
@@ -859,10 +885,11 @@ impl NodeAdmin {
         replaced: Replaced,
         settings: String,
         how: Replacement<'_>,
+        banks: crate::start_over::Banks,
     ) -> Result<Replacing, Refusal> {
-        let (kind, restore, keeps_accounts) = match how {
-            Replacement::StartOver(keep) => (keep.as_archive_kind(), None, keep.keeps_accounts()),
-            Replacement::Restore(archive) => ("restore", Some(archive), false),
+        let (kind, restore) = match how {
+            Replacement::StartOver(keep, _) => (keep.as_archive_kind(), None),
+            Replacement::Restore(archive) => ("restore", Some(archive)),
         };
         let Replaced {
             books,
@@ -879,19 +906,16 @@ impl NodeAdmin {
             .ok()
             .flatten()
             .map(|nodes| nodes.into_iter().collect::<std::collections::HashSet<_>>());
-        let (kept, counts, fits) = {
+        let (kept, mut counts, fits) = {
             let service = books.read().await;
-            let mut kept = crate::start_over::read_kept(&service, admin_nodes.as_ref());
-            if keeps_accounts {
-                kept.accounts = crate::start_over::read_accounts(&service);
-            }
-            let fits = crate::start_over::check_kept(&service, &kept);
+            let (kept, fits) = kept_of(&service, admin_nodes.as_ref(), how);
             (
                 kept,
                 crate::start_over::count(&service, admin_nodes.as_ref()),
                 fits,
             )
         };
+        counts.banks = u32::try_from(banks.archived.len()).unwrap_or(u32::MAX);
         drop(books);
         if let Err(message) = fits {
             // Nothing has moved: the company starts again on its own books.
@@ -922,6 +946,7 @@ impl NodeAdmin {
                     settings,
                     kept,
                     restore.as_deref(),
+                    banks,
                 )
             })
             .await
@@ -951,23 +976,74 @@ impl NodeAdmin {
     }
 
     /// Start company `name`'s books over (015): archive them, and start it on
-    /// empty books in a new mesh, with a new node id, keeping its people (each
-    /// key still works), its label and its fiscal year start. `confirm_name`
-    /// must be `name`. Refused, with nothing changed, for the config file's
-    /// company, a company not served, one holding bank connections, or new
-    /// settings that would not load.
+    /// new books in a new mesh, with a new node id, keeping its people (each
+    /// key still works), its label, its fiscal year start, and what `keep`
+    /// says. `confirm_name` must be `name`. Refused, with nothing changed, for
+    /// the config file's company, a company not served, or new settings that
+    /// would not load. This server's bank connections (unit 4) are kept, each
+    /// fetched again at once, for `FETCH_AGAIN`; otherwise removed — only
+    /// with `remove_banks`, after every check, before the books move: the
+    /// one step a restore can't undo.
     pub(crate) async fn start_over(
         &self,
         name: &str,
         keep: StartOverKeep,
         confirm_name: &str,
+        remove_banks: bool,
     ) -> Result<StartedOver, Refusal> {
         let _busy = self.busy.lock().await;
         let (folder, replaced, current) = self.books_to_replace(name, confirm_name).await?;
         let settings = crate::start_over::new_books_settings(&current)
             .map_err(|message| refused("INVALID_INPUT", message))?;
         self.check_settings(name, &settings).await?;
-        self.refuse_with_banks(name, &folder, "changed").await?;
+        let banks = self.banks_of(name, &folder).await?;
+        let connections = banks
+            .as_ref()
+            .map(|(_, connections)| connections.clone())
+            .unwrap_or_default();
+        let dropped: BTreeSet<String> = if keep == StartOverKeep::DropBankAccounts {
+            connections
+                .iter()
+                .flat_map(|connection| &connection.accounts)
+                .filter_map(|account| account.ledger_account.clone())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let how = Replacement::StartOver(keep, &dropped);
+        let mut removed_banks = Vec::new();
+        if keep.keeps_banks() {
+            self.close_plaid(name).await;
+        } else {
+            if let Some((plaid, connections)) = &banks {
+                if !remove_banks {
+                    return Err(refused(
+                        "BANKS_CONNECTED",
+                        format!(
+                            "company \"{name}\" has bank connections on this server: {}. \
+                             This option removes them at Plaid, for good: no restore brings \
+                             them back. Pass removeBanks: true to remove them, or keep them \
+                             with FETCH_AGAIN; nothing was changed",
+                            bank_names(connections).join(", ")
+                        ),
+                    ));
+                }
+                // Every check before the one step a restore can't undo.
+                let fits = {
+                    let service = replaced.books.read().await;
+                    kept_of(&service, None, how).1
+                };
+                fits.map_err(|message| {
+                    refused("INVALID_INPUT", format!("{message}; nothing was changed"))
+                })?;
+                removed_banks = remove_every_bank(name, plaid, connections).await?;
+            }
+            // A bank connected meanwhile stops it here, with the books as
+            // they were.
+            self.refuse_with_banks(name, &folder, "archived")
+                .await
+                .map_err(|refusal| with_banks_removed(refusal, &removed_banks))?;
+        }
         let Replacing {
             ledger,
             archive,
@@ -979,15 +1055,81 @@ impl NodeAdmin {
                 &folder,
                 replaced,
                 settings,
-                Replacement::StartOver(keep),
+                how,
+                crate::start_over::Banks {
+                    archived: connections,
+                    forget_cursors: keep.keeps_banks(),
+                    mappings: Vec::new(),
+                },
             )
-            .await?;
+            .await
+            .map_err(|refusal| with_banks_removed(refusal, &removed_banks))?;
+        if keep.keeps_banks() {
+            self.ledgers.synchronize_banks(name).await;
+        }
         Ok(StartedOver {
             ledger,
             archive,
             people,
             accounts,
+            removed_banks,
         })
+    }
+
+    /// Company `name`'s bank connections on this server (015 unit 4): its
+    /// Plaid service and the connections it holds, or none. Refused, with
+    /// nothing changed, when it holds some that can't be changed here: Plaid
+    /// is off for it on this server (`BANKS_CONNECTED`), or its secret store
+    /// can't be read (`BANKS_UNKNOWN`).
+    async fn banks_of(
+        &self,
+        name: &str,
+        folder: &Path,
+    ) -> Result<
+        Option<(
+            Arc<crate::plaid::PlaidService>,
+            Vec<crate::plaid::BankConnection>,
+        )>,
+        Refusal,
+    > {
+        let unknown = |error: String| {
+            refused(
+                "BANKS_UNKNOWN",
+                format!(
+                    "company \"{name}\": its secret store cannot be read ({error}), so whether \
+                     banks are connected is unknown; nothing was changed"
+                ),
+            )
+        };
+        let count = crate::plaid::connected_item_count(folder)
+            .map_err(|error| unknown(error.to_string()))?;
+        if count == 0 {
+            return Ok(None);
+        }
+        let Some(plaid) = self.ledgers.plaid_of(name).await else {
+            return Err(refused(
+                "BANKS_CONNECTED",
+                format!(
+                    "company \"{name}\" has {count} bank connection(s), but Plaid isn't on for \
+                     it on this server, so they can be neither removed nor kept; turn \
+                     plaid.enabled on first; nothing was changed"
+                ),
+            ));
+        };
+        let connections = plaid
+            .connections()
+            .await
+            .map_err(|error| unknown(error.to_string()))?;
+        Ok(Some((plaid, connections)))
+    }
+
+    /// Close company `name`'s bank connections for the stop that follows,
+    /// once the connects and disconnects under way have finished, as
+    /// [`Self::refuse_with_banks`] does, refusing nothing.
+    async fn close_plaid(&self, name: &str) {
+        if let Some(plaid) = self.ledgers.plaid_of(name).await {
+            plaid.close().await;
+        }
     }
 
     /// Put company `name`'s archive `archive` back (015 unit 2): its current
@@ -1064,7 +1206,15 @@ impl NodeAdmin {
             }
         }
         self.check_settings(name, &settings).await?;
-        self.refuse_with_banks(name, &folder, "changed").await?;
+        let mappings = crate::start_over::archived_banks(&path).map_err(|message| {
+            refused("INVALID_INPUT", format!("{message}; nothing was changed"))
+        })?;
+        let connections = self
+            .banks_of(name, &folder)
+            .await?
+            .map(|(_, connections)| connections)
+            .unwrap_or_default();
+        self.close_plaid(name).await;
         let restored = LedgerArchive::of(
             archive.to_owned(),
             information,
@@ -1082,6 +1232,11 @@ impl NodeAdmin {
                 replaced,
                 settings,
                 Replacement::Restore(archive),
+                crate::start_over::Banks {
+                    archived: connections,
+                    forget_cursors: true,
+                    mappings,
+                },
             )
             .await?;
         Ok(RestoredArchive {
@@ -1583,6 +1738,89 @@ impl NodeAdmin {
     }
 }
 
+/// `refusal`, saying which banks were removed before it came, when some
+/// were: that is for good, whatever stopped the start-over after.
+fn with_banks_removed(refusal: Refusal, removed: &[String]) -> Refusal {
+    if removed.is_empty() {
+        return refusal;
+    }
+    Refusal {
+        code: refusal.code,
+        message: format!(
+            "{}; the bank connections removed before it, for good: {}",
+            refusal.message,
+            removed.join(", ")
+        ),
+    }
+}
+
+/// Each connection's bank by name, or by its item id when it has none.
+fn bank_names(connections: &[crate::plaid::BankConnection]) -> Vec<String> {
+    connections
+        .iter()
+        .map(|connection| {
+            connection
+                .institution_name
+                .clone()
+                .unwrap_or_else(|| connection.item_identifier.clone())
+        })
+        .collect()
+}
+
+/// Remove each of `connections` from company `name`, at Plaid then here
+/// (015 unit 4), as `disconnectBank` does: their names. The first Plaid
+/// refuses stops it (`BANK_REMOVE_FAILED`), naming those removed already;
+/// the books haven't moved.
+async fn remove_every_bank(
+    name: &str,
+    plaid: &Arc<crate::plaid::PlaidService>,
+    connections: &[crate::plaid::BankConnection],
+) -> Result<Vec<String>, Refusal> {
+    let mut removed = Vec::new();
+    for (connection, bank) in connections.iter().zip(bank_names(connections)) {
+        if let Err(error) = plaid.disconnect(connection.item_identifier.clone()).await {
+            let already = if removed.is_empty() {
+                "none was removed".to_owned()
+            } else {
+                format!("removed already, for good: {}", removed.join(", "))
+            };
+            return Err(refused(
+                "BANK_REMOVE_FAILED",
+                format!(
+                    "company \"{name}\": {bank} could not be removed at Plaid ({error}); \
+                     {already}; the books were not changed"
+                ),
+            ));
+        }
+        info!(ledger = %name, %bank, "bank removed for a start-over");
+        removed.push(bank);
+    }
+    Ok(removed)
+}
+
+/// What `how` keeps of `service`'s books (015) — the people as `admin_nodes`
+/// fold them, the label, the fiscal year start, the app's dimensions, and
+/// for an option that keeps accounts those open now but the ones it drops —
+/// and whether all of it can be written into new books
+/// ([`crate::start_over::check_kept`]).
+fn kept_of(
+    service: &ledger::service::LedgerService,
+    admin_nodes: Option<&std::collections::HashSet<String>>,
+    how: Replacement<'_>,
+) -> (crate::start_over::Kept, Result<(), String>) {
+    let mut kept = crate::start_over::read_kept(service, admin_nodes);
+    if let Replacement::StartOver(keep, dropped) = how {
+        if keep.keeps_accounts() {
+            kept.accounts = crate::start_over::read_accounts(service)
+                .into_iter()
+                .filter(|account| !dropped.contains(&account.account))
+                .collect();
+        }
+    }
+    let fits = crate::start_over::check_kept(service, &kept);
+    (kept, fits)
+}
+
 /// Write `text` over `file` — aside, synced, then renamed over it — so a
 /// crash leaves the old settings or the new, never half of them. The aside
 /// file is new: one left behind is removed first (a link included, never
@@ -1886,10 +2124,13 @@ impl NodeMutation {
     /// own, with a new node id. It keeps its people, each key still working,
     /// its label, its fiscal year start and its other settings; its other
     /// servers stay on the archived books until invited again. `confirmName`
-    /// must be the company's name (`NAME_MISMATCH`). Refused, with nothing
-    /// changed, for `default` (`INVALID_INPUT`), a company not served
-    /// (`NO_SUCH_LEDGER`) and one holding bank connections
-    /// (`BANKS_CONNECTED`).
+    /// must be the company's name (`NAME_MISMATCH`). An option that removes
+    /// this server's bank connections, at Plaid for good, needs `removeBanks:
+    /// true` too (`BANKS_CONNECTED`, listing them, without it); `FETCH_AGAIN`
+    /// keeps them. Refused, with nothing changed, for `default`
+    /// (`INVALID_INPUT`) and a company not served (`NO_SUCH_LEDGER`); a bank
+    /// Plaid won't remove stops it before the books move
+    /// (`BANK_REMOVE_FAILED`, naming those removed already).
     #[graphql(complexity = "CHANGE_COMPLEXITY")]
     async fn start_ledger_over(
         &self,
@@ -1897,9 +2138,10 @@ impl NodeMutation {
         name: String,
         keep: StartOverKeep,
         confirm_name: String,
+        #[graphql(default)] remove_banks: bool,
     ) -> async_graphql::Result<StartedOver> {
         admin(context)
-            .start_over(&name, keep, &confirm_name)
+            .start_over(&name, keep, &confirm_name, remove_banks)
             .await
             .map_err(Refusal::into_error)
     }
@@ -1908,11 +2150,13 @@ impl NodeMutation {
     /// books archived (`restore`), the archive's books, node id and mesh
     /// current again, and the company's people as they are now — anyone
     /// added or changed since written, anyone gone since revoked — with its
-    /// label and fiscal year start. `confirmName` must be the company's name
-    /// (`NAME_MISMATCH`). Refused, with nothing changed, as
-    /// `startLedgerOver` is, and with `NO_SUCH_ARCHIVE`, `LEDGER_CONFLICT`
-    /// (another company has its mesh or node id) or `NOT_AN_ADMIN_NODE` (its
-    /// `auth.adminNodes` leave this server out).
+    /// label and fiscal year start. The company's bank connections stay as
+    /// they are (unit 4): each one the archive had gets its mappings back,
+    /// and each fetches again from the start at its next sync. `confirmName`
+    /// must be the company's name (`NAME_MISMATCH`). Refused, with nothing
+    /// changed, as `startLedgerOver` is, and with `NO_SUCH_ARCHIVE`,
+    /// `LEDGER_CONFLICT` (another company has its mesh or node id) or
+    /// `NOT_AN_ADMIN_NODE` (its `auth.adminNodes` leave this server out).
     #[graphql(complexity = "CHANGE_COMPLEXITY")]
     async fn restore_ledger_archive(
         &self,
@@ -2546,10 +2790,22 @@ mod tests {
     /// Company `acme`, signing, with a label, a fiscal year start, an account,
     /// Ana (write) and Bo (revoked): its node id and Ana's (user id, key).
     async fn acme_with_people(node: &Node) -> (String, (String, String), String) {
+        acme_with_people_and(
+            node,
+            r#"{ "signing": { "enabled": true }, "p2p": { "meshId": "acme-books" } }"#,
+        )
+        .await
+    }
+
+    /// [`acme_with_people`], its `ledger.json` `settings`.
+    async fn acme_with_people_and(
+        node: &Node,
+        settings: &str,
+    ) -> (String, (String, String), String) {
         let added = node_query(
             &node.application,
             "mutation($settings: String) { addLedger(name: \"acme\", settings: $settings, label: \"Acme\") { nodeId } }",
-            json!({ "settings": r#"{ "signing": { "enabled": true }, "p2p": { "meshId": "acme-books" } }"# }),
+            json!({ "settings": settings }),
         )
         .await;
         let node_identifier = added["data"]["addLedger"]["nodeId"]
@@ -2705,7 +2961,8 @@ mod tests {
 
     /// 015 unit 1: a start-over the node refuses changes nothing: the config
     /// file's company, a name typed wrong, a company it doesn't serve, and
-    /// one holding bank connections (they come in unit 4).
+    /// one holding bank connections with Plaid off for it here (unit 4: they
+    /// can be neither removed nor kept).
     ///
     /// Bug-catch: SO-R6 (`confirmName` not checked): one wrong name in a
     /// request starts a company over; SO-R12 (a linked `ledger.bean` taken):
@@ -3021,7 +3278,7 @@ mod tests {
     /// included), an archive whose mesh another company now has, one whose
     /// `auth.adminNodes` leave this server out, one whose node key doesn't
     /// load, one whose node key another company now has, and a company with
-    /// bank connections.
+    /// bank connections and Plaid off for it here.
     ///
     /// Bug-catch: SO-R16 (`auth.adminNodes` not looked at) puts back books
     /// whose people this server can't keep right: no server counts what it
@@ -3557,6 +3814,472 @@ mod tests {
             accounts["data"]["accounts"][0]["name"], "Assets:Bank",
             "the archive's books: {accounts}"
         );
+        node.admin.stop_all().await;
+    }
+
+    const START_OVER_BANKS: &str = "mutation($name: String!, $keep: StartOverKeep!, $confirm: String!, $removeBanks: Boolean!) { startLedgerOver(name: $name, keep: $keep, confirmName: $confirm, removeBanks: $removeBanks) { archive { id kind banks accounts } accounts removedBanks } }";
+    const ITEM: &str = crate::plaid::tests::ITEM_IDENTIFIER;
+
+    /// A node whose Plaid calls go to a mock, and company `acme` as
+    /// [`acme_with_people`] has it with Plaid on and one bank connected:
+    /// First Platypus Bank, its checking account (`acc1`) mapped to
+    /// `Assets:Bank` from 2026-01-01.
+    async fn acme_with_a_bank() -> (Node, crate::plaid::tests::MockPlaid) {
+        acme_with_a_bank_importing("inbox").await
+    }
+
+    /// [`acme_with_a_bank`], its `plaid.webhookImport` `import`.
+    async fn acme_with_a_bank_importing(import: &str) -> (Node, crate::plaid::tests::MockPlaid) {
+        let mock = crate::plaid::tests::MockPlaid::default();
+        let environment = crate::plaid::PlaidNodeEnvironment {
+            base_url: Some(mock.serve().await),
+            ..crate::plaid::tests::environment()
+        };
+        let node = node_with(Arc::new(environment)).await;
+        acme_with_people_and(
+            &node,
+            &format!(
+                r#"{{ "signing": {{ "enabled": true }}, "p2p": {{ "meshId": "acme-books" }}, "plaid": {{ "enabled": true, "webhookImport": "{import}" }} }}"#
+            ),
+        )
+        .await;
+        let plaid = acme_plaid(&node).await;
+        plaid
+            .connect(crate::plaid::tests::connect_token())
+            .await
+            .expect("connected");
+        plaid
+            .map_account(ITEM, "acc1", "Assets:Bank", day("2026-01-01"))
+            .await
+            .expect("mapped");
+        (node, mock)
+    }
+
+    fn day(text: &str) -> chrono::NaiveDate {
+        text.parse().expect("a date")
+    }
+
+    async fn acme_plaid(node: &Node) -> Arc<crate::plaid::PlaidService> {
+        node.ledgers.plaid_of("acme").await.expect("Plaid on")
+    }
+
+    /// Each of `acme`'s bank accounts: its bank, its id, and the ledger
+    /// account it is mapped to.
+    async fn acme_mappings(node: &Node) -> Vec<(String, String, Option<String>)> {
+        acme_plaid(node)
+            .await
+            .connections()
+            .await
+            .expect("connections")
+            .into_iter()
+            .flat_map(|connection| {
+                let item = connection.item_identifier;
+                connection.accounts.into_iter().map(move |account| {
+                    (
+                        item.clone(),
+                        account.account_identifier,
+                        account.ledger_account,
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Start `acme` over with `keep`.
+    async fn start_acme(node: &Node, keep: &str, remove_banks: bool) -> Value {
+        node_query(
+            &node.application,
+            START_OVER_BANKS,
+            json!({ "name": "acme", "keep": keep, "confirm": "acme", "removeBanks": remove_banks }),
+        )
+        .await
+    }
+
+    /// The transaction ids in `acme`'s bank inbox, sorted.
+    async fn inbox_identifiers(node: &Node) -> Vec<String> {
+        let (_, body) = company_query(
+            node,
+            "acme",
+            OPERATOR,
+            "{ bankInbox { transactions { transactionId } } }",
+        )
+        .await;
+        let mut identifiers: Vec<String> = body["data"]["bankInbox"]["transactions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{body}"))
+            .iter()
+            .map(|transaction| {
+                transaction["transactionId"]
+                    .as_str()
+                    .expect("an id")
+                    .to_owned()
+            })
+            .collect();
+        identifiers.sort();
+        identifiers
+    }
+
+    /// Fetch `item`'s new transactions into `acme`'s inbox.
+    async fn fetch_into_inbox(node: &Node, item: &str) {
+        let (_, body) = company_query(
+            node,
+            "acme",
+            OPERATOR,
+            &format!(r#"mutation {{ fetchBankTransactions(itemId: "{item}") {{ added }} }}"#),
+        )
+        .await;
+        assert!(body["errors"].is_null(), "{body}");
+    }
+
+    /// A `/transactions/sync` page adding `identifiers` to `acc1`.
+    fn synchronize_page_of(identifiers: &[&str]) -> Value {
+        json!({
+            "added": identifiers
+                .iter()
+                .map(|identifier| crate::plaid::tests::synchronize_transaction(identifier, "acc1", 12.0, "2026-11-01", false))
+                .collect::<Vec<_>>(),
+            "modified": [], "removed": [], "next_cursor": "c1", "has_more": false,
+        })
+    }
+
+    /// Wait up to five seconds for `ready`.
+    async fn eventually<F: std::future::Future<Output = bool>>(mut ready: impl FnMut() -> F) {
+        for _ in 0..100 {
+            if ready().await {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("not ready after five seconds");
+    }
+
+    /// 015 unit 4: an option that removes the company's banks does it only
+    /// with `removeBanks` — refused otherwise, naming them, with nothing
+    /// changed and nothing asked of Plaid — and then removes each at Plaid
+    /// and here, names them in the answer, and keeps their mappings, never a
+    /// token, in the archive's `banks.json`.
+    ///
+    /// Bug-catch: SO-R33 (removeBanks not asked for) removes a company's
+    /// banks for good on a request that never mentioned them; SO-R34 (the
+    /// mappings not archived) loses what each bank account was mapped to.
+    #[tokio::test]
+    async fn a_start_over_removes_the_banks_only_when_told_and_archives_their_mappings() {
+        let (node, mock) = acme_with_a_bank().await;
+        let refused = start_acme(&node, "CLEAN_SLATE", false).await;
+        assert_eq!(code(&refused), Some("BANKS_CONNECTED"), "{refused}");
+        assert!(
+            refused.to_string().contains("First Platypus Bank"),
+            "{refused}"
+        );
+        assert!(!mock.paths().iter().any(|path| path == "/item/remove"));
+        assert_eq!(acme_mappings(&node).await.len(), 2, "connected, served");
+        assert!(archive_identifiers(&node).await.is_empty());
+
+        let started = start_acme(&node, "CLEAN_SLATE", true).await;
+        let answer = &started["data"]["startLedgerOver"];
+        assert_eq!(
+            answer["removedBanks"],
+            json!(["First Platypus Bank"]),
+            "{started}"
+        );
+        assert_eq!(answer["archive"]["banks"], 1, "{started}");
+        assert!(mock.paths().iter().any(|path| path == "/item/remove"));
+        assert!(acme_mappings(&node).await.is_empty());
+        let folder = node.ledgers_directory().join("acme");
+        assert_eq!(
+            crate::plaid::connected_item_count(&folder).expect("the store"),
+            0
+        );
+        let archive = answer["archive"]["id"].as_str().expect("an id");
+        let banks = std::fs::read_to_string(
+            folder
+                .join("archives")
+                .join(archive)
+                .join(crate::start_over::BANKS_FILE),
+        )
+        .expect("banks.json");
+        let archived: Vec<crate::plaid::BankConnection> =
+            serde_json::from_str(&banks).expect("reads");
+        assert_eq!(
+            archived[0].accounts[0].ledger_account.as_deref(),
+            Some("Assets:Bank")
+        );
+        assert!(
+            !banks.contains(crate::plaid::tests::ACCESS_TOKEN),
+            "never a token"
+        );
+        node.admin.stop_all().await;
+    }
+
+    /// 015 unit 4: banks go only once every other check has passed — a kept
+    /// account too big to write again refuses the start-over before Plaid is
+    /// asked anything — and a bank Plaid won't remove stops it before the
+    /// books move: `BANK_REMOVE_FAILED`, no archive, the company served on
+    /// its books with its bank.
+    ///
+    /// Bug-catch: SO-R35 (a refused removal not stopping it) goes on past
+    /// the bank Plaid kept, and the refusal no longer says Plaid refused it
+    /// or which banks are gone; SO-R36 (the
+    /// kept accounts not checked first) removes the banks for good and then
+    /// refuses the start-over.
+    #[tokio::test]
+    async fn the_banks_are_removed_only_once_every_check_passes() {
+        let (node, mock) = acme_with_a_bank().await;
+        let keys = |from: usize| {
+            (from..from + 60)
+                .map(|number| format!(r#"{{ key: "ui-key-{number}", value: "x" }}"#))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        acme_changes(
+            &node,
+            &[
+                &format!(
+                    r#"mutation {{ openAccount(name: "Expenses:Fees", date: "2026-01-01", metadata: [{}]) }}"#,
+                    keys(0)
+                ),
+                &format!(
+                    r#"mutation {{ updateAccount(name: "Expenses:Fees", metadata: [{}]) }}"#,
+                    keys(60)
+                ),
+            ],
+        )
+        .await;
+        let refused = start_acme(&node, "KEEP_ACCOUNTS", true).await;
+        assert_eq!(code(&refused), Some("INVALID_INPUT"), "{refused}");
+        assert!(!mock.paths().iter().any(|path| path == "/item/remove"));
+        assert_eq!(acme_mappings(&node).await.len(), 2);
+
+        mock.fail("/item/remove", 500, "INTERNAL_SERVER_ERROR");
+        let refused = start_acme(&node, "CLEAN_SLATE", true).await;
+        assert_eq!(code(&refused), Some("BANK_REMOVE_FAILED"), "{refused}");
+        assert!(
+            refused.to_string().contains("none was removed"),
+            "{refused}"
+        );
+        assert!(archive_identifiers(&node).await.is_empty());
+        assert_eq!(acme_mappings(&node).await.len(), 2, "kept, served");
+        let (_, accounts) = company_query(&node, "acme", OPERATOR, ACCOUNTS).await;
+        assert_eq!(accounts["data"]["accounts"][0]["name"], "Assets:Bank");
+        node.admin.stop_all().await;
+    }
+
+    /// 015 unit 4: `DROP_BANK_ACCOUNTS` keeps what `KEEP_ACCOUNTS` keeps but
+    /// every account a bank connection is mapped to, and removes the banks.
+    ///
+    /// Bug-catch: SO-R37 (the banks' accounts not dropped) keeps them.
+    #[tokio::test]
+    async fn dropping_the_bank_accounts_keeps_every_other_account() {
+        let (node, _mock) = acme_with_a_bank().await;
+        acme_changes(
+            &node,
+            &[
+                r#"mutation { openAccount(name: "Assets:Savings", date: "2026-01-01") }"#,
+                r#"mutation { openAccount(name: "Expenses:Fees", date: "2026-01-01") }"#,
+            ],
+        )
+        .await;
+        acme_plaid(&node)
+            .await
+            .map_account(ITEM, "acc2", "Assets:Savings", day("2026-01-01"))
+            .await
+            .expect("mapped");
+        let started = start_acme(&node, "DROP_BANK_ACCOUNTS", true).await;
+        let answer = &started["data"]["startLedgerOver"];
+        assert_eq!(answer["archive"]["kind"], "drop-bank-accounts", "{started}");
+        assert_eq!(answer["accounts"], 1, "{started}");
+        let (_, accounts) = company_query(&node, "acme", OPERATOR, "{ accounts { name } }").await;
+        assert_eq!(
+            accounts["data"]["accounts"],
+            json!([{ "name": "Expenses:Fees" }])
+        );
+        node.admin.stop_all().await;
+    }
+
+    /// 015 unit 4: `FETCH_AGAIN` keeps the accounts and the bank, its
+    /// mapping as it was, archives the inbox, and fetches the bank's history
+    /// again at once, from the start — no cursor — into an empty inbox, even
+    /// for a company whose webhooks book straight into the books.
+    ///
+    /// Bug-catch: SO-R38 (the cursors kept) fetches only what came after the
+    /// last fetch, and the inbox stays empty of what it held; SO-R39 (no
+    /// fetch at once) leaves the inbox empty until the next sync; SO-R43
+    /// (`webhookImport` followed) books the bank's whole history unread.
+    #[tokio::test]
+    async fn fetching_again_keeps_the_banks_and_fetches_their_history_into_an_empty_inbox() {
+        let (node, mock) = acme_with_a_bank_importing("entries").await;
+        mock.synchronize_page(synchronize_page_of(&["t1"]));
+        fetch_into_inbox(&node, ITEM).await;
+        assert_eq!(inbox_identifiers(&node).await, ["t1"]);
+
+        mock.synchronize_page(synchronize_page_of(&["t1", "t2"]));
+        let started = start_acme(&node, "FETCH_AGAIN", false).await;
+        let answer = &started["data"]["startLedgerOver"];
+        assert_eq!(answer["removedBanks"], json!([]), "{started}");
+        assert_eq!(answer["accounts"], 1, "{started}");
+        assert_eq!(
+            [&answer["archive"]["kind"], &answer["archive"]["banks"]],
+            [&json!("fetch-again"), &json!(1)]
+        );
+        let archive = answer["archive"]["id"].as_str().expect("an id");
+        let archived_inbox = std::fs::read_to_string(
+            node.ledgers_directory()
+                .join("acme/archives")
+                .join(archive)
+                .join(crate::bank_inbox::BANK_INBOX_FILE),
+        )
+        .expect("the inbox archived");
+        assert!(archived_inbox.contains("\"t1\""));
+
+        eventually(|| async { inbox_identifiers(&node).await == ["t1", "t2"] }).await;
+        let bodies = mock.synchronize_bodies();
+        assert_eq!(bodies.len(), 2, "{bodies:?}");
+        assert!(
+            bodies[1].get("cursor").is_none(),
+            "from the start: {}",
+            bodies[1]
+        );
+        assert_eq!(
+            acme_mappings(&node).await[0],
+            (
+                ITEM.to_owned(),
+                "acc1".to_owned(),
+                Some("Assets:Bank".to_owned())
+            )
+        );
+        node.admin.stop_all().await;
+    }
+
+    /// 015 unit 4: a restore keeps the company's banks — no longer refused —
+    /// and puts the archive's mappings back on the bank it had, clears a
+    /// mapping to an account the restored books lack (a bank connected
+    /// since), and has each bank fetch again from the start.
+    ///
+    /// Bug-catch: SO-R40 (the archive's mappings not put back) imports into
+    /// the accounts of the books just archived; SO-R41 (a mapping to an
+    /// account not open kept) imports into an account the books lack;
+    /// SO-R42 (a restore keeping the cursors) never fetches again what the
+    /// restored inbox lacks.
+    #[tokio::test]
+    async fn a_restore_puts_the_banks_mappings_back_and_fetches_again() {
+        let (node, mock) = acme_with_a_bank().await;
+        let started = start_acme(&node, "FETCH_AGAIN", false).await;
+        let archive = started["data"]["startLedgerOver"]["archive"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{started}"))
+            .to_owned();
+        eventually(|| async { mock.synchronize_bodies().len() == 1 }).await;
+        acme_changes(
+            &node,
+            &[r#"mutation { openAccount(name: "Assets:New", date: "2026-01-01") }"#],
+        )
+        .await;
+        let plaid = acme_plaid(&node).await;
+        for account in ["acc1", "acc2"] {
+            plaid
+                .map_account(ITEM, account, "Assets:New", day("2026-01-01"))
+                .await
+                .expect("mapped");
+        }
+        *mock.next_item.lock().unwrap() = Some("item2".to_owned());
+        *mock.accounts.lock().unwrap() = Some(json!([
+            { "account_id": "acc3", "name": "Plaid Card", "mask": "2222",
+              "type": "credit", "subtype": "credit card", "balances": {} },
+        ]));
+        plaid
+            .connect(crate::plaid::tests::connect_token())
+            .await
+            .expect("a second bank");
+        plaid
+            .map_account("item2", "acc3", "Assets:New", day("2026-01-01"))
+            .await
+            .expect("mapped");
+        drop(plaid);
+        fetch_into_inbox(&node, ITEM).await;
+        assert!(mock.synchronize_bodies()[1].get("cursor").is_none());
+        fetch_into_inbox(&node, ITEM).await;
+        assert!(
+            mock.synchronize_bodies()[2].get("cursor").is_some(),
+            "a cursor before the restore"
+        );
+
+        let restored = node_query(
+            &node.application,
+            RESTORE,
+            json!({ "name": "acme", "archive": archive, "confirm": "acme" }),
+        )
+        .await;
+        assert_eq!(
+            restored["data"]["restoreLedgerArchive"]["ledger"]["served"], true,
+            "{restored}"
+        );
+        let mapped = |item: &str, account: &str, ledger: Option<&str>| {
+            (
+                item.to_owned(),
+                account.to_owned(),
+                ledger.map(str::to_owned),
+            )
+        };
+        assert_eq!(
+            acme_mappings(&node).await,
+            [
+                mapped(ITEM, "acc1", Some("Assets:Bank")),
+                mapped(ITEM, "acc2", None),
+                mapped("item2", "acc3", None),
+            ]
+        );
+        fetch_into_inbox(&node, ITEM).await;
+        let bodies = mock.synchronize_bodies();
+        assert!(
+            bodies[bodies.len() - 1].get("cursor").is_none(),
+            "from the start: {bodies:?}"
+        );
+        node.admin.stop_all().await;
+    }
+
+    /// 015 unit 4's review: books whose bank connections are still to be
+    /// brought in line — a restore cut short after its commit — aren't
+    /// served while Plaid is off for the company and its store holds banks:
+    /// the marker stays, so turning Plaid on finishes it. With no banks
+    /// left, they are.
+    ///
+    /// Bug-catch: SO-R44 (Plaid off not looked at) removes the marker, and
+    /// the restore's mappings and forgotten cursors are lost for good.
+    #[tokio::test]
+    async fn bank_work_waits_for_plaid_when_it_is_off() {
+        use crate::secret_store::{Secret, SecretStore, StoreKey};
+        let node = node().await;
+        acme_with_people(&node).await;
+        let folder = node.ledgers_directory().join("acme");
+        let mut store = SecretStore::open(&folder, "acme", &StoreKey::generate()).expect("store");
+        store
+            .put("plaid/items/item1/access_token", &Secret::new("access-x"))
+            .expect("a bank");
+        crate::start_over::begin_writing_banks_again(
+            &folder,
+            crate::start_over::Kept::default(),
+            crate::start_over::Banks {
+                forget_cursors: true,
+                ..crate::start_over::Banks::default()
+            },
+        )
+        .expect("the marker");
+        let restarted = restart(&node.application, "acme").await;
+        assert_ne!(
+            restarted["data"]["restartLedger"]["served"], true,
+            "{restarted}"
+        );
+        assert!(folder.join(crate::start_over::MARKER_FILE).exists());
+
+        store
+            .remove("plaid/items/item1/access_token")
+            .expect("removed");
+        let restarted = restart(&node.application, "acme").await;
+        assert_eq!(
+            restarted["data"]["restartLedger"]["served"], true,
+            "{restarted}"
+        );
+        assert!(!folder.join(crate::start_over::MARKER_FILE).exists());
         node.admin.stop_all().await;
     }
 

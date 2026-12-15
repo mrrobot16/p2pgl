@@ -638,8 +638,8 @@
   },
   "PL-R98-webhook-work-outside-the-ledger": {
     "file": "crates/gl-node/src/plaid_webhook.rs",
-    "old": "    crate::ledger_runtime::track(&tasks, task.abort_handle());\n",
-    "new": "    let _ = (&tasks, task);\n",
+    "old": "    // compacted, so a stopped ledger is never written by it.\n    let task = tokio::spawn(work.in_current_span());\n    crate::ledger_runtime::track(&tasks, task.abort_handle());\n",
+    "new": "    // compacted, so a stopped ledger is never written by it.\n    let task = tokio::spawn(work.in_current_span());\n    let _ = (&tasks, task);\n",
     "runs": [["-p", "gl-node", "--bin", "gl-node", "a_consent_notice_outlives_a_synchronize"]]
   },
   "PL-R99-webhook-syncs-pile-up": {

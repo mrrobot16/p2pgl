@@ -716,7 +716,8 @@ async fn start_ledger(
 
     // 015: books started over are given what the company keeps — its people,
     // label, fiscal year start, the app's dimensions and, if kept, its
-    // accounts — as this server, before anything is
+    // accounts — as this server, and its bank connections are brought in
+    // line (unit 4), before anything is
     // served and before any task is spawned (003: a ledger is refused before
     // it has anything running). Until they are, the company is not served:
     // no one could sign in.
@@ -725,6 +726,7 @@ async fn start_ledger(
         &shared_ledger,
         &signer,
         admin_nodes.as_deref(),
+        plaid.as_deref(),
     )
     .await
     {

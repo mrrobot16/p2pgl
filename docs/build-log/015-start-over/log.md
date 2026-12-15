@@ -112,4 +112,49 @@ to commit. The commit hash is filled in once the maintainer has committed.
   too.
 - **Departures from the plan:** a refusal for an account or record too big
   to write again. See `plan.md`, *Unit 3, as built*.
+- **Commit:** 91414f0 (on d84424f).
 
+## 2026-12-14 — Unit 4: banks
+
+- **What changed:** `startLedgerOver` with `FETCH_AGAIN`,
+  `DROP_BANK_ACCOUNTS` and `removeBanks`; a restore with bank connections.
+  - `ledger_admin.rs`: the company's banks read, removed (with
+    `removeBanks`, after every check, before the books move) or kept; the
+    accounts a bank is mapped to dropped; `removedBanks`; the archives'
+    `banks`; the restore's mappings read from its archive.
+  - `start_over.rs`: the marker's `banks`, the archive's `banks.json`, and
+    the connections brought in line by `write_kept`.
+  - `plaid.rs`: `after_start_over` (mappings put back or cleared, cursors
+    forgotten). `plaid_webhook.rs` and `ledgers.rs`: every bank fetched at
+    once for `FETCH_AGAIN`.
+- **Decided before the unit:** removing banks takes `removeBanks: true`;
+  `FETCH_AGAIN` fetches at once; the mappings are archived in `banks.json`.
+- **Review.** No path leaves the Plaid service closed on a company that
+  serves, and no lock waits on another. Fixed:
+  - A refusal that came after some banks were removed (a bank connected
+    meanwhile, a kept account grown too big meanwhile) didn't say they were
+    gone. It now names them.
+  - `FETCH_AGAIN` followed `plaid.webhookImport`, so a company booking
+    webhooks straight into the books would have had a bank's whole history
+    booked unread. It now always fetches into the inbox (SO-R43).
+  - Plaid turned off between a crash and the restart would have dropped the
+    banks' step for good with the marker. While the store holds banks, the
+    books now wait unserved (SO-R44).
+  - One bank description that doesn't open no longer keeps the company
+    from being served; it is left as it is, with a warning.
+  - Blank lines a script left after doc comments, which clippy refuses,
+    and in the docs.
+- **Not pinned by a test:** the banks named in a refusal after some were
+  removed (a race between two requests); `FETCH_AGAIN`'s sync tracked as
+  one of the company's tasks, so a stop ends it (PL-R98 pins the webhook's,
+  written the same way; a test would have to stop the company mid-sync).
+- **Gate:** `scripts/gate.sh` — 1,981 passed, 0 failed, 0 ignored (expected).
+- **Revert checks:** `scripts/revert_specs/start_over.json` — 44 of 44 bite
+  (SO-R1 to R44). SO-R17, SO-R24 and SO-R32 are re-anchored on the shared
+  `kept_of` and the restore's bank step. PL-R98 (`plaid.json`) is
+  re-anchored past `FETCH_AGAIN`'s copy of its line, and still bites.
+- **Departures from the plan:** the connections are brought in line as the
+  books are written, not when the new books are made; a mapping to an
+  account not open is cleared after any start-over; Plaid off with banks is
+  refused; `FETCH_AGAIN` always fetches into the inbox. See `plan.md`,
+  *Unit 4, as built*.

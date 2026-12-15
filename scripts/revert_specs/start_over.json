@@ -239,8 +239,8 @@
   },
   "SO-R17-another-companys-mesh-not-looked-at": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "        self.check_settings(name, &settings).await?;\n        self.refuse_with_banks(name, &folder, \"changed\").await?;\n        let restored = LedgerArchive::of(",
-    "new": "        self.refuse_with_banks(name, &folder, \"changed\").await?;\n        let restored = LedgerArchive::of(",
+    "old": "        self.check_settings(name, &settings).await?;\n        let mappings = crate::start_over::archived_banks(&path)",
+    "new": "        let mappings = crate::start_over::archived_banks(&path)",
     "runs": [
       [
         "-p",
@@ -346,8 +346,8 @@
   },
   "SO-R24-the-accounts-not-read": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "            if keeps_accounts {",
-    "new": "            if false && keeps_accounts {",
+    "old": "if keep.keeps_accounts() {",
+    "new": "if false && keep.keeps_accounts() {",
     "runs": [
       [
         "-p",
@@ -458,8 +458,8 @@
   },
   "SO-R32-what-is-kept-not-checked-first": {
     "file": "crates/gl-node/src/ledger_admin.rs",
-    "old": "let fits = crate::start_over::check_kept(&service, &kept);",
-    "new": "let fits = crate::start_over::check_kept(&service, &kept).or(Ok::<(), String>(()));",
+    "old": "let fits = crate::start_over::check_kept(service, &kept);",
+    "new": "let fits = crate::start_over::check_kept(service, &kept).or(Ok::<(), String>(()));",
     "runs": [
       [
         "-p",
@@ -467,6 +467,174 @@
         "--bin",
         "gl-node",
         "an_account_too_big_for_one_open_is_refused_before_anything_moves"
+      ]
+    ]
+  },
+  "SO-R33-remove-banks-not-asked-for": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "if !remove_banks {",
+    "new": "if false && !remove_banks {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_removes_the_banks_only_when_told_and_archives_their_mappings"
+      ]
+    ]
+  },
+  "SO-R34-the-mappings-not-archived": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "if !marker.banks.archived.is_empty() {",
+    "new": "if false && !marker.banks.archived.is_empty() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_removes_the_banks_only_when_told_and_archives_their_mappings"
+      ]
+    ]
+  },
+  "SO-R35-a-refused-removal-not-stopping-it": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "if let Err(error) = plaid.disconnect(connection.item_identifier.clone()).await {",
+    "new": "if let Err(error) = plaid.disconnect(connection.item_identifier.clone()).await.map(|_| ()).or(Ok::<(), crate::plaid::PlaidError>(())) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_banks_are_removed_only_once_every_check_passes"
+      ]
+    ]
+  },
+  "SO-R36-the-kept-accounts-not-checked-before-the-banks": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "kept_of(&service, None, how).1",
+    "new": "kept_of(&service, None, how).1.or(Ok::<(), String>(()))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_banks_are_removed_only_once_every_check_passes"
+      ]
+    ]
+  },
+  "SO-R37-the-banks-accounts-not-dropped": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": ".filter(|account| !dropped.contains(&account.account))",
+    "new": ".filter(|account| true || !dropped.contains(&account.account))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "dropping_the_bank_accounts_keeps_every_other_account"
+      ]
+    ]
+  },
+  "SO-R38-the-cursors-kept": {
+    "file": "crates/gl-node/src/plaid.rs",
+    "old": "            if forget_cursors {",
+    "new": "            if false && forget_cursors {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "fetching_again_keeps_the_banks_and_fetches_their_history_into_an_empty_inbox"
+      ]
+    ]
+  },
+  "SO-R39-no-fetch-at-once": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "self.ledgers.synchronize_banks(name).await;",
+    "new": "let _ = &self.ledgers;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "fetching_again_keeps_the_banks_and_fetches_their_history_into_an_empty_inbox"
+      ]
+    ]
+  },
+  "SO-R40-the-archives-mappings-not-put-back": {
+    "file": "crates/gl-node/src/plaid.rs",
+    "old": "account.ledger_account.clone_from(&was.ledger_account);",
+    "new": "let _ = &was.ledger_account;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_puts_the_banks_mappings_back_and_fetches_again"
+      ]
+    ]
+  },
+  "SO-R41-a-mapping-to-an-account-not-open-kept": {
+    "file": "crates/gl-node/src/plaid.rs",
+    "old": ".is_some_and(|ledger_account| !is_open(ledger_account))",
+    "new": ".is_some_and(|ledger_account| false && !is_open(ledger_account))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_puts_the_banks_mappings_back_and_fetches_again"
+      ]
+    ]
+  },
+  "SO-R42-a-restore-keeping-the-cursors": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "                    forget_cursors: true,\n                    mappings,",
+    "new": "                    forget_cursors: false,\n                    mappings,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_puts_the_banks_mappings_back_and_fetches_again"
+      ]
+    ]
+  },
+  "SO-R43-fetch-again-following-webhook-import": {
+    "file": "crates/gl-node/src/plaid_webhook.rs",
+    "old": "let (schema, import) = (schema.clone(), crate::config::WebhookImport::Inbox);",
+    "new": "let (schema, import) = (schema.clone(), plaid.webhook_import());",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "fetching_again_keeps_the_banks_and_fetches_their_history_into_an_empty_inbox"
+      ]
+    ]
+  },
+  "SO-R44-plaid-off-not-looked-at": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "    if plaid.is_none()\n",
+    "new": "    if false && plaid.is_none()\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "bank_work_waits_for_plaid_when_it_is_off"
       ]
     ]
   }

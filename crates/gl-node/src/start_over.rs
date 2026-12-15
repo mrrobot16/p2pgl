@@ -140,6 +140,33 @@ pub(crate) struct ArchiveCounts {
     pub accounts: u32,
     /// People with access.
     pub people: u32,
+    /// This server's bank connections (unit 4; 0 in older archives).
+    #[serde(default)]
+    pub banks: u32,
+}
+
+/// An archive's bank connections as they were (unit 4): their accounts,
+/// what each was mapped to and from when, never a token. In the archive's
+/// folder, node-private, as the bank inbox is.
+pub(crate) const BANKS_FILE: &str = "banks.json";
+
+/// What happens to the company's bank connections across a start-over or a
+/// restore (unit 4).
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Banks {
+    /// This server's connections as they were: the archive's `banks.json`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archived: Vec<crate::plaid::BankConnection>,
+    /// Each remaining connection's sync cursors forgotten once the books are
+    /// written (`FETCH_AGAIN`, a restore): the next fetch starts from the
+    /// bank's history, and what the books or inbox hold is skipped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forget_cursors: bool,
+    /// A restore: the archive's connections, whose mappings go back onto
+    /// those the company still has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mappings: Vec<crate::plaid::BankConnection>,
 }
 
 /// What `service`'s books hold, people folded as `admin_nodes` says.
@@ -169,6 +196,7 @@ pub(crate) fn count(
         entries: small(entries),
         accounts: small(accounts),
         people: small(people),
+        banks: 0,
     }
 }
 
@@ -195,6 +223,9 @@ struct Marker {
     /// ones are archived (unit 2). None: a start-over, on empty books.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restore: Option<String>,
+    /// The company's bank connections (unit 4).
+    #[serde(default)]
+    banks: Banks,
 }
 
 /// What `ledger` keeps across a start-over: every person on the access list
@@ -459,6 +490,7 @@ pub(crate) fn begin(
     settings: String,
     kept: Kept,
     restore: Option<&str>,
+    banks: Banks,
 ) -> Result<(), String> {
     let marker = Marker {
         version: 1,
@@ -468,6 +500,7 @@ pub(crate) fn begin(
         settings,
         kept,
         restore: restore.map(str::to_owned),
+        banks,
     };
     write_marker(folder, &marker)?;
     finish_files(folder)
@@ -515,6 +548,12 @@ pub(crate) fn finish_files(folder: &Path) -> Result<(), String> {
             serde_json::to_string_pretty(&marker.archive_information).expect("JSON") + "\n";
         crate::ledger_admin::write_settings(&partial.join(ARCHIVE_FILE), &information)
             .map_err(|error| failed("describing the archive", error))?;
+        if !marker.banks.archived.is_empty() {
+            let banks = serde_json::to_string_pretty(&marker.banks.archived).expect("JSON") + "\n";
+            crate::ledger_admin::write_settings(&partial.join(BANKS_FILE), &banks)
+                .map_err(|error| failed("keeping the bank mappings", error))?;
+        }
+
         std::fs::File::open(&partial)
             .and_then(|directory| directory.sync_all())
             .map_err(|error| failed("syncing the archive", error))?;
@@ -557,12 +596,16 @@ pub(crate) fn finish_files(folder: &Path) -> Result<(), String> {
 /// key must not work again (on books started over there is no one else).
 /// Then the accounts kept, each opened on its earliest date (unit 3), and
 /// the UI's records that are company settings, in their order; one the books
-/// already hold as it is isn't written twice.
+/// already hold as it is isn't written twice. Last, the company's bank
+/// connections through `plaid` (unit 4): a restore's mappings put back, a
+/// mapping to an account the books don't have open cleared, and the sync
+/// cursors forgotten when asked. All of it can run twice.
 pub(crate) async fn write_kept(
     ledger_path: &Path,
     ledger: &SharedLedger,
     signer: &Arc<dyn SignatureProvider>,
     admin_nodes: Option<&HashSet<String>>,
+    plaid: Option<&crate::plaid::PlaidService>,
 ) -> Result<(), String> {
     let Some(folder) = ledger_path.parent() else {
         return Ok(());
@@ -703,6 +746,35 @@ pub(crate) async fn write_kept(
     commit_pending(ledger, pending, permit)
         .await
         .map_err(|error| format!("writing what the company keeps: {error}"))?;
+    let bank_work = marker.banks.forget_cursors || !marker.banks.mappings.is_empty();
+    if plaid.is_none()
+        && bank_work
+        && crate::plaid::connected_item_count(folder).map_or(true, |count| count > 0)
+    {
+        // Plaid turned off between a crash and this start: the connections
+        // can't be brought in line, and the marker is how it is done later.
+        return Err(
+            "the company's bank connections are still to be brought in line, and Plaid is off for it; turn plaid.enabled on to finish"
+                .to_owned(),
+        );
+    }
+    if let Some(plaid) = plaid {
+        let open: HashSet<String> = {
+            let service = ledger.read().await;
+            read_accounts(&service)
+                .into_iter()
+                .map(|account| account.account)
+                .collect()
+        };
+        plaid
+            .after_start_over(
+                &marker.banks.mappings,
+                marker.banks.forget_cursors,
+                |account| open.contains(account),
+            )
+            .await
+            .map_err(|error| format!("bringing the bank connections in line: {error}"))?;
+    }
     std::fs::remove_file(folder.join(MARKER_FILE))
         .and_then(|()| synchronize_folder(folder))
         .map_err(|error| format!("ending the start-over: {error}"))
@@ -736,6 +808,18 @@ fn put_back(folder: &Path, restored: &Path) -> Result<(), String> {
             .map_err(|error| failed("syncing the archives folder", error))?;
     }
     Ok(())
+}
+
+/// The bank connections archive `path` holds (`banks.json`, unit 4): none
+/// for an archive made without any, or before unit 4.
+pub(crate) fn archived_banks(path: &Path) -> Result<Vec<crate::plaid::BankConnection>, String> {
+    let file = path.join(BANKS_FILE);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|error| format!("the archive's {BANKS_FILE} does not read: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("the archive's {BANKS_FILE}: {error}")),
+    }
 }
 
 /// The keys of a company's p2p settings that are its mesh's, not this
@@ -1097,6 +1181,7 @@ pub(crate) fn begin_cut_short(
             settings,
             kept,
             restore: None,
+            banks: Banks::default(),
         },
     )
 }
@@ -1105,6 +1190,16 @@ pub(crate) fn begin_cut_short(
 /// whose records were committed, stopped before its marker was removed.
 #[cfg(test)]
 pub(crate) fn begin_writing_again(folder: &Path, kept: Kept) -> Result<(), String> {
+    begin_writing_banks_again(folder, kept, Banks::default())
+}
+
+/// [`begin_writing_again`], with `banks` still to be brought in line.
+#[cfg(test)]
+pub(crate) fn begin_writing_banks_again(
+    folder: &Path,
+    kept: Kept,
+    banks: Banks,
+) -> Result<(), String> {
     write_marker(
         folder,
         &Marker {
@@ -1118,6 +1213,7 @@ pub(crate) fn begin_writing_again(folder: &Path, kept: Kept) -> Result<(), Strin
             settings: String::new(),
             kept,
             restore: None,
+            banks,
         },
     )
 }
@@ -1300,6 +1396,7 @@ mod tests {
             settings.clone(),
             Kept::default(),
             None,
+            Banks::default(),
         )
         .expect("begun");
         std::fs::write(folder.join("ledger.json"), r#"{ "old": true }"#)
@@ -1455,6 +1552,7 @@ mod tests {
                     settings: settings.clone(),
                     kept: Kept::default(),
                     restore: Some(restored.to_owned()),
+                    banks: Banks::default(),
                 },
             )
             .expect("marker");

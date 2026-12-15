@@ -2449,11 +2449,12 @@ node endpoint:
 
 ```graphql
 mutation {
-  startLedgerOver(name: "acme", keep: KEEP_ACCOUNTS, confirmName: "acme") {
+  startLedgerOver(name: "acme", keep: KEEP_ACCOUNTS, confirmName: "acme", removeBanks: true) {
     ledger { name served nodeId }
-    archive { id kind at nodeId meshId }
+    archive { id kind at nodeId meshId banks }
     people
     accounts
+    removedBanks
   }
 }
 ```
@@ -2467,6 +2468,26 @@ mutation {
     (`entered-by`), aren't copied: this server writes the `open`s, as the
     operator. A closed account stays in the archive. `accounts` is how many
     were written.
+  - `FETCH_AGAIN`: what `KEEP_ACCOUNTS` keeps, and **this server's bank
+    connections too**, each with its mappings. Each bank's transactions are
+    fetched again at once, from the start, into an empty bank inbox (the
+    old one is archived), whatever `plaid.webhookImport` says. This reaches
+    back only as far as Plaid gives the bank's history, and an account's
+    `importFrom` still applies.
+  - `DROP_BANK_ACCOUNTS`: what `KEEP_ACCOUNTS` keeps, except every account
+    a bank connection is mapped to.
+- **Every option but `FETCH_AGAIN` removes this server's bank
+  connections,** at Plaid and here, as `disconnectBank` does. That is for
+  good: no restore brings a connection back. So it needs **`removeBanks:
+  true`**. Without it, a company with bank connections is refused
+  `BANKS_CONNECTED`, naming them, with nothing changed. The banks are removed
+  after every other check and before the books move. If Plaid refuses one,
+  the start-over stops there with `BANK_REMOVE_FAILED`, naming any removed
+  already, and the books are as they were. `removedBanks` names those
+  removed. A refusal that still comes after some were removed (a bank
+  connected meanwhile, or a kept account grown too big meanwhile) names
+  them too: they are gone for good. Another server's bank connections are
+  its own: start over on the server that holds them.
 
 - **`confirmName` must be the company's name** (`NAME_MISMATCH`), so a
   typo or a wrong company does nothing.
@@ -2478,12 +2499,14 @@ mutation {
   They are read once the company has stopped, so a change made a moment
   before is in. A revoke made on another server and not yet received here
   isn't: revoke that person again on the new books.
-- **The app's dimensions are kept** with either option: its
+- **The app's dimensions are kept** with every option: its
   `ui-dimension` and `ui-dimension-value` records, in their order, with
   their date, description and `ui-` fields, and the `by` they were written
   with. Other app records, such as reconciliations, stay in the archive.
 - **What goes into the archive:** the `.bean` (its journal folded in first),
-  the bank inbox, the node key and `ledger.json` as it was. They go to
+  the bank inbox, the node key and `ledger.json` as it was, and a
+  `banks.json` with each bank connection's accounts and what they were
+  mapped to (never a token). They go to
   **`ledgersDir/<name>/archives/<UTC time>-<kind>/`**, with an
   `archive.json` that says what it is. The archive's folders are 0700, so
   only the node's user can read what is in them.
@@ -2505,8 +2528,11 @@ mutation {
   - `NO_SUCH_LEDGER`: a company that isn't served.
   - `START_OVER_UNDER_WAY`: a start-over that hasn't finished (restart the
     company to finish it).
-  - `BANKS_CONNECTED`: a company with bank connections. Disconnect them
-    first; the bank options come in a later release.
+  - `BANKS_CONNECTED`: a company with bank connections, without
+    `removeBanks: true` (above), or with Plaid off for it on this server,
+    where they can be neither removed nor kept.
+  - `BANKS_UNKNOWN`: the company's secret store can't be read, so whether it
+    has bank connections is unknown.
   - `INVALID_INPUT` or `LEDGER_CONFLICT`: the company's `ledger.json`
     doesn't load, or the new books' settings would conflict with another
     company's.
@@ -2524,7 +2550,7 @@ mutation {
 Each archive can be put back, downloaded or deleted, on the node endpoint:
 
 ```graphql
-query { ledgerArchives(name: "acme") { id kind at by entries accounts people bytes } }
+query { ledgerArchives(name: "acme") { id kind at by entries accounts people banks bytes } }
 
 mutation {
   restoreLedgerArchive(name: "acme", archive: "20261213T100000Z-clean-slate", confirmName: "acme") {
@@ -2538,7 +2564,8 @@ mutation {
 
 - **`ledgerArchives`** shows, for each archive, who made it (`by`), what
   its books held (`entries`, an edited entry once; `accounts` open;
-  `people` with access) and the `bytes` it takes. An archive from before
+  `people` with access; `banks`, this server's bank connections then) and
+  the `bytes` it takes. An archive from before
   this release has its counts worked out the first time it is listed, and
   shows no `by`.
 - **`restoreLedgerArchive(name, archive, confirmName)`** puts an archive's
@@ -2557,14 +2584,22 @@ mutation {
     label and fiscal year start are the current ones, and so are the app's
     dimensions: a dimension or value added since the start-over is written
     into the restored books; one they already hold is not written twice.
+  - **The bank connections are the company's as they are now:** one
+    removed since stays removed. Each one the archive had gets its mappings
+    back. A mapping to an account the restored books don't have open is
+    cleared, so nothing is imported to it. Each bank then fetches again
+    from the start at its next sync. The restored inbox and books skip what
+    they hold. A restore cut short whose banks are still to be brought in
+    line waits, unserved, for Plaid to be on for the company again.
   - **Then the old mesh catches up.** The company's other servers that
     stayed on the old books send what they wrote since the start-over, and
     it counts: a person they revoked stays revoked for good, and a person
     they added can sign in. To keep the people as they are here, don't
     change people on those servers while the company is started over.
   - Refused, with nothing changed, as `startLedgerOver` is (`NAME_MISMATCH`,
-    `INVALID_INPUT`, `NO_SUCH_LEDGER`, `START_OVER_UNDER_WAY`,
-    `BANKS_CONNECTED`), and:
+    `INVALID_INPUT`, `NO_SUCH_LEDGER`, `START_OVER_UNDER_WAY`, and
+    `BANKS_CONNECTED` or `BANKS_UNKNOWN` with Plaid off or the store
+    unreadable), and:
     - `NO_SUCH_ARCHIVE`: no archive by that id.
     - `LEDGER_CONFLICT`: another company on this node now has the
       archive's mesh or node key.
@@ -2586,8 +2621,8 @@ mutation {
   company's name. It is refused while a start-over or restore is
   unfinished.
 
-The bank options and the CLI's `openledger company start-over` come in
-later units of build-log 015.
+The CLI's `openledger company start-over` comes in the last unit of
+build-log 015.
 
 #### Naming a company's servers (`setPeerDetails`)
 

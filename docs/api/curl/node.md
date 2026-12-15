@@ -71,10 +71,14 @@ JSON
 
 ## Start a company's books over (the old books archived)
 
-`confirmName` must be the company's name. `keep` is `CLEAN_SLATE` (no accounts) or
-`KEEP_ACCOUNTS` (the accounts open now, as they are); either keeps the people,
-label, fiscal year and the app's dimensions. A company with bank connections is
-refused until the bank options come.
+`confirmName` must be the company's name. `keep` is `CLEAN_SLATE` (no accounts),
+`KEEP_ACCOUNTS` (the accounts open now, as they are), `FETCH_AGAIN` (the accounts
+and this server's bank connections, each bank fetched again at once into an empty
+inbox) or `DROP_BANK_ACCOUNTS` (the accounts but those a bank is mapped to); each
+keeps the people, label, fiscal year and the app's dimensions. Every option but
+`FETCH_AGAIN` removes this server's bank connections at Plaid, for good, and only
+with `removeBanks: true`; without it, a company with banks is refused
+`BANKS_CONNECTED`, naming them.
 
 ```bash
 curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
@@ -82,11 +86,12 @@ curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "mutation($name: String!, $keep: StartOverKeep!, $confirmName: String!) { startLedgerOver(name: $name, keep: $keep, confirmName: $confirmName) { ledger { name served nodeId } archive { id kind at nodeId meshId } people accounts } }",
+  "query": "mutation($name: String!, $keep: StartOverKeep!, $confirmName: String!, $removeBanks: Boolean!) { startLedgerOver(name: $name, keep: $keep, confirmName: $confirmName, removeBanks: $removeBanks) { ledger { name served nodeId } archive { id kind at nodeId meshId banks } people accounts removedBanks } }",
   "variables": {
     "name": "acme",
     "keep": "KEEP_ACCOUNTS",
-    "confirmName": "acme"
+    "confirmName": "acme",
+    "removeBanks": false
   }
 }
 JSON
@@ -100,7 +105,7 @@ curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "query($name: String!) { ledgerArchives(name: $name) { id kind at by entries accounts people bytes nodeId meshId } }",
+  "query": "query($name: String!) { ledgerArchives(name: $name) { id kind at by entries accounts people banks bytes nodeId meshId } }",
   "variables": {
     "name": "acme"
   }

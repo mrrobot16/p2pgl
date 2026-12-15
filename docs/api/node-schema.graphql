@@ -82,6 +82,11 @@ type LedgerArchive {
 	"""
 	people: Int
 	"""
+	This server's bank connections when they were archived (0 before 015
+	unit 4).
+	"""
+	banks: Int
+	"""
 	The bytes the archive's files take on this server's disk.
 	"""
 	bytes: Float!
@@ -134,22 +139,27 @@ type NodeMutation {
 	own, with a new node id. It keeps its people, each key still working,
 	its label, its fiscal year start and its other settings; its other
 	servers stay on the archived books until invited again. `confirmName`
-	must be the company's name (`NAME_MISMATCH`). Refused, with nothing
-	changed, for `default` (`INVALID_INPUT`), a company not served
-	(`NO_SUCH_LEDGER`) and one holding bank connections
-	(`BANKS_CONNECTED`).
+	must be the company's name (`NAME_MISMATCH`). An option that removes
+	this server's bank connections, at Plaid for good, needs `removeBanks:
+	true` too (`BANKS_CONNECTED`, listing them, without it); `FETCH_AGAIN`
+	keeps them. Refused, with nothing changed, for `default`
+	(`INVALID_INPUT`) and a company not served (`NO_SUCH_LEDGER`); a bank
+	Plaid won't remove stops it before the books move
+	(`BANK_REMOVE_FAILED`, naming those removed already).
 	"""
-	startLedgerOver(name: String!, keep: StartOverKeep!, confirmName: String!): StartedOver!
+	startLedgerOver(name: String!, keep: StartOverKeep!, confirmName: String!, removeBanks: Boolean! = false): StartedOver!
 	"""
 	Put company `name`'s archive `archive` back (015 unit 2): its current
 	books archived (`restore`), the archive's books, node id and mesh
 	current again, and the company's people as they are now — anyone
 	added or changed since written, anyone gone since revoked — with its
-	label and fiscal year start. `confirmName` must be the company's name
-	(`NAME_MISMATCH`). Refused, with nothing changed, as
-	`startLedgerOver` is, and with `NO_SUCH_ARCHIVE`, `LEDGER_CONFLICT`
-	(another company has its mesh or node id) or `NOT_AN_ADMIN_NODE` (its
-	`auth.adminNodes` leave this server out).
+	label and fiscal year start. The company's bank connections stay as
+	they are (unit 4): each one the archive had gets its mappings back,
+	and each fetches again from the start at its next sync. `confirmName`
+	must be the company's name (`NAME_MISMATCH`). Refused, with nothing
+	changed, as `startLedgerOver` is, and with `NO_SUCH_ARCHIVE`,
+	`LEDGER_CONFLICT` (another company has its mesh or node id) or
+	`NOT_AN_ADMIN_NODE` (its `auth.adminNodes` leave this server out).
 	"""
 	restoreLedgerArchive(name: String!, archive: String!, confirmName: String!): RestoredArchive!
 	"""
@@ -265,6 +275,17 @@ enum StartOverKeep {
 	slate keeps. Closed accounts stay in the archive.
 	"""
 	KEEP_ACCOUNTS
+	"""
+	What `KEEP_ACCOUNTS` keeps, and the bank connections too (unit 4):
+	each one's transactions fetched again from the start, into an empty
+	bank inbox, at once.
+	"""
+	FETCH_AGAIN
+	"""
+	What `KEEP_ACCOUNTS` keeps but the accounts a bank connection is
+	mapped to (unit 4); the connections removed.
+	"""
+	DROP_BANK_ACCOUNTS
 }
 
 """
@@ -284,9 +305,14 @@ type StartedOver {
 	"""
 	people: Int!
 	"""
-	How many accounts it kept (`KEEP_ACCOUNTS`; 0 otherwise).
+	How many accounts it kept (0 for `CLEAN_SLATE`).
 	"""
 	accounts: Int!
+	"""
+	The bank connections removed from this server, by the bank's name
+	(its item id when it has none): at Plaid, for good.
+	"""
+	removedBanks: [String!]!
 }
 
 """

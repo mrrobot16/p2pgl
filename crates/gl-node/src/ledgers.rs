@@ -486,6 +486,28 @@ impl Ledgers {
             .await
     }
 
+    /// Fetch every bank of served ledger `name` now, in the background (015
+    /// unit 4, `FETCH_AGAIN`); nothing when it isn't served with Plaid on.
+    pub(crate) async fn synchronize_banks(&self, name: &str) {
+        let found = match self.get(name).await.as_deref() {
+            Some(Served::Running { running, .. }) => {
+                running.lock().await.as_ref().and_then(|running| {
+                    Some((
+                        running.plaid.clone()?,
+                        running.schema.clone(),
+                        running.tasks(),
+                    ))
+                })
+            }
+            _ => None,
+        };
+        if let Some((plaid, schema, tasks)) = found {
+            crate::plaid_webhook::synchronize_every_bank(plaid, schema, tasks)
+                .instrument(tracing::info_span!("ledger", ledger = %name))
+                .await;
+        }
+    }
+
     /// Whether `name` is held, served or refused.
     pub(crate) async fn holds(&self, name: &str) -> bool {
         self.by_name.read().await.contains_key(name)

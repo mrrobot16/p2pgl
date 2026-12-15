@@ -277,6 +277,42 @@ pub(crate) async fn handle(
     StatusCode::OK.into_response()
 }
 
+/// Fetch every bank of `plaid`'s ledger now, each on a task of the ledger's
+/// own, as a webhook's sync does (015 unit 4, `FETCH_AGAIN`): always into the
+/// bank inbox, whatever `plaid.webhookImport` says — a bank's whole history
+/// is for a person to book, not to become entries unread. A bank whose sync
+/// is queued already goes once more.
+pub(crate) async fn synchronize_every_bank(
+    plaid: Arc<crate::plaid::PlaidService>,
+    schema: ApplicationSchema,
+    tasks: crate::ledger_runtime::Tasks,
+) {
+    let connections = match plaid.connections().await {
+        Ok(connections) => connections,
+        Err(error) => {
+            warn!(%error, "the banks to fetch again could not be read");
+            return;
+        }
+    };
+    for connection in connections {
+        let item_identifier = connection.item_identifier;
+        let Some(mut queued) = plaid.queue_webhook_synchronize(&item_identifier) else {
+            continue;
+        };
+        let (schema, import) = (schema.clone(), crate::config::WebhookImport::Inbox);
+        let work = async move {
+            loop {
+                synchronize(&schema, &item_identifier, import).await;
+                if !queued.go_again() {
+                    break;
+                }
+            }
+        };
+        let task = tokio::spawn(work.in_current_span());
+        crate::ledger_runtime::track(&tasks, task.abort_handle());
+    }
+}
+
 const SYNCHRONIZE: &str = "mutation($item: String!) { syncBank(itemId: $item) { imported alreadyImported needsReview { transactionId } stoppedBy } }";
 
 const FETCH: &str = "mutation($item: String!) { fetchBankTransactions(itemId: $item) { added updated dropped needsReview { transactionId } stoppedBy } }";

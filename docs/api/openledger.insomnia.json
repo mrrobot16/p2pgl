@@ -1202,7 +1202,7 @@
       "url": "{{ _.base_url }}/node/graphql",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"mutation StartLedgerOver($name: String!, $keep: StartOverKeep!, $confirmName: String!) { startLedgerOver(name: $name, keep: $keep, confirmName: $confirmName) { ledger { name served nodeId } archive { id kind at nodeId meshId } people accounts } }\",\"variables\":{\"name\":\"acme\",\"keep\":\"KEEP_ACCOUNTS\",\"confirmName\":\"acme\"},\"operationName\":\"StartLedgerOver\"}"
+        "text": "{\"query\":\"mutation StartLedgerOver($name: String!, $keep: StartOverKeep!, $confirmName: String!, $removeBanks: Boolean!) { startLedgerOver(name: $name, keep: $keep, confirmName: $confirmName, removeBanks: $removeBanks) { ledger { name served nodeId } archive { id kind at nodeId meshId banks } people accounts removedBanks } }\",\"variables\":{\"name\":\"acme\",\"keep\":\"KEEP_ACCOUNTS\",\"confirmName\":\"acme\",\"removeBanks\":false},\"operationName\":\"StartLedgerOver\"}"
       },
       "headers": [
         {
@@ -1227,7 +1227,7 @@
       "url": "{{ _.base_url }}/node/graphql",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"query LedgerArchives($name: String!) { ledgerArchives(name: $name) { id kind at by entries accounts people bytes nodeId meshId } }\",\"variables\":{\"name\":\"acme\"},\"operationName\":\"LedgerArchives\"}"
+        "text": "{\"query\":\"query LedgerArchives($name: String!) { ledgerArchives(name: $name) { id kind at by entries accounts people banks bytes nodeId meshId } }\",\"variables\":{\"name\":\"acme\"},\"operationName\":\"LedgerArchives\"}"
       },
       "headers": [
         {

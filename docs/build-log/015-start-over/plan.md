@@ -365,3 +365,55 @@ earliest `open` date.
 - **An account already open is skipped** when the writing runs again after
   a crash.
 - `StartedOver` answers `accounts`, the number kept (0 for `CLEAN_SLATE`).
+
+## Unit 4, decided before the unit (2026-12-14)
+
+- **Removing banks takes `removeBanks: true`** as well as `confirmName`.
+  Without it, a company with bank connections is still refused
+  `BANKS_CONNECTED`, and the refusal lists them, so a client that doesn't
+  know about banks can never remove them by accident.
+- **`FETCH_AGAIN` starts a sync of each connection at once,** in the
+  background, as `syncBank` does; the start-over answers without waiting.
+- **An archive's mappings are a `banks.json` in its folder** (0600, no
+  tokens), not secret-store entries: it goes with the archive when deleted,
+  and the bank count is listed without the store's key.
+
+## Unit 4, as built (2026-12-14)
+
+- **Banks are removed before the stop,** while the company still serves:
+  first every check, unit 3's size check included, read from the running
+  books; then each bank at Plaid and here, as `disconnectBank` does; then
+  the Plaid service is closed and the store read again. A bank connected
+  meanwhile refuses the start-over there (`BANKS_CONNECTED`), with the books
+  as they were.
+- **What becomes of the remaining connections travels in the marker** and is
+  done by `write_kept`, through the company's Plaid service, as the books are
+  written and before anything is served. A restore's mappings go back, a
+  mapping to an account the books don't have open is cleared, and the
+  cursors are forgotten for `FETCH_AGAIN` and a restore. A crash is finished
+  by the next start, and a second run changes nothing. The plan had the
+  cursors forgotten when the new books were made; this way the settings and
+  the store change in the same finished step.
+- **A mapping to an account that isn't open is cleared after every
+  start-over and restore,** not only for banks a restore's archive lacks: no
+  import may name an account the books don't have.
+- **A company with bank connections and Plaid off for it on this server is
+  refused** (`BANKS_CONNECTED`) by every start-over and restore: its banks
+  can be neither removed nor kept in line.
+- **A restore doesn't fetch at once;** each bank fetches again at its next
+  sync, as the plan says. Only `FETCH_AGAIN` fetches at once, through the
+  webhook's queue, so a webhook arriving meanwhile adds no second sync.
+- **`removedBanks`** names the banks removed: the institution's name, or the
+  item id when there is none.
+- **`FETCH_AGAIN` always fetches into the inbox** (review), whatever
+  `plaid.webhookImport` says: a bank's whole history is for a person to
+  book, not to become entries unread.
+- **A refusal after some banks were removed names them** (review): a bank
+  connected meanwhile, or a kept account grown past the limits between the
+  check and the stop, still stops the start-over, and the banks are gone for
+  good.
+- **Plaid turned off between a crash and the restart** (review): while the
+  store holds banks, the books are not served and the marker stays, so the
+  connections are brought in line once Plaid is on. A bank description that
+  doesn't open is left as it is, with a warning, and its cursors are still
+  forgotten.
