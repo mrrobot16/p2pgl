@@ -343,5 +343,131 @@
         "a_restore_the_node_refuses_changes_nothing"
       ]
     ]
+  },
+  "SO-R24-the-accounts-not-read": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "            if keeps_accounts {",
+    "new": "            if false && keeps_accounts {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_company_started_over_keeping_its_accounts_has_them_as_they_are"
+      ]
+    ]
+  },
+  "SO-R25-the-accounts-opened-today": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "date: date.format(\"%Y-%m-%d\").to_string(),",
+    "new": "date: chrono::Utc::now().date_naive().format(\"%Y-%m-%d\").to_string(),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_company_started_over_keeping_its_accounts_has_them_as_they_are"
+      ]
+    ]
+  },
+  "SO-R26-their-metadata-dropped": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "                currencies,\n                metadata: fields,",
+    "new": "                currencies,\n                metadata: fields.into_iter().take(0).collect(),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_company_started_over_keeping_its_accounts_has_them_as_they_are"
+      ]
+    ]
+  },
+  "SO-R27-closed-accounts-kept": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": ".filter(|account| accounts.is_open(account))",
+    "new": ".filter(|account| true || accounts.is_open(account))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_company_started_over_keeping_its_accounts_has_them_as_they_are"
+      ]
+    ]
+  },
+  "SO-R28-the-apps-records-not-read": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "records: read_records(service),",
+    "new": "records: read_records(service).into_iter().take(0).collect(),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "dimensions_are_kept_with_a_clean_slate_and_on_a_restore"
+      ]
+    ]
+  },
+  "SO-R29-a-record-the-books-hold-not-looked-at": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "held.iter().position(|record| record == kept)",
+    "new": "held.iter().position(|record| false && record == kept)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "dimensions_are_kept_with_a_clean_slate_and_on_a_restore"
+      ]
+    ]
+  },
+  "SO-R30-an-account-already-open-not-looked-at": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "if service.accounts().is_open(&account.account) {",
+    "new": "if false && service.accounts().is_open(&account.account) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_company_started_over_keeping_its_accounts_has_them_as_they_are"
+      ]
+    ]
+  },
+  "SO-R31-the-nodes-own-keys-kept": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "key.as_str() != ledger::access_record::ENTERED_BY",
+    "new": "true || key.as_str() != ledger::access_record::ENTERED_BY",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_company_started_over_keeping_its_accounts_has_them_as_they_are"
+      ]
+    ]
+  },
+  "SO-R32-what-is-kept-not-checked-first": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "let fits = crate::start_over::check_kept(&service, &kept);",
+    "new": "let fits = crate::start_over::check_kept(&service, &kept).or(Ok::<(), String>(()));",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_account_too_big_for_one_open_is_refused_before_anything_moves"
+      ]
+    ]
   }
 }

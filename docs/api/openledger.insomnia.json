@@ -1202,7 +1202,7 @@
       "url": "{{ _.base_url }}/node/graphql",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"mutation StartLedgerOver($name: String!, $confirmName: String!) { startLedgerOver(name: $name, keep: CLEAN_SLATE, confirmName: $confirmName) { ledger { name served nodeId } archive { id kind at nodeId meshId } people } }\",\"variables\":{\"name\":\"acme\",\"confirmName\":\"acme\"},\"operationName\":\"StartLedgerOver\"}"
+        "text": "{\"query\":\"mutation StartLedgerOver($name: String!, $keep: StartOverKeep!, $confirmName: String!) { startLedgerOver(name: $name, keep: $keep, confirmName: $confirmName) { ledger { name served nodeId } archive { id kind at nodeId meshId } people accounts } }\",\"variables\":{\"name\":\"acme\",\"keep\":\"KEEP_ACCOUNTS\",\"confirmName\":\"acme\"},\"operationName\":\"StartLedgerOver\"}"
       },
       "headers": [
         {

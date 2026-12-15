@@ -55,6 +55,45 @@ pub(crate) struct Kept {
     pub people: Vec<KeptPerson>,
     pub label: Option<String>,
     pub fiscal_year_start: Option<String>,
+    /// The accounts kept (unit 3, `KEEP_ACCOUNTS`): none otherwise, and none
+    /// on a restore, whose books have their own.
+    #[serde(default)]
+    pub accounts: Vec<KeptAccount>,
+    /// The UI's records that are company settings ([`KEPT_RECORD_TYPES`]),
+    /// in the order the UI lists them.
+    #[serde(default)]
+    pub records: Vec<KeptRecord>,
+}
+
+/// The UI's record types that are company settings, kept with every option
+/// (unit 3, from the UI session, 2026-12-14): its dimensions and their
+/// values. Reconciliations, cleared marks and recurring occurrences are tied
+/// to old entries and stay in the archive.
+pub(crate) const KEPT_RECORD_TYPES: [&str; 2] = ["ui-dimension", "ui-dimension-value"];
+
+/// An account kept as it is: one `open` on the date of its earliest, with
+/// the currencies of them all (empty: any) and its current metadata.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KeptAccount {
+    pub account: String,
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    pub currencies: Vec<String>,
+    pub metadata: Metadata,
+}
+
+/// One of the UI's records kept: written again as it was — its date, type,
+/// description, `ui-` keys and who wrote it — with a fresh `record` nonce.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KeptRecord {
+    pub record_type: String,
+    pub description: String,
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    /// Its `ui-` keys, and `by`.
+    pub fields: Metadata,
 }
 
 /// One person's current grant. No `Debug`: it holds a key's hash.
@@ -180,7 +219,148 @@ pub(crate) fn read_kept(service: &LedgerService, admin_nodes: Option<&HashSet<St
             .collect(),
         label: crate::company_label::current(dag.label_records()),
         fiscal_year_start: crate::fiscal_year::current(dag.fiscal_year_records()),
+        accounts: Vec::new(),
+        records: read_records(service),
     }
+}
+
+/// The UI's records of [`KEPT_RECORD_TYPES`] in `service`'s books, in the
+/// order `records(type:)` lists them: lamport, then content id.
+fn read_records(service: &LedgerService) -> Vec<KeptRecord> {
+    let mut found: Vec<(u64, &str, &ledger::model::Event)> = service
+        .dag()
+        .ui_records()
+        .filter_map(|(identifier, directive)| match directive {
+            ledger::model::Directive::Event(event)
+                if KEPT_RECORD_TYPES.contains(&event.event_type.as_str()) =>
+            {
+                let lamport = event
+                    .metadata
+                    .get("openledger-lamport")
+                    .and_then(|lamport| lamport.parse().ok())
+                    .unwrap_or(0);
+                Some((lamport, identifier, event))
+            }
+            _ => None,
+        })
+        .collect();
+    found.sort_by(|first, second| (first.0, first.1).cmp(&(second.0, second.1)));
+    found
+        .into_iter()
+        .map(|(_, _, event)| KeptRecord {
+            record_type: event.event_type.clone(),
+            description: event.description.clone(),
+            date: event.date.format("%Y-%m-%d").to_string(),
+            fields: event
+                .metadata
+                .iter()
+                .filter(|(key, _)| {
+                    key.starts_with(ledger::ui_record::UI_RECORD_PREFIX) || key.as_str() == "by"
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        })
+        .collect()
+}
+
+/// The accounts open in `service`'s books, each as one `open`: dated its
+/// earliest, with the currencies of all its `open`s (empty: any), and its
+/// current metadata (`account_metadata::current`) but for the keys the node
+/// writes itself, `entered-by` among them. A closed account stays in the
+/// archive.
+pub(crate) fn read_accounts(service: &LedgerService) -> Vec<KeptAccount> {
+    let accounts = service.accounts();
+    let metadata = crate::account_metadata::current(service.dag().account_metadata_records());
+    let names: std::collections::BTreeSet<&str> = service
+        .current_directives()
+        .into_iter()
+        .filter_map(|directive| match directive {
+            ledger::model::Directive::Open(open) => Some(open.account.as_str()),
+            _ => None,
+        })
+        .filter(|account| accounts.is_open(account))
+        .collect();
+    names
+        .into_iter()
+        .filter_map(|account| {
+            let (date, _) = accounts.first_opening(account)?;
+            let mut currencies = accounts.currencies(account).unwrap_or_default();
+            currencies.sort();
+            let fields: Metadata = metadata
+                .get(account)
+                .into_iter()
+                .flatten()
+                .filter(|(key, _)| {
+                    key.as_str() != ledger::access_record::ENTERED_BY
+                        && !ledger::corrections::NODE_KEYS.contains(&key.as_str())
+                        && !key.starts_with("openledger-")
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            Some(KeptAccount {
+                account: account.to_owned(),
+                date: date.format("%Y-%m-%d").to_string(),
+                currencies,
+                metadata: fields,
+            })
+        })
+        .collect()
+}
+
+/// Whether each account and record in `kept` can be written into the new
+/// books as [`write_kept`] writes it — one `open` per account, one event per
+/// record, stamped as `service` stamps — held to the size rules every write
+/// is. An account's metadata is the sum of all its records and its
+/// currencies those of all its `open`s, so one `open` can be over a limit
+/// that none of them was; written, it would be refused, and the company
+/// would stay unserved until the marker was taken away by hand. Checked
+/// before anything moves, so a refusal changes nothing.
+pub(crate) fn check_kept(service: &LedgerService, kept: &Kept) -> Result<(), String> {
+    let stamps_format = service.stamps_format();
+    let fits = |directive: &ledger::model::Directive| {
+        ledger::service::validate_body_strings(directive)?;
+        ledger::service::enforce_resource_limits_as_stamped(directive, stamps_format)?;
+        ledger::service::enforce_economic_bean_limit(directive)
+    };
+    let day = |text: &str| {
+        chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+            .map_err(|error| format!("a kept date, {text}: {error}"))
+    };
+    for account in &kept.accounts {
+        let open = ledger::model::Directive::Open(ledger::model::Open {
+            date: day(&account.date)?,
+            account: account.account.clone(),
+            currencies: account.currencies.clone(),
+            metadata: account.metadata.clone(),
+        });
+        fits(&open).map_err(|error| {
+            format!(
+                "account {} can't be opened again in one `open` ({error}); start over with \
+                 CLEAN_SLATE, or take keys off the account first",
+                account.account
+            )
+        })?;
+    }
+    for record in &kept.records {
+        let mut fields = record.fields.clone();
+        fields.insert(
+            ledger::access_record::ACCESS_RECORD_NONCE.to_owned(),
+            crate::access_list::new_record_nonce(),
+        );
+        let event = ledger::model::Directive::Event(ledger::model::Event {
+            date: day(&record.date)?,
+            event_type: record.record_type.clone(),
+            description: record.description.clone(),
+            metadata: fields,
+        });
+        fits(&event).map_err(|error| {
+            format!(
+                "the app's {} record \"{}\" can't be written again ({error})",
+                record.record_type, record.description
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// The new books' `ledger.json`, from the current one (`text`): a new mesh —
@@ -375,6 +555,9 @@ pub(crate) fn finish_files(folder: &Path) -> Result<(), String> {
 /// so their key works on these books; anyone the books hold who isn't kept
 /// is revoked — on a restore, someone removed since the start-over, whose
 /// key must not work again (on books started over there is no one else).
+/// Then the accounts kept, each opened on its earliest date (unit 3), and
+/// the UI's records that are company settings, in their order; one the books
+/// already hold as it is isn't written twice.
 pub(crate) async fn write_kept(
     ledger_path: &Path,
     ledger: &SharedLedger,
@@ -470,6 +653,48 @@ pub(crate) async fn write_kept(
         service
             .record_fiscal_year_event_staged(today, start, fields, sign)
             .map_err(|error| format!("writing the fiscal year start again: {error}"))?;
+    }
+    let day = |text: &str| {
+        chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+            .map_err(|error| format!("a kept date, {text}: {error}"))
+    };
+    for account in &marker.kept.accounts {
+        if service.accounts().is_open(&account.account) {
+            continue;
+        }
+        service
+            .open_account_staged_by(
+                account.account.clone(),
+                day(&account.date)?,
+                account.currencies.clone(),
+                account.metadata.clone(),
+                None,
+                sign,
+            )
+            .map_err(|error| format!("opening {} again: {error}", account.account))?;
+    }
+    // A record the books already hold as it is — on a restore, the
+    // archive's own; after a crash, one this wrote — isn't written twice.
+    let mut held = written.records;
+    for kept in &marker.kept.records {
+        if let Some(position) = held.iter().position(|record| record == kept) {
+            held.remove(position);
+            continue;
+        }
+        let mut fields = kept.fields.clone();
+        fields.insert(
+            ledger::access_record::ACCESS_RECORD_NONCE.to_owned(),
+            crate::access_list::new_record_nonce(),
+        );
+        service
+            .record_ui_event_staged(
+                day(&kept.date)?,
+                &kept.record_type,
+                &kept.description,
+                fields,
+                sign,
+            )
+            .map_err(|error| format!("writing a {} record again: {error}", kept.record_type))?;
     }
     let (service, pending, permit) = prepare_or_recover(ledger, service, false, permit)
         .await

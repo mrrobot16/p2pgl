@@ -314,3 +314,54 @@ archive's file as it is, operator key only.
   README says so.
 - The relay staying (*Starting over*, above) is true of a start-over. A
   restore takes the archive's relay with its mesh.
+
+## Unit 3, decided before the unit (2026-12-14)
+
+The UI session's list (2026-12-14): of the UI's records, `ui-dimension` and
+`ui-dimension-value` are company settings; reconciliations, cleared marks
+and recurring occurrences are tied to old entries and stay in the archive.
+The UI writes none of them yet. Its account metadata is `ui-id`, `ui-type`,
+`ui-detail-type`, `ui-name`, `ui-description` and `ui-cash-flow`, and it
+opens income and expense accounts on 1970-01-01, so a kept account keeps its
+earliest `open` date.
+
+- **Dimension records are kept with every option,** `CLEAN_SLATE` too, like
+  the label: they say how entries are tagged, not what the books hold.
+- **On a restore, the company's current dimension records are written into
+  the restored books** when those lack them; the archive's own stay too.
+- Recurring templates and people's screen settings are decided when they
+  are designed.
+
+## Unit 3, as built (2026-12-14)
+
+- **`KEEP_ACCOUNTS` writes one `open` per account open now,** read after
+  the company has stopped, with the people. Its date is the account's
+  earliest `open`, and its currencies are those of all its `open`s, sorted
+  (none: any). Its metadata is the account's current metadata (an
+  `updateAccount` since the `open` included). The node's own keys
+  (`entered-by`, the correction keys, `openledger-`) are left out. This
+  server writes the `open`s as the operator, with no `entered-by`. A closed
+  account isn't kept.
+- **What is kept is checked before anything moves** (review). An account's
+  metadata adds up across its records, and its currencies across its
+  `open`s. So one `open` can be over the 100-key or 64-currency limit that
+  none of them was, and so can an app record a v1 server wrote once this
+  server stamps its format. Written, it would be refused, and the company
+  would stay unserved until the marker was taken away. `check_kept` runs
+  each write's size rules once the company has stopped. A refusal
+  (`INVALID_INPUT`, naming the account or record) serves the company again
+  on its own books. Splitting an `open` was rejected: no write puts a
+  second `open` with other currencies on the same date, and the UI writes
+  six keys an account.
+
+- **The kept records keep their `by`,** their date, description and `ui-`
+  fields. Only the `record` nonce is new, and this server signs them, as it
+  does the people.
+- **Records are carried by every start-over and every restore,** through
+  the marker. The writing skips a kept record the books already hold with
+  the same type, description, date and fields, one for one. On a restore
+  that is the archive's own; after a crash, one already written. The
+  archive's records that aren't current stay: the books are append-only.
+- **An account already open is skipped** when the writing runs again after
+  a crash.
+- `StartedOver` answers `accounts`, the number kept (0 for `CLEAN_SLATE`).

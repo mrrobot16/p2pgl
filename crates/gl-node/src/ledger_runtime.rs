@@ -715,7 +715,8 @@ async fn start_ledger(
     }
 
     // 015: books started over are given what the company keeps — its people,
-    // label and fiscal year start — as this server, before anything is
+    // label, fiscal year start, the app's dimensions and, if kept, its
+    // accounts — as this server, before anything is
     // served and before any task is spawned (003: a ledger is refused before
     // it has anything running). Until they are, the company is not served:
     // no one could sign in.
@@ -727,7 +728,8 @@ async fn start_ledger(
     )
     .await
     {
-        error!(%error, "the books started over do not hold the company's people yet; this ledger is not served");
+        error!(%error, "the books started over do not hold what the company keeps yet (its people, settings, dimensions or accounts); this ledger is not served");
+
         return Err(StartFailed);
     }
 

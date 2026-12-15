@@ -255,10 +255,16 @@ What a company keeps when its books start over (015).
 """
 enum StartOverKeep {
 	"""
-	No accounts and no entries: the company keeps its people, its label
-	and its fiscal year start.
+	No accounts and no entries: the company keeps its people, its label,
+	its fiscal year start and the app's settings records (dimensions).
 	"""
 	CLEAN_SLATE
+	"""
+	No entries; the accounts open now kept as they are — each opened on
+	its earliest date, with its currencies and metadata — and all a clean
+	slate keeps. Closed accounts stay in the archive.
+	"""
+	KEEP_ACCOUNTS
 }
 
 """
@@ -277,6 +283,10 @@ type StartedOver {
 	How many people it kept, each with their key.
 	"""
 	people: Int!
+	"""
+	How many accounts it kept (`KEEP_ACCOUNTS`; 0 otherwise).
+	"""
+	accounts: Int!
 }
 
 """

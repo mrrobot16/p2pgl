@@ -2442,20 +2442,31 @@ OPERATIONS, *The node endpoint in a browser*).
 
 #### Starting a company over (`startLedgerOver`)
 
-The operator can start a company's books over: the company gets empty books
-and keeps its people, label and fiscal year. Nothing is deleted. The old
-books are archived in the company's folder, to restore later. On the node
-endpoint:
+The operator can start a company's books over: the company gets books with
+no entries and keeps its people, label and fiscal year. Nothing is deleted.
+The old books are archived in the company's folder, to restore later. On the
+node endpoint:
 
 ```graphql
 mutation {
-  startLedgerOver(name: "acme", keep: CLEAN_SLATE, confirmName: "acme") {
+  startLedgerOver(name: "acme", keep: KEEP_ACCOUNTS, confirmName: "acme") {
     ledger { name served nodeId }
     archive { id kind at nodeId meshId }
     people
+    accounts
   }
 }
 ```
+
+- **`keep`** says what the new books start with:
+  - `CLEAN_SLATE`: no accounts and no entries.
+  - `KEEP_ACCOUNTS`: no entries, and **each account open now, as it is**:
+    opened on its earliest `open` date (the app's `1970-01-01` too), with
+    all its currencies, and with its metadata as it stands now, the app's
+    `ui-` keys included. The node's own keys, such as who entered it
+    (`entered-by`), aren't copied: this server writes the `open`s, as the
+    operator. A closed account stays in the archive. `accounts` is how many
+    were written.
 
 - **`confirmName` must be the company's name** (`NAME_MISMATCH`), so a
   typo or a wrong company does nothing.
@@ -2467,6 +2478,10 @@ mutation {
   They are read once the company has stopped, so a change made a moment
   before is in. A revoke made on another server and not yet received here
   isn't: revoke that person again on the new books.
+- **The app's dimensions are kept** with either option: its
+  `ui-dimension` and `ui-dimension-value` records, in their order, with
+  their date, description and `ui-` fields, and the `by` they were written
+  with. Other app records, such as reconciliations, stay in the archive.
 - **What goes into the archive:** the `.bean` (its journal folded in first),
   the bank inbox, the node key and `ledger.json` as it was. They go to
   **`ledgersDir/<name>/archives/<UTC time>-<kind>/`**, with an
@@ -2495,6 +2510,12 @@ mutation {
   - `INVALID_INPUT` or `LEDGER_CONFLICT`: the company's `ledger.json`
     doesn't load, or the new books' settings would conflict with another
     company's.
+  - `INVALID_INPUT`: a kept account or app record too big to write again
+    as one entry, named in the message. An account's metadata is its
+    `open`'s and every `updateAccount`'s together, and one `open` holds up
+    to 100 keys and 64 currencies. The company stops for a moment and is
+    served again on its own books.
+
 - **`START_FAILED`, `MOVE_FAILED`:** the company stopped and isn't served
   again; the node's log says why.
 
@@ -2533,7 +2554,9 @@ mutation {
     changed since the start-over is written into the restored books, with
     their user id and key. **Anyone in the archive who isn't a current
     person is revoked**, so a person removed since can't get back in. The
-    label and fiscal year start are the current ones.
+    label and fiscal year start are the current ones, and so are the app's
+    dimensions: a dimension or value added since the start-over is written
+    into the restored books; one they already hold is not written twice.
   - **Then the old mesh catches up.** The company's other servers that
     stayed on the old books send what they wrote since the start-over, and
     it counts: a person they revoked stays revoked for good, and a person
@@ -2563,8 +2586,8 @@ mutation {
   company's name. It is refused while a start-over or restore is
   unfinished.
 
-The other `keep` options and the CLI's `openledger company start-over`
-come in later units of build-log 015.
+The bank options and the CLI's `openledger company start-over` come in
+later units of build-log 015.
 
 #### Naming a company's servers (`setPeerDetails`)
 

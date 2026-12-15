@@ -43,6 +43,18 @@ break compatibility.
     and people, and its size on disk.
 
   README, *Restoring, downloading and deleting an archive*.
+- **Starting over with the accounts kept** (015, unit 3):
+  - `startLedgerOver(…, keep: KEEP_ACCOUNTS, …)` gives the company books
+    with no entries and each account open now, as it is: its earliest open
+    date, its currencies and its current metadata. Closed accounts stay in
+    the archive. The answer's `accounts` says how many were kept. An account
+    too big to write again as one `open` is refused by name
+    (`INVALID_INPUT`), with nothing changed.
+  - Every start-over now keeps the app's dimensions (`ui-dimension` and
+    `ui-dimension-value` records), and a restore writes the current ones
+    into the restored books.
+
+  README, *Starting a company over*.
 
 ## [0.10.0] — 2026-12-12
 

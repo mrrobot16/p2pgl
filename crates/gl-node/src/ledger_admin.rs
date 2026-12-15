@@ -154,9 +154,13 @@ pub(crate) struct AcceptedLedger {
 /// What a company keeps when its books start over (015).
 #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StartOverKeep {
-    /// No accounts and no entries: the company keeps its people, its label
-    /// and its fiscal year start.
+    /// No accounts and no entries: the company keeps its people, its label,
+    /// its fiscal year start and the app's settings records (dimensions).
     CleanSlate,
+    /// No entries; the accounts open now kept as they are — each opened on
+    /// its earliest date, with its currencies and metadata — and all a clean
+    /// slate keeps. Closed accounts stay in the archive.
+    KeepAccounts,
 }
 
 impl StartOverKeep {
@@ -164,8 +168,21 @@ impl StartOverKeep {
     fn as_archive_kind(self) -> &'static str {
         match self {
             StartOverKeep::CleanSlate => "clean-slate",
+            StartOverKeep::KeepAccounts => "keep-accounts",
         }
     }
+
+    /// Whether the accounts open now are kept.
+    fn keeps_accounts(self) -> bool {
+        matches!(self, StartOverKeep::KeepAccounts)
+    }
+}
+
+/// How a company's books are replaced: started over, or an archive put back.
+#[derive(Clone, Copy)]
+enum Replacement<'a> {
+    StartOver(StartOverKeep),
+    Restore(&'a str),
 }
 
 /// One of a company's archived books (015).
@@ -263,6 +280,17 @@ pub(crate) struct StartedOver {
     pub archive: LedgerArchive,
     /// How many people it kept, each with their key.
     pub people: usize,
+    /// How many accounts it kept (`KEEP_ACCOUNTS`; 0 otherwise).
+    pub accounts: usize,
+}
+
+/// What [`NodeAdmin::replace_books`] did: the company served again, the
+/// archive made, and how many people and accounts it kept.
+struct Replacing {
+    ledger: LedgerInformation,
+    archive: LedgerArchive,
+    people: usize,
+    accounts: usize,
 }
 
 /// What this server now calls a company's peer (011 unit 15).
@@ -818,22 +846,24 @@ impl NodeAdmin {
         ))
     }
 
-    /// Archive company `name`'s books as `kind` and start it on new ones
-    /// with `settings` (015): empty books, or with `restore`, that archive's
-    /// books put back. What the company keeps — and the counts of the books
-    /// archived — is read once it has stopped: a revoke or grant in flight,
-    /// or one a peer sent in its last moments, is in by then, and nothing
-    /// writes any more. Its folder and the archive's id, the company served
-    /// again, the archive made, and how many people it kept.
+    /// Archive company `name`'s books and start it on new ones with
+    /// `settings` (015), as `how` says: started over (empty books, or its
+    /// accounts kept), or an archive's books put back. What the company keeps
+    /// — and the counts of the books archived — is read once it has stopped:
+    /// a revoke or grant in flight, or one a peer sent in its last moments, is
+    /// in by then, and nothing writes any more.
     async fn replace_books(
         &self,
         name: &str,
         folder: &Path,
         replaced: Replaced,
         settings: String,
-        kind: &str,
-        restore: Option<&str>,
-    ) -> Result<(LedgerInformation, LedgerArchive, usize), Refusal> {
+        how: Replacement<'_>,
+    ) -> Result<Replacing, Refusal> {
+        let (kind, restore, keeps_accounts) = match how {
+            Replacement::StartOver(keep) => (keep.as_archive_kind(), None, keep.keeps_accounts()),
+            Replacement::Restore(archive) => ("restore", Some(archive), false),
+        };
         let Replaced {
             books,
             configuration,
@@ -849,14 +879,25 @@ impl NodeAdmin {
             .ok()
             .flatten()
             .map(|nodes| nodes.into_iter().collect::<std::collections::HashSet<_>>());
-        let (kept, counts) = {
+        let (kept, counts, fits) = {
             let service = books.read().await;
+            let mut kept = crate::start_over::read_kept(&service, admin_nodes.as_ref());
+            if keeps_accounts {
+                kept.accounts = crate::start_over::read_accounts(&service);
+            }
+            let fits = crate::start_over::check_kept(&service, &kept);
             (
-                crate::start_over::read_kept(&service, admin_nodes.as_ref()),
+                kept,
                 crate::start_over::count(&service, admin_nodes.as_ref()),
+                fits,
             )
         };
         drop(books);
+        if let Err(message) = fits {
+            // Nothing has moved: the company starts again on its own books.
+            self.start_again(name, folder).await?;
+            return Err(refused("INVALID_INPUT", message));
+        }
         let information = crate::start_over::ArchiveInformation {
             kind: kind.to_owned(),
             at: at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -865,7 +906,7 @@ impl NodeAdmin {
             by: Some("operator".to_owned()),
             counts: Some(counts),
         };
-        let people = kept.people.len();
+        let (people, accounts) = (kept.people.len(), kept.accounts.len());
         let begun = {
             let (folder, archive, information, restore) = (
                 folder.to_path_buf(),
@@ -901,11 +942,12 @@ impl NodeAdmin {
         let bytes = crate::start_over::archive_folder(folder, &archive)
             .map_or(0, |path| crate::start_over::archive_size(&path));
         let ledger = self.start_again(name, folder).await?;
-        Ok((
+        Ok(Replacing {
             ledger,
-            LedgerArchive::of(archive, information, bytes),
+            archive: LedgerArchive::of(archive, information, bytes),
             people,
-        ))
+            accounts,
+        })
     }
 
     /// Start company `name`'s books over (015): archive them, and start it on
@@ -926,20 +968,25 @@ impl NodeAdmin {
             .map_err(|message| refused("INVALID_INPUT", message))?;
         self.check_settings(name, &settings).await?;
         self.refuse_with_banks(name, &folder, "changed").await?;
-        let (ledger, archive, people) = self
+        let Replacing {
+            ledger,
+            archive,
+            people,
+            accounts,
+        } = self
             .replace_books(
                 name,
                 &folder,
                 replaced,
                 settings,
-                keep.as_archive_kind(),
-                None,
+                Replacement::StartOver(keep),
             )
             .await?;
         Ok(StartedOver {
             ledger,
             archive,
             people,
+            accounts,
         })
     }
 
@@ -1023,8 +1070,19 @@ impl NodeAdmin {
             information,
             crate::start_over::archive_size(&path),
         );
-        let (ledger, replaced_archive, people) = self
-            .replace_books(name, &folder, replaced, settings, "restore", Some(archive))
+        let Replacing {
+            ledger,
+            archive: replaced_archive,
+            people,
+            ..
+        } = self
+            .replace_books(
+                name,
+                &folder,
+                replaced,
+                settings,
+                Replacement::Restore(archive),
+            )
             .await?;
         Ok(RestoredArchive {
             ledger,
@@ -3220,6 +3278,285 @@ mod tests {
         )
         .await;
         assert_eq!(code(&gone), Some("NO_SUCH_ARCHIVE"), "{gone}");
+        node.admin.stop_all().await;
+    }
+
+    const KEEP_ACCOUNTS: &str = "mutation($name: String!, $confirm: String!) { startLedgerOver(name: $name, keep: KEEP_ACCOUNTS, confirmName: $confirm) { archive { id kind accounts entries } people accounts } }";
+    const ACCOUNTS: &str =
+        "{ accounts { name openedOn closedOn currencies metadata { key value } } }";
+
+    /// Run each of `changes` on `acme` with the operator key.
+    async fn acme_changes(node: &Node, changes: &[&str]) {
+        for change in changes {
+            let (_, body) = company_query(node, "acme", OPERATOR, change).await;
+            assert!(body["errors"].is_null(), "{change}: {body}");
+        }
+    }
+
+    /// The UI's records of `record_type` in `acme`: each one's date,
+    /// description, `by` and `ui-label`.
+    async fn acme_records(node: &Node, record_type: &str) -> Vec<Value> {
+        let (_, body) = company_query(
+            node,
+            "acme",
+            OPERATOR,
+            &format!(
+                r#"{{ records(type: "{record_type}") {{ date description metadata {{ key value }} }} }}"#
+            ),
+        )
+        .await;
+        body["data"]["records"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{body}"))
+            .iter()
+            .map(|record| {
+                let key = |name: &str| {
+                    record["metadata"]
+                        .as_array()
+                        .expect("metadata")
+                        .iter()
+                        .find(|entry| entry["key"] == name)
+                        .map_or(Value::Null, |entry| entry["value"].clone())
+                };
+                json!({
+                    "date": record["date"],
+                    "description": record["description"],
+                    "by": key("by"),
+                    "label": key("ui-label"),
+                })
+            })
+            .collect()
+    }
+
+    /// How many times `text` is in `acme`'s `.bean`.
+    fn in_acme_books(node: &Node, text: &str) -> usize {
+        std::fs::read_to_string(node.ledgers_directory().join("acme/ledger.bean"))
+            .expect("the books")
+            .matches(text)
+            .count()
+    }
+
+    /// 015 unit 3: `KEEP_ACCOUNTS` keeps each account open now as it is —
+    /// opened on its earliest date (the UI's 1970-01-01 included), with all
+    /// its currencies and its metadata as it stands, an `updateAccount` since
+    /// the `open` included and the node's `entered-by` left out — on books
+    /// with no entries; a closed account stays in the archive, and so does
+    /// a record of the UI's that is not a company setting. Finished a second
+    /// time, it opens nothing twice.
+    ///
+    /// Bug-catch: SO-R24 (the accounts not read) keeps none; SO-R25 (the
+    /// accounts opened today) refuses every older bank transaction the UI
+    /// posts to them; SO-R26 (their metadata dropped) loses the UI's names
+    /// and types; SO-R27 (closed accounts kept) opens what the company
+    /// closed; SO-R30 (an account already open not looked at) fails a second
+    /// finish; SO-R31 (the node's own keys kept) fails the first, for an
+    /// account a person opened: in both the company isn't served.
+    #[tokio::test]
+    async fn a_company_started_over_keeping_its_accounts_has_them_as_they_are() {
+        let node = node().await;
+        let (_, (_, ana_key), _) = acme_with_people(&node).await;
+        acme_changes(
+            &node,
+            &[
+                r#"mutation { openAccount(name: "Expenses:Fees", date: "1970-01-01", currencies: ["USD", "EUR"], metadata: [{ key: "ui-name", value: "Bank fees" }, { key: "ui-type", value: "Expense" }]) }"#,
+                r#"mutation { openAccount(name: "Equity:Opening", date: "2026-01-01") }"#,
+                r#"mutation { updateAccount(name: "Assets:Bank", metadata: [{ key: "ui-name", value: "Checking" }, { key: "ui-cash-flow", value: "operating" }]) }"#,
+                r#"mutation { openAccount(name: "Assets:Old", date: "2025-01-01") }"#,
+                r#"mutation { closeAccount(name: "Assets:Old", date: "2025-06-30") }"#,
+                r#"mutation { appendTransaction(input: { date: "2026-01-02", narration: "opening", postings: [
+                    { account: "Assets:Bank", amount: { number: "100", currency: "USD" } },
+                    { account: "Equity:Opening" }] }) { txid } }"#,
+                r#"mutation { writeRecord(type: "ui-reconciliation", description: "Assets:Bank 2026-01") { id } }"#,
+            ],
+        )
+        .await;
+        // Opened by Ana, with her `entered-by`.
+        let (_, opened) = company_query(
+            &node,
+            "acme",
+            &ana_key,
+            r#"mutation { openAccount(name: "Income:Sales", date: "2026-01-01") }"#,
+        )
+        .await;
+        assert!(opened["errors"].is_null(), "{opened}");
+
+        let started = node_query(
+            &node.application,
+            KEEP_ACCOUNTS,
+            json!({ "name": "acme", "confirm": "acme" }),
+        )
+        .await;
+        let answer = &started["data"]["startLedgerOver"];
+        assert_eq!(answer["accounts"], 4, "{started}");
+        assert_eq!(answer["people"], 1, "{started}");
+        assert_eq!(answer["archive"]["kind"], "keep-accounts", "{started}");
+        assert_eq!(
+            [
+                &answer["archive"]["accounts"],
+                &answer["archive"]["entries"]
+            ],
+            [&json!(4), &json!(1)]
+        );
+        let kept = json!([
+            { "name": "Assets:Bank", "openedOn": "2026-01-01", "closedOn": null, "currencies": [],
+              "metadata": [{ "key": "ui-cash-flow", "value": "operating" }, { "key": "ui-name", "value": "Checking" }] },
+            { "name": "Equity:Opening", "openedOn": "2026-01-01", "closedOn": null, "currencies": [], "metadata": [] },
+            { "name": "Expenses:Fees", "openedOn": "1970-01-01", "closedOn": null, "currencies": ["EUR", "USD"],
+              "metadata": [{ "key": "ui-name", "value": "Bank fees" }, { "key": "ui-type", "value": "Expense" }] },
+            { "name": "Income:Sales", "openedOn": "2026-01-01", "closedOn": null, "currencies": [], "metadata": [] },
+        ]);
+        let (_, accounts) = company_query(&node, "acme", OPERATOR, ACCOUNTS).await;
+        assert_eq!(accounts["data"]["accounts"], kept, "{accounts}");
+        assert_eq!(in_acme_books(&node, "\"opening\""), 0, "no entries");
+        assert!(acme_records(&node, "ui-reconciliation").await.is_empty());
+        let (status, _) = as_ana(&node, &ana_key).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Finished again, as after a crash between the commit and the
+        // marker's removal: nothing is opened twice.
+        let folder = node.ledgers_directory().join("acme");
+        let (books, _, _) = node.ledgers.books_of("acme").await.expect("served");
+        let again = {
+            let service = books.read().await;
+            let mut again = crate::start_over::read_kept(&service, None);
+            again.accounts = crate::start_over::read_accounts(&service);
+            again
+        };
+        drop(books);
+        crate::start_over::begin_writing_again(&folder, again).expect("the marker back");
+        let restarted = restart(&node.application, "acme").await;
+        assert_eq!(
+            restarted["data"]["restartLedger"]["served"], true,
+            "{restarted}"
+        );
+        assert_eq!(in_acme_books(&node, "open Expenses:Fees"), 1);
+        let (_, accounts) = company_query(&node, "acme", OPERATOR, ACCOUNTS).await;
+        assert_eq!(accounts["data"]["accounts"], kept, "{accounts}");
+        node.admin.stop_all().await;
+    }
+
+    /// 015 unit 3's review: an account whose metadata, `open` and
+    /// `updateAccount`s together, is more than one `open` may hold is
+    /// refused for `KEEP_ACCOUNTS` before anything moves — named, the
+    /// company served again on its books, no archive and no marker — and a
+    /// clean slate still works.
+    ///
+    /// Bug-catch: SO-R32 (what is kept not checked first) archives the books
+    /// and leaves the company unserved at every restart, the `open` refused.
+    #[tokio::test]
+    async fn an_account_too_big_for_one_open_is_refused_before_anything_moves() {
+        let node = node().await;
+        acme_with_people(&node).await;
+        let keys = |from: usize| {
+            (from..from + 60)
+                .map(|number| format!(r#"{{ key: "ui-key-{number}", value: "x" }}"#))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        acme_changes(
+            &node,
+            &[
+                &format!(
+                    r#"mutation {{ openAccount(name: "Expenses:Fees", date: "2026-01-01", metadata: [{}]) }}"#,
+                    keys(0)
+                ),
+                &format!(
+                    r#"mutation {{ updateAccount(name: "Expenses:Fees", metadata: [{}]) }}"#,
+                    keys(60)
+                ),
+            ],
+        )
+        .await;
+
+        let refused = node_query(
+            &node.application,
+            KEEP_ACCOUNTS,
+            json!({ "name": "acme", "confirm": "acme" }),
+        )
+        .await;
+        assert_eq!(code(&refused), Some("INVALID_INPUT"), "{refused}");
+        assert!(
+            refused.to_string().contains("Expenses:Fees"),
+            "names the account: {refused}"
+        );
+        let folder = node.ledgers_directory().join("acme");
+        assert!(!folder.join(crate::start_over::MARKER_FILE).exists());
+        assert!(archive_identifiers(&node).await.is_empty());
+        let (_, accounts) = company_query(&node, "acme", OPERATOR, ACCOUNTS).await;
+        assert_eq!(
+            accounts["data"]["accounts"].as_array().map(Vec::len),
+            Some(2),
+            "its own books, served: {accounts}"
+        );
+
+        let (archive, _) = start_acme_over(&node).await;
+        assert!(!archive.is_empty());
+        node.admin.stop_all().await;
+    }
+
+    /// 015 unit 3: the UI's dimensions and their values are company
+    /// settings: a clean slate keeps them, in their order, as they were;
+    /// and a restore writes into the archive's books the ones the company
+    /// has now that those lack — a value added since — without writing
+    /// twice the ones they hold.
+    ///
+    /// Bug-catch: SO-R28 (the UI's records not read) starts the company with
+    /// no dimensions; SO-R29 (a record the books hold not looked at) writes
+    /// each kept dimension twice into the restored books.
+    #[tokio::test]
+    async fn dimensions_are_kept_with_a_clean_slate_and_on_a_restore() {
+        let node = node().await;
+        acme_with_people(&node).await;
+        acme_changes(
+            &node,
+            &[
+                r#"mutation { writeRecord(type: "ui-dimension", description: "project", date: "2026-01-01", metadata: [{ key: "ui-label", value: "Project" }]) { id } }"#,
+                r#"mutation { writeRecord(type: "ui-dimension-value", description: "project P-104", date: "2026-01-02", metadata: [{ key: "ui-label", value: "Kitchen remodel" }]) { id } }"#,
+            ],
+        )
+        .await;
+        let dimension = json!({ "date": "2026-01-01", "description": "project", "by": "operator", "label": "Project" });
+        let kitchen = json!({ "date": "2026-01-02", "description": "project P-104", "by": "operator", "label": "Kitchen remodel" });
+        let (archive, _) = start_acme_over(&node).await;
+        let (_, accounts) = company_query(&node, "acme", OPERATOR, ACCOUNTS).await;
+        assert_eq!(accounts["data"]["accounts"], json!([]), "a clean slate");
+        assert_eq!(
+            acme_records(&node, "ui-dimension").await,
+            vec![dimension.clone()]
+        );
+        assert_eq!(
+            acme_records(&node, "ui-dimension-value").await,
+            vec![kitchen.clone()]
+        );
+
+        acme_changes(
+            &node,
+            &[r#"mutation { writeRecord(type: "ui-dimension-value", description: "project P-200", date: "2026-02-01", metadata: [{ key: "ui-label", value: "Garage" }]) { id } }"#],
+        )
+        .await;
+        let restored = node_query(
+            &node.application,
+            RESTORE,
+            json!({ "name": "acme", "archive": archive, "confirm": "acme" }),
+        )
+        .await;
+        assert_eq!(
+            restored["data"]["restoreLedgerArchive"]["ledger"]["served"], true,
+            "{restored}"
+        );
+        assert_eq!(acme_records(&node, "ui-dimension").await, vec![dimension]);
+        assert_eq!(
+            acme_records(&node, "ui-dimension-value").await,
+            vec![
+                kitchen,
+                json!({ "date": "2026-02-01", "description": "project P-200", "by": "operator", "label": "Garage" }),
+            ]
+        );
+        let (_, accounts) = company_query(&node, "acme", OPERATOR, ACCOUNTS).await;
+        assert_eq!(
+            accounts["data"]["accounts"][0]["name"], "Assets:Bank",
+            "the archive's books: {accounts}"
+        );
         node.admin.stop_all().await;
     }
 

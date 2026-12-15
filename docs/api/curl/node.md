@@ -71,8 +71,10 @@ JSON
 
 ## Start a company's books over (the old books archived)
 
-`confirmName` must be the company's name. Unit 1 of 015 offers `keep: CLEAN_SLATE`
-only, for a company with no bank connections.
+`confirmName` must be the company's name. `keep` is `CLEAN_SLATE` (no accounts) or
+`KEEP_ACCOUNTS` (the accounts open now, as they are); either keeps the people,
+label, fiscal year and the app's dimensions. A company with bank connections is
+refused until the bank options come.
 
 ```bash
 curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
@@ -80,9 +82,10 @@ curl -s -X POST "$OPENLEDGER_URL/node/graphql" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "mutation($name: String!, $confirmName: String!) { startLedgerOver(name: $name, keep: CLEAN_SLATE, confirmName: $confirmName) { ledger { name served nodeId } archive { id kind at nodeId meshId } people } }",
+  "query": "mutation($name: String!, $keep: StartOverKeep!, $confirmName: String!) { startLedgerOver(name: $name, keep: $keep, confirmName: $confirmName) { ledger { name served nodeId } archive { id kind at nodeId meshId } people accounts } }",
   "variables": {
     "name": "acme",
+    "keep": "KEEP_ACCOUNTS",
     "confirmName": "acme"
   }
 }

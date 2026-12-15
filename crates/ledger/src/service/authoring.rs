@@ -1159,7 +1159,7 @@ impl LedgerService {
     /// Whether this node's writes carry `openledger-format` (a v2 node): the
     /// marker [`Self::stamp_identity`] adds, which the size checks count
     /// before the clock moves (011 unit 4's review).
-    pub(super) fn stamps_format(&self) -> bool {
+    pub fn stamps_format(&self) -> bool {
         self.emit_format == RecordFormat::V2
     }
 

@@ -77,4 +77,39 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** the download is a query, not a GET route;
   `NOT_AN_ADMIN_NODE` doesn't wait for the people to differ. See `plan.md`,
   *Unit 2, as built*.
-- **Commit:** (pending).
+- **Commit:** d84424f (on 3f2f34d).
+
+## 2026-12-14 — Unit 3: accounts and the app's dimensions
+
+- **What changed:** `startLedgerOver(…, keep: KEEP_ACCOUNTS, …)`, and the
+  app's `ui-dimension` and `ui-dimension-value` records kept by every
+  start-over and written into restored books.
+  - `start_over.rs`: the marker's kept `accounts` and `records`, read from
+    the books and written into the new ones.
+  - `ledger_admin.rs`: `KEEP_ACCOUNTS`, the start-over and restore told
+    apart by `Replacement`, and `accounts` in the answer.
+  - `ledger`: `stamps_format` is public, for the check below.
+- **Decided before the unit:** dimensions are kept with every option; a
+  restore writes in the current ones the archive lacks.
+- **Review.** The records match one for one, as read, so a rerun or a
+  restore writes nothing twice. The order holds, and the accounts are read
+  after the stop. Fixed:
+  - A kept account could be too big for one `open`. Its metadata adds up
+    across `updateAccount`s, and its currencies across `open`s. The `open`
+    would be refused, leaving the company unserved at every restart. What
+    is kept is now checked before anything moves, and refused by name
+    (`INVALID_INPUT`, SO-R32).
+  - The `entered-by` filter had no test: every write was the operator's.
+    Ana now opens an account (SO-R31).
+  - The README and plan said the node's keys were "written fresh"; they
+    aren't written. The runtime's log line named only the people.
+- **Not pinned by a test:** an account's currencies joined across its
+  `open`s. No write here puts a second `open` with other currencies, so
+  only a peer's could.
+- **Gate:** `scripts/gate.sh` — 1,975 passed, 0 failed, 0 ignored (expected).
+- **Revert checks:** `scripts/revert_specs/start_over.json` — 32 of 32 bite
+  (SO-R1 to R32). SO-R26 is re-anchored: the check has a `metadata: fields`
+  too.
+- **Departures from the plan:** a refusal for an account or record too big
+  to write again. See `plan.md`, *Unit 3, as built*.
+
