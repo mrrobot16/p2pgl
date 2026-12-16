@@ -27,8 +27,8 @@
   },
   "VR-R3-a-retry-written-again": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "if names(RESTORES) && names(REPLACES) {",
-    "new": "if false && names(RESTORES) && names(REPLACES) {",
+    "old": "if now.metadata.contains_key(RESTORES) && made_from == Some(identifier) {",
+    "new": "if false && now.metadata.contains_key(RESTORES) && made_from == Some(identifier) {",
     "runs": [
       [
         "-p",
@@ -53,8 +53,8 @@
   },
   "VR-R5-a-clients-restores-key-taken": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "    EXCLUDED_FROM_INBOX,\n    RESTORES,\n];",
-    "new": "    EXCLUDED_FROM_INBOX,\n    EXCLUDED_FROM_INBOX,\n];",
+    "old": "    EXCLUDED_FROM_INBOX,\n    RESTORES,\n    VOIDED,\n];",
+    "new": "    EXCLUDED_FROM_INBOX,\n    VOIDED,\n    VOIDED,\n];",
     "runs": [
       [
         "-p",
@@ -105,8 +105,8 @@
   },
   "VR-R9-no-limit-on-restores": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "    if identifiers.len() > MAXIMUM_DELETIONS {",
-    "new": "    if false && identifiers.len() > MAXIMUM_DELETIONS {",
+    "old": "pub(super) async fn restore_transactions(\n    context: &Context<'_>,\n    identifiers: Vec<TransactionIdentifier>,\n) -> Result<Vec<TransactionChangeResult>> {\n    if identifiers.len() > MAXIMUM_DELETIONS {",
+    "new": "pub(super) async fn restore_transactions(\n    context: &Context<'_>,\n    identifiers: Vec<TransactionIdentifier>,\n) -> Result<Vec<TransactionChangeResult>> {\n    if false && identifiers.len() > MAXIMUM_DELETIONS {",
     "runs": [
       [
         "-p",
@@ -119,7 +119,7 @@
   },
   "VR-R10-not-deleted-without-its-version": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "            (None, Some(ServiceError::NotDeleted { current })) => {\n                Some(TransactionIdentifier(current))\n            }\n",
+    "old": "            (None, Some(ServiceError::NotRestorable { current })) => {\n                Some(TransactionIdentifier(current))\n            }\n",
     "new": "",
     "runs": [
       [
@@ -212,6 +212,381 @@
         "--bin",
         "gl-node",
         "a_total_price_and_a_broken_assertion_are_said_as_fields"
+      ]
+    ]
+  },
+  "VR-R17-an-amount-left-on-a-voided-entry": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            amount.number = rust_decimal::Decimal::ZERO;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_stays_at_zero_and_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R18-a-price-left-on-a-zero-line": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            line.price = None;\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_stays_at_zero_and_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R19-a-void-not-said": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        voided.metadata.insert(VOIDED.to_owned(), \"true\".to_owned());\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_stays_at_zero_and_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R20-a-void-retried-is-refused": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "if made_from == Some(identifier) && is_voided(now) && !is_voided(&version) {",
+    "new": "if false && made_from == Some(identifier) && is_voided(now) && !is_voided(&version) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_stays_at_zero_and_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R21-a-voided-entry-edited": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if is_voided(&version) {\n            return Err(ServiceError::Voided);\n        }\n        let replacement = Self::own_transaction",
+    "new": "        let replacement = Self::own_transaction",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_stays_at_zero_and_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R22-voided-twice": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if is_voided(&version) {\n            return Err(ServiceError::Voided);\n        }\n        if is_from_the_bank_feed(&version) {",
+    "new": "        if is_from_the_bank_feed(&version) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_stays_at_zero_and_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R23-a-bank-entry-voided": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if is_from_the_bank_feed(&version) {\n            return Err(ServiceError::NotVoidable);",
+    "new": "        if false {\n            return Err(ServiceError::NotVoidable);",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_stays_at_zero_and_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R24-a-void-shown-as-an-edit": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "                        Some(_) if voids => ChangeKind::Voided,\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_stays_at_zero_and_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R25-a-restore-of-a-void-shown-as-an-edit": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "                        Some(_) if restores.is_some() => ChangeKind::Restored,\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_stays_at_zero_and_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R26-a-clients-voided-key-taken": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "    RESTORES,\n    VOIDED,\n];",
+    "new": "    RESTORES,\n    RESTORES,\n];",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_stays_at_zero_and_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R27-restored-after-a-delete-unmarked": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if is_voided(version) {\n            metadata.insert(VOIDED.to_owned(), \"true\".to_owned());\n        }\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_deleted_and_restored_is_voided_still"
+      ]
+    ]
+  },
+  "VR-R28-unvoided-to-a-voided-version": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            if !is_voided(before) {",
+    "new": "            if true {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_deleted_and_restored_is_voided_still"
+      ]
+    ]
+  },
+  "VR-R29-a-voids-assertions-not-kept": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        assertions.keep(&added);\n        Ok(EditOutcome {\n            transaction_identifier: replaced_by.clone(),",
+    "new": "        Ok(EditOutcome {\n            transaction_identifier: replaced_by.clone(),",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_deleted_and_restored_is_voided_still"
+      ]
+    ]
+  },
+  "VR-R30-a-voided-entry-in-the-reports": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "self.counted().filter(|indexed| !indexed.voided)",
+    "new": "self.counted().filter(|_| true)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_voids_an_entry"
+      ]
+    ]
+  },
+  "VR-R31-no-limit-on-voids": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "pub(super) async fn void_transactions(\n    context: &Context<'_>,\n    identifiers: Vec<TransactionIdentifier>,\n) -> Result<Vec<TransactionChangeResult>> {\n    if identifiers.len() > MAXIMUM_DELETIONS {",
+    "new": "pub(super) async fn void_transactions(\n    context: &Context<'_>,\n    identifiers: Vec<TransactionIdentifier>,\n) -> Result<Vec<TransactionChangeResult>> {\n    if false && identifiers.len() > MAXIMUM_DELETIONS {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_voids_an_entry"
+      ]
+    ]
+  },
+  "VR-R32-a-register-row-not-marked": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "voided: ledger::corrections::is_voided(transaction),",
+    "new": "voided: false,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_voids_an_entry"
+      ]
+    ]
+  },
+  "VR-R33-a-withdrawal-forgotten-with-the-delete": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            if !withdrawn {\n                contents.bank_changes.remove(&identifier);\n            }\n",
+    "new": "            contents.bank_changes.remove(&identifier);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_withdrawal_is_remembered_through_a_delete_and_a_restore"
+      ]
+    ]
+  },
+  "VR-R34-not-said-on-the-deleted-entry": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "deleted_version: true,",
+    "new": "deleted_version: false,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_withdrawal_is_remembered_through_a_delete_and_a_restore"
+      ]
+    ]
+  },
+  "VR-R35-a-change-said-on-a-deleted-entry": {
+    "file": "crates/gl-node/src/graphql/types.rs",
+    "old": "(change.kind == BankChangeKind::Removed).then_some(change)",
+    "new": "Some(change)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_withdrawal_is_remembered_through_a_delete_and_a_restore"
+      ]
+    ]
+  },
+  "VR-R36-a-voided-entrys-zero-lines-summed": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "if let Some(amount) = posting.amount.as_ref().filter(|_| !voided) {",
+    "new": "if let Some(amount) = posting.amount.as_ref().filter(|_| true) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_voided_entry_is_listed_and_not_summed_in_any_order"
+      ]
+    ]
+  },
+  "VR-R37-the-key-with-an-amount-is-a-void": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "        .is_some_and(|value| value == \"true\")\n        && entry.postings.iter().all(|posting| {",
+    "new": "        .is_some_and(|value| value == \"true\")\n        || entry.postings.iter().all(|posting| {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_voided_entry_is_listed_and_not_summed_in_any_order"
+      ]
+    ]
+  },
+  "VR-R38-a-voided-entry-summed-once-corrected": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "let Some(amount) = posting.amount.as_ref().filter(|_| !voided) else {",
+    "new": "let Some(amount) = posting.amount.as_ref().filter(|_| true) else {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--test",
+        "corrections",
+        "a_voided_entry_is_listed_and_not_summed_in_any_order"
+      ]
+    ]
+  },
+  "VR-R39-a-late-retry-brings-the-amounts-back": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if identifier != current {\n            return Err(ServiceError::NotCurrent {\n                current: Some(current),\n            });\n        }\n        let Some((target, before))",
+    "new": "        let Some((target, before))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_deleted_and_restored_is_voided_still"
+      ]
+    ]
+  },
+  "VR-R40-a-line-without-its-amount-not-voided": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "                if let Some(line) = elided {\n                    line.amount = Some(amount);\n                }\n",
+    "new": "                let _ = (elided, amount);\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_deleted_and_restored_is_voided_still"
+      ]
+    ]
+  },
+  "VR-R41-a-voided-entrys-restore-not-checked": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "return self.before_the_void(now).map(|(_, before)| before.clone());",
+    "new": "return None;",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_voided_entry_deleted_and_restored_is_voided_still"
+      ]
+    ]
+  },
+  "VR-R42-not-current-without-its-version": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "            (None, Some(ServiceError::NotCurrent { current })) => {\n                current.map(TransactionIdentifier)\n            }\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_voids_an_entry"
+      ]
+    ]
+  },
+  "VR-R43-a-restore-without-what-it-brings-back": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "restores: record.metadata.get(RESTORES).map(String::as_str),",
+    "new": "restores: None,",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_deleted_entry_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R44-a-voided-row-in-the-registers-balance": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                if entry.voided {\n                    lines.push(RegisterLine {",
+    "new": "                if false {\n                    lines.push(RegisterLine {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_voids_an_entry"
       ]
     ]
   }

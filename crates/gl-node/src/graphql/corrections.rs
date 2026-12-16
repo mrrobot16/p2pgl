@@ -85,21 +85,24 @@ pub struct TransactionDeletion {
     pub assertion_date: Option<DateScalar>,
 }
 
-/// What became of one entry of a `restoreTransactions` (016): changed, or
-/// refused with a code, on its own.
+/// What became of one entry of a `restoreTransactions` or a
+/// `voidTransactions` (016): changed, or refused with a code, on its own.
 #[derive(SimpleObject, Debug, Clone)]
 pub struct TransactionChangeResult {
     /// The txid sent.
     #[graphql(name = "txid")]
     pub transaction_identifier: TransactionIdentifier,
     pub ok: bool,
-    /// Why not: `NO_SUCH_TRANSACTION`, `NOT_DELETED` (the entry is in the
-    /// books), `NOT_EDITABLE`, `BREAKS_BALANCE_ASSERTION`, or a refusal any
-    /// write can get (`ACCOUNT_CLOSED`, `RESOURCE_LIMIT_EXCEEDED`, …).
+    /// Why not: `NO_SUCH_TRANSACTION`, `NOT_RESTORABLE` (a restore of an
+    /// entry in the books that isn't voided), `NOT_CURRENT`, `VOIDED` or
+    /// `NOT_VOIDABLE` (a void), `NOT_EDITABLE`, `BREAKS_BALANCE_ASSERTION`, or
+    /// a refusal any write can get (`ACCOUNT_CLOSED`,
+    /// `RESOURCE_LIMIT_EXCEEDED`, …).
     pub code: Option<String>,
     pub message: Option<String>,
     /// The entry's version now: the one this change made, or with
-    /// `NOT_DELETED` the one in the books. Null with any other refusal.
+    /// `NOT_RESTORABLE` and `NOT_CURRENT` the one in the books (null: it was
+    /// deleted). Null with any other refusal.
     #[graphql(name = "currentTxid")]
     pub current_transaction_identifier: Option<TransactionIdentifier>,
     /// True: this very change was made before, and nothing was written.
@@ -138,9 +141,13 @@ pub enum ChangeKind {
     /// The deleted entry from the bank feed was booked again from the bank
     /// inbox (unit 4a): `to` is the version booked.
     PostedAgain,
-    /// The deleted entry was brought back as it was deleted (016,
-    /// `restoreTransactions`): `to` is the version that brought it back.
+    /// The entry was brought back (016, `restoreTransactions`): a deleted
+    /// one as it was deleted, a voided one as it was before the void. `to` is
+    /// the version that brought it back, `restores` the one it has again.
     Restored,
+    /// The entry was voided (016, `voidTransactions`): `to` is the version at
+    /// zero.
+    Voided,
 }
 
 /// A change somebody made to an entry.
@@ -152,6 +159,8 @@ pub struct EntryChange {
     pub from: TransactionIdentifier,
     /// The txid of the version it made; null for a delete.
     pub to: Option<TransactionIdentifier>,
+    /// With `RESTORED`, the txid of the earlier version brought back.
+    pub restores: Option<TransactionIdentifier>,
     /// The user id of who made it; null: a node's operator key.
     pub by: Option<String>,
     /// When, in UTC, by the clock of the server it was made on.
@@ -252,12 +261,15 @@ pub(super) async fn deleted_entries(
         total: i32::try_from(deleted.len()).unwrap_or(i32::MAX),
         entries: page
             .map(|entry| DeletedEntry {
-                transaction: transaction_to_graphql(
-                    read_model,
-                    &entry.version.transaction,
-                    entry.version.transaction_identifier.clone(),
-                    with_postings,
-                ),
+                transaction: Transaction {
+                    deleted_version: true,
+                    ..transaction_to_graphql(
+                        read_model,
+                        &entry.version.transaction,
+                        entry.version.transaction_identifier.clone(),
+                        with_postings,
+                    )
+                },
                 change: shown(read_model, &entry.change),
             })
             .collect(),
@@ -277,9 +289,11 @@ fn shown(read_model: &ReadModel, change: &Change<'_>) -> EntryChange {
             ledger::corrections::ChangeKind::Deleted => ChangeKind::Deleted,
             ledger::corrections::ChangeKind::PostedAgain => ChangeKind::PostedAgain,
             ledger::corrections::ChangeKind::Restored => ChangeKind::Restored,
+            ledger::corrections::ChangeKind::Voided => ChangeKind::Voided,
         },
         from: identifier(change.from),
         to: change.to.map(identifier),
+        restores: change.restores.map(identifier),
         by,
         at: change.at.to_owned(),
         applied: change.applied,
@@ -521,6 +535,38 @@ pub(super) async fn restore_transactions(
         .collect())
 }
 
+/// `voidTransactions`.
+pub(super) async fn void_transactions(
+    context: &Context<'_>,
+    identifiers: Vec<TransactionIdentifier>,
+) -> Result<Vec<TransactionChangeResult>> {
+    if identifiers.len() > MAXIMUM_DELETIONS {
+        return Err(service_error_to_graphql(ServiceError::InvalidInput {
+            message: format!(
+                "at most {MAXIMUM_DELETIONS} entries a call; this one has {}",
+                identifiers.len()
+            ),
+        }));
+    }
+    let outcomes = change(context, |service, writer| {
+        let sent: Vec<&str> = identifiers
+            .iter()
+            .map(|identifier| identifier.0.as_str())
+            .collect();
+        let outcomes = service.void_transactions_staged(&sent, writer);
+        let voided = outcomes.iter().flatten();
+        let written: Vec<String> = voided
+            .flat_map(|outcome| outcome.written.iter().cloned())
+            .collect();
+        Ok((outcomes, written))
+    })
+    .await?;
+    let results = identifiers.into_iter().zip(outcomes);
+    Ok(results
+        .map(|(identifier, outcome)| change_result(identifier, outcome))
+        .collect())
+}
+
 /// What became of the entry sent as `identifier`.
 fn change_result(
     identifier: TransactionIdentifier,
@@ -545,8 +591,11 @@ fn change_result(
         already_existed: made.as_ref().is_some_and(|made| made.written.is_empty()),
         current_transaction_identifier: match (made, refusal) {
             (Some(made), _) => Some(TransactionIdentifier(made.transaction_identifier)),
-            (None, Some(ServiceError::NotDeleted { current })) => {
+            (None, Some(ServiceError::NotRestorable { current })) => {
                 Some(TransactionIdentifier(current))
+            }
+            (None, Some(ServiceError::NotCurrent { current })) => {
+                current.map(TransactionIdentifier)
             }
             _ => None,
         },

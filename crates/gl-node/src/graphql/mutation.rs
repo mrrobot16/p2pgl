@@ -102,15 +102,46 @@ impl MutationRoot {
         super::corrections::delete_transactions(context, items).await
     }
 
-    /// Bring back deleted entries (016), at most 100, each restored or
-    /// refused on its own, in the order given. `txids` name each entry by any
-    /// of its versions. An entry comes back as it was when it was deleted, the
-    /// same entry (`entryId`), in a new version; its history says `RESTORED`.
-    /// One from the bank feed leaves the bank inbox again. Refused with
-    /// `NO_SUCH_TRANSACTION`, `NOT_DELETED` (it is in the books; `currentTxid`
-    /// says as which version), `BREAKS_BALANCE_ASSERTION`, or what entering it
-    /// now would be refused with (`ACCOUNT_CLOSED`, …). Sent again with the
-    /// version it restored, it writes nothing (`alreadyExisted`). A write key.
+    /// Void entries (016), at most 100, each voided or refused on its own, in
+    /// the order given. `txids` are current versions. A voided entry stays in
+    /// the books on its date, with its payee, narration, tags, links and keys,
+    /// every line at zero with no cost or price: `voided` says so, no balance
+    /// or report counts it, and its history says `VOIDED`. In the `.bean` it
+    /// is an edit: the old version reversed, and the one at zero added.
+    /// `restoreTransactions` brings its amounts back. Refused with
+    /// `NO_SUCH_TRANSACTION`, `NOT_CURRENT` (`currentTxid` beside it),
+    /// `VOIDED` (it is voided already), `NOT_VOIDABLE` (an entry from the bank
+    /// feed: delete it), `NOT_EDITABLE`, `BREAKS_BALANCE_ASSERTION`, or what
+    /// entering it now would be refused with (`ACCOUNT_CLOSED`, …). Sent
+    /// again with the version it voided, it writes nothing (`alreadyExisted`).
+    /// `editTransaction` refuses a voided entry (`VOIDED`). A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn void_transactions(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "txids")] transaction_identifiers: Vec<TransactionIdentifier>,
+    ) -> Result<Vec<super::corrections::TransactionChangeResult>> {
+        super::corrections::void_transactions(context, transaction_identifiers).await
+    }
+
+    /// Bring back deleted or voided entries (016), at most 100, each restored
+    /// or refused on its own, in the order given.
+    /// A deleted entry is named by the txid of any of its versions, and comes
+    /// back as it was when it was deleted (voided, if it was). A voided entry
+    /// in the books is named by its current version (`NOT_CURRENT` otherwise,
+    /// with `currentTxid`), and comes back as it was before the void, costs
+    /// and prices too. Either is the same entry (`entryId`) in a
+    /// new version, and its history says `RESTORED`. One from the bank feed
+    /// leaves the bank inbox again.
+    /// A retry writes nothing (`alreadyExisted`) when it names the version the
+    /// restore was made from, the one `deletedEntries` gives or the voided
+    /// one, while that restore is the entry's last change. With any other
+    /// version's txid it is `NOT_RESTORABLE`, or `NOT_CURRENT` while the entry
+    /// is voided: nothing is written either way.
+    /// Refused with `NO_SUCH_TRANSACTION`, `NOT_RESTORABLE` (it is in the
+    /// books and not voided; `currentTxid` says as which version),
+    /// `BREAKS_BALANCE_ASSERTION`, or what entering it now would be refused
+    /// with (`ACCOUNT_CLOSED`, …). A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn restore_transactions(
         &self,

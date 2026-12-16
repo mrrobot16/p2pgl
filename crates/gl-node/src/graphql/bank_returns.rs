@@ -236,16 +236,21 @@ fn deleted(read_model: &ReadModel, entry: &DeletedEntry<'_>, fetched_at: &str) -
 /// (`ALREADY_BOOKED`), and drops it from the inbox.
 ///
 /// One the bank withdrew isn't put back; one it changed goes back as the bank
-/// has it now (unit 4b). What the bank did is forgotten once handled.
+/// has it now (unit 4b). A change is forgotten once handled; a withdrawal is
+/// kept (016 unit 2), for the deleted list and a restore.
 fn put_back(contents: &mut InboxContents, found: Found, owners: &BankAccounts) -> Vec<String> {
     contents.returned.extend(found.settled);
     let mut put_back = Vec::new();
     for mut deleted in found.deleted {
         let identifier = deleted.transaction.transaction_identifier.clone();
         let change = contents.bank_changes.get(&identifier);
-        if contents.holds(&identifier) || change.is_some_and(|change| change.transaction.is_none())
-        {
-            contents.bank_changes.remove(&identifier);
+        let withdrawn = change.is_some_and(|change| change.transaction.is_none());
+        if contents.holds(&identifier) || withdrawn {
+            // A withdrawal is kept (016 unit 2): the deleted entry says so,
+            // and so does the entry if it is restored.
+            if !withdrawn {
+                contents.bank_changes.remove(&identifier);
+            }
             contents.returned.extend(deleted.deletes);
             continue;
         }

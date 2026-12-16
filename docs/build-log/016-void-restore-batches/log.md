@@ -35,4 +35,31 @@ to commit. The commit hash is filled in once the maintainer has committed.
   upgrade rehearsal.
 - **Also in this commit:** the wording of `enteredBy` the UI asked for after
   011's unit 26 (the schema, the README, 011's plan and log).
+- **Commit:** 1043e63 (on d16d8de)
+
+## 2026-12-16 — Unit 2: voiding an entry
+
+- **What changed:** `voidTransactions(txids)` leaves an entry in the lists and
+  registers at zero (`Transaction.voided`, `RegisterRow.voided`, `VOIDED` in
+  the history), and no balance or report counts it or lists a row for it.
+  `restoreTransactions` brings a voided entry back as it was before the void.
+  A voided entry isn't edited (`VOIDED`), and one from the bank feed isn't
+  voided (`NOT_VOIDABLE`). `NOT_DELETED` is now `NOT_RESTORABLE`. The bank's
+  server keeps a withdrawal through the delete, so `deletedEntries` says
+  `REMOVED` and a restored entry is marked again. Files:
+  `crates/ledger/src/corrections.rs`, `read_model.rs`,
+  `service/correcting.rs`, `service/error.rs`;
+  `crates/gl-node/src/graphql/corrections.rs`, `mutation.rs`, `types.rs`,
+  `query.rs`, `register.rs`, `bank_returns.rs`; README, CHANGELOG,
+  `docs/OPERATIONS.md`, the schema, curl and Insomnia.
+- **Gate:** GATE_RESULT
+- **Revert checks:** `scripts/revert_specs/void_restore_batches.json` —
+  REVERT_RESULT. Nine of 014's were re-anchored (CO-R12, R13, R24, R25, R37,
+  R44, R115, R131, R137): CO_RESULT.
+- **Review:** REVIEW_RESULT
+- **Departures from the plan:** none of substance; what the UI asked for on
+  2026-12-15 is in (`plan.md`, *What the UI session said* and *Unit 2, as
+  built*). The random-order test gained no generated voids: a fixed test
+  covers the orders.
+- **Also in this commit:** unit 1's hash, and the UI's answers in the plan.
 - **Commit:**

@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::corrections::{
-    reversal_of, ChangeKind, EXCLUDED_FROM_INBOX, FOLLOWS, NODE_KEYS, REPLACES, RESTORES, REVERSES,
+    is_voided, reversal_of, ChangeKind, EXCLUDED_FROM_INBOX, FOLLOWS, NODE_KEYS, REPLACES,
+    RESTORES, REVERSES, VOIDED,
 };
 use rust_decimal::Decimal;
 
@@ -898,7 +899,8 @@ fn restored(service: &mut LedgerService, identifier: &str) -> String {
 ///
 /// Bug-catch: VR-R1 (the entry's own keys left behind), VR-R2 (the delete not
 /// named, so the version doesn't count), VR-R3 (a retry written again), VR-R4
-/// (shown as posted again), VR-R5 (a client's `restores-txid` taken).
+/// (shown as posted again), VR-R5 (a client's `restores-txid` taken), VR-R43
+/// (the history doesn't say which version came back).
 #[test]
 fn a_deleted_entry_is_restored_as_it_was() {
     let (mut service, path) = setup_with_accounts();
@@ -916,7 +918,7 @@ fn a_deleted_entry_is_restored_as_it_was() {
 
     let refused = restore(&mut service, &[&entry]).remove(0);
     assert!(
-        matches!(&refused, Err(ServiceError::NotDeleted { current }) if *current == entry),
+        matches!(&refused, Err(ServiceError::NotRestorable { current }) if *current == entry),
         "{refused:?}"
     );
     let missing = restore(&mut service, &["0".repeat(64).as_str()]).remove(0);
@@ -953,6 +955,7 @@ fn a_deleted_entry_is_restored_as_it_was() {
         assert_eq!(changes, [ChangeKind::Deleted, ChangeKind::Restored]);
         assert!(history.changes.iter().all(|change| change.applied));
         assert_eq!(history.changes[1].to, Some(back.as_str()));
+        assert_eq!(history.changes[1].restores, Some(entry.as_str()));
         assert_eq!(read_model.restores().count(), 1);
     }
 
@@ -965,7 +968,7 @@ fn a_deleted_entry_is_restored_as_it_was() {
     assert_eq!(service.dag().length(), held);
     let refused = restore(&mut service, &[&back]).remove(0);
     assert!(
-        matches!(refused, Err(ServiceError::NotDeleted { .. })),
+        matches!(refused, Err(ServiceError::NotRestorable { .. })),
         "{refused:?}"
     );
 
@@ -1042,5 +1045,234 @@ fn a_restore_is_checked_like_any_change() {
         ),
         "{closed:?}"
     );
+    remove_ledger_and_journal(&path);
+}
+
+// ── 016 unit 2: voiding ──────────────────────────────────────────────────────
+
+fn void(
+    service: &mut LedgerService,
+    identifiers: &[&str],
+) -> Vec<Result<EditOutcome, ServiceError>> {
+    let fits = &mut |_: &[Directive]| Ok(());
+    let outcomes = service.void_transactions_staged(identifiers, writer(fits));
+    service.persist_or_reload().expect("commits");
+    outcomes
+}
+
+fn kinds(service: &LedgerService, identifier: &str) -> Vec<ChangeKind> {
+    let history = service.read_model().history(identifier).expect("a history");
+    history.changes.iter().map(|change| change.kind).collect()
+}
+
+/// A voided entry stays in the books on its date, with its payee, narration
+/// and own keys, every line at zero with no cost or price, and says so; the
+/// balances no longer count it, after a restart too. A void sent again writes
+/// nothing. A voided entry is neither voided again nor edited; restored, it
+/// is as it was before the void, its price too, and the history says voided
+/// and restored. One from the bank feed isn't voided, and only the node
+/// writes the key.
+///
+/// Bug-catch: VR-R17 (an amount left), VR-R18 (a cost or price left on a
+/// zero line), VR-R19 (not said to be voided), VR-R20 (a retry written
+/// again), VR-R21 (a voided entry edited), VR-R22 (voided twice), VR-R23 (an
+/// entry from the bank feed voided), VR-R24 (the history says a void was an
+/// edit), VR-R25 (and a restore), VR-R26 (a client's `voided` taken).
+#[test]
+fn a_voided_entry_stays_at_zero_and_is_restored_as_it_was() {
+    let (mut service, path) = setup_with_accounts();
+    let day = make_date(2024, 1, 15);
+    let cheque = typed(
+        &mut service,
+        &path,
+        "\n2024-01-01 open Assets:Euros\n\n2024-01-15 * \"Landlord\" \"Rent\"\n  ui-id: \"rent-1\"\n  Assets:Euros  100 EUR @@ 110 USD\n  Assets:Cash  -110 USD\n",
+    );
+    let before = cash(&service);
+    let voided = void(&mut service, &[&cheque]).remove(0).expect("voided");
+    assert_eq!(voided.written.len(), 2, "{voided:?}");
+    let zero = voided.transaction_identifier.clone();
+    let (old, new) = (record(&service, &cheque), record(&service, &zero));
+    assert!(is_voided(&new) && !is_voided(&old));
+    assert_eq!(
+        (new.date, &new.payee, &new.narration),
+        (day, &old.payee, &old.narration)
+    );
+    assert_eq!(
+        new.metadata.get("ui-id").map(String::as_str),
+        Some("rent-1")
+    );
+    for (line, was) in new.postings.iter().zip(&old.postings) {
+        let amount = line.amount.as_ref().expect("an amount");
+        let currency = &was.amount.as_ref().expect("an amount").currency;
+        assert_eq!((amount.number, &amount.currency), (dec!(0), currency));
+        assert_eq!(
+            (&line.account, &line.cost, &line.price),
+            (&was.account, &None, &None)
+        );
+    }
+    let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).expect("reboot");
+    for service in [&service, &rebooted] {
+        assert_ne!(cash(service), before);
+        assert_eq!(cash(service).unwrap_or_default(), dec!(0));
+        assert_eq!(
+            service.read_model().current_version(&cheque),
+            Some(zero.as_str())
+        );
+        assert_eq!(kinds(service, &cheque), [ChangeKind::Voided]);
+    }
+
+    let again = void(&mut service, &[&cheque]).remove(0).expect("a retry");
+    assert_eq!(
+        (again.transaction_identifier, again.written),
+        (zero.clone(), vec![])
+    );
+    let twice = void(&mut service, &[&zero]).remove(0);
+    assert!(matches!(twice, Err(ServiceError::Voided)), "{twice:?}");
+    let edited = edit(&mut service, &zero, cash_entry(day, "Rent", dec!(5)));
+    assert!(matches!(edited, Err(ServiceError::Voided)), "{edited:?}");
+
+    let back = restored_as(&mut service, &zero);
+    let now = record(&service, &back);
+    assert!(!is_voided(&now));
+    assert_eq!(now.postings, old.postings);
+    assert_eq!(now.metadata.get(RESTORES), Some(&cheque));
+    assert_eq!(
+        now.metadata.get("ui-id").map(String::as_str),
+        Some("rent-1")
+    );
+    assert_eq!(cash(&service), before);
+    assert_eq!(
+        kinds(&service, &cheque),
+        [ChangeKind::Voided, ChangeKind::Restored]
+    );
+    let history = service.read_model().history(&cheque).expect("a history");
+    assert_eq!(history.changes[1].restores, Some(cheque.as_str()));
+    let retried = restore(&mut service, &[&zero]).remove(0).expect("a retry");
+    assert_eq!(
+        (retried.transaction_identifier, retried.written),
+        (back.clone(), vec![])
+    );
+    let refused = restore(&mut service, &[&back]).remove(0);
+    assert!(
+        matches!(refused, Err(ServiceError::NotRestorable { .. })),
+        "{refused:?}"
+    );
+
+    let bank = appended(&mut service, bank_entry("Bank", "plaid-t1"));
+    let refused = void(&mut service, &[&bank]).remove(0);
+    assert!(
+        matches!(refused, Err(ServiceError::NotVoidable)),
+        "{refused:?}"
+    );
+    let own = EntryMetadata {
+        entry: BTreeMap::from([(VOIDED.to_owned(), "true".to_owned())]),
+        postings: vec![],
+    };
+    let refused = service.append_transaction_staged_with(
+        cash_entry(day, "Forged", dec!(0)),
+        own,
+        Entered::default(),
+        |_, _, _| None,
+    );
+    assert!(
+        matches!(refused, Err(ServiceError::InvalidInput { .. })),
+        "{refused:?}"
+    );
+    remove_ledger_and_journal(&path);
+}
+
+fn restored_as(service: &mut LedgerService, identifier: &str) -> String {
+    let outcome = restore(service, &[identifier]).remove(0).expect("restored");
+    assert!(!outcome.written.is_empty(), "{outcome:?}");
+    outcome.transaction_identifier
+}
+
+/// A voided entry that is deleted and restored comes back voided, and a
+/// second restore brings back its amounts: the version before the void, not
+/// the one before the restore. A void that would break a balance assertion
+/// is refused, counting the voids before it in the call.
+///
+/// That restore sent again late doesn't bring the amounts back; restoring a
+/// voided entry is checked against the balance assertions; and a line typed
+/// without its amount is voided in the currency it came to.
+///
+/// Bug-catch: VR-R27 (a voided entry restored after a delete comes back
+/// unmarked), VR-R28 (un-voided to the voided version before it), VR-R29 (a
+/// void's assertions not kept through the call), VR-R39 (a late retry
+/// un-voids), VR-R40 (a line without its amount refused), VR-R41 (a voided
+/// entry's restore not checked).
+#[test]
+fn a_voided_entry_deleted_and_restored_is_voided_still() {
+    let (mut service, path) = setup_with_accounts();
+    let day = make_date(2024, 1, 15);
+    let entry = appended(&mut service, cash_entry(day, "Rent", dec!(40)));
+    let zero = void(&mut service, &[&entry]).remove(0).expect("voided");
+    let zero = zero.transaction_identifier;
+    delete(&mut service, &[&zero]).remove(0).expect("deleted");
+    let back = restored_as(&mut service, &entry);
+    assert!(is_voided(&record(&service, &back)));
+    assert_eq!(cash(&service).unwrap_or_default(), dec!(0));
+    // That restore sent again, with the entry's first txid or the version it
+    // restored, writes nothing: only the current version un-voids.
+    let late = restore(&mut service, &[&entry]).remove(0);
+    assert!(
+        matches!(&late, Err(ServiceError::NotCurrent { current: Some(current) }) if *current == back),
+        "{late:?}"
+    );
+    let retried = restore(&mut service, &[&zero]).remove(0).expect("a retry");
+    assert_eq!(
+        (retried.transaction_identifier, retried.written),
+        (back.clone(), vec![])
+    );
+    assert!(is_voided(&record(&service, &back)));
+    let whole = restored_as(&mut service, &back);
+    let now = record(&service, &whole);
+    assert!(!is_voided(&now));
+    assert_eq!(now.metadata.get(RESTORES), Some(&entry));
+    assert_eq!(cash(&service), Some(dec!(40)));
+
+    let first = appended(&mut service, cash_entry(day, "First", dec!(5)));
+    let second = appended(&mut service, cash_entry(day, "Second", dec!(5)));
+    // Wrong now, at 50; right with one of the two voided.
+    append_to_file(&path, "\n2024-02-01 balance Assets:Cash  45 USD\n");
+    service.reconcile_file().expect("the assertion is taken");
+    let outcomes = void(&mut service, &[&first, &second]);
+    let codes: Vec<_> = outcomes
+        .iter()
+        .map(|outcome| outcome.as_ref().err().map(ServiceError::error_code))
+        .collect();
+    assert_eq!(codes, [None, Some("BREAKS_BALANCE_ASSERTION")]);
+    // Right at 45 with the first voided: restoring it would break it.
+    let zero = outcomes[0]
+        .as_ref()
+        .expect("voided")
+        .transaction_identifier
+        .clone();
+    let refused = restore(&mut service, &[&zero]).remove(0);
+    assert_eq!(
+        refused.expect_err("breaks it").error_code(),
+        "BREAKS_BALANCE_ASSERTION"
+    );
+
+    // A line typed without its amount is at zero in the currency it came to.
+    append_to_file(
+        &path,
+        "\n2024-03-01 * \"Elided\"\n  Assets:Cash  9 USD\n  Equity:Opening\n",
+    );
+    service.reconcile_file().expect("reconciles");
+    let journal = service.read_model().journal(None, None, None, 100, 0);
+    let elided = journal
+        .iter()
+        .find(|entry| entry.transaction.narration.as_deref() == Some("Elided"))
+        .expect("typed");
+    let elided = elided.transaction_identifier.clone();
+    let voided = void(&mut service, &[&elided]).remove(0).expect("voided");
+    let lines = record(&service, &voided.transaction_identifier).postings;
+    let amounts: Vec<_> = lines.iter().map(|line| line.amount.clone()).collect();
+    let zero = Some(Amount {
+        number: dec!(0),
+        currency: "USD".to_owned(),
+    });
+    assert_eq!(amounts, [zero.clone(), zero]);
     remove_ledger_and_journal(&path);
 }

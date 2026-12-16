@@ -4,7 +4,7 @@
 use chrono::NaiveDate;
 use ledger::corrections::{
     reversal_of, ChangeKind, CORRECTED_AT, EDIT_ORDER, FOLLOWS, MAXIMUM_SETTLED, NODE_KEYS,
-    REPLACED_BY, REPLACES, REVERSES, SETTLES,
+    REPLACED_BY, REPLACES, RESTORES, REVERSES, SETTLES, VOIDED,
 };
 use ledger::hash::compute_content_identifier;
 use ledger::model::{
@@ -699,6 +699,86 @@ fn an_entry_posted_again_continues_after_its_delete() {
     let delete = reversing(&first, None, &[], 9);
     let stray = posting_again(lunch("stray", dec!(12), 10), &other, &delete);
     assert_eq!(names(&model(&[first, other, delete, stray])), ["other"]);
+}
+
+/// A voided entry (016 unit 2) is in the journal and on its accounts'
+/// registers, and in no sum: every reader answers as if only the other
+/// entries had amounts, in whatever order the void's records arrive, and
+/// again once it is restored or deleted. A version that says `voided` and has
+/// an amount is summed like any other.
+///
+/// Bug-catch: VR-R36 (a voided entry's zero lines in the sums), VR-R37 (a
+/// version with the key and an amount left out of them), VR-R38 (a void that
+/// arrives before what it replaces counted differently).
+#[test]
+fn a_voided_entry_is_listed_and_not_summed_in_any_order() {
+    let voided = |name: &str, number: Decimal, lamport: u64, of: &Transaction| {
+        let mut zero = entry(name, 10, "Assets:Bank", "Expenses:Rent", number, lamport);
+        zero.metadata.insert(VOIDED.to_owned(), "true".to_owned());
+        replacing(zero, of)
+    };
+    let kept = lunch("kept", dec!(10), 1);
+    let rent = entry("rent", 10, "Assets:Bank", "Expenses:Rent", dec!(40), 2);
+    let zero = voided("rent", dec!(0), 3, &rent);
+    let void = reversing(&rent, Some(&zero), &[], 4);
+    let records = [kept.clone(), rent.clone(), zero.clone(), void.clone()];
+    let first = model(&records);
+    assert_eq!(names(&first), ["kept", "rent"]);
+    let answers = books(&first);
+    let text = answers.join("\n");
+    assert!(text.contains("\"Expenses:Food\""), "{text}");
+    // The register lists it, and nothing else names the account.
+    let rent_lines: Vec<&String> = answers
+        .iter()
+        .filter(|answer| answer.contains("Expenses:Rent"))
+        .collect();
+    assert_eq!(rent_lines.len(), 2, "{rent_lines:?}");
+    assert!(rent_lines
+        .iter()
+        .all(|line| line.starts_with("Expenses:Rent: ")));
+    assert_eq!(
+        first
+            .try_register_lines("Expenses:Rent")
+            .expect("lines")
+            .len(),
+        1
+    );
+    assert!(first.account_balance("Expenses:Rent", None).is_none());
+    for order in [[3, 2, 1, 0], [2, 3, 0, 1], [1, 0, 3, 2], [3, 0, 2, 1]] {
+        let arrived: Vec<Transaction> = order.iter().map(|&place| records[place].clone()).collect();
+        assert_eq!(books(&model(&arrived)), answers, "{order:?}");
+    }
+
+    // Restored: summed again, as if never voided.
+    let mut back = replacing(
+        entry("rent", 10, "Assets:Bank", "Expenses:Rent", dec!(40), 5),
+        &zero,
+    );
+    back.metadata.insert(RESTORES.to_owned(), identifier(&rent));
+    let restore = reversing(&zero, Some(&back), &[], 6);
+    let mut restored = records.to_vec();
+    restored.extend([back, restore]);
+    let plain = books(&model(&[kept.clone(), rent.clone()]));
+    assert_eq!(books(&model(&restored)), plain);
+    restored.reverse();
+    assert_eq!(books(&model(&restored)), plain);
+    // Deleted: gone from the lists too.
+    let delete = reversing(&zero, None, &[], 7);
+    let mut deleted = records.to_vec();
+    deleted.push(delete);
+    assert_eq!(
+        books(&model(&deleted)),
+        books(&model(std::slice::from_ref(&kept)))
+    );
+
+    // The key with an amount is no void.
+    let stray = voided("rent", dec!(7), 3, &rent);
+    let edit = reversing(&rent, Some(&stray), &[], 4);
+    let summed = model(&[kept, rent, stray, edit]);
+    let balance = summed
+        .account_balance("Expenses:Rent", None)
+        .expect("a balance");
+    assert_eq!(balance.balances.get("USD"), Some(&dec!(7)));
 }
 
 /// What to do to an entry: which (of those there are), to what day, between

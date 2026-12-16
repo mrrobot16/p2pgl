@@ -640,8 +640,8 @@ async fn what_was_booked_during_a_fetch_is_followed() {
 }
 
 /// With no bank account mapped at all, the delete of an entry the bank
-/// withdrew is settled at once (unit 4b): nothing waits, and nothing is left
-/// noted.
+/// withdrew is settled at once (unit 4b): nothing waits. What the bank did
+/// stays noted (016 unit 2), for the deleted list and a restore.
 ///
 /// Bug-catch: CO-R144 (left until a bank account is mapped).
 #[tokio::test]
@@ -658,7 +658,7 @@ async fn a_withdrawn_entry_is_settled_with_no_bank_mapped() {
     assert!(body["errors"].is_null(), "{body}");
     let deleted = delete(&fixture, &entry, false).await;
     assert_eq!(deleted, json!([true, null, "REMOVED_BY_BANK"]));
-    assert!(bank_changes_on_disk(&fixture).is_empty());
+    assert_eq!(bank_changes_on_disk(&fixture).len(), 1);
     let inbox = crate::bank_inbox::BankInbox::open(fixture._directory.path()).expect("an inbox");
     assert_eq!(inbox.contents().returned.len(), 1);
 }
@@ -838,4 +838,76 @@ async fn a_restored_bank_entry_leaves_the_inbox() {
         body["data"]["ignoredBankTransactions"]["total"], 1,
         "{body}"
     );
+}
+
+/// 016 unit 2: what the bank withdrew is remembered through the delete. The
+/// deleted list says the bank removed it, so a person is asked before
+/// restoring money the bank says never moved; restored all the same, the
+/// entry is marked removed again, and stays out of the inbox. A deleted entry
+/// the bank didn't withdraw says nothing.
+///
+/// Bug-catch: VR-R33 (the withdrawal forgotten with the delete), VR-R34 (not
+/// said on the deleted entry), VR-R35 (a change that isn't a withdrawal said
+/// on a deleted entry).
+#[tokio::test]
+async fn a_withdrawal_is_remembered_through_a_delete_and_a_restore() {
+    let fixture = waiting().await;
+    let first = book(&fixture).await;
+    let deleted_list =
+        "{ deletedEntries { entries { transaction { txid bankChange { kind } } } } }";
+    let listed = |body: &Value| body["data"]["deletedEntries"]["entries"][0]["transaction"].clone();
+
+    // Deleted with no word from the bank: nothing to say.
+    assert_eq!(
+        delete(&fixture, &first, false).await,
+        json!([true, null, "IN_INBOX"])
+    );
+    let body = run(&fixture.schema, Role::Read, deleted_list).await;
+    assert_eq!(
+        listed(&body),
+        json!({ "txid": first, "bankChange": null }),
+        "{body}"
+    );
+    let again = book(&fixture).await;
+
+    // The bank changes it, and it is deleted while its bank account is not
+    // mapped, so the change stays noted: that isn't said on the deleted
+    // entry, which only says a withdrawal.
+    bank_sends(&fixture, 15.0, "2026-11-01").await;
+    let mapping = |field: &str, rest: &str| {
+        format!(
+            r#"mutation {{ {field}(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1"{rest})
+            {{ itemId }} }}"#
+        )
+    };
+    let body = operator(&fixture.schema, &mapping("unmapBankAccount", "")).await;
+    assert!(body["errors"].is_null(), "{body}");
+    assert_eq!(
+        delete(&fixture, &again, true).await,
+        json!([true, null, "EXCLUDED"])
+    );
+    assert_eq!(bank_changes_on_disk(&fixture).len(), 1);
+    let body = run(&fixture.schema, Role::Read, deleted_list).await;
+    assert_eq!(listed(&body)["bankChange"], Value::Null, "{body}");
+    let mapped = r#", ledgerAccount: "Assets:Bank:Checking""#;
+    let body = operator(&fixture.schema, &mapping("mapBankAccount", mapped)).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let (restored, again) = restore(&fixture, &again).await;
+    assert_eq!(restored, json!([true, null]));
+
+    bank_removes(&fixture).await;
+    let deleted = delete(&fixture, &again, false).await;
+    assert_eq!(deleted, json!([true, null, "REMOVED_BY_BANK"]));
+    let body = run(&fixture.schema, Role::Read, deleted_list).await;
+    let removed = json!({ "txid": again, "bankChange": { "kind": "REMOVED" } });
+    assert_eq!(listed(&body), removed, "{body}");
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+
+    let (restored, back) = restore(&fixture, &again).await;
+    assert_eq!(restored, json!([true, null]));
+    let change = bank_change(&fixture, &back).await;
+    assert_eq!(change_said(&change), json!(["REMOVED", null, null]));
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    let deleted = delete(&fixture, &back, false).await;
+    assert_eq!(deleted, json!([true, null, "REMOVED_BY_BANK"]));
 }

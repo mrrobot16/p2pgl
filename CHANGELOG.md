@@ -38,14 +38,30 @@ commands), so `--binary` alone leaves the old command in place.
 
 ### Added
 
-- **Restoring a deleted entry** (016 unit 1): `restoreTransactions(txids)`,
-  with a write key, at most 100 a call, each restored or refused on its own.
-  The entry comes back as it was when it was deleted, as the same entry in a
-  new version, and `entryHistory` shows a `RESTORED` change. One in the books
-  is refused (`NOT_DELETED`). One from the bank feed leaves the bank inbox
-  again. The new version carries a new key, `restores-txid`, which only the
-  node writes. Upgrade every server of a company before the first restore.
-  README, *Restoring a deleted entry*.
+- **Voiding an entry** (016 unit 2): `voidTransactions(txids)`, with a write
+  key, at most 100 a call, each voided or refused on its own. The entry stays
+  in the lists and registers on its date, every line at zero
+  (`Transaction.voided`, `RegisterRow.voided`), and no balance or report
+  counts it or lists an account, payee or group for it. `entryHistory` shows
+  a `VOIDED` change. A voided entry is restored or deleted, not edited
+  (`VOIDED`); one from the bank feed isn't voided (`NOT_VOIDABLE`). A new key
+  in the file, `voided`, which only the node writes. Upgrade every server of
+  a company before the first void. README, *Voiding an entry*.
+- **Restoring a deleted or voided entry** (016 units 1 and 2):
+  `restoreTransactions(txids)`, with a write key, at most 100 a call, each
+  restored or refused on its own. A deleted entry comes back as it was when
+  it was deleted, a voided one as it was before the void, as the same entry
+  in a new version, and `entryHistory` shows a `RESTORED` change with the
+  version brought back (`EntryChange.restores`). One in the books and not
+  voided is refused (`NOT_RESTORABLE`). One from the bank feed leaves the
+  bank inbox again. The new version carries a new key, `restores-txid`, which
+  only the node writes. Upgrade every server of a company before the first
+  restore. README, *Restoring a deleted entry*.
+- **A deleted entry says when the bank withdrew its transaction** (016 unit
+  2): `deletedEntries { entries { transaction { bankChange { kind } } } }` is
+  `REMOVED` on the server that holds the banks, so a person can be asked
+  before restoring it. The bank's server now keeps a withdrawal after the
+  entry is deleted, and a restored entry says `REMOVED` again.
 - **When an entry was entered** (011 unit 26): `Transaction.enteredAt`, in UTC,
   on every entry made through the API or booked from the bank inbox, the same on
   every server. On an edited entry it is the edit's time. Null on one imported

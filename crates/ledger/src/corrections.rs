@@ -82,6 +82,11 @@ pub const EXCLUDED_FROM_INBOX: &str = "excluded-from-inbox";
 /// deleted, and the version also names the delete it follows ([`FOLLOWS`]).
 pub const RESTORES: &str = "restores-txid";
 
+/// On a version (016): `true` when the entry is voided. Every line of such a
+/// version is at zero, with no cost or price; with any amount it isn't
+/// voided, whatever the key says ([`is_voided`]).
+pub const VOIDED: &str = "voided";
+
 /// How the link of an entry from the bank feed begins.
 pub const BANK_LINK_PREFIX: &str = "plaid-";
 
@@ -91,7 +96,7 @@ pub const CLIENT_KEY_PREFIX: &str = "ui-";
 
 /// The keys of a correction. A client, or a line typed into the `.bean`, may
 /// not set them.
-pub const NODE_KEYS: [&str; 9] = [
+pub const NODE_KEYS: [&str; 10] = [
     REVERSES,
     REPLACED_BY,
     REPLACES,
@@ -101,6 +106,7 @@ pub const NODE_KEYS: [&str; 9] = [
     FOLLOWS,
     EXCLUDED_FROM_INBOX,
     RESTORES,
+    VOIDED,
 ];
 
 /// Whether `entry` is from the bank feed: it has a link that begins with
@@ -110,6 +116,19 @@ pub fn is_from_the_bank_feed(entry: &Transaction) -> bool {
         .links
         .iter()
         .any(|link| link.starts_with(BANK_LINK_PREFIX))
+}
+
+/// Whether `entry` is voided (016): it says so ([`VOIDED`]) and every line is
+/// at zero.
+pub fn is_voided(entry: &Transaction) -> bool {
+    entry
+        .metadata
+        .get(VOIDED)
+        .is_some_and(|value| value == "true")
+        && entry.postings.iter().all(|posting| {
+            let amount = posting.amount.as_ref();
+            amount.is_some_and(|amount| amount.number.is_zero())
+        })
 }
 
 /// Whether `metadata` holds one of [`NODE_KEYS`].
@@ -226,8 +245,11 @@ pub enum ChangeKind {
     /// The deleted entry from the bank feed was booked again from the bank
     /// inbox (unit 4a).
     PostedAgain,
-    /// The deleted entry was brought back as it was deleted (016).
+    /// The entry was brought back (016): a deleted one as it was deleted, a
+    /// voided one as it was before the void.
     Restored,
+    /// The entry was voided (016): every amount at zero.
+    Voided,
 }
 
 /// A change somebody made to an entry.
@@ -241,6 +263,8 @@ pub struct Change<'a> {
     pub from: &'a str,
     /// The version it made; none for a delete.
     pub to: Option<&'a str>,
+    /// For [`ChangeKind::Restored`], the version it brought back.
+    pub restores: Option<&'a str>,
     /// When, as its server wrote it ([`CORRECTED_AT`]).
     pub at: &'a str,
     /// Whether it led to the entry as it is now. If not, another server
@@ -546,14 +570,20 @@ impl Corrections {
                     Some(to) => held(to).and_then(edit_order),
                     None => edit_order(record),
                 };
+                let made = to.and_then(held);
+                let restores = made.and_then(|made| made.metadata.get(RESTORES));
+                let voids = made.is_some_and(is_voided) && !held(version).is_some_and(is_voided);
                 let change = Change {
                     kind: match to {
+                        Some(_) if restores.is_some() => ChangeKind::Restored,
+                        Some(_) if voids => ChangeKind::Voided,
                         Some(_) => ChangeKind::Edited,
                         None => ChangeKind::Deleted,
                     },
                     record: reversal,
                     from: version,
                     to,
+                    restores: restores.map(String::as_str),
                     at: value(CORRECTED_AT).unwrap_or_default(),
                     applied: false,
                 };
@@ -575,6 +605,7 @@ impl Corrections {
                     record: version,
                     from,
                     to: Some(version),
+                    restores: record.metadata.get(RESTORES).map(String::as_str),
                     at: at.unwrap_or_default(),
                     applied: false,
                 };

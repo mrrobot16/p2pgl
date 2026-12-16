@@ -73,6 +73,8 @@ mod tests {
             transaction_identifier: TransactionIdentifier("test123".to_owned()),
             entry_identifier: TransactionIdentifier("test123".to_owned()),
             current: true,
+            voided: false,
+            deleted_version: false,
             date: DateScalar(NaiveDate::from_ymd_opt(2024, 1, 15).unwrap()),
             flag: "*".to_owned(),
             payee: Some("Test".to_owned()),

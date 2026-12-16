@@ -169,8 +169,8 @@
   },
   "CO-R12-the-assertion-sweep-reads-old-versions": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "        order.retain(|&index| self.transactions[index].counted);\n",
-    "new": "",
+    "old": "            indexed.counted && !indexed.voided\n",
+    "new": "            !indexed.voided\n",
     "runs": [
       [
         "-p",
@@ -183,7 +183,7 @@
   },
   "CO-R13-the-reports-read-old-versions": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "        for indexed in self.counted() {\n            if !included",
+    "old": "        for indexed in self.summed() {\n            if !included",
     "new": "        for indexed in &self.transactions {\n            if !included",
     "runs": [
       [
@@ -340,7 +340,7 @@
   },
   "CO-R24-the-grouped-report-reads-old-versions": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "        for indexed in self.counted() {\n            let transaction = &indexed.transaction;",
+    "old": "        for indexed in self.summed() {\n            let transaction = &indexed.transaction;",
     "new": "        for indexed in &self.transactions {\n            let transaction = &indexed.transaction;",
     "runs": [
       [
@@ -354,7 +354,7 @@
   },
   "CO-R25-the-period-reports-read-old-versions": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "        for indexed in self.counted() {\n            let date = indexed.transaction.date;",
+    "old": "        for indexed in self.summed() {\n            let date = indexed.transaction.date;",
     "new": "        for indexed in &self.transactions {\n            let date = indexed.transaction.date;",
     "runs": [
       [
@@ -518,8 +518,8 @@
   },
   "CO-R37-a-line-without-its-amount-loses-its-keys": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "                line.amount = Some(amount);\n",
-    "new": "                let _ = (line, amount);\n",
+    "old": "lines.iter_mut().find(|line| line.amount.is_none());\n            if let Some(line) = elided {\n                line.amount = Some(amount);\n",
+    "new": "lines.iter_mut().find(|line| line.amount.is_none());\n            if let Some(line) = elided {\n                let _ = (line, amount);\n",
     "runs": [
       [
         "-p",
@@ -609,8 +609,8 @@
   },
   "CO-R44-an-edit-breaks-an-assertion": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        Assertions::on(self, &accounts).check(&added(Some(&version), Some(&replacement)))?;\n",
-    "new": "        let _ = Assertions::on(self, &accounts).check(&added(Some(&version), Some(&replacement)));\n",
+    "old": "        let added = added(Some(version), Some(&replacement));\n        assertions.check(&added)?;\n",
+    "new": "        let added = added(Some(version), Some(&replacement));\n        let _ = assertions.check(&added);\n",
     "runs": [
       [
         "-p",
@@ -1596,8 +1596,8 @@
   },
   "CO-R115-put-back-beside-what-the-inbox-holds": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "        if contents.holds(&identifier) || change",
-    "new": "        if false && contents.holds(&identifier) || change",
+    "old": "        if contents.holds(&identifier) || withdrawn {",
+    "new": "        if false && contents.holds(&identifier) || withdrawn {",
     "runs": [
       [
         "-p",
@@ -1827,8 +1827,8 @@
   },
   "CO-R131-a-withdrawn-one-put-back": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "        if contents.holds(&identifier) || change.is_some_and(|change| change.transaction.is_none())",
-    "new": "        if contents.holds(&identifier)",
+    "old": "        if contents.holds(&identifier) || withdrawn {",
+    "new": "        if contents.holds(&identifier) {",
     "runs": [
       [
         "-p",
@@ -1918,8 +1918,8 @@
   },
   "CO-R137-shown-on-an-old-version": {
     "file": "crates/gl-node/src/graphql/types.rs",
-    "old": "        if !self.current {\n            return None;\n        }\n        bank_change_of(context, &self.links)",
-    "new": "        bank_change_of(context, &self.links)",
+    "old": "        if self.current {\n            return bank_change_of(context, &self.links);\n        }\n",
+    "new": "        if true {\n            return bank_change_of(context, &self.links);\n        }\n",
     "runs": [
       [
         "-p",

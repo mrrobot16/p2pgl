@@ -2805,7 +2805,8 @@ Any key can read what became of an entry:
 
 #### Restoring a deleted entry
 
-A write key brings deleted entries back, since 0.11.0:
+A write key brings deleted entries back, and voided ones (*Voiding an entry*,
+below), since 0.11.0:
 
 ```graphql
 mutation { restoreTransactions(txids: ["…"]) {
@@ -2814,30 +2815,78 @@ mutation { restoreTransactions(txids: ["…"]) {
 
 - **At most 100,** each restored or refused on its own, in the order given.
   `txids` name each entry by the txid of any of its versions.
-- **It comes back as it was when it was deleted,** with its own keys, costs
-  and prices: the same entry (`entryId`), in a new version that
+- **A deleted entry comes back as it was when it was deleted,** with its own
+  keys, costs and prices: the same entry (`entryId`), in a new version that
   `currentTxid` names. `enteredBy` and `enteredAt` are who restored it and
-  when, and `entryHistory` lists a `RESTORED` change after the delete.
+  when, and `entryHistory` lists a `RESTORED` change after the delete, whose
+  `restores` is the version brought back.
+- **A voided entry comes back as it was before the void.** It is named by
+  its current version; an older txid answers `NOT_CURRENT`, with
+  `currentTxid`. One voided and then deleted comes back voided, and a second
+  restore, of that version, brings its amounts back.
 - **In the books nothing is removed.** The new version names the version it
   brings back (`restores-txid`) and the delete it follows, so plain Beancount
   adds the entry up once.
 - **It is checked as if it were entered now.** An account closed since
   refuses it (`ACCOUNT_CLOSED`), and so does a balance assertion it would
   break (`BREAKS_BALANCE_ASSERTION`).
-- **`NOT_DELETED`:** the entry is in the books. `currentTxid` says as which
-  version.
-- **A retry writes nothing:** sent again with the txid it restored from, while
-  that restore is the entry's last change, the answer has
-  `alreadyExisted: true`.
+- **`NOT_RESTORABLE`:** the entry is in the books and not voided.
+  `currentTxid` says as which version.
+- **A retry writes nothing** when it names the version the restore was made
+  from: the one `deletedEntries` gives, or the voided one. While that restore
+  is the entry's last change, the answer has `alreadyExisted: true`. With
+  another version's txid, or the `entryId` of an entry edited before it was
+  deleted, a retry is `NOT_RESTORABLE`, or `NOT_CURRENT` while the entry is
+  voided. Either way nothing is written.
 - **An entry from the bank feed** leaves the bank inbox again, from the
   waiting ones or from the ignored, on the server that holds the banks. If
   the bank changed the transaction while it waited, that change is not
-  marked on the restored entry until the bank sends it again; nor is one the
-  bank withdrew before the delete marked again.
+  marked on the restored entry until the bank sends it again.
+- **One the bank withdrew** says so in `deletedEntries`
+  (`transaction { bankChange { kind } }` is `REMOVED`), on the server that
+  holds the banks: ask before restoring money the bank says never moved.
+  Restored all the same, the entry says `REMOVED` again.
 - **Upgrade every server of the company first.** 0.10.0 counts a restored
   entry, but shows the change as `POSTED_AGAIN`, and a bank server on 0.10.0
   leaves the transaction in its inbox, where booking it answers
   `ALREADY_BOOKED`.
+
+#### Voiding an entry
+
+A write key voids entries, since 0.11.0: a cancelled cheque keeps its row and
+its number, at zero.
+
+```graphql
+mutation { voidTransactions(txids: ["…"]) {
+    txid ok code message currentTxid alreadyExisted } }
+```
+
+- **At most 100,** each voided or refused on its own, in the order given.
+  `txids` are current versions.
+- **The entry stays,** on its date, with its payee, narration, flag, tags,
+  links and keys. Every line keeps its account and currency, with the amount
+  at zero and no cost or price. `Transaction.voided` and
+  `RegisterRow.voided` say so, and `entryHistory` lists a `VOIDED` change;
+  the version before has the amounts.
+- **Nothing counts it.** A voided entry is in `journal` and on its accounts'
+  registers (its row repeats the balance before it), and in no balance or
+  report: an account, a payee or a group
+  whose only lines in the period are voided is absent, as with no lines.
+  Its accounts still can't be closed before its date.
+- **In the books it is an edit:** the old version reversed, and the one at
+  zero added, with the key `voided`, which only the node writes. A version
+  with the key and an amount isn't voided. The clean download has the entry
+  at zero, without the key.
+- **A voided entry is restored or deleted, not edited:** `editTransaction`
+  and a second void answer `VOIDED`. `restoreTransactions` brings its amounts
+  back, and it can then be edited.
+- **`NOT_VOIDABLE`:** an entry from the bank feed. The bank says the money
+  moved: delete it, and its transaction goes back to the bank inbox.
+- **A retry writes nothing:** sent again with the version it voided, the
+  answer has `alreadyExisted: true`.
+- **Upgrade every server of the company first.** 0.10.0 shows a void as an
+  edit, lists the entry's accounts in its reports at zero, and lets the
+  entry be edited.
 
 `closeAccount` looks at current versions only, so an entry dated 2062 by
 mistake and then corrected doesn't keep its account open until then. The old
@@ -2922,7 +2971,9 @@ transactions changed at your bank". To follow the bank, delete the entry:
 
 A delete from another server follows what the bank said once it reaches the
 server with the banks, as long as that server heard it first. What it heard
-is kept in the bank inbox's file (`bankChanges`). 0.9.0 drops it when it
+is kept in the bank inbox's file (`bankChanges`); since 0.11.0 a withdrawal
+stays there after the delete, for the deleted list and a restore, until the
+bank sends the transaction again. 0.9.0 drops it when it
 writes that file. Back on 0.10.0, a change is heard again the next time the
 bank sends the transaction, but a withdrawal is not: the bank sends it once.
 Delete such an entry and its transaction goes back to the inbox as booked;

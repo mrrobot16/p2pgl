@@ -246,6 +246,10 @@ pub struct IndexedTransaction {
     /// Whether a correction names it, or it is one: if not, it is its own
     /// entry, with nothing to look up.
     corrected: bool,
+    /// Whether it is voided (016): shown where entries are listed, on its
+    /// accounts too, and left out of every sum, so its lines at zero add no
+    /// account, currency or group to a balance or a report.
+    voided: bool,
 }
 
 /// A deleted entry (014).
@@ -1336,6 +1340,12 @@ impl ReadModel {
         self.transactions.iter().filter(|indexed| indexed.counted)
     }
 
+    /// The transactions a sum adds up (016): those in the books, but for the
+    /// voided ones.
+    fn summed(&self) -> impl Iterator<Item = &IndexedTransaction> {
+        self.counted().filter(|indexed| !indexed.voided)
+    }
+
     /// Index a single directive into the read model (for incremental updates).
     pub fn index_directive(&mut self, directive: &Directive) {
         if let Directive::Transaction(transaction) = directive {
@@ -1350,9 +1360,10 @@ impl ReadModel {
             }
 
             // Update running balances — exactly, so arrival order cannot
-            // matter (H-17, T76; see `ExactSum`).
+            // matter (H-17, T76; see `ExactSum`). Not a voided entry's (016).
+            let voided = crate::corrections::is_voided(transaction);
             for posting in &transaction.postings {
-                if let Some(ref amount) = posting.amount {
+                if let Some(amount) = posting.amount.as_ref().filter(|_| !voided) {
                     if !amount_within_cap(amount.number) {
                         self.over_cap_postings += 1;
                     }
@@ -1389,6 +1400,7 @@ impl ReadModel {
                 transaction: transaction.clone(),
                 counted: true,
                 corrected: false,
+                voided,
             };
             let index = self.transactions.len();
             self.transaction_identifier_index
@@ -1437,7 +1449,7 @@ impl ReadModel {
                 continue;
             }
             indexed.counted = counts;
-            let date = indexed.transaction.date;
+            let (date, voided) = (indexed.transaction.date, indexed.voided);
             for posting in &indexed.transaction.postings {
                 let dates = self.posting_dates.entry(posting.account.clone());
                 let dates = dates.or_default();
@@ -1450,7 +1462,7 @@ impl ReadModel {
                         dates.remove(&date);
                     }
                 }
-                let Some(amount) = &posting.amount else {
+                let Some(amount) = posting.amount.as_ref().filter(|_| !voided) else {
                     continue;
                 };
                 if counts {
@@ -1758,7 +1770,7 @@ impl ReadModel {
         let mut named: BTreeMap<&str, AccountSums<'_>> = BTreeMap::new();
         let mut unnamed: AccountSums<'_> = HashMap::new();
         let mut rows = 0usize;
-        for indexed in self.counted() {
+        for indexed in self.summed() {
             let transaction = &indexed.transaction;
             if transaction.date < from || transaction.date > to {
                 continue;
@@ -2072,6 +2084,10 @@ impl ReadModel {
         let mut period: BTreeMap<String, ExactSum> = BTreeMap::new();
         let mut out_of_range = false;
         let mut lines = Vec::new();
+        // The last row's figures, which a voided entry's row repeats.
+        let mut balance_so_far = CurrencyBalances::new();
+        let mut period_so_far = CurrencyBalances::new();
+        let mut exact_so_far = true;
         for entry in entries {
             let in_period = period_start.is_some_and(|start| entry.transaction.date >= start);
             for (posting_index, posting) in entry.transaction.postings.iter().enumerate() {
@@ -2083,6 +2099,19 @@ impl ReadModel {
                 let Some(amount) = &posting.amount else {
                     continue;
                 };
+                // A voided entry's line is a row, and in no sum (016).
+                if entry.voided {
+                    lines.push(RegisterLine {
+                        transaction_identifier: &entry.transaction_identifier,
+                        entry_identifier: self.entry_of(entry),
+                        transaction: &entry.transaction,
+                        posting_index,
+                        balance: balance_so_far.clone(),
+                        period_balance: period_so_far.clone(),
+                        exact: exact_so_far,
+                    });
+                    continue;
+                }
                 running
                     .entry(amount.currency.clone())
                     .or_default()
@@ -2111,6 +2140,9 @@ impl ReadModel {
                 } else {
                     balance.clone()
                 };
+                balance_so_far.clone_from(&balance);
+                period_so_far.clone_from(&period_balance);
+                exact_so_far = exact;
                 lines.push(RegisterLine {
                     transaction_identifier: &entry.transaction_identifier,
                     entry_identifier: self.entry_of(entry),
@@ -2344,7 +2376,10 @@ impl ReadModel {
         if !already_sorted {
             order.sort_by_key(|&index| self.transactions[index].transaction.date);
         }
-        order.retain(|&index| self.transactions[index].counted);
+        order.retain(|&index| {
+            let indexed = &self.transactions[index];
+            indexed.counted && !indexed.voided
+        });
         order
     }
 
@@ -2362,7 +2397,7 @@ impl ReadModel {
     ) -> HashMap<&str, ExactBalances> {
         let mut sums: HashMap<&str, ExactBalances> = HashMap::new();
 
-        for indexed in self.counted() {
+        for indexed in self.summed() {
             if !included(indexed.transaction.date) {
                 continue;
             }
@@ -2385,7 +2420,7 @@ impl ReadModel {
         cuts.dedup();
         let width = (cuts.len() + 1).next_power_of_two();
         let mut nodes: Vec<AccountSums<'_>> = vec![HashMap::new(); 2 * width];
-        for indexed in self.counted() {
+        for indexed in self.summed() {
             let date = indexed.transaction.date;
             let leaf = &mut nodes[width + cuts.partition_point(|cut| *cut <= date)];
             for posting in &indexed.transaction.postings {

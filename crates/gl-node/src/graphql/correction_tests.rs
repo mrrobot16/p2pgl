@@ -644,7 +644,7 @@ const RESTORE: &str = "mutation($txids: [TxId!]!) { restoreTransactions(txids: $
 /// own: one in the books says as which version. A retry writes nothing, more
 /// than 100 are refused whole, and a read key may not.
 ///
-/// Bug-catch: VR-R9 (no limit), VR-R10 (`NOT_DELETED` without the version in
+/// Bug-catch: VR-R9 (no limit), VR-R10 (`NOT_RESTORABLE` without the version in
 /// the books), VR-R11 (a retry not said to be one).
 #[tokio::test]
 async fn a_bookkeeper_restores_a_deleted_entry() {
@@ -688,7 +688,7 @@ async fn a_bookkeeper_restores_a_deleted_entry() {
         results,
         [
             json!([true, null, back, false]),
-            json!([false, "NOT_DELETED", kept, false]),
+            json!([false, "NOT_RESTORABLE", kept, false]),
             json!([false, "NO_SUCH_TRANSACTION", null, false]),
         ]
     );
@@ -732,4 +732,172 @@ async fn a_bookkeeper_restores_a_deleted_entry() {
         let listed = fields.contains(&json!("restoreTransactions"));
         assert_eq!(listed, allowed, "{body}");
     }
+}
+
+const VOID: &str = "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) \
+    { txid ok code currentTxid alreadyExisted } }";
+
+/// Every report of February 2026, and an account's balance, a query each:
+/// together they are too heavy for one.
+const REPORTS: [&str; 7] = [
+    r#"{ trialBalance(at: "2026-02-28") { rows { account debits { number } credits { number } } } }"#,
+    r#"{ balanceSheet(at: "2026-02-28") { assets { account } liabilities { account }
+        equity { account } } }"#,
+    r#"{ incomeStatement(from: "2026-02-01", to: "2026-02-28") {
+        income { account } expenses { account balances { number } } } }"#,
+    r#"{ groupedIncomeStatement(from: "2026-02-01", to: "2026-02-28", groupBy: { payee: true }) {
+        groups { value expenses { account } } } }"#,
+    r#"{ groupedIncomeStatement(from: "2026-02-01", to: "2026-02-28",
+        groupBy: { key: "ui-dim-project" }) { groups { value expenses { account } } } }"#,
+    r#"{ cashFlowStatements(periods: [{ from: "2026-02-01", to: "2026-02-28" }]) {
+        operating { account } investing { account } financing { account } } }"#,
+    r#"{ account(name: "Liabilities:Card") { balances { number } } verify { ok } }"#,
+];
+
+async fn reports(node: &TestNode) -> Value {
+    let mut answers = Vec::new();
+    for query in REPORTS {
+        let body = send(node, query, json!({})).await;
+        assert!(body["errors"].is_null(), "{body}");
+        answers.push(body["data"].clone());
+    }
+    Value::Array(answers)
+}
+
+/// 016 unit 2: a bookkeeper voids an entry. It stays in the journal and the
+/// registers on its date, with its payee, at zero and marked `voided`; its
+/// history says who voided it. No report has a row, a payee or a project for
+/// an entry that is only voided. Restored, it is as it was. A voided entry
+/// isn't edited or voided again, one from the bank feed isn't voided, a
+/// retry writes nothing, more than 100 are refused whole, and a read key may
+/// not.
+///
+/// Bug-catch: VR-R30 (a voided entry's accounts, payee or project in a
+/// report), VR-R31 (no limit on voids), VR-R32 (a register row not marked),
+/// VR-R42 (`NOT_CURRENT` without the version now), VR-R44 (a voided row in
+/// its register's balance).
+#[tokio::test]
+async fn a_bookkeeper_voids_an_entry() {
+    let node = with_accounts().await;
+    for account in ["Expenses:Ghost", "Liabilities:Card"] {
+        let body = send(&node, OPEN, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let mut keys = Vec::new();
+    for role in ["WRITE", "READ"] {
+        let grant = "mutation($role: AccessRole!) { grantAccess(name: \"Ana\", role: $role) \
+            { userId key } }";
+        let body = send(&node, grant, json!({ "role": role })).await;
+        keys.push(body["data"]["grantAccess"].clone());
+    }
+    let key = |index: usize| keys[index]["key"].as_str().expect("a key");
+    appended(&node, entry("Lunch", "12.50", &[])).await;
+    let ghost = json!({
+        "date": "2026-02-03",
+        "payee": "Ghost Co",
+        "narration": "Cheque 1042",
+        "postings": [
+            { "account": "Expenses:Ghost", "amount": { "number": "5.00", "currency": "USD" },
+              "metadata": [{ "key": "ui-dim-project", "value": "p-ghost" }] },
+            { "account": "Liabilities:Card" },
+        ],
+    });
+    let cheque = appended(&node, ghost).await;
+    let bank = appended(&node, entry("Bank", "4.00", &["plaid-t1"])).await;
+    let before = reports(&node).await;
+    assert!(before.to_string().contains("Expenses:Ghost"), "{before}");
+
+    let sent = json!({ "txids": [cheque, bank] });
+    let refused = send_as(&node, key(1), VOID, sent.clone()).await;
+    assert!(refused["data"].is_null(), "a read key: {refused}");
+    let body = send_as(&node, key(0), VOID, sent).await;
+    let results = body["data"]["voidTransactions"].as_array();
+    let results = results.unwrap_or_else(|| panic!("{body}"));
+    let zero = results[0]["currentTxid"].as_str().expect("a version");
+    assert_eq!(results[0]["ok"], true, "{body}");
+    assert_eq!(results[1]["code"], "NOT_VOIDABLE", "{body}");
+
+    let reports = reports(&node).await;
+    assert_eq!(reports[6]["verify"]["ok"], true);
+    let text = reports.to_string();
+    for gone in ["Expenses:Ghost", "Liabilities:Card", "Ghost Co", "p-ghost"] {
+        assert!(!text.contains(gone), "{gone} in {reports}");
+    }
+    assert!(text.contains("Expenses:Food"), "{reports}");
+    // As an account with no line answers.
+    assert_eq!(reports[6]["account"], Value::Null, "{reports}");
+
+    let query = "query($txid: TxId!) { transaction(txid: $txid) { entryId current voided date \
+        payee narration enteredBy postings { account amount { number currency } } } \
+        journal(limit: 10) { narration voided } \
+        register(account: \"Expenses:Ghost\") { txid voided amount { number } balance { number } } \
+        entryHistory(txid: $txid) { changes { kind from to byName } \
+        versions { voided postings { amount { number } } } } }";
+    let body = send(&node, query, json!({ "txid": zero })).await;
+    let voided = &body["data"]["transaction"];
+    assert_eq!(voided["entryId"], cheque.as_str(), "{body}");
+    assert_eq!(
+        json!([
+            voided["current"],
+            voided["voided"],
+            voided["date"],
+            voided["payee"]
+        ]),
+        json!([true, true, "2026-02-03", "Ghost Co"])
+    );
+    assert_eq!(voided["enteredBy"], keys[0]["userId"]);
+    let zero_line = |account: &str| {
+        json!({ "account": account,
+        "amount": { "number": "0", "currency": "USD" } })
+    };
+    let lines = json!([zero_line("Expenses:Ghost"), zero_line("Liabilities:Card")]);
+    assert_eq!(voided["postings"], lines, "{body}");
+    let listed = json!({ "narration": "Cheque 1042", "voided": true });
+    let journal = body["data"]["journal"].as_array().expect("a journal");
+    assert!(journal.contains(&listed), "{body}");
+    let row = &body["data"]["register"][0];
+    assert_eq!(row["txid"], zero, "{body}");
+    assert_eq!(row["voided"], true);
+    assert_eq!(row["amount"]["number"], "0");
+    assert_eq!(row["balance"], json!([]), "{body}");
+    let history = &body["data"]["entryHistory"];
+    let change = json!({ "kind": "VOIDED", "from": cheque, "to": zero, "byName": "Ana" });
+    assert_eq!(history["changes"], json!([change]), "{body}");
+    assert_eq!(history["versions"][0]["voided"], false);
+    assert_eq!(
+        history["versions"][0]["postings"][0]["amount"]["number"],
+        "5.00"
+    );
+
+    let body = send_as(&node, key(0), VOID, json!({ "txids": [cheque, zero] })).await;
+    let again = &body["data"]["voidTransactions"];
+    assert_eq!(again[0]["alreadyExisted"], true, "{body}");
+    assert_eq!(again[0]["currentTxid"], zero);
+    assert_eq!(again[1]["code"], "VOIDED", "{body}");
+    let change = json!({ "txid": zero, "input": entry("Dinner", "21.00", &[]) });
+    let body = send(&node, EDIT, change).await;
+    assert_eq!(body["errors"][0]["extensions"]["code"], "VOIDED", "{body}");
+
+    let body = send_as(&node, key(0), RESTORE, json!({ "txids": [zero] })).await;
+    let restored = &body["data"]["restoreTransactions"][0];
+    assert_eq!(restored["ok"], true, "{body}");
+    let after = self::reports(&node).await;
+    assert_eq!(after, before);
+    // The version voided is not the entry any more: its version now is said.
+    let body = send_as(&node, key(0), VOID, json!({ "txids": [zero] })).await;
+    let stale = &body["data"]["voidTransactions"][0];
+    assert_eq!(stale["code"], "NOT_CURRENT", "{body}");
+    assert_eq!(stale["currentTxid"], restored["currentTxid"], "{body}");
+    let history = "query($txid: TxId!) { entryHistory(txid: $txid) \
+        { changes { kind restores } } }";
+    let body = send(&node, history, json!({ "txid": cheque })).await;
+    let changes = json!([
+        { "kind": "VOIDED", "restores": null },
+        { "kind": "RESTORED", "restores": cheque },
+    ]);
+    assert_eq!(body["data"]["entryHistory"]["changes"], changes, "{body}");
+
+    let body = send(&node, VOID, json!({ "txids": vec![cheque; 101] })).await;
+    let code = &body["errors"][0]["extensions"]["code"];
+    assert_eq!(code, "INVALID_INPUT", "{body}");
 }

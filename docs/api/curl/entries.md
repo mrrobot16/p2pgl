@@ -270,10 +270,29 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
-## Restore deleted entries
+## Void entries
 
-Each comes back as it was when it was deleted, or is refused on its own
-(`NOT_DELETED`: it is in the books, as `currentTxid`). At most 100.
+Each stays in the lists at zero (`voided`), or is refused on its own
+(`VOIDED`: it is already; `NOT_VOIDABLE`: it is from the bank feed). At most
+100.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) { txid ok code message currentTxid alreadyExisted } }",
+  "variables": { "txids": ["YOUR_TXID_HERE"] }
+}
+JSON
+```
+
+## Restore deleted or voided entries
+
+A deleted entry comes back as it was when it was deleted, a voided one as it
+was before the void, or each is refused on its own (`NOT_RESTORABLE`: it is
+in the books and not voided, as `currentTxid`). At most 100.
 
 ```bash
 curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \

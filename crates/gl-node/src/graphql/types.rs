@@ -43,6 +43,14 @@ pub struct Transaction {
     /// a corrected entry that another server made may say false, since its
     /// reversal comes after it.
     pub current: bool,
+    /// Whether this version is voided (016, `voidTransactions`): every line
+    /// at zero, with no cost or price. A voided entry stays in the lists and
+    /// registers, and no report counts it. Its amounts are in `entryHistory`.
+    pub voided: bool,
+    /// Whether this is a deleted entry as `deletedEntries` lists it, for
+    /// `bankChange`.
+    #[graphql(skip)]
+    pub deleted_version: bool,
     pub date: DateScalar,
     /// `"*"` (complete) or `"!"` (incomplete).
     pub flag: String,
@@ -92,11 +100,15 @@ impl Transaction {
     /// back to the bank inbox as the bank has it now, or not at all once
     /// withdrawn. Null when the bank did neither, on an entry not in the books
     /// or not from the bank feed, and on a server without the company's banks.
+    /// On a deleted entry in `deletedEntries` (016 unit 2), `REMOVED` when the
+    /// bank withdrew its transaction: restoring it puts back money the bank
+    /// says never moved. Restored, the entry says `REMOVED` again.
     async fn bank_change(&self, context: &Context<'_>) -> Option<BankChange> {
-        if !self.current {
-            return None;
+        if self.current {
+            return bank_change_of(context, &self.links);
         }
-        bank_change_of(context, &self.links)
+        let change = bank_change_of(context, &self.links).filter(|_| self.deleted_version)?;
+        (change.kind == BankChangeKind::Removed).then_some(change)
     }
 }
 
@@ -282,6 +294,9 @@ pub struct RegisterRow {
     pub entry_metadata: Vec<MetadataEntry>,
     /// This line's metadata, as on `Posting`.
     pub line_metadata: Vec<MetadataEntry>,
+    /// Whether the entry is voided, as `Transaction.voided` (016): the row
+    /// stays, at zero.
+    pub voided: bool,
     /// The entry's links, for `bankChange`.
     #[graphql(skip)]
     pub links: Vec<String>,

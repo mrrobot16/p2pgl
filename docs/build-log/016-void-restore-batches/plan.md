@@ -186,3 +186,76 @@ restored bank transaction still in the inbox; a batch with one refusal that
 writes the rest; assertions checked change by change; an undo that
 overwrites an entry changed since; a retried batch written twice. Unit 4
 adds three servers and the upgrade from 0.10.0.
+
+## What the UI session said (2026-12-15)
+
+**The old register's *Batch*** edited or deleted the ticked rows, all or
+nothing: one date (or only the year), a reference number (one, or counting
+up), a payee, the other side's account, the memo (replaced, or added before
+or after), and the cleared mark. Never amounts, and no void or restore. So
+edits and deletes cover it, but for the cleared mark, which waits with
+cleared marks. Its undo put the whole file back. The UI ticks a page, 100
+rows, so the limit fits.
+
+Agreed as drafted: all or nothing, 100, an undo that leaves what changed
+since, no record for the batch, `voided`, `VOIDED` and `RESTORED`, no void
+for an entry from the bank feed. Taken, each in the unit named:
+
+- **`NOT_RESTORABLE` for `NOT_DELETED` (unit 2):** it also answers an entry
+  that is neither deleted nor voided. Unit 1's name is not in a release.
+- **The schema says both cases of a restore (unit 2):** any version's txid
+  restores; a retry is recognised by the txid of the version restored.
+- **A voided entry adds no row to a report (unit 2):** an account, payee or
+  group whose only lines in the period are voided is absent from the trial
+  balance, the statements and `groupedIncomeStatement`, as with no lines.
+- **`transactions(txids)` (unit 3):** at most 100 entries in one read, for
+  the whole entries a batch of edits sends, and to show a batch's changes.
+- **A change that changes nothing is skipped (unit 3),** not refused, and
+  not among the batch's changes. All skipped: `batch` null, `refused` empty.
+- **Every refusal at once (unit 3),** each with its place, txid, code,
+  message, `currentTxid`, `assertionAccount`, `assertionDate`, and with
+  `ACCOUNT_NOT_OPEN` the account and when it opened. A balance assertion
+  broken by what the batch adds up to has no place (null).
+- **`TransactionBatch` (units 3 and 4):** `changeCount`, so a list fetches no
+  changes; `undoable: Int!` for the batch, `canUndo` staying the change's;
+  `undoneBy`; and a page with its total.
+- **The undo of a void is a restore (unit 4),** so the history says
+  `RESTORED` whoever asked. The undo of an edit stays an edit.
+- **`undoBatch` again (unit 4):** the same undo retried answers
+  `alreadyExisted`; with nothing left to undo, `batch` null and each entry in
+  `refused`.
+- **`EntryChange.undoesBatch` (unit 4),** beside `batchId`.
+- **The undo of a restore of a bank transaction (unit 4)** is a delete that
+  says what the delete before the restore said: excluded, it goes back among
+  the ignored.
+
+### Unit 2, as built (2026-12-16)
+
+- **A void** is `voidTransactions`' edit: `replace`, which `editTransaction`
+  now shares, writes the version at zero and the reversal. A line typed
+  without its amount is at zero in the currency it came to.
+- **Voided means the key and every amount at zero.** So an edit made on
+  0.10.0, which copies the key beside new amounts, isn't a void here.
+- **Left out of every sum, not of the lists.** The read model marks a voided
+  version when it indexes it. The balances, the reports' sums and the
+  balances at dates skip it; the journal, the registers and the rule for
+  closing an account don't. An account with only voided lines answers
+  `account(name)` null, as one with none.
+- **The restore of a voided entry** is an edit back to the last version that
+  wasn't voided, so a voided entry deleted and restored (voided still) gets
+  its amounts back at the second restore. `restores-txid` names that
+  version, and `EntryChange.restores` gives it.
+- **Retries:** a void names the version it voided; a restore the version it
+  was made from. One rule now covers both restores: the current version has
+  `restores-txid` and was made from the txid sent.
+- **`TransactionChangeResult.currentTxid`** comes with `NOT_CURRENT` too.
+- **A withdrawal is kept through the delete** (asked by the UI, decided
+  2026-12-15): `bank-inbox.json` keeps it in `bankChanges` until the bank
+  sends the transaction again. `deletedEntries`' transaction says `REMOVED`,
+  and only that: a change of date or amount goes back to the inbox with the
+  delete. A restored entry is marked by the same record.
+- **The clean download** has a voided entry at zero, without the key, as it
+  drops every key of a correction.
+- **Not done:** the random-order test has no generated voids. A fixed test
+  takes a void's records in four orders, restored and deleted, through every
+  reader (`a_voided_entry_is_listed_and_not_summed_in_any_order`).

@@ -119,6 +119,12 @@ type AppendedTransaction {
 	reversal comes after it.
 	"""
 	current: Boolean!
+	"""
+	Whether this version is voided (016, `voidTransactions`): every line
+	at zero, with no cost or price. A voided entry stays in the lists and
+	registers, and no report counts it. Its amounts are in `entryHistory`.
+	"""
+	voided: Boolean!
 	date: Date!
 	"""
 	`"*"` (complete) or `"!"` (incomplete).
@@ -178,6 +184,9 @@ type AppendedTransaction {
 	back to the bank inbox as the bank has it now, or not at all once
 	withdrawn. Null when the bank did neither, on an entry not in the books
 	or not from the bank feed, and on a server without the company's banks.
+	On a deleted entry in `deletedEntries` (016 unit 2), `REMOVED` when the
+	bank withdrew its transaction: restoring it puts back money the bank
+	says never moved. Restored, the entry says `REMOVED` again.
 	"""
 	bankChange: BankChange
 	"""
@@ -625,10 +634,16 @@ enum ChangeKind {
 	"""
 	POSTED_AGAIN
 	"""
-	The deleted entry was brought back as it was deleted (016,
-	`restoreTransactions`): `to` is the version that brought it back.
+	The entry was brought back (016, `restoreTransactions`): a deleted
+	one as it was deleted, a voided one as it was before the void. `to` is
+	the version that brought it back, `restores` the one it has again.
 	"""
 	RESTORED
+	"""
+	The entry was voided (016, `voidTransactions`): `to` is the version at
+	zero.
+	"""
+	VOIDED
 }
 
 """
@@ -746,6 +761,10 @@ type EntryChange {
 	The txid of the version it made; null for a delete.
 	"""
 	to: TxId
+	"""
+	With `RESTORED`, the txid of the earlier version brought back.
+	"""
+	restores: TxId
 	"""
 	The user id of who made it; null: a node's operator key.
 	"""
@@ -1161,15 +1180,40 @@ type MutationRoot {
 	"""
 	deleteTransactions(items: [DeleteInput!]!): [TransactionDeletion!]!
 	"""
-	Bring back deleted entries (016), at most 100, each restored or
-	refused on its own, in the order given. `txids` name each entry by any
-	of its versions. An entry comes back as it was when it was deleted, the
-	same entry (`entryId`), in a new version; its history says `RESTORED`.
-	One from the bank feed leaves the bank inbox again. Refused with
-	`NO_SUCH_TRANSACTION`, `NOT_DELETED` (it is in the books; `currentTxid`
-	says as which version), `BREAKS_BALANCE_ASSERTION`, or what entering it
-	now would be refused with (`ACCOUNT_CLOSED`, …). Sent again with the
-	version it restored, it writes nothing (`alreadyExisted`). A write key.
+	Void entries (016), at most 100, each voided or refused on its own, in
+	the order given. `txids` are current versions. A voided entry stays in
+	the books on its date, with its payee, narration, tags, links and keys,
+	every line at zero with no cost or price: `voided` says so, no balance
+	or report counts it, and its history says `VOIDED`. In the `.bean` it
+	is an edit: the old version reversed, and the one at zero added.
+	`restoreTransactions` brings its amounts back. Refused with
+	`NO_SUCH_TRANSACTION`, `NOT_CURRENT` (`currentTxid` beside it),
+	`VOIDED` (it is voided already), `NOT_VOIDABLE` (an entry from the bank
+	feed: delete it), `NOT_EDITABLE`, `BREAKS_BALANCE_ASSERTION`, or what
+	entering it now would be refused with (`ACCOUNT_CLOSED`, …). Sent
+	again with the version it voided, it writes nothing (`alreadyExisted`).
+	`editTransaction` refuses a voided entry (`VOIDED`). A write key.
+	"""
+	voidTransactions(txids: [TxId!]!): [TransactionChangeResult!]!
+	"""
+	Bring back deleted or voided entries (016), at most 100, each restored
+	or refused on its own, in the order given.
+	A deleted entry is named by the txid of any of its versions, and comes
+	back as it was when it was deleted (voided, if it was). A voided entry
+	in the books is named by its current version (`NOT_CURRENT` otherwise,
+	with `currentTxid`), and comes back as it was before the void, costs
+	and prices too. Either is the same entry (`entryId`) in a
+	new version, and its history says `RESTORED`. One from the bank feed
+	leaves the bank inbox again.
+	A retry writes nothing (`alreadyExisted`) when it names the version the
+	restore was made from, the one `deletedEntries` gives or the voided
+	one, while that restore is the entry's last change. With any other
+	version's txid it is `NOT_RESTORABLE`, or `NOT_CURRENT` while the entry
+	is voided: nothing is written either way.
+	Refused with `NO_SUCH_TRANSACTION`, `NOT_RESTORABLE` (it is in the
+	books and not voided; `currentTxid` says as which version),
+	`BREAKS_BALANCE_ASSERTION`, or what entering it now would be refused
+	with (`ACCOUNT_CLOSED`, …). A write key.
 	"""
 	restoreTransactions(txids: [TxId!]!): [TransactionChangeResult!]!
 	"""
@@ -1728,6 +1772,11 @@ type RegisterRow {
 	"""
 	lineMetadata: [Metadata!]!
 	"""
+	Whether the entry is voided, as `Transaction.voided` (016): the row
+	stays, at zero.
+	"""
+	voided: Boolean!
+	"""
 	What the bank did to the entry's transaction after it was booked, as
 	`Transaction.bankChange` says (014 unit 4c).
 	"""
@@ -1786,6 +1835,12 @@ type Transaction {
 	reversal comes after it.
 	"""
 	current: Boolean!
+	"""
+	Whether this version is voided (016, `voidTransactions`): every line
+	at zero, with no cost or price. A voided entry stays in the lists and
+	registers, and no report counts it. Its amounts are in `entryHistory`.
+	"""
+	voided: Boolean!
 	date: Date!
 	"""
 	`"*"` (complete) or `"!"` (incomplete).
@@ -1845,13 +1900,16 @@ type Transaction {
 	back to the bank inbox as the bank has it now, or not at all once
 	withdrawn. Null when the bank did neither, on an entry not in the books
 	or not from the bank feed, and on a server without the company's banks.
+	On a deleted entry in `deletedEntries` (016 unit 2), `REMOVED` when the
+	bank withdrew its transaction: restoring it puts back money the bank
+	says never moved. Restored, the entry says `REMOVED` again.
 	"""
 	bankChange: BankChange
 }
 
 """
-What became of one entry of a `restoreTransactions` (016): changed, or
-refused with a code, on its own.
+What became of one entry of a `restoreTransactions` or a
+`voidTransactions` (016): changed, or refused with a code, on its own.
 """
 type TransactionChangeResult {
 	"""
@@ -1860,15 +1918,18 @@ type TransactionChangeResult {
 	txid: TxId!
 	ok: Boolean!
 	"""
-	Why not: `NO_SUCH_TRANSACTION`, `NOT_DELETED` (the entry is in the
-	books), `NOT_EDITABLE`, `BREAKS_BALANCE_ASSERTION`, or a refusal any
-	write can get (`ACCOUNT_CLOSED`, `RESOURCE_LIMIT_EXCEEDED`, …).
+	Why not: `NO_SUCH_TRANSACTION`, `NOT_RESTORABLE` (a restore of an
+	entry in the books that isn't voided), `NOT_CURRENT`, `VOIDED` or
+	`NOT_VOIDABLE` (a void), `NOT_EDITABLE`, `BREAKS_BALANCE_ASSERTION`, or
+	a refusal any write can get (`ACCOUNT_CLOSED`,
+	`RESOURCE_LIMIT_EXCEEDED`, …).
 	"""
 	code: String
 	message: String
 	"""
 	The entry's version now: the one this change made, or with
-	`NOT_DELETED` the one in the books. Null with any other refusal.
+	`NOT_RESTORABLE` and `NOT_CURRENT` the one in the books (null: it was
+	deleted). Null with any other refusal.
 	"""
 	currentTxid: TxId
 	"""

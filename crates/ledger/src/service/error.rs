@@ -111,9 +111,13 @@ pub enum ServiceError {
     TotalPrice,
     /// 014: an append of the very content of an entry deleted since.
     EntryDeleted,
-    /// 016: a restore of an entry that is in the books; `current` is its
-    /// version now.
-    NotDeleted { current: String },
+    /// 016: a restore of an entry that is in the books and not voided;
+    /// `current` is its version now.
+    NotRestorable { current: String },
+    /// 016: an edit or a void of a voided entry.
+    Voided,
+    /// 016: a void of an entry from the bank feed.
+    NotVoidable,
     /// 014 unit 4a: an edit of an entry from the bank feed changes its date,
     /// its bank link or its first line, the bank's.
     BankLineChanged,
@@ -204,9 +208,18 @@ impl std::fmt::Display for ServiceError {
                 "A line of this entry has a total price (`@@`), which an edit can only keep as it \
                  is, with its amount: delete the entry and enter it again"
             ),
-            ServiceError::NotDeleted { .. } => write!(
+            ServiceError::NotRestorable { .. } => write!(
                 formatter,
-                "This entry is in the books, so there is nothing to restore"
+                "This entry is in the books and not voided, so there is nothing to restore"
+            ),
+            ServiceError::Voided => write!(
+                formatter,
+                "This entry is voided: restore it before changing it"
+            ),
+            ServiceError::NotVoidable => write!(
+                formatter,
+                "An entry from the bank feed can't be voided: delete it, and its bank \
+                 transaction goes back to the bank inbox"
             ),
             ServiceError::EntryDeleted => write!(
                 formatter,
@@ -336,7 +349,9 @@ impl ServiceError {
             ServiceError::BreaksBalanceAssertion { .. } => "BREAKS_BALANCE_ASSERTION",
             ServiceError::TotalPrice => "TOTAL_PRICE",
             ServiceError::EntryDeleted => "ENTRY_DELETED",
-            ServiceError::NotDeleted { .. } => "NOT_DELETED",
+            ServiceError::NotRestorable { .. } => "NOT_RESTORABLE",
+            ServiceError::Voided => "VOIDED",
+            ServiceError::NotVoidable => "NOT_VOIDABLE",
             ServiceError::BankLineChanged => "BANK_LINE_CHANGED",
         }
     }

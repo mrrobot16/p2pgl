@@ -1070,6 +1070,8 @@ pub fn transaction_to_graphql(
     Transaction {
         entry_identifier: TransactionIdentifier(entry_identifier.to_owned()),
         current: read_model.counts(&transaction_identifier),
+        voided: ledger::corrections::is_voided(transaction),
+        deleted_version: false,
         transaction_identifier: TransactionIdentifier(transaction_identifier),
         date: DateScalar(transaction.date),
         flag: match transaction.flag {

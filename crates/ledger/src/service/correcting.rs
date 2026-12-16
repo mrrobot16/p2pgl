@@ -6,9 +6,9 @@
 
 use super::*;
 use crate::corrections::{
-    is_from_the_bank_feed, reversal_of, ChangeKind, BANK_LINK_PREFIX, CLIENT_KEY_PREFIX,
+    is_from_the_bank_feed, is_voided, reversal_of, ChangeKind, BANK_LINK_PREFIX, CLIENT_KEY_PREFIX,
     CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS, MAXIMUM_SETTLED, REPLACES, RESTORES,
-    REVERSES,
+    REVERSES, VOIDED,
 };
 use crate::read_model::ExactAmount;
 use crate::weights::{resolve_elided, sum_weights};
@@ -69,6 +69,9 @@ impl LedgerService {
         writer: ChangeWriter<'_>,
     ) -> Result<EditOutcome, ServiceError> {
         let version = self.version_to_change(identifier)?.clone();
+        if is_voided(&version) {
+            return Err(ServiceError::Voided);
+        }
         let replacement = Self::own_transaction(input, own, writer.entered())?;
         // Its size before its lines are matched, which costs their number
         // squared; again below, with what it keeps.
@@ -94,7 +97,29 @@ impl LedgerService {
             }
         }
         self.require_current(identifier)?;
+        let accounts = accounts_of([&version, &replacement]);
+        let mut assertions = Assertions::on(self, &accounts);
+        let mut writer = writer;
+        self.replace(
+            identifier,
+            &version,
+            replacement,
+            &mut assertions,
+            &mut writer,
+        )
+    }
 
+    /// Make `replacement` the next version of the entry whose current version
+    /// is `version`, with the txid `identifier`: the replacement and then the
+    /// reversal of `version`, both checked before either is staged.
+    fn replace(
+        &mut self,
+        identifier: &str,
+        version: &Transaction,
+        mut replacement: Transaction,
+        assertions: &mut Assertions,
+        writer: &mut ChangeWriter<'_>,
+    ) -> Result<EditOutcome, ServiceError> {
         // The reversal is stamped right after the replacement.
         self.stamp_in(2)?;
         let order = self.next_stamp()?;
@@ -105,18 +130,116 @@ impl LedgerService {
         self.stamp_identity(&mut replacement.metadata);
         let replacement_record = Directive::Transaction(replacement.clone());
         let replaced_by = compute_content_identifier(&replacement_record);
-        let reversal = self.reversal(identifier, &version, Some(&replaced_by), false, &writer)?;
+        let reversal = self.reversal(identifier, version, Some(&replaced_by), false, writer)?;
 
-        let accounts = accounts_of([&version, &replacement]);
-        Assertions::on(self, &accounts).check(&added(Some(&version), Some(&replacement)))?;
+        let added = added(Some(version), Some(&replacement));
+        assertions.check(&added)?;
         (writer.fits)(&[replacement_record, Directive::Transaction(reversal.clone())])?;
 
-        self.stage_own_transaction(replacement, None, writer.sign)?;
+        self.stage_own_transaction(replacement.clone(), None, writer.sign)?;
         // Its only parent, so a peer never takes the reversal without it.
         let reversed = self.stage_own_transaction(reversal, Some(&replaced_by), writer.sign)?;
+        assertions.keep(&added);
         Ok(EditOutcome {
             transaction_identifier: replaced_by.clone(),
             written: vec![replaced_by, reversed.transaction_identifier],
+        })
+    }
+
+    /// Void the entries whose current versions are `identifiers`, each on its
+    /// own (016): an edit whose new version keeps everything but the amounts,
+    /// which are zero, with no cost or price, and says so ([`VOIDED`]). In
+    /// memory only, like [`Self::delete_transactions_staged`].
+    ///
+    /// An entry from the bank feed isn't voided: the bank says the money
+    /// moved. A void made already from that version writes nothing.
+    pub fn void_transactions_staged(
+        &mut self,
+        identifiers: &[&str],
+        mut writer: ChangeWriter<'_>,
+    ) -> Vec<Result<EditOutcome, ServiceError>> {
+        let versions = identifiers
+            .iter()
+            .filter_map(|identifier| self.version_to_change(identifier).ok());
+        let accounts = accounts_of(versions);
+        let mut assertions = Assertions::on(self, &accounts);
+        identifiers
+            .iter()
+            .map(|identifier| self.void_one(identifier, &mut assertions, &mut writer))
+            .collect()
+    }
+
+    fn void_one(
+        &mut self,
+        identifier: &str,
+        assertions: &mut Assertions,
+        writer: &mut ChangeWriter<'_>,
+    ) -> Result<EditOutcome, ServiceError> {
+        let version = self.version_to_change(identifier)?.clone();
+        let current = self.read_model.current_version(identifier);
+        if let Some(indexed) = current.and_then(|current| self.read_model.transaction(current)) {
+            let now = &indexed.transaction;
+            let made_from = now.metadata.get(REPLACES).map(String::as_str);
+            // A retry: the void of that very version is the last change.
+            if made_from == Some(identifier) && is_voided(now) && !is_voided(&version) {
+                return Ok(EditOutcome {
+                    transaction_identifier: indexed.transaction_identifier.clone(),
+                    written: Vec::new(),
+                });
+            }
+        }
+        self.require_current(identifier)?;
+        if is_voided(&version) {
+            return Err(ServiceError::Voided);
+        }
+        if is_from_the_bank_feed(&version) {
+            return Err(ServiceError::NotVoidable);
+        }
+        let mut voided = self.as_now(&version, writer)?;
+        voided.metadata.insert(VOIDED.to_owned(), "true".to_owned());
+        // A line typed without its amount is at zero in the currency it came to.
+        if let Ok((sums, 1)) = sum_weights(&voided.postings) {
+            if let Ok(amount) = resolve_elided(&sums) {
+                let elided = voided
+                    .postings
+                    .iter_mut()
+                    .find(|line| line.amount.is_none());
+                if let Some(line) = elided {
+                    line.amount = Some(amount);
+                }
+            }
+        }
+        for line in &mut voided.postings {
+            let Some(amount) = &mut line.amount else {
+                return Err(ServiceError::NotEditable {
+                    reason: "A line of this entry has no amount, so it can't be voided",
+                });
+            };
+            amount.number = rust_decimal::Decimal::ZERO;
+            line.cost = None;
+            line.price = None;
+        }
+        self.replace(identifier, &version, voided, assertions, writer)
+    }
+
+    /// `version` as this change enters it again: its lines and its own keys,
+    /// by who makes the change and when.
+    fn as_now(
+        &self,
+        version: &Transaction,
+        writer: &ChangeWriter<'_>,
+    ) -> Result<Transaction, ServiceError> {
+        let mut metadata = entered_by_metadata(writer.entered_by)?;
+        let own = own_keys(&version.metadata);
+        metadata.extend(own.map(|(key, value)| (key.clone(), value.clone())));
+        let at = writer.corrected_at.to_owned();
+        metadata.insert(crate::access_record::ENTERED_AT.to_owned(), at);
+        if is_voided(version) {
+            metadata.insert(VOIDED.to_owned(), "true".to_owned());
+        }
+        Ok(Transaction {
+            metadata,
+            ..version.clone()
         })
     }
 
@@ -224,21 +347,31 @@ impl LedgerService {
     /// has the deleted one's content and follows the delete, as one posted
     /// again does. In memory only, like [`Self::delete_transactions_staged`].
     ///
-    /// A restore made already, sent again with the version it restored,
-    /// writes nothing while that restore is the entry's last change.
+    /// A voided entry in the books is named by its current version, and comes
+    /// back as it was before the void.
+    ///
+    /// A restore made already, sent again with the version it was made from
+    /// (the one deleted, or the voided one), writes nothing while that restore
+    /// is the entry's last change.
     pub fn restore_transactions_staged(
         &mut self,
         identifiers: &[&str],
         mut writer: ChangeWriter<'_>,
     ) -> Vec<Result<EditOutcome, ServiceError>> {
-        let deleted = identifiers.iter().filter_map(|identifier| {
-            let Ok(Standing::Deleted { version, .. }) = self.standing(identifier) else {
-                return None;
+        // What each brings back: the version deleted, or the one before a void.
+        let back = identifiers.iter().filter_map(|identifier| {
+            let version = match self.standing(identifier).ok()? {
+                Standing::Deleted { version, .. } => version,
+                Standing::Current(current) => {
+                    let now = self.version_to_change(&current).ok()?;
+                    return self.before_the_void(now).map(|(_, before)| before.clone());
+                }
+                Standing::Neither => return None,
             };
             self.version_to_change(&version).ok().cloned()
         });
-        let deleted: Vec<Transaction> = deleted.collect();
-        let accounts = accounts_of(&deleted);
+        let back: Vec<Transaction> = back.collect();
+        let accounts = accounts_of(&back);
         // Read once for them all, then kept up with each restore.
         let mut assertions = Assertions::on(self, &accounts);
         identifiers
@@ -255,45 +388,25 @@ impl LedgerService {
     ) -> Result<EditOutcome, ServiceError> {
         let (deleted, delete) = match self.standing(identifier)? {
             Standing::Current(current) => {
-                let keys = self.read_model.transaction(&current);
-                let keys = keys.map(|record| &record.transaction.metadata);
-                let names = |key: &str| {
-                    keys.and_then(|keys| keys.get(key)).map(String::as_str) == Some(identifier)
-                };
-                // A retry: the restore of that very version is the last change.
-                if names(RESTORES) && names(REPLACES) {
-                    return Ok(EditOutcome {
-                        transaction_identifier: current,
-                        written: Vec::new(),
-                    });
-                }
-                return Err(ServiceError::NotDeleted { current });
+                return self.restore_voided(identifier, current, assertions, writer);
             }
             Standing::Deleted { version, delete } => (version, delete),
             Standing::Neither => {
                 return Err(ServiceError::NotEditable {
-                    reason: "Only a deleted entry can be restored",
+                    reason: "Only a deleted or a voided entry can be restored",
                 });
             }
         };
         let version = self.version_to_change(&deleted)?.clone();
         let order = self.next_stamp()?;
-        let mut metadata = entered_by_metadata(writer.entered_by)?;
-        let own = own_keys(&version.metadata);
-        metadata.extend(own.map(|(key, value)| (key.clone(), value.clone())));
-        let at = writer.corrected_at.to_owned();
-        metadata.extend([
-            (crate::access_record::ENTERED_AT.to_owned(), at.clone()),
+        let mut restored = self.as_now(&version, writer)?;
+        restored.metadata.extend([
             (REPLACES.to_owned(), deleted.clone()),
             (FOLLOWS.to_owned(), delete.clone()),
             (RESTORES.to_owned(), deleted),
             (EDIT_ORDER.to_owned(), order.to_string()),
-            (CORRECTED_AT.to_owned(), at),
+            (CORRECTED_AT.to_owned(), writer.corrected_at.to_owned()),
         ]);
-        let restored = Transaction {
-            metadata,
-            ..version
-        };
         // As it would be entered now: an account closed since refuses it.
         let restored = self.resolve_own_transaction(restored)?;
         let added = added(None, Some(&restored));
@@ -306,6 +419,62 @@ impl LedgerService {
             transaction_identifier: outcome.transaction_identifier.clone(),
             written: vec![outcome.transaction_identifier],
         })
+    }
+
+    /// Restore the entry in the books as `current`, if it is voided: an edit
+    /// back to the version the void replaced, which the new version names
+    /// ([`RESTORES`]). `identifier` is the txid sent.
+    fn restore_voided(
+        &mut self,
+        identifier: &str,
+        current: String,
+        assertions: &mut Assertions,
+        writer: &mut ChangeWriter<'_>,
+    ) -> Result<EditOutcome, ServiceError> {
+        let now = self.version_to_change(&current)?.clone();
+        let made_from = now.metadata.get(REPLACES).map(String::as_str);
+        // A retry: the restore from that very version is the last change.
+        if now.metadata.contains_key(RESTORES) && made_from == Some(identifier) {
+            return Ok(EditOutcome {
+                transaction_identifier: current,
+                written: Vec::new(),
+            });
+        }
+        if !is_voided(&now) {
+            return Err(ServiceError::NotRestorable { current });
+        }
+        // Only its current version names a voided entry to restore: an older
+        // txid may be the late retry of the restore that brought it back
+        // voided, which must not bring its amounts back too.
+        if identifier != current {
+            return Err(ServiceError::NotCurrent {
+                current: Some(current),
+            });
+        }
+        let Some((target, before)) = self.before_the_void(&now) else {
+            return Err(ServiceError::NotEditable {
+                reason: "This voided entry's version before the void isn't held",
+            });
+        };
+        let mut restored = self.as_now(before, writer)?;
+        restored
+            .metadata
+            .insert(RESTORES.to_owned(), target.to_owned());
+        self.replace(&current, &now, restored, assertions, writer)
+    }
+
+    /// The version the voided entry `now` had before it was voided, with its
+    /// txid. A voided entry deleted and restored is voided still, so it may
+    /// be further back than the version before.
+    fn before_the_void<'a>(&'a self, now: &'a Transaction) -> Option<(&'a str, &'a Transaction)> {
+        let mut before = now;
+        loop {
+            let older = before.metadata.get(REPLACES)?;
+            before = self.version_to_change(older).ok()?;
+            if !is_voided(before) {
+                return Some((older, before));
+            }
+        }
     }
 
     /// Where the entry `identifier` is a version of stands: in the books, or
