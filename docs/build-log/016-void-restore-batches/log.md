@@ -1,6 +1,6 @@
 # Log: voiding, restoring, and batches with one undo
 
-Status: in progress.
+Status: done but for the last commit's hash (2026-12-16); not yet released.
 
 One entry per commit-sized unit, newest last, written when the unit is ready
 to commit. The commit hash is filled in once the maintainer has committed.
@@ -107,4 +107,37 @@ to commit. The commit hash is filled in once the maintainer has committed.
   change the time and person shown for a batch.
 - **Departures from the plan:** `undoable` and `canUndo` wait for unit 4,
   with the undo they describe (`plan.md`, *Unit 3, as built*).
+- **Commit:** 72b3779 (on 63f258f)
+
+## 2026-12-16 — Unit 4: undoing a batch, and several servers
+
+- **What changed:** `undoBatch(batchId)` puts back each entry a batch
+  changed that is still as the batch left it, as a batch that says which it
+  undoes (`undoes-batch`, a new key only the node writes); an entry changed
+  since is left and listed. `TransactionBatch.undoable`, `undoes` and
+  `undoneBy`, `BatchChange.canUndo`, `EntryChange.undoesBatch`. Three real
+  servers list a batch and its undo alike; the upgrade rehearsal has a
+  restore, a void by a batch, its undo and that undo's. Files:
+  `crates/ledger/src/corrections.rs`, `read_model.rs`,
+  `service/correcting.rs`, `service/error.rs`;
+  `crates/gl-node/src/graphql/batches.rs`, `corrections.rs`, `mutation.rs`;
+  `crates/gl-node/tests/shipped_binary.rs`; README, CHANGELOG,
+  `docs/OPERATIONS.md`, the schema, curl and Insomnia.
+- **Gate:** `scripts/gate.sh` — 2011 passed, 0 failed, 0 ignored, and the upgrade
+  rehearsal from 0.10.0, on the tree as committed.
+- **Revert checks:** `scripts/revert_specs/void_restore_batches.json` —
+  91 of 91 bite (every check of the entry was run on the tree before
+  the review's fixes, and the 19 of this unit again after them). One spec
+  no longer compiled once reverted (VR-R46), and was fixed.
+- **Review:** no fault in the books. One misleading answer, fixed: after an
+  undo was itself undone, the first batch still said it was undone, and
+  asking to undo it answered `alreadyExisted`. An undo now counts only while
+  it stands (VR-R92). Also: what several undos put back is not listed as
+  changed since; the banks are asked only for an undo that deletes; an undo
+  must say which batch it undoes. Left as it is: where two servers undo one
+  batch before they sync, the books converge but each undo holds part of
+  what was put back (README).
+- **Departures from the plan:** no measurement with batches
+  (`plan.md`, *Unit 4, as built*). The 0.11.0 release itself is not part of
+  this unit: the maintainer holds it.
 - **Commit:**

@@ -244,3 +244,191 @@ async fn a_bookkeeper_changes_several_entries_as_one_batch() {
         assert_eq!(listed, allowed, "{body}");
     }
 }
+
+const UNDO: &str = "mutation($batch: String!) { undoBatch(batchId: $batch) { alreadyExisted \
+    batch { id undoes changeCount changes { entryId kind } } \
+    refused { place txid code currentTxid } } }";
+const BATCH: &str = "query($batch: String!) { transactionBatch(id: $batch) \
+    { undoable undoes undoneBy changes { entryId canUndo } } }";
+
+async fn undoable(node: &TestNode, batch: &str) -> Value {
+    let body = send(node, BATCH, json!({ "batch": batch })).await;
+    let batch = &body["data"]["transactionBatch"];
+    assert!(batch.is_object(), "{body}");
+    let changes = batch["changes"].as_array().expect("its changes");
+    let can: Vec<&Value> = changes.iter().map(|change| &change["canUndo"]).collect();
+    json!([batch["undoable"], batch["undoes"], batch["undoneBy"], can])
+}
+
+/// 016 unit 4: a bookkeeper undoes a batch. Each entry still as the batch
+/// left it goes back, in one batch that says which it undoes; one edited
+/// since is left and named with its version now. The batch then says it is
+/// undone, with nothing left to undo, and the entries' histories name the
+/// undo. Asked again, the same undo is answered and nothing is written.
+/// Undone in its turn, the first batch's changes are made again. A batch
+/// with nothing left and never undone answers no batch; an unknown one is
+/// refused; and a read key may not.
+///
+/// Bug-catch: VR-R82 (an undo asked again not answered with the first),
+/// VR-R83 (what the undo put back said to have changed since), VR-R84 (an
+/// entry changed since not named), VR-R85 (a batch's count of what can be
+/// undone), VR-R86 (a change not said to be undoable), VR-R87 (a batch not
+/// said to be undone), VR-R88 (a history's change without the batch it
+/// undoes), VR-R92 (a batch whose undo was undone said to be undone still).
+#[tokio::test]
+async fn a_bookkeeper_undoes_a_batch() {
+    let node = node(true, None);
+    for account in ["Assets:Bank", "Expenses:Food"] {
+        let body = send(&node, OPEN, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let mut keys = Vec::new();
+    for role in ["WRITE", "READ"] {
+        let grant = "mutation($role: AccessRole!) { grantAccess(name: \"Ana\", role: $role) \
+            { userId key } }";
+        let body = send(&node, grant, json!({ "role": role })).await;
+        keys.push(body["data"]["grantAccess"].clone());
+    }
+    let key = |index: usize| keys[index]["key"].as_str().expect("a key");
+    let lunch = appended(&node, food("Lunch", "12.50")).await;
+    let dinner = appended(&node, food("Dinner", "20.00")).await;
+    let gone = appended(&node, food("Gone", "5.00")).await;
+    let back = appended(&node, food("Back", "7.00")).await;
+    let delete = "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items) { ok } }";
+    let body = send(&node, delete, json!({ "items": [{ "txid": back }] })).await;
+    assert_eq!(body["data"]["deleteTransactions"][0]["ok"], true, "{body}");
+    let changes = json!({ "changes": [
+        { "edit": { "txid": lunch, "input": food("Lunch", "13.00") } },
+        { "void": dinner },
+        { "delete": { "txid": gone } },
+        { "restore": back },
+    ] });
+    let body = send_as(&node, key(0), CHANGE, changes).await;
+    let made = &body["data"]["changeTransactions"]["batch"];
+    let first = made["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{body}"))
+        .to_owned();
+    let edited = made["changes"].as_array().expect("its changes").iter();
+    let edited = edited
+        .clone()
+        .find(|change| change["entryId"] == lunch.as_str());
+    let edited = edited.expect("the edit")["to"]
+        .as_str()
+        .expect("a version")
+        .to_owned();
+    assert_eq!(food_balance(&node).await, "20.00");
+    let every = json!([true, true, true, true]);
+    assert_eq!(undoable(&node, &first).await, json!([4, null, null, every]));
+
+    // Someone edits one of them since.
+    let edit = "mutation($txid: TxId!, $input: TransactionInput!) \
+        { editTransaction(txid: $txid, input: $input) { txid } }";
+    let later = json!({ "txid": edited, "input": food("Lunch", "14.00") });
+    let body = send(&node, edit, later).await;
+    let later = body["data"]["editTransaction"]["txid"].clone();
+    assert!(later.is_string(), "{body}");
+    let rest = json!([false, true, true, true]);
+    assert_eq!(undoable(&node, &first).await, json!([3, null, null, rest]));
+
+    let refused = send_as(&node, key(1), UNDO, json!({ "batch": first })).await;
+    assert!(refused["data"].is_null(), "a read key: {refused}");
+    let body = send_as(&node, key(0), UNDO, json!({ "batch": first })).await;
+    let outcome = &body["data"]["undoBatch"];
+    assert_eq!(outcome["alreadyExisted"], false, "{body}");
+    let undo = outcome["batch"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{body}"));
+    let undo = undo.to_owned();
+    assert_eq!(outcome["batch"]["undoes"], first.as_str());
+    let undone = json!([
+        { "entryId": dinner, "kind": "RESTORED" },
+        { "entryId": gone, "kind": "RESTORED" },
+        { "entryId": back, "kind": "DELETED" },
+    ]);
+    assert_eq!(outcome["batch"]["changes"], undone, "{body}");
+    let left = json!([{ "place": null, "txid": lunch, "code": "NOT_CURRENT",
+        "currentTxid": later }]);
+    assert_eq!(outcome["refused"], left, "{body}");
+    assert_eq!(food_balance(&node).await, "39.00");
+    let none = json!([false, false, false, false]);
+    assert_eq!(undoable(&node, &first).await, json!([0, null, undo, none]));
+    let all = json!([true, true, true]);
+    assert_eq!(undoable(&node, &undo).await, json!([3, first, null, all]));
+    let history = "query($txid: TxId!) { entryHistory(txid: $txid) \
+        { changes { kind batchId undoesBatch } } }";
+    let body = send(&node, history, json!({ "txid": dinner })).await;
+    let changes = json!([
+        { "kind": "VOIDED", "batchId": first, "undoesBatch": null },
+        { "kind": "RESTORED", "batchId": undo, "undoesBatch": first },
+    ]);
+    assert_eq!(body["data"]["entryHistory"]["changes"], changes, "{body}");
+
+    // Asked again: that undo, nothing written, and the one left still named.
+    let body = send_as(&node, key(0), UNDO, json!({ "batch": first })).await;
+    let again = &body["data"]["undoBatch"];
+    assert_eq!(again["alreadyExisted"], true, "{body}");
+    assert_eq!(again["batch"]["id"], undo.as_str());
+    assert_eq!(again["refused"], left, "{body}");
+    assert_eq!(food_balance(&node).await, "39.00");
+
+    // The undo undone: the batch's changes again, but for the one left.
+    let body = send_as(&node, key(0), UNDO, json!({ "batch": undo })).await;
+    let redone = &body["data"]["undoBatch"];
+    assert_eq!(redone["batch"]["undoes"], undo.as_str(), "{body}");
+    assert_eq!(redone["refused"], json!([]), "{body}");
+    assert_eq!(food_balance(&node).await, "21.00");
+    let redo = redone["batch"]["id"].as_str().expect("an id").to_owned();
+    // The first batch's changes are in force again: it is not undone, and
+    // asking to undo it answers no batch. The redo is the one to undo.
+    assert_eq!(undoable(&node, &first).await, json!([0, null, null, none]));
+    assert_eq!(
+        undoable(&node, &undo).await,
+        json!([0, first, redo, json!([false, false, false])])
+    );
+    let body = send_as(&node, key(0), UNDO, json!({ "batch": first })).await;
+    let again = &body["data"]["undoBatch"];
+    assert_eq!(
+        json!([again["batch"], again["alreadyExisted"]]),
+        json!([null, false]),
+        "{body}"
+    );
+    assert_eq!(again["refused"].as_array().map(Vec::len), Some(4), "{body}");
+    assert_eq!(food_balance(&node).await, "21.00");
+
+    // Nothing left of a batch that was never undone: no batch is answered.
+    let extra = appended(&node, food("Extra", "1.00")).await;
+    let changes = json!({ "changes": [{ "void": extra }] });
+    let body = send_as(&node, key(0), CHANGE, changes).await;
+    let made = &body["data"]["changeTransactions"]["batch"];
+    let second = made["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{body}"))
+        .to_owned();
+    let zero = made["changes"][0]["to"].clone();
+    let body = send(&node, delete, json!({ "items": [{ "txid": zero }] })).await;
+    assert_eq!(body["data"]["deleteTransactions"][0]["ok"], true, "{body}");
+    let body = send_as(&node, key(0), UNDO, json!({ "batch": second })).await;
+    let nothing = &body["data"]["undoBatch"];
+    assert_eq!(
+        json!([nothing["batch"], nothing["alreadyExisted"]]),
+        json!([null, false]),
+        "{body}"
+    );
+    let named = json!([{ "place": null, "txid": extra, "code": "NOT_CURRENT",
+        "currentTxid": null }]);
+    assert_eq!(nothing["refused"], named, "{body}");
+
+    let unknown = json!({ "batch": "00000000000000000000000000000000" });
+    let body = send_as(&node, key(0), UNDO, unknown).await;
+    assert_eq!(
+        body["errors"][0]["extensions"]["code"], "NO_SUCH_BATCH",
+        "{body}"
+    );
+    for (index, allowed) in [(0, true), (1, false)] {
+        let body = send_as(&node, key(index), "{ me { allowedFields } }", json!({})).await;
+        let fields = body["data"]["me"]["allowedFields"].as_array();
+        let fields = fields.unwrap_or_else(|| panic!("{body}"));
+        assert_eq!(fields.contains(&json!("undoBatch")), allowed, "{body}");
+    }
+}

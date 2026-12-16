@@ -47,9 +47,11 @@ pub enum TransactionChange {
 #[derive(SimpleObject, Debug, Clone)]
 pub struct RefusedChange {
     /// Its place in `changes`, from 0. Null: no one change is refused, but
-    /// what they come to together (a balance assertion, the room left).
+    /// what they come to together (a balance assertion, the room left); and
+    /// always null for `undoBatch`, which names the entry in `txid`.
     pub place: Option<i32>,
-    /// The txid it names; null with no place.
+    /// The txid it names; null with no place. For `undoBatch`, the entry's
+    /// id (`entryId`).
     #[graphql(name = "txid")]
     pub transaction_identifier: Option<TransactionIdentifier>,
     /// As the call for that change alone would refuse it: `NOT_CURRENT`,
@@ -85,7 +87,8 @@ pub struct BatchOutcome {
     pub refused: Vec<RefusedChange>,
     /// True: a retry. These changes were made before, from the txids sent,
     /// by one batch, and they are all it made: `batch` is that batch, and
-    /// nothing was written.
+    /// nothing was written. For `undoBatch`: nothing is left to undo, and
+    /// `batch` is the undo made before.
     pub already_existed: bool,
 }
 
@@ -103,6 +106,10 @@ pub struct BatchChange {
     /// False: another server changed the same version before the two had
     /// synced, and that change won, as `EntryChange.applied`.
     pub applied: bool,
+    /// Whether `undoBatch` would put the entry back (016 unit 4): it is still
+    /// as this change left it. False once anyone changed it since, the
+    /// batch's own undo included.
+    pub can_undo: bool,
 }
 
 /// Several changes made as one (016 unit 3): the records that say they are
@@ -122,6 +129,16 @@ pub struct TransactionBatch {
     pub change_count: i32,
     /// Its changes, in the journal's order: the latest 100.
     pub changes: Vec<BatchChange>,
+    /// How many of its changes `undoBatch` would put back now (016 unit 4):
+    /// 0 once it is undone, or once every entry was changed since.
+    pub undoable: i32,
+    /// The batch this one undoes, if it is an undo (`undoBatch`).
+    pub undoes: Option<String>,
+    /// The latest batch that undoes this one and was not undone in its turn;
+    /// null: not undone. After an undo is undone, this is null again and the
+    /// batch's changes are in force, made by that last batch: to take them
+    /// back, undo it (the batch whose `undoes` is the undo), not this one.
+    pub undone_by: Option<String>,
 }
 
 #[ComplexObject]
@@ -151,11 +168,19 @@ fn shown(read_model: &ReadModel, identifier: &str) -> Option<TransactionBatch> {
     let version = |version: &str| TransactionIdentifier(version.to_owned());
     let unlisted = batch.changes.len().saturating_sub(MAXIMUM_CHANGES);
     let changes = batch.changes.iter().skip(unlisted);
+    let undoable = batch.changes.iter();
+    let undoable = undoable.filter(|change| read_model.is_as_left_by(change));
     Some(TransactionBatch {
         identifier: identifier.to_owned(),
         by,
         at: batch.at.to_owned(),
         change_count: i32::try_from(batch.changes.len()).unwrap_or(i32::MAX),
+        undoable: i32::try_from(undoable.count()).unwrap_or(i32::MAX),
+        undoes: batch.undoes.map(str::to_owned),
+        undone_by: read_model
+            .standing_undos(identifier)
+            .first()
+            .map(|undo| (*undo).to_owned()),
         changes: changes
             .map(|change| BatchChange {
                 entry_identifier: version(read_model.entry_identifier(change.from)),
@@ -163,6 +188,7 @@ fn shown(read_model: &ReadModel, identifier: &str) -> Option<TransactionBatch> {
                 from: version(change.from),
                 to: change.to.map(version),
                 applied: change.applied,
+                can_undo: read_model.is_as_left_by(change),
             })
             .collect(),
     })
@@ -277,7 +303,7 @@ pub(super) async fn change_transactions(
         .iter()
         .any(|change| matches!(change, Ok(Prepared::Delete(_) | Prepared::Restore)));
     let batch = crate::access_list::new_record_nonce();
-    let outcome = change(context, Some(&batch), |service, writer| {
+    let outcome = change(context, Some(&batch), None, |service, writer| {
         // A delete the bank's side refuses (014 unit 4a), as on its own.
         let bank_changes = plaid.map(|plaid| plaid.bank_changes());
         for (place, change) in prepared.iter_mut().enumerate() {
@@ -358,6 +384,125 @@ pub(super) async fn change_transactions(
     // What a delete puts back in this server's bank inbox, and what a restore
     // takes out of it.
     if let (Some(plaid), true) = (plaid, touches_the_inbox && outcome.batch.is_some()) {
+        super::bank_returns::put_back_deleted_now(plaid, super::plaid::ledger(context)?).await;
+    }
+    Ok(outcome)
+}
+
+/// `undoBatch`.
+pub(super) async fn undo_batch(context: &Context<'_>, undone: String) -> Result<BatchOutcome> {
+    // The banks are asked only for an undo that would delete: the undo of a
+    // restore of a deleted entry.
+    let deletes = {
+        let ledger = context.data::<SharedLedger>();
+        let service =
+            ledger.map_err(|_| async_graphql::Error::new("Ledger service not initialized"))?;
+        let service = service.read().await;
+        let made = service.read_model().batch(&undone);
+        let mut changes = made.iter().flat_map(|made| made.changes.iter());
+        changes.any(|change| change.to == Some(change.record))
+    };
+    let (plaid, banks) = if deletes {
+        mapped_bank_accounts(context).await?
+    } else {
+        let plaid = context.data::<std::sync::Arc<crate::plaid::PlaidService>>();
+        (plaid.ok(), None)
+    };
+    let batch = crate::access_list::new_record_nonce();
+    let outcome = change(context, Some(&batch), Some(&undone), |service, writer| {
+        // A delete the undo would make follows the bank as one on its own.
+        let bank_changes = plaid.map(|plaid| plaid.bank_changes());
+        let banks = banks.as_ref();
+        let may_delete = |read_model: &ReadModel, identifier: &str, excluded: bool| {
+            let item = DeleteInput {
+                transaction_identifier: TransactionIdentifier(identifier.to_owned()),
+                exclude_from_inbox: excluded,
+            };
+            !bank_standing(read_model, banks, bank_changes.as_deref(), &item).not_connected
+        };
+        // Judged on a copy of what the bank's side needs: the books are
+        // borrowed for the undo itself.
+        let asked: Vec<(String, bool, bool)> = {
+            let read_model = service.read_model();
+            let made = read_model.batch(&undone);
+            let restores = made.iter().flat_map(|made| made.changes.iter());
+            restores
+                .filter_map(|change| change.to.filter(|made| *made == change.record))
+                .flat_map(|made| {
+                    [true, false].map(|excluded| {
+                        (
+                            made.to_owned(),
+                            excluded,
+                            may_delete(read_model, made, excluded),
+                        )
+                    })
+                })
+                .collect()
+        };
+        let allowed = |identifier: &str, excluded: bool| {
+            let known = asked
+                .iter()
+                .find(|(asked, with, _)| asked == identifier && *with == excluded);
+            known.is_none_or(|(_, _, may)| *may)
+        };
+        let made = service.undo_batch_staged(&undone, &allowed, writer)?;
+        let written = made.outcome.written.clone();
+        let read_model = service.read_model();
+        // With nothing left to undo, the undo made before is answered again:
+        // one that stands. If every undo of the batch was undone in its
+        // turn, the batch's changes are in force again, and it isn't undone.
+        let standing = read_model.standing_undos(&undone);
+        let before = standing.first().copied();
+        let before = before.filter(|_| written.is_empty() && made.undone.is_empty());
+        let answered = match before {
+            Some(before) => shown(read_model, before),
+            None if written.is_empty() => None,
+            None => shown(read_model, &batch),
+        };
+        // What the undos that stand put back is not "changed since".
+        let undos = standing.iter().filter(|_| before.is_some());
+        let undos = undos.filter_map(|undo| read_model.batch(undo));
+        let put_back: Vec<&str> = undos
+            .flat_map(|undo| undo.changes.into_iter())
+            .map(|change| read_model.entry_identifier(change.from))
+            .collect();
+        let entry = |entry: &str| Some(TransactionIdentifier(entry.to_owned()));
+        let left = made.changed_since.iter();
+        let left = left.filter(|(entry, _)| !put_back.contains(&entry.as_str()));
+        let mut refused: Vec<RefusedChange> = left
+            .map(|(changed, current)| {
+                let since = ServiceError::NotCurrent {
+                    current: current.clone(),
+                };
+                RefusedChange {
+                    place: None,
+                    transaction_identifier: entry(changed),
+                    code: since.error_code().to_owned(),
+                    message: since.to_string(),
+                    current_transaction_identifier: current.clone().map(TransactionIdentifier),
+                    assertion_account: None,
+                    assertion_date: None,
+                    not_open: Vec::new(),
+                }
+            })
+            .collect();
+        for refusal in made.outcome.refused {
+            let named = refusal.place.and_then(|place| made.undone.get(place));
+            let named: Vec<String> = named.into_iter().cloned().collect();
+            let place = named.first().map(|_| 0);
+            let mut said = said(service, place, &named, &[None], refusal.error);
+            said.place = None;
+            refused.push(said);
+        }
+        let outcome = BatchOutcome {
+            batch: answered,
+            already_existed: before.is_some(),
+            refused,
+        };
+        Ok((outcome, written))
+    })
+    .await?;
+    if let (Some(plaid), true) = (plaid, outcome.batch.is_some() && !outcome.already_existed) {
         super::bank_returns::put_back_deleted_now(plaid, super::plaid::ledger(context)?).await;
     }
     Ok(outcome)

@@ -2,11 +2,11 @@
 //! who may write their keys, and the books after a restart.
 
 use super::*;
-use crate::corrections::BATCH;
 use crate::corrections::{
     is_voided, reversal_of, ChangeKind, EXCLUDED_FROM_INBOX, FOLLOWS, NODE_KEYS, REPLACES,
     RESTORES, REVERSES, VOIDED,
 };
+use crate::corrections::{BATCH, UNDOES_BATCH};
 use rust_decimal::Decimal;
 
 /// `transaction` as another server's record at `lamport`, a child of `parent`.
@@ -154,6 +154,7 @@ fn edit_with(
         fits: &mut |_| Ok(()),
         sign: &|_, _, _| None,
         batch: None,
+        undoes: None,
     };
     let outcome = service.edit_transaction_staged(identifier, input, own, writer)?;
     service.persist_or_reload().expect("commits");
@@ -167,6 +168,7 @@ fn delete(service: &mut LedgerService, identifiers: &[&str]) -> Vec<Result<Strin
         fits: &mut |_| Ok(()),
         sign: &|_, _, _| None,
         batch: None,
+        undoes: None,
     };
     let deletions: Vec<Deletion<'_>> = identifiers
         .iter()
@@ -777,6 +779,7 @@ fn writer(fits: &mut dyn FnMut(&[Directive]) -> Result<(), ServiceError>) -> Cha
         fits,
         sign: &|_, _, _| None,
         batch: None,
+        undoes: None,
     }
 }
 
@@ -1576,5 +1579,213 @@ fn a_batch_is_checked_together_and_never_left_half_made() {
     assert!(made.refused.is_empty(), "{made:?}");
     assert_eq!(made.written.len(), 4);
     assert_eq!(cash(&service), Some(dec!(110)));
+    remove_ledger_and_journal(&path);
+}
+
+// ── 016 unit 4: undoing a batch ──────────────────────────────────────────────
+
+const THIRD_BATCH: &str = "00112233445566778899aabbccddeeff";
+
+fn undo(
+    service: &mut LedgerService,
+    undone: &str,
+    identifier: &str,
+    may_delete: &dyn Fn(&str, bool) -> bool,
+) -> Result<UndoOutcome, ServiceError> {
+    let fits = &mut |_: &[Directive]| Ok(());
+    let writer = ChangeWriter {
+        batch: Some(identifier),
+        undoes: Some(undone),
+        ..writer(fits)
+    };
+    let outcome = service.undo_batch_staged(undone, may_delete, writer);
+    service.persist_or_reload().expect("commits");
+    outcome
+}
+
+fn kinds_of(service: &LedgerService, batch: &str) -> Vec<ChangeKind> {
+    let made = service.read_model().batch(batch).expect("the batch");
+    made.changes.iter().map(|change| change.kind).collect()
+}
+
+/// An undo puts back each entry its batch changed that is still as the batch
+/// left it: an edit by an edit back, a void and a delete by a restore, a
+/// restore of a deleted entry by a delete that says what the delete before it
+/// said, a restore of a voided entry by its void. One changed since is left
+/// and listed, also one deleted again by another delete. The undo is a batch
+/// that says which it undoes, listed as that batch's undo, after a restart
+/// too; undone in its turn, the first batch's changes are made again. The
+/// node may refuse a delete the undo would make, and then nothing is undone.
+///
+/// Bug-catch: VR-R74 (an entry changed since overwritten), VR-R75 (an undo's
+/// records don't say which batch they undo), VR-R76 (a void undone as an
+/// edit), VR-R77 (a restore undone by a delete that forgets it was
+/// excluded), VR-R78 (the node not asked about a delete), VR-R79 (an entry
+/// deleted again by another delete taken for the batch's), VR-R80 (a batch
+/// not said to be undone), VR-R81 (an edit undone as a restore), VR-R91 (a
+/// client's `undoes-batch` taken).
+#[test]
+fn an_undo_puts_back_what_is_still_as_the_batch_left_it() {
+    let (mut service, path) = setup_with_accounts();
+    let day = make_date(2024, 1, 15);
+    let edited = appended(&mut service, cash_entry(day, "Edited", dec!(10)));
+    let voided = appended(&mut service, cash_entry(day, "Voided", dec!(20)));
+    let deleted = appended(&mut service, cash_entry(day, "Deleted", dec!(30)));
+    let restored = appended(&mut service, bank_entry("Restored", "plaid-t9"));
+    let unvoided = appended(&mut service, cash_entry(day, "Unvoided", dec!(50)));
+    let again = appended(&mut service, cash_entry(day, "Again", dec!(3)));
+    let plain = appended(&mut service, cash_entry(day, "Plain", dec!(2)));
+    let fits = &mut |_: &[Directive]| Ok(());
+    let excluded = Deletion {
+        identifier: &restored,
+        excluded_from_inbox: true,
+    };
+    let gone = service.delete_transactions_staged(&[excluded], writer(fits));
+    gone[0].as_ref().expect("deleted");
+    service.persist_or_reload().expect("commits");
+    let zero = void(&mut service, &[&unvoided]).remove(0).expect("voided");
+    let zero = zero.transaction_identifier;
+
+    let first = vec![
+        edit_to(&edited, "Edited", dec!(11)),
+        BatchedChange::Void(&voided),
+        remove(&deleted),
+        BatchedChange::Restore(&restored),
+        BatchedChange::Restore(&zero),
+        remove(&again),
+        edit_to(&plain, "Plain", dec!(4)),
+    ];
+    let made = batch(&mut service, FIRST_BATCH, first);
+    assert!(made.refused.is_empty(), "{made:?}");
+    assert_eq!(cash(&service), Some(dec!(90)));
+    let unknown = undo(&mut service, THIRD_BATCH, SECOND_BATCH, &|_, _| true);
+    assert!(
+        matches!(unknown, Err(ServiceError::NoSuchBatch { .. })),
+        "{unknown:?}"
+    );
+
+    // Changed since: one edited again, one restored and deleted again.
+    let now = service
+        .read_model()
+        .current_version(&edited)
+        .expect("current")
+        .to_owned();
+    let later = edit(&mut service, &now, cash_entry(day, "Edited", dec!(12))).expect("edited");
+    let back = restored_as(&mut service, &again);
+    delete(&mut service, &[&back]).remove(0).expect("deleted");
+    assert_eq!(cash(&service), Some(dec!(91)));
+
+    // The node refuses the delete of the bank entry: nothing is undone.
+    let held = service.dag().length();
+    let refused = undo(&mut service, FIRST_BATCH, SECOND_BATCH, &|_, excluded| {
+        !excluded
+    });
+    let refused = refused.expect("judged");
+    assert_eq!(
+        refusals(&refused.outcome),
+        [(Some(2), "BANK_NOT_CONNECTED")]
+    );
+    assert_eq!(service.dag().length(), held);
+
+    let undone = undo(&mut service, FIRST_BATCH, SECOND_BATCH, &|_, _| true).expect("undone");
+    assert!(undone.outcome.refused.is_empty(), "{undone:?}");
+    let left = [
+        (edited.clone(), Some(later.transaction_identifier.clone())),
+        (again.clone(), None),
+    ];
+    assert_eq!(undone.changed_since, left);
+    assert_eq!(
+        undone.undone,
+        [&voided, &deleted, &restored, &unvoided, &plain].map(Clone::clone)
+    );
+    // 12 edited since, 20 and 30 back, the bank's 25 and the 50 gone again,
+    // and the plain one at 2 again.
+    assert_eq!(cash(&service), Some(dec!(64)));
+    let plain_now = service
+        .read_model()
+        .current_version(&plain)
+        .expect("current");
+    assert!(!record(&service, plain_now).metadata.contains_key(RESTORES));
+    for record_identifier in &undone.outcome.written {
+        let keys = record(&service, record_identifier).metadata;
+        assert_eq!(keys.get(BATCH).map(String::as_str), Some(SECOND_BATCH));
+        assert_eq!(
+            keys.get(UNDOES_BATCH).map(String::as_str),
+            Some(FIRST_BATCH)
+        );
+    }
+    let bank_delete = service
+        .read_model()
+        .deleted_entry(&restored)
+        .expect("deleted");
+    let said = record(&service, bank_delete.change.record).metadata;
+    assert_eq!(
+        said.get(EXCLUDED_FROM_INBOX).map(String::as_str),
+        Some("true")
+    );
+
+    let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).expect("reboot");
+    for service in [&service, &rebooted] {
+        let read_model = service.read_model();
+        let undo = read_model.batch(SECOND_BATCH).expect("the undo");
+        assert_eq!(undo.undoes, Some(FIRST_BATCH));
+        assert_eq!(read_model.undoing(FIRST_BATCH), [SECOND_BATCH]);
+        assert!(read_model.undoing(SECOND_BATCH).is_empty());
+        let undoing = [
+            ChangeKind::Restored,
+            ChangeKind::Restored,
+            ChangeKind::Deleted,
+            ChangeKind::Voided,
+            ChangeKind::Edited,
+        ];
+        assert_eq!(kinds_of(service, SECOND_BATCH), undoing);
+        let first = read_model.batch(FIRST_BATCH).expect("the batch");
+        assert!(first
+            .changes
+            .iter()
+            .all(|change| !read_model.is_as_left_by(change)));
+        assert!(undo
+            .changes
+            .iter()
+            .all(|change| read_model.is_as_left_by(change)));
+    }
+
+    // The undo undone: the batch's changes again, but for those left.
+    let redone = undo(&mut service, SECOND_BATCH, THIRD_BATCH, &|_, _| true).expect("redone");
+    assert!(redone.outcome.refused.is_empty() && redone.changed_since.is_empty());
+    assert_eq!(cash(&service), Some(dec!(91)));
+    let redoing = [
+        ChangeKind::Voided,
+        ChangeKind::Deleted,
+        ChangeKind::Restored,
+        ChangeKind::Restored,
+        ChangeKind::Edited,
+    ];
+    assert_eq!(kinds_of(&service, THIRD_BATCH), redoing);
+    // The first batch has nothing left as it left it.
+    let nothing = undo(
+        &mut service,
+        FIRST_BATCH,
+        "ffeeddccbbaa99887766554433221100",
+        &|_, _| true,
+    );
+    let nothing = nothing.expect("judged");
+    assert!(nothing.outcome.written.is_empty() && nothing.undone.is_empty());
+    assert_eq!(nothing.changed_since.len(), 7);
+    // Only the node says which batch a record undoes.
+    let own = EntryMetadata {
+        entry: BTreeMap::from([(UNDOES_BATCH.to_owned(), FIRST_BATCH.to_owned())]),
+        postings: vec![],
+    };
+    let forged = service.append_transaction_staged_with(
+        cash_entry(day, "Forged", dec!(1)),
+        own,
+        Entered::default(),
+        |_, _, _| None,
+    );
+    assert!(
+        matches!(forged, Err(ServiceError::InvalidInput { .. })),
+        "{forged:?}"
+    );
     remove_ledger_and_journal(&path);
 }

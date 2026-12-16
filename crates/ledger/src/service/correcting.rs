@@ -8,7 +8,7 @@ use super::*;
 use crate::corrections::{
     is_batch_identifier, is_from_the_bank_feed, is_voided, reversal_of, ChangeKind,
     BANK_LINK_PREFIX, BATCH, CLIENT_KEY_PREFIX, CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX,
-    FOLLOWS, MAXIMUM_SETTLED, REPLACES, RESTORES, REVERSES, VOIDED,
+    FOLLOWS, MAXIMUM_SETTLED, REPLACES, RESTORES, REVERSES, UNDOES_BATCH, VOIDED,
 };
 use crate::read_model::ExactAmount;
 use crate::weights::{resolve_elided, sum_weights};
@@ -26,6 +26,8 @@ pub struct ChangeWriter<'a> {
     /// The batch its records belong to (016 unit 3): 32 lowercase hex digits
     /// of the node's. None for a change made on its own.
     pub batch: Option<&'a str>,
+    /// The batch that batch undoes (016 unit 4), which each record says too.
+    pub undoes: Option<&'a str>,
 }
 
 impl<'a> ChangeWriter<'a> {
@@ -41,6 +43,9 @@ impl<'a> ChangeWriter<'a> {
     fn mark(&self, metadata: &mut Metadata) {
         if let Some(batch) = self.batch {
             metadata.insert(BATCH.to_owned(), batch.to_owned());
+        }
+        if let Some(undone) = self.undoes {
+            metadata.insert(UNDOES_BATCH.to_owned(), undone.to_owned());
         }
     }
 }
@@ -60,6 +65,9 @@ pub enum BatchedChange<'a> {
     Delete(Deletion<'a>),
     /// As [`LedgerService::restore_transactions_staged`].
     Restore(&'a str),
+    /// For an undo (016 unit 4): the entry whose current version is
+    /// `identifier` as it was in its version `to`.
+    Revert { identifier: &'a str, to: &'a str },
 }
 
 impl BatchedChange<'_> {
@@ -68,7 +76,8 @@ impl BatchedChange<'_> {
         match self {
             BatchedChange::Edit { identifier, .. }
             | BatchedChange::Void(identifier)
-            | BatchedChange::Restore(identifier) => identifier,
+            | BatchedChange::Restore(identifier)
+            | BatchedChange::Revert { identifier, .. } => identifier,
             BatchedChange::Delete(deletion) => deletion.identifier,
         }
     }
@@ -93,6 +102,20 @@ pub struct BatchOutcome {
     /// With nothing written and nothing refused: the batch that made these
     /// very changes before, if one batch made them all (a retry).
     pub made_before: Option<String>,
+}
+
+/// What an undo did (016 unit 4).
+#[derive(Debug, Default)]
+pub struct UndoOutcome {
+    /// What the undo's own batch did: its records, or why it wasn't made. A
+    /// refusal's place is its entry's place in `undone`.
+    pub outcome: BatchOutcome,
+    /// The entries the undo set out to put back, by their ids, in the order
+    /// of the batch's changes.
+    pub undone: Vec<String>,
+    /// The entries changed since the batch, left as they are: each one's id
+    /// and its version now, none if it is deleted.
+    pub changed_since: Vec<(String, Option<String>)>,
 }
 
 /// What a change writes, worked out and not yet staged.
@@ -392,6 +415,114 @@ impl LedgerService {
         Ok(outcome)
     }
 
+    /// Undo the batch `batch` (016 unit 4), in memory only: each entry it
+    /// changed that is still as it left it goes back to what it was before,
+    /// as one batch (`writer.batch`) whose records say which batch they undo.
+    /// An edit is undone by an edit back, a void by a restore, a delete by a
+    /// restore, a restore of a deleted entry by a delete that says what the
+    /// delete before it said, and a restore of a voided entry by its void.
+    ///
+    /// An entry changed since is left as it is and listed (`changed_since`),
+    /// with its version now. `may_delete` is asked for each delete the undo
+    /// would make, with whether it keeps the bank transaction out of the
+    /// inbox: the node refuses one that couldn't go back to it. What is left
+    /// to undo is made all or none, as any batch: a refusal among it is in
+    /// the outcome's `refused`, by its place in `undone`.
+    pub fn undo_batch_staged(
+        &mut self,
+        batch: &str,
+        may_delete: &dyn Fn(&str, bool) -> bool,
+        writer: ChangeWriter<'_>,
+    ) -> Result<UndoOutcome, ServiceError> {
+        if writer.undoes != Some(batch) {
+            return Err(ServiceError::InvalidInput {
+                message: "an undo's records say which batch they undo".to_owned(),
+            });
+        }
+        let Some(made) = self.read_model.batch(batch) else {
+            return Err(ServiceError::NoSuchBatch {
+                batch: batch.chars().take(64).collect(),
+            });
+        };
+        // What undoes each change still to undo, with the txid it names.
+        enum Undo {
+            Revert { current: String, to: String },
+            Restore(String),
+            Delete { current: String, excluded: bool },
+        }
+        let mut undone = Vec::new();
+        let mut steps = Vec::new();
+        let mut changed_since = Vec::new();
+        let mut refused_before = Vec::new();
+        for change in &made.changes {
+            let entry = self.read_model.entry_identifier(change.from).to_owned();
+            if !self.read_model.is_as_left_by(change) {
+                let current = self.read_model.current_version(change.from);
+                changed_since.push((entry, current.map(str::to_owned)));
+                continue;
+            }
+            let step = match (change.kind, change.to) {
+                (ChangeKind::Deleted, _) | (ChangeKind::Voided, None) => {
+                    Undo::Restore(change.from.to_owned())
+                }
+                (ChangeKind::Voided, Some(voided)) => Undo::Restore(voided.to_owned()),
+                // A restore of a deleted entry is the version it made.
+                (ChangeKind::Restored | ChangeKind::PostedAgain, Some(made))
+                    if change.record == made =>
+                {
+                    let delete = self.version_to_change(made)?.metadata.get(FOLLOWS);
+                    let delete = delete.and_then(|delete| self.read_model.transaction(delete));
+                    let excluded = delete.is_some_and(|delete| {
+                        let said = delete.transaction.metadata.get(EXCLUDED_FROM_INBOX);
+                        said.is_some_and(|said| said == "true")
+                    });
+                    if !may_delete(made, excluded) {
+                        refused_before.push(BatchRefusal {
+                            place: Some(undone.len()),
+                            error: ServiceError::BankNotConnected,
+                        });
+                    }
+                    Undo::Delete {
+                        current: made.to_owned(),
+                        excluded,
+                    }
+                }
+                (_, Some(made)) => Undo::Revert {
+                    current: made.to_owned(),
+                    to: change.from.to_owned(),
+                },
+                (_, None) => continue,
+            };
+            undone.push(entry);
+            steps.push(step);
+        }
+        let changes = steps.iter().map(|step| match step {
+            Undo::Revert { current, to } => BatchedChange::Revert {
+                identifier: current,
+                to,
+            },
+            Undo::Restore(identifier) => BatchedChange::Restore(identifier),
+            Undo::Delete { current, excluded } => BatchedChange::Delete(Deletion {
+                identifier: current,
+                excluded_from_inbox: *excluded,
+            }),
+        });
+        let changes: Vec<BatchedChange<'_>> = changes.collect();
+        let mut outcome = if refused_before.is_empty() {
+            self.batch(changes, writer, true)?
+        } else {
+            self.batch(changes, writer, false)?
+        };
+        refused_before.append(&mut outcome.refused);
+        outcome.refused = refused_before;
+        outcome.refused.sort_by_key(|refusal| refusal.place);
+        Ok(UndoOutcome {
+            outcome,
+            undone,
+            changed_since,
+        })
+    }
+
     /// Work one change of a batch out into `planned`.
     fn plan(
         &mut self,
@@ -411,6 +542,14 @@ impl LedgerService {
             }
             BatchedChange::Restore(identifier) => {
                 self.restore_one(identifier, &mut Writing::Later(planned), writer)?
+            }
+            BatchedChange::Revert { identifier, to } => {
+                let version = self.version_to_change(identifier)?.clone();
+                self.require_current(identifier)?;
+                let earlier = self.version_to_change(to)?;
+                let as_it_was = self.as_now(earlier, writer)?;
+                let mut writing = Writing::Later(planned);
+                self.replace(identifier, &version, as_it_was, &mut writing, writer)?
             }
             BatchedChange::Delete(deletion) => {
                 let deleted = self.delete_one(deletion, &mut Writing::Later(planned), writer);

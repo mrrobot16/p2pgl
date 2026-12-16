@@ -25,11 +25,12 @@
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::access_record::entered_at;
 use crate::corrections::{
     is_batch_identifier, Change, Corrections, History, BATCH, CORRECTED_AT, REPLACED_BY, RESTORES,
+    UNDOES_BATCH,
 };
 use crate::hash::{compute_content_identifier, hexadecimal, untimed_digest};
 use crate::model::*;
@@ -261,6 +262,8 @@ pub struct BatchChanges<'a> {
     pub at: &'a str,
     /// The first of its records indexed here, which says who made it.
     pub first: &'a str,
+    /// The batch it undoes, if it is an undo.
+    pub undoes: Option<&'a str>,
     /// What it changed.
     pub changes: Vec<Change<'a>>,
 }
@@ -1100,6 +1103,9 @@ pub struct ReadModel {
     /// Each batch's records (016 unit 3), by the batch's id, in the order
     /// they were indexed, with the latest time any of them says.
     batches: HashMap<String, (Vec<String>, String)>,
+    /// The batches that undo each batch (016 unit 4), by the id of the batch
+    /// undone.
+    undone_by: HashMap<String, BTreeSet<String>>,
     /// Postings index: `account → [txid]`.
     account_postings: HashMap<String, Vec<String>>,
     /// How many postings in the books as they are now (014) each account has
@@ -1134,6 +1140,7 @@ impl ReadModel {
             transaction_identifier_index: HashMap::new(),
             untimed_index: HashMap::new(),
             batches: HashMap::new(),
+            undone_by: HashMap::new(),
             out_of_display_order: false,
             account_postings: HashMap::new(),
             posting_dates: HashMap::new(),
@@ -1315,11 +1322,50 @@ impl ReadModel {
             let made = history.changes.into_iter();
             changes.extend(made.filter(|change| change.batch == Some(batch)));
         }
+        let undoes = changes.iter().find_map(|change| change.undoes);
         Some(BatchChanges {
             at,
             first: records.first()?,
+            undoes,
             changes,
         })
+    }
+
+    /// The batches that undo `batch` (016 unit 4), the latest first, by the
+    /// time each one's server wrote and then by id.
+    pub fn undoing(&self, batch: &str) -> Vec<&str> {
+        let undoing = self.undone_by.get(batch).into_iter().flatten();
+        let mut undoing: Vec<(&str, &str)> = undoing
+            .filter_map(|undo| Some((self.batches.get(undo)?.1.as_str(), undo.as_str())))
+            .collect();
+        undoing.sort_unstable_by_key(|undo| std::cmp::Reverse(*undo));
+        undoing.into_iter().map(|(_, undo)| undo).collect()
+    }
+
+    /// The undos of `batch` that stand (016 unit 4): those no batch has undone
+    /// in its turn, the latest first. With none, the batch isn't undone,
+    /// whatever was undone and made again.
+    pub fn standing_undos(&self, batch: &str) -> Vec<&str> {
+        let mut undos = self.undoing(batch);
+        undos.retain(|undo| self.undoing(undo).is_empty());
+        undos
+    }
+
+    /// Whether the entry `change` was made to is still as that change left it
+    /// (016 unit 4), so that an undo can put it back: the version it made is
+    /// the entry's current one; or for a delete, the entry is deleted, and by
+    /// that very delete.
+    pub fn is_as_left_by(&self, change: &Change<'_>) -> bool {
+        if !change.applied {
+            return false;
+        }
+        match change.to {
+            Some(made) => self.current_version(made) == Some(made),
+            None => {
+                let deleted = self.deleted_entry(change.from);
+                deleted.is_some_and(|deleted| deleted.change.record == change.record)
+            }
+        }
     }
 
     /// How many batches there are.
@@ -1434,6 +1480,11 @@ impl ReadModel {
                 let said = said.iter().find_map(|key| transaction.metadata.get(*key));
                 if let Some(said) = said.filter(|said| **said > *at) {
                     at.clone_from(said);
+                }
+                let undone = transaction.metadata.get(UNDOES_BATCH);
+                if let Some(undone) = undone.filter(|undone| is_batch_identifier(undone)) {
+                    let undoing = self.undone_by.entry(undone.clone()).or_default();
+                    undoing.insert(batch.clone());
                 }
             }
             for posting in &transaction.postings {

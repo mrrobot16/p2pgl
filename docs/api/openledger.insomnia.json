@@ -826,6 +826,31 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_undo_batch",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Undo a batch",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"UndoBatch\",\"query\":\"mutation UndoBatch($batch: String!) { undoBatch(batchId: $batch) { alreadyExisted batch { id undoes changeCount changes { entryId kind } } refused { txid code message currentTxid } } }\",\"variables\":{\"batch\":\"YOUR_BATCH_ID_HERE\"}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_batches",
       "_type": "request",
       "parentId": "fld_entries",
@@ -834,7 +859,7 @@
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"operationName\":\"TransactionBatches\",\"query\":\"query TransactionBatches($limit: Int!, $offset: Int!) { transactionBatches(limit: $limit, offset: $offset) { total batches { id byName at changeCount } } }\",\"variables\":{\"limit\":50,\"offset\":0}}"
+        "text": "{\"operationName\":\"TransactionBatches\",\"query\":\"query TransactionBatches($limit: Int!, $offset: Int!) { transactionBatches(limit: $limit, offset: $offset) { total batches { id byName at changeCount undoable undoes undoneBy } } }\",\"variables\":{\"limit\":50,\"offset\":0}}"
       },
       "headers": [
         {

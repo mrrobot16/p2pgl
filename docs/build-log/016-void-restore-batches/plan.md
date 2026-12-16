@@ -303,3 +303,38 @@ for an entry from the bank feed. Taken, each in the unit named:
   its records: the ceiling can't be reached in a test), the caps of 100 on
   a batch's listed changes and on a page of batches, and the banks asked
   only for a batch with a delete.
+
+### Unit 4, as built (2026-12-16)
+
+- **An undo is a batch** made by the unit 3 code, from changes the node works
+  out: for each change of the batch undone whose entry is still as it left
+  it, what puts it back. An edit, and a restore of a voided entry, go back
+  by an edit to the version before (`Revert`, a change only an undo makes);
+  a void by a restore, so the history says `RESTORED`; a delete by a
+  restore; a restore of a deleted entry by a delete that copies
+  `excluded-from-inbox` from the delete it followed.
+- **Still as the batch left it:** the version the change made is the entry's
+  current one; for a delete, the entry is deleted by that very delete. A
+  change that lost to another server's is never undone.
+- **Changed since** is not a refusal: those entries are left, and the rest
+  is undone. A refusal among the rest (a balance assertion, an account
+  closed, a bank account not mapped) stops the whole undo, as in any batch.
+- **`undoes-batch`** is on every record of the undo, the twelfth key only the
+  node writes. The read model keeps, for each batch, the batches that undo
+  it; `undoneBy` is the latest by its server's time.
+- **Asked again:** with nothing left as the batch left it, the latest undo of
+  it that stands is answered (`alreadyExisted`), and the entries no standing
+  undo put back are still listed. An undo stands until it is undone in its
+  turn. After that the first batch's changes are in force again, as that
+  last batch made them: the first batch has `undoneBy` null, and undoing it
+  answers no batch. The last batch is the one to undo (the review's
+  finding: it was answered as undone still).
+- **The bank:** the node is asked about each delete the undo would make
+  (`BANK_NOT_CONNECTED`), and tells the bank inbox at once.
+- **Several servers:** `servers_settle_corrections_alike` makes a batch on B
+  and undoes it on C; A, B and C list the same batch, undone, with the same
+  books, B after a restart too. The upgrade rehearsal restores, voids by a
+  batch, undoes and redoes on 0.11.0, and 0.10.0 on those files keeps the
+  balance.
+- **Not done:** `scripts/measure_ledgers.sh` has no batches. A page of 100
+  batches reads up to 10,000 histories.

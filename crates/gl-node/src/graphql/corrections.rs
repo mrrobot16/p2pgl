@@ -165,6 +165,9 @@ pub struct EntryChange {
     /// change made on its own.
     #[graphql(name = "batchId")]
     pub batch_identifier: Option<String>,
+    /// The batch this change undoes (016 unit 4, `undoBatch`): it was made by
+    /// the undo of that batch. Null for any other change.
+    pub undoes_batch: Option<String>,
     /// The user id of who made it; null: a node's operator key.
     pub by: Option<String>,
     /// When, in UTC, by the clock of the server it was made on.
@@ -381,6 +384,7 @@ pub(super) fn shown(read_model: &ReadModel, change: &Change<'_>) -> EntryChange 
         to: change.to.map(identifier),
         restores: change.restores.map(identifier),
         batch_identifier: change.batch.map(str::to_owned),
+        undoes_batch: change.undoes.map(str::to_owned),
         by,
         at: change.at.to_owned(),
         applied: change.applied,
@@ -394,7 +398,7 @@ pub(super) async fn edit_transaction(
     input: inputs::TransactionInput,
 ) -> Result<AppendedTransaction> {
     let (input, own) = entry_from(input)?;
-    let (outcome, edited) = change(context, None, |service, writer| {
+    let (outcome, edited) = change(context, None, None, |service, writer| {
         let outcome =
             service.edit_transaction_staged(&transaction_identifier.0, input, own, writer)?;
         let written = outcome.written.clone();
@@ -420,7 +424,7 @@ pub(super) async fn post_again(
     input: ledger::service::TransactionInput,
     own: ledger::service::EntryMetadata,
 ) -> Result<AppendedTransaction> {
-    let (outcome, posted) = change(context, None, |service, writer| {
+    let (outcome, posted) = change(context, None, None, |service, writer| {
         let outcome = service.post_again_staged(transaction_identifier, input, own, writer)?;
         let written = outcome.written.clone();
         let posted = transaction(service, &outcome.transaction_identifier);
@@ -450,7 +454,7 @@ pub(super) async fn delete_transactions(
         }));
     }
     let (plaid, banks) = mapped_bank_accounts(context).await?;
-    let (outcomes, from_the_bank, withdrawn) = change(context, None, |service, writer| {
+    let (outcomes, from_the_bank, withdrawn) = change(context, None, None, |service, writer| {
         let read_model = service.read_model();
         // What the bank withdrew of the books' entries (unit 4b), read as
         // late as can be.
@@ -550,7 +554,7 @@ pub(super) async fn restore_transactions(
             ),
         }));
     }
-    let (outcomes, from_the_bank) = change(context, None, |service, writer| {
+    let (outcomes, from_the_bank) = change(context, None, None, |service, writer| {
         let sent: Vec<&str> = identifiers
             .iter()
             .map(|identifier| identifier.0.as_str())
@@ -592,7 +596,7 @@ pub(super) async fn void_transactions(
             ),
         }));
     }
-    let outcomes = change(context, None, |service, writer| {
+    let outcomes = change(context, None, None, |service, writer| {
         let sent: Vec<&str> = identifiers
             .iter()
             .map(|identifier| identifier.0.as_str())
@@ -666,6 +670,7 @@ fn transaction(service: &LedgerService, identifier: &str) -> Option<Transaction>
 pub(super) async fn change<T>(
     context: &Context<'_>,
     batch: Option<&str>,
+    undoes: Option<&str>,
     stage: impl FnOnce(&mut LedgerService, ChangeWriter<'_>) -> Result<(T, Vec<String>), ServiceError>,
 ) -> Result<T> {
     let ledger = context.data::<SharedLedger>().map_err(|_| {
@@ -692,6 +697,7 @@ pub(super) async fn change<T>(
                 })
             },
             batch,
+            undoes,
         };
         stage(&mut service, writer).map_err(service_error_to_graphql)?
     };

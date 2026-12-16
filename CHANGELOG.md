@@ -38,6 +38,13 @@ commands), so `--binary` alone leaves the old command in place.
 
 ### Added
 
+- **Undoing a batch** (016 unit 4): `undoBatch(batchId)`, with a write key,
+  at any time. Each entry still as the batch left it goes back to what it
+  was; one changed since is left and listed. The undo is a batch too, so it
+  can be undone. `TransactionBatch` gains `undoable`, `undoes` and `undoneBy`,
+  `BatchChange.canUndo`, and `EntryChange.undoesBatch`. A new key in the
+  file, `undoes-batch`, which only the node writes. README, *Several changes
+  as one batch*.
 - **Several changes as one batch** (016 unit 3): `changeTransactions(changes)`,
   with a write key, makes up to 100 edits, voids, deletes and restores, all or
   none. With any change refused nothing is written, and every refusal is

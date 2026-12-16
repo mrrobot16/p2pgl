@@ -176,6 +176,33 @@ impl MutationRoot {
         super::batches::change_transactions(context, changes).await
     }
 
+    /// Undo a batch (016 unit 4): each entry it changed that is still as the
+    /// batch left it goes back to what it was before. An edit is undone by an
+    /// edit back, a void and a delete by a restore, a restore of a deleted
+    /// entry by a delete that says what the delete before it said
+    /// (`excludeFromInbox`), a restore of a voided entry by its void. The
+    /// undo is a batch itself (`batch`, with `undoes`), so it can be undone:
+    /// the first batch's changes are then made again. An entry changed since
+    /// the batch is left as it is, and listed in `refused` (`NOT_CURRENT`,
+    /// with `txid` the entry's id and `currentTxid` its version now; `place`
+    /// is always null). What is left to undo is made all or none: if a change
+    /// of it is refused (`BREAKS_BALANCE_ASSERTION`, `ACCOUNT_CLOSED`,
+    /// `BANK_NOT_CONNECTED`, …), nothing is undone, and `batch` is null. With
+    /// nothing left to undo, the undo made before is answered again
+    /// (`alreadyExisted`), or `batch` is null if there was none, or if it was
+    /// undone in its turn: the batch's changes are then in force as that
+    /// last batch made them, and it is the one to undo. At any
+    /// time: a batch never grows too old to undo. `NO_SUCH_BATCH`: no record
+    /// held says it is of that batch. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn undo_batch(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "batchId")] batch_identifier: String,
+    ) -> Result<super::batches::BatchOutcome> {
+        super::batches::undo_batch(context, batch_identifier).await
+    }
+
     /// Open an account (FR-3 AC1), with its first metadata (011 unit 3):
     /// `ui-` keys of Beancount's key form and at most 100 characters, each
     /// once, a value of at most 1,000 characters with no control character

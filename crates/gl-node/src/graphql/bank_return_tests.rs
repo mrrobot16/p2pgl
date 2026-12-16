@@ -69,6 +69,7 @@ async fn delete_elsewhere(fixture: &Fixture, identifier: &str, exclude: bool) {
         fits: &mut |_| Ok(()),
         sign: &|_, _, _| None,
         batch: None,
+        undoes: None,
     };
     let deletion = ledger::service::Deletion {
         identifier,
@@ -803,6 +804,7 @@ async fn a_restored_bank_entry_leaves_the_inbox() {
             fits: &mut |_| Ok(()),
             sign: &|_, _, _| None,
             batch: None,
+            undoes: None,
         };
         let restored = service.restore_transactions_staged(&[&first], writer);
         assert!(restored[0].is_ok(), "{restored:?}");
@@ -825,6 +827,7 @@ async fn a_restored_bank_entry_leaves_the_inbox() {
             fits: &mut |_| Ok(()),
             sign: &|_, _, _| None,
             batch: None,
+            undoes: None,
         };
         let restored = service.restore_transactions_staged(&[&first], writer);
         service.persist_or_reload().expect("commits");
@@ -967,5 +970,108 @@ async fn a_batch_follows_the_bank_as_single_changes_do() {
     let body = run(&fixture.schema, Role::Write, &change(&restore)).await;
     let outcome = &body["data"]["changeTransactions"];
     assert_eq!(outcome["batch"]["changeCount"], 1, "{body}");
+    assert_eq!(waiting_on_disk(&fixture), ["t4"]);
+}
+
+/// 016 unit 4: an undo follows the bank too. Undoing a batch that restored a
+/// bank transaction deletes it as the delete before said: excluded, it is
+/// among the ignored again; not excluded, it waits in the inbox again, at
+/// once. With its bank account no longer mapped, that delete is refused and
+/// nothing is undone. Undoing a batch's delete takes the transaction out of
+/// the inbox.
+///
+/// Bug-catch: VR-R89 (an undo deletes what couldn't go back to the inbox),
+/// VR-R90 (the inbox not told of an undo until it is read).
+#[tokio::test]
+async fn an_undo_follows_the_bank_as_single_changes_do() {
+    let fixture = waiting().await;
+    let first = book(&fixture).await;
+    let change = |changes: &str| {
+        format!("mutation {{ changeTransactions(changes: [{changes}]) {{ batch {{ id }} }} }}")
+    };
+    let undo = |batch: &str| {
+        format!(
+            r#"mutation {{ undoBatch(batchId: "{batch}") {{ batch {{ id changes {{ kind }} }}
+            refused {{ place code }} }} }}"#
+        )
+    };
+    let made = |body: &Value, field: &str| {
+        let batch = body["data"][field]["batch"]["id"].as_str();
+        batch.unwrap_or_else(|| panic!("{body}")).to_owned()
+    };
+    let restore_in_a_batch = format!(r#"{{ restore: "{first}" }}"#);
+
+    // Deleted and excluded, restored by a batch, the batch undone: ignored.
+    assert_eq!(
+        delete(&fixture, &first, true).await,
+        json!([true, null, "EXCLUDED"])
+    );
+    let body = run(&fixture.schema, Role::Write, &change(&restore_in_a_batch)).await;
+    let restoring = made(&body, "changeTransactions");
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    assert_eq!(
+        body["data"]["ignoredBankTransactions"]["total"], 0,
+        "{body}"
+    );
+    let body = run(&fixture.schema, Role::Write, &undo(&restoring)).await;
+    let undoing = made(&body, "undoBatch");
+    assert_eq!(
+        body["data"]["undoBatch"]["batch"]["changes"][0]["kind"],
+        "DELETED"
+    );
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    assert_eq!(
+        body["data"]["ignoredBankTransactions"]["total"], 1,
+        "{body}"
+    );
+    assert_eq!(waiting_on_disk(&fixture), ["t4"]);
+    // That undo undone: restored, and out of the ignored again.
+    let body = run(&fixture.schema, Role::Write, &undo(&undoing)).await;
+    made(&body, "undoBatch");
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    assert_eq!(
+        body["data"]["ignoredBankTransactions"]["total"], 0,
+        "{body}"
+    );
+
+    // Deleted back to the inbox, restored by a batch, the batch undone.
+    let (_, current) = restore(&fixture, &first).await;
+    let current = if current.is_empty() {
+        let history = format!(r#"{{ entryHistory(txid: "{first}") {{ currentTxid }} }}"#);
+        let body = operator(&fixture.schema, &history).await;
+        let current = body["data"]["entryHistory"]["currentTxid"].as_str();
+        current.unwrap_or_else(|| panic!("{body}")).to_owned()
+    } else {
+        current
+    };
+    assert_eq!(
+        delete(&fixture, &current, false).await,
+        json!([true, null, "IN_INBOX"])
+    );
+    let body = run(&fixture.schema, Role::Write, &change(&restore_in_a_batch)).await;
+    let restoring = made(&body, "changeTransactions");
+    assert_eq!(waiting_on_disk(&fixture), ["t4"]);
+    let mapping = |field: &str, rest: &str| {
+        format!(
+            r#"mutation {{ {field}(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1"{rest})
+            {{ itemId }} }}"#
+        )
+    };
+    let body = operator(&fixture.schema, &mapping("unmapBankAccount", "")).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let body = run(&fixture.schema, Role::Write, &undo(&restoring)).await;
+    let refused = &body["data"]["undoBatch"];
+    assert_eq!(refused["batch"], Value::Null, "{body}");
+    let not_connected = json!([{ "place": null, "code": "BANK_NOT_CONNECTED" }]);
+    assert_eq!(refused["refused"], not_connected, "{body}");
+    let mapped = r#", ledgerAccount: "Assets:Bank:Checking""#;
+    let body = operator(&fixture.schema, &mapping("mapBankAccount", mapped)).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let body = run(&fixture.schema, Role::Write, &undo(&restoring)).await;
+    let undoing = made(&body, "undoBatch");
+    assert_eq!(waiting_on_disk(&fixture), ["t1", "t4"]);
+    // And the undo of that delete takes it out again.
+    let body = run(&fixture.schema, Role::Write, &undo(&undoing)).await;
+    made(&body, "undoBatch");
     assert_eq!(waiting_on_disk(&fixture), ["t4"]);
 }

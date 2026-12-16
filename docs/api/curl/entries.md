@@ -290,6 +290,23 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Undo a batch
+
+Each entry still as the batch left it goes back; one changed since is in
+`refused` with its version now. The undo is a batch, which can be undone.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($batch: String!) { undoBatch(batchId: $batch) { alreadyExisted batch { id undoes changeCount changes { entryId kind } } refused { txid code message currentTxid } } }",
+  "variables": { "batch": "YOUR_BATCH_ID_HERE" }
+}
+JSON
+```
+
 ## Batches of changes
 
 The latest first.
@@ -300,7 +317,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "query($limit: Int!, $offset: Int!) { transactionBatches(limit: $limit, offset: $offset) { total batches { id byName at changeCount } } }",
+  "query": "query($limit: Int!, $offset: Int!) { transactionBatches(limit: $limit, offset: $offset) { total batches { id byName at changeCount undoable undoes undoneBy } } }",
   "variables": { "limit": 50, "offset": 0 }
 }
 JSON

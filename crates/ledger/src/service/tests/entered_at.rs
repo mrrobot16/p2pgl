@@ -94,6 +94,7 @@ fn an_edit_has_its_own_time() {
             fits: &mut |_| Ok(()),
             sign: &|_, _, _| None,
             batch: None,
+            undoes: None,
         };
         let own = EntryMetadata::default();
         service
@@ -121,6 +122,7 @@ fn an_edit_has_its_own_time() {
         fits: &mut |_| Ok(()),
         sign: &|_, _, _| None,
         batch: None,
+        undoes: None,
     };
     let deletion = Deletion {
         identifier: &current,

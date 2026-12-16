@@ -118,6 +118,12 @@ pub enum ServiceError {
     Voided,
     /// 016: a void of an entry from the bank feed.
     NotVoidable,
+    /// 016 unit 4: no record held says it is of the batch an undo names.
+    NoSuchBatch { batch: String },
+    /// 014 unit 4a, said by the node for a delete an undo would make: the
+    /// entry is from the bank feed, and no bank of this server maps its
+    /// account, so its transaction couldn't go back to the bank inbox.
+    BankNotConnected,
     /// 014 unit 4a: an edit of an entry from the bank feed changes its date,
     /// its bank link or its first line, the bank's.
     BankLineChanged,
@@ -215,6 +221,12 @@ impl std::fmt::Display for ServiceError {
             ServiceError::Voided => write!(
                 formatter,
                 "This entry is voided: restore it before changing it"
+            ),
+            ServiceError::NoSuchBatch { batch } => write!(formatter, "No batch {batch}"),
+            ServiceError::BankNotConnected => write!(
+                formatter,
+                "This entry is from the bank feed, and no bank of this server maps its bank's \
+                 account now, so it couldn't go back to the bank inbox: map the account again"
             ),
             ServiceError::NotVoidable => write!(
                 formatter,
@@ -352,6 +364,8 @@ impl ServiceError {
             ServiceError::NotRestorable { .. } => "NOT_RESTORABLE",
             ServiceError::Voided => "VOIDED",
             ServiceError::NotVoidable => "NOT_VOIDABLE",
+            ServiceError::NoSuchBatch { .. } => "NO_SUCH_BATCH",
+            ServiceError::BankNotConnected => "BANK_NOT_CONNECTED",
             ServiceError::BankLineChanged => "BANK_LINE_CHANGED",
         }
     }

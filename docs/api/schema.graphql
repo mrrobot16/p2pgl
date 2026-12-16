@@ -582,6 +582,12 @@ type BatchChange {
 	synced, and that change won, as `EntryChange.applied`.
 	"""
 	applied: Boolean!
+	"""
+	Whether `undoBatch` would put the entry back (016 unit 4): it is still
+	as this change left it. False once anyone changed it since, the
+	batch's own undo included.
+	"""
+	canUndo: Boolean!
 }
 
 """
@@ -600,7 +606,8 @@ type BatchOutcome {
 	"""
 	True: a retry. These changes were made before, from the txids sent,
 	by one batch, and they are all it made: `batch` is that batch, and
-	nothing was written.
+	nothing was written. For `undoBatch`: nothing is left to undo, and
+	`batch` is the undo made before.
 	"""
 	alreadyExisted: Boolean!
 }
@@ -829,6 +836,11 @@ type EntryChange {
 	change made on its own.
 	"""
 	batchId: String
+	"""
+	The batch this change undoes (016 unit 4, `undoBatch`): it was made by
+	the undo of that batch. Null for any other change.
+	"""
+	undoesBatch: String
 	"""
 	The user id of who made it; null: a node's operator key.
 	"""
@@ -1299,6 +1311,27 @@ type MutationRoot {
 	one by one. A write key.
 	"""
 	changeTransactions(changes: [TransactionChange!]!): BatchOutcome!
+	"""
+	Undo a batch (016 unit 4): each entry it changed that is still as the
+	batch left it goes back to what it was before. An edit is undone by an
+	edit back, a void and a delete by a restore, a restore of a deleted
+	entry by a delete that says what the delete before it said
+	(`excludeFromInbox`), a restore of a voided entry by its void. The
+	undo is a batch itself (`batch`, with `undoes`), so it can be undone:
+	the first batch's changes are then made again. An entry changed since
+	the batch is left as it is, and listed in `refused` (`NOT_CURRENT`,
+	with `txid` the entry's id and `currentTxid` its version now; `place`
+	is always null). What is left to undo is made all or none: if a change
+	of it is refused (`BREAKS_BALANCE_ASSERTION`, `ACCOUNT_CLOSED`,
+	`BANK_NOT_CONNECTED`, …), nothing is undone, and `batch` is null. With
+	nothing left to undo, the undo made before is answered again
+	(`alreadyExisted`), or `batch` is null if there was none, or if it was
+	undone in its turn: the batch's changes are then in force as that
+	last batch made them, and it is the one to undo. At any
+	time: a batch never grows too old to undo. `NO_SUCH_BATCH`: no record
+	held says it is of that batch. A write key.
+	"""
+	undoBatch(batchId: String!): BatchOutcome!
 	"""
 	Open an account (FR-3 AC1), with its first metadata (011 unit 3):
 	`ui-` keys of Beancount's key form and at most 100 characters, each
@@ -1806,11 +1839,13 @@ A change that keeps a `changeTransactions` from being made.
 type RefusedChange {
 	"""
 	Its place in `changes`, from 0. Null: no one change is refused, but
-	what they come to together (a balance assertion, the room left).
+	what they come to together (a balance assertion, the room left); and
+	always null for `undoBatch`, which names the entry in `txid`.
 	"""
 	place: Int
 	"""
-	The txid it names; null with no place.
+	The txid it names; null with no place. For `undoBatch`, the entry's
+	id (`entryId`).
 	"""
 	txid: TxId
 	"""
@@ -2077,6 +2112,22 @@ type TransactionBatch {
 	Its changes, in the journal's order: the latest 100.
 	"""
 	changes: [BatchChange!]!
+	"""
+	How many of its changes `undoBatch` would put back now (016 unit 4):
+	0 once it is undone, or once every entry was changed since.
+	"""
+	undoable: Int!
+	"""
+	The batch this one undoes, if it is an undo (`undoBatch`).
+	"""
+	undoes: String
+	"""
+	The latest batch that undoes this one and was not undone in its turn;
+	null: not undone. After an undo is undone, this is null again and the
+	batch's changes are in force, made by that last batch: to take them
+	back, undo it (the batch whose `undoes` is the undo), not this one.
+	"""
+	undoneBy: String
 	"""
 	The name of the person in `by`, as `Transaction.enteredByName`.
 	"""

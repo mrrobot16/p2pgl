@@ -53,8 +53,8 @@
   },
   "VR-R5-a-clients-restores-key-taken": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "    EXCLUDED_FROM_INBOX,\n    RESTORES,\n    VOIDED,\n    BATCH,\n];",
-    "new": "    EXCLUDED_FROM_INBOX,\n    VOIDED,\n    VOIDED,\n    BATCH,\n];",
+    "old": "    EXCLUDED_FROM_INBOX,\n    RESTORES,\n    VOIDED,\n",
+    "new": "    EXCLUDED_FROM_INBOX,\n    VOIDED,\n    VOIDED,\n",
     "runs": [
       [
         "-p",
@@ -334,8 +334,8 @@
   },
   "VR-R26-a-clients-voided-key-taken": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "    RESTORES,\n    VOIDED,\n    BATCH,\n];",
-    "new": "    RESTORES,\n    RESTORES,\n    BATCH,\n];",
+    "old": "    RESTORES,\n    VOIDED,\n    BATCH,\n",
+    "new": "    RESTORES,\n    RESTORES,\n    BATCH,\n",
     "runs": [
       [
         "-p",
@@ -593,7 +593,7 @@
   "VR-R46-a-batchs-records-dont-say-which": {
     "file": "crates/ledger/src/service/correcting.rs",
     "old": "            metadata.insert(BATCH.to_owned(), batch.to_owned());\n",
-    "new": "            let _ = (metadata, batch);\n",
+    "new": "            let _ = batch;\n",
     "runs": [
       [
         "-p",
@@ -683,8 +683,8 @@
   },
   "VR-R53-a-clients-batch-key-taken": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "    VOIDED,\n    BATCH,\n];",
-    "new": "    VOIDED,\n    VOIDED,\n];",
+    "old": "    VOIDED,\n    BATCH,\n    UNDOES_BATCH,\n];",
+    "new": "    VOIDED,\n    VOIDED,\n    UNDOES_BATCH,\n];",
     "runs": [
       [
         "-p",
@@ -791,8 +791,8 @@
   },
   "VR-R61-a-retry-not-answered-with-its-batch": {
     "file": "crates/gl-node/src/graphql/batches.rs",
-    "old": "Some(before) => shown(read_model, before),",
-    "new": "Some(_) => None,",
+    "old": "batch: match &made.made_before {\n                Some(before) => shown(read_model, before),",
+    "new": "batch: match &made.made_before {\n                Some(_) => None,",
     "runs": [
       [
         "-p",
@@ -964,6 +964,270 @@
         "--bin",
         "gl-node",
         "a_bookkeeper_changes_several_entries_as_one_batch"
+      ]
+    ]
+  },
+  "VR-R74-an-entry-changed-since-overwritten": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "Some(made) => self.current_version(made) == Some(made),",
+    "new": "Some(made) => self.current_version(made).is_some(),",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_undo_puts_back_what_is_still_as_the_batch_left_it"
+      ]
+    ]
+  },
+  "VR-R75-an-undos-records-dont-say-what-they-undo": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            metadata.insert(UNDOES_BATCH.to_owned(), undone.to_owned());\n",
+    "new": "            let _ = undone;\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_undo_puts_back_what_is_still_as_the_batch_left_it"
+      ]
+    ]
+  },
+  "VR-R76-a-void-undone-as-an-edit": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "                (ChangeKind::Voided, Some(voided)) => Undo::Restore(voided.to_owned()),\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_undo_puts_back_what_is_still_as_the_batch_left_it"
+      ]
+    ]
+  },
+  "VR-R77-a-restore-undone-forgetting-it-was-excluded": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "                        current: made.to_owned(),\n                        excluded,\n",
+    "new": "                        current: made.to_owned(),\n                        excluded: false,\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_undo_puts_back_what_is_still_as_the_batch_left_it"
+      ]
+    ]
+  },
+  "VR-R78-the-node-not-asked-about-a-delete": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "if !may_delete(made, excluded) {",
+    "new": "if false && !may_delete(made, excluded) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_undo_puts_back_what_is_still_as_the_batch_left_it"
+      ]
+    ]
+  },
+  "VR-R79-another-delete-taken-for-the-batchs": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "deleted.is_some_and(|deleted| deleted.change.record == change.record)",
+    "new": "deleted.is_some()",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_undo_puts_back_what_is_still_as_the_batch_left_it"
+      ]
+    ]
+  },
+  "VR-R80-a-batch-not-said-to-be-undone": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    undoing.insert(batch.clone());\n",
+    "new": "                    let _ = undoing;\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_undo_puts_back_what_is_still_as_the_batch_left_it"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--test",
+        "shipped_binary",
+        "servers_settle_corrections_alike"
+      ]
+    ]
+  },
+  "VR-R81-an-edit-undone-as-a-restore": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "                (_, Some(made)) => Undo::Revert {\n                    current: made.to_owned(),\n                    to: change.from.to_owned(),\n                },",
+    "new": "                (_, Some(made)) => Undo::Restore(made.to_owned()),",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_undo_puts_back_what_is_still_as_the_batch_left_it"
+      ]
+    ]
+  },
+  "VR-R82-an-undo-asked-again-not-answered-with-the-first": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "let before = before.filter(|_| written.is_empty() && made.undone.is_empty());",
+    "new": "let before = before.filter(|_| false && written.is_empty() && made.undone.is_empty());",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_undoes_a_batch"
+      ]
+    ]
+  },
+  "VR-R83-what-the-undo-put-back-said-to-have-changed": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "let left = left.filter(|(entry, _)| !put_back.contains(&entry.as_str()));",
+    "new": "let left = left.filter(|(entry, _)| true || !put_back.contains(&entry.as_str()));",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_undoes_a_batch"
+      ]
+    ]
+  },
+  "VR-R84-an-entry-changed-since-not-named": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "let left = made.changed_since.iter();",
+    "new": "let left = made.changed_since.iter().take(0);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_undoes_a_batch"
+      ]
+    ]
+  },
+  "VR-R85-a-batchs-count-of-what-can-be-undone": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "undoable: i32::try_from(undoable.count()).unwrap_or(i32::MAX),",
+    "new": "undoable: i32::try_from(undoable.count().min(0)).unwrap_or(i32::MAX),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_undoes_a_batch"
+      ]
+    ]
+  },
+  "VR-R86-a-change-not-said-to-be-undoable": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "can_undo: read_model.is_as_left_by(change),",
+    "new": "can_undo: true || read_model.is_as_left_by(change),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_undoes_a_batch"
+      ]
+    ]
+  },
+  "VR-R87-a-batch-not-said-to-be-undone-in-the-api": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "            .standing_undos(identifier)\n            .first()\n",
+    "new": "            .standing_undos(identifier)\n            .first()\n            .filter(|_| false)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_undoes_a_batch"
+      ]
+    ]
+  },
+  "VR-R88-a-historys-change-without-what-it-undoes": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "undoes_batch: change.undoes.map(str::to_owned),",
+    "new": "undoes_batch: None,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_undoes_a_batch"
+      ]
+    ]
+  },
+  "VR-R89-an-undo-deletes-what-cant-go-back": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "known.is_none_or(|(_, _, may)| *may)",
+    "new": "known.is_none_or(|(_, _, may)| *may || true)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_undo_follows_the_bank_as_single_changes_do"
+      ]
+    ]
+  },
+  "VR-R90-the-inbox-not-told-of-an-undo": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "    if let (Some(plaid), true) = (plaid, outcome.batch.is_some() && !outcome.already_existed) {",
+    "new": "    if let (Some(plaid), false) = (plaid, outcome.batch.is_some() && !outcome.already_existed) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_undo_follows_the_bank_as_single_changes_do"
+      ]
+    ]
+  },
+  "VR-R91-a-clients-undoes-batch-key-taken": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "    BATCH,\n    UNDOES_BATCH,\n];",
+    "new": "    BATCH,\n    BATCH,\n];",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_undo_puts_back_what_is_still_as_the_batch_left_it"
+      ]
+    ]
+  },
+  "VR-R92-an-undone-undo-still-counted": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        undos.retain(|undo| self.undoing(undo).is_empty());\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_undoes_a_batch"
       ]
     ]
   }

@@ -1650,7 +1650,11 @@ fn a_company_started_over_leaves_its_other_server_until_invited_or_restored() {
 /// books. C deletes it, every server shows it deleted, and B still does after
 /// a restart.
 ///
-/// Bug-catch: CO-R154 (the current version chosen by when a server received
+/// 016 unit 4: a batch made on B, which restores that entry and voids
+/// another, is listed alike on every server, with the same books; C undoes
+/// it, and every server says the batch is undone, B after a restart too.
+///
+/// Bug-catch: VR-R80 (a batch not said to be undone), CO-R154 (the current version chosen by when a server received
 /// it, so each server keeps another).
 #[test]
 fn servers_settle_corrections_alike() {
@@ -1777,6 +1781,98 @@ fn servers_settle_corrections_alike() {
         after[0],
         "B after a restart"
     );
+
+    // 016: a batch made on B restores the deleted entry and voids another;
+    // every server lists the same batch and the same books. C undoes it, and
+    // every server says the batch is undone, B after a restart too.
+    let dinner = change(
+        &nodes[0],
+        r#"mutation { appendTransaction(input: { date: "2026-01-03", narration: "Dinner",
+            postings: [{ account: "Expenses:Food", amount: { number: "20", currency: "USD" } },
+            { account: "Assets:Bank" }] }) { txid } }"#,
+    );
+    let dinner = dinner["data"]["appendTransaction"]["txid"]
+        .as_str()
+        .expect("a txid")
+        .to_owned();
+    let has_dinner = |answer: &Value| {
+        answer["data"]["journal"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["narration"] == "Dinner"))
+    };
+    once(&nodes[1], "{ journal { narration } }", has_dinner);
+    let made = change(
+        &nodes[1],
+        &format!(
+            r#"mutation {{ changeTransactions(changes: [{{ restore: "{current}" }},
+            {{ void: "{dinner}" }}]) {{ batch {{ id }} refused {{ place code }} }} }}"#
+        ),
+    );
+    let batch = made["data"]["changeTransactions"]["batch"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the batch: {made}"))
+        .to_owned();
+    let batches = format!(
+        r#"{{ transactionBatch(id: "{batch}") {{ at changeCount undoable undoneBy
+            changes {{ entryId kind applied canUndo }} }}
+        journal {{ narration voided }}
+        account(name: "Expenses:Food") {{ balances {{ number }} }} deletedEntries {{ total }} }}"#
+    );
+    let whole = |answer: &Value| answer["data"]["transactionBatch"]["changeCount"] == 2;
+    let listed: Vec<Value> = nodes
+        .iter()
+        .map(|node| once(node, &batches, whole)["data"].clone())
+        .collect();
+    assert_eq!(listed[0], listed[1], "A and B list the batch alike");
+    assert_eq!(listed[0], listed[2], "A and C list the batch alike");
+    assert_eq!(listed[0]["transactionBatch"]["undoable"], 2, "{listed:?}");
+    let journal = json!([
+        { "narration": settled[0]["journal"][0]["narration"], "voided": false },
+        { "narration": "Dinner", "voided": true },
+    ]);
+    assert_eq!(listed[0]["journal"], journal, "{listed:?}");
+    assert_eq!(listed[0]["deletedEntries"]["total"], 0);
+
+    let undone = change(
+        &nodes[2],
+        &format!(
+            r#"mutation {{ undoBatch(batchId: "{batch}") {{ batch {{ id undoes }} refused {{ code }} }} }}"#
+        ),
+    );
+    let undo = &undone["data"]["undoBatch"];
+    assert_eq!(undo["batch"]["undoes"], batch.as_str(), "{undone}");
+    assert_eq!(undo["refused"], json!([]), "{undone}");
+    let is_undone = |answer: &Value| {
+        let batch = &answer["data"]["transactionBatch"];
+        batch["undoneBy"] == undo["batch"]["id"] && batch["undoable"] == 0
+    };
+    let after_undo: Vec<Value> = nodes
+        .iter()
+        .map(|node| once(node, &batches, is_undone)["data"].clone())
+        .collect();
+    assert_eq!(after_undo[0], after_undo[1], "A and B after the undo");
+    assert_eq!(after_undo[0], after_undo[2], "A and C after the undo");
+    let journal = json!([{ "narration": "Dinner", "voided": false }]);
+    assert_eq!(after_undo[0]["journal"], journal, "{after_undo:?}");
+    assert_eq!(after_undo[0]["deletedEntries"]["total"], 1);
+    for node in &nodes {
+        let body = acme(
+            node,
+            "{ transactionBatches { total } verify { ok quarantined } }",
+        );
+        let both = json!({ "transactionBatches": { "total": 2 },
+            "verify": { "ok": true, "quarantined": [] } });
+        assert_eq!(body["data"], both, "{body}");
+    }
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    nodes[1]
+        .start("b-after-the-undo")
+        .unwrap_or_else(|log| panic!("boot b after the undo: {log}"));
+    assert_eq!(
+        acme(&nodes[1], &batches)["data"],
+        after_undo[0],
+        "B after the undo and a restart"
+    );
     for node in nodes.iter_mut() {
         assert_eq!(node.stop().code(), Some(0));
     }
@@ -1786,8 +1882,9 @@ fn servers_settle_corrections_alike() {
 /// release's binary (`GL_NODE_PREVIOUS_BINARY`) to this one: the previous
 /// version writes a ledger and a backup is taken; this version starts on those
 /// files with the balance unchanged, writes, edits the entry made before the
-/// upgrade and deletes the one made after (014), and starts a company over
-/// (015); the previous version, started on those files as they are, keeps the
+/// upgrade and deletes the one made after (014), restores that one, voids it
+/// by a batch, and undoes the batch and then that undo (016), and starts a
+/// company over (015); the previous version, started on those files as they are, keeps the
 /// balance, shows the corrections as this one does, and serves the company on
 /// its new books; the previous version starts on the restored backup with the
 /// pre-upgrade balance; and this version upgrades from there again. Skipped
@@ -1886,6 +1983,37 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     );
     assert_eq!(node.cash(), usd("900"), "the corrections after the upgrade");
     node.assert_verified("after the corrections");
+    // 016: the deleted entry restored, voided by a batch, the batch undone,
+    // and that undo undone: it ends voided, in the journal at zero.
+    let restored = node.mutate(&format!(
+        r#"mutation {{ restoreTransactions(txids: ["{after_upgrade}"]) {{ ok currentTxid }} }}"#
+    ));
+    let restored = restored["data"]["restoreTransactions"][0]["currentTxid"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the restore after the upgrade: {restored}"))
+        .to_owned();
+    assert_eq!(node.cash(), usd("1400"), "the restore after the upgrade");
+    let voided = node.mutate(&format!(
+        r#"mutation {{ changeTransactions(changes: [{{ void: "{restored}" }}]) {{ batch {{ id }} }} }}"#
+    ));
+    let voided = voided["data"]["changeTransactions"]["batch"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the batch after the upgrade: {voided}"))
+        .to_owned();
+    assert_eq!(node.cash(), usd("900"), "the void after the upgrade");
+    let undo = |batch: &str| {
+        let undone = node.mutate(&format!(
+            r#"mutation {{ undoBatch(batchId: "{batch}") {{ batch {{ id }} refused {{ code }} }} }}"#
+        ));
+        let made = undone["data"]["undoBatch"]["batch"]["id"].as_str();
+        made.unwrap_or_else(|| panic!("the undo of {batch}: {undone}"))
+            .to_owned()
+    };
+    let undone = undo(&voided);
+    assert_eq!(node.cash(), usd("1400"), "the undo after the upgrade");
+    undo(&undone);
+    assert_eq!(node.cash(), usd("900"), "the undo undone");
+    node.assert_verified("after the void, the batch and its undos");
     // A company added and started over (015), with an entry in each books.
     let run = |node: &Node, arguments: &[&str]| run_gl_node(node, arguments, None);
     let in_acme = |node: &Node, narration: &str| {
@@ -1957,8 +2085,8 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     let journal = node.graphql("{ journal { narration } }");
     assert_eq!(
         journal["data"]["journal"].as_array().map(Vec::len),
-        Some(1),
-        "one entry, edited; the other deleted: {journal}"
+        Some(2),
+        "one entry, edited; the other voided, at zero: {journal}"
     );
     assert_eq!(node.stop().code(), Some(0));
     let archives: Vec<_> = std::fs::read_dir(directory.join("data/ledgers/acme/archives"))

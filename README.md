@@ -2897,7 +2897,8 @@ mutation { changeTransactions(changes: [
     { edit: { txid: "…", input: { … } } }, { void: "…" },
     { delete: { txid: "…", excludeFromInbox: false } }, { restore: "…" } ]) {
   alreadyExisted
-  batch { id byName at changeCount changes { entryId kind from to } }
+  batch { id byName at changeCount undoable undoneBy
+          changes { entryId kind from to applied canUndo } }
   refused { place txid code message currentTxid
             assertionAccount assertionDate notOpen { account openedOn } } } }
 ```
@@ -2938,7 +2939,44 @@ mutation { changeTransactions(changes: [
   count, but no batch is listed, and an edit made there copies the `batch`
   key to the next version.
 
-An undo for a batch comes with the next unit.
+A write key undoes a batch, at any time:
+
+```graphql
+mutation { undoBatch(batchId: "…") { alreadyExisted
+  batch { id undoes changeCount changes { entryId kind } }
+  refused { txid code message currentTxid } } }
+```
+
+- **Each entry still as the batch left it goes back:** an edit by an edit
+  back, a void and a delete by a restore, a restore of a deleted entry by a
+  delete, a restore of a voided entry by its void. The delete says what the
+  delete before the restore said, so an excluded bank transaction is among
+  the ignored again.
+- **An entry changed since is left as it is,** and listed in `refused`:
+  `NOT_CURRENT`, with `txid` the entry's id and `currentTxid` its version
+  now (null: deleted). `place` is always null here. Nobody's later work on
+  this server is overwritten; a change made on another server at the same
+  moment is settled as any two changes of one entry are.
+- **The undo is a batch** (`batch`, whose `undoes` names the first), so it
+  can be undone in its turn: the first batch's changes are then made again.
+- **What is left to undo is made all or none.** If one of its changes is
+  refused (`BREAKS_BALANCE_ASSERTION`, `ACCOUNT_CLOSED`,
+  `BANK_NOT_CONNECTED`, …), nothing is undone, `batch` is null, and
+  `refused` says why, with the entry's id.
+- **Asked again, it writes nothing:** with nothing left to undo, the undo
+  made before is answered, with `alreadyExisted: true`. A batch that was
+  never undone and has nothing left as it left it answers `batch` null.
+- **After an undo is undone,** the first batch's changes are in force again,
+  made by that last batch. The first batch then has `undoneBy` null and
+  `undoable` 0, and undoing it answers `batch` null: undo the last batch
+  instead, the one whose `undoes` is the undo.
+- **A batch says where it stands:** `undoable` is how many of its changes an
+  undo would put back now, `canUndo` says it of each, and `undoneBy` names
+  the latest batch that undid it and was not itself undone. Where two
+  servers undid one batch before they synced, each undo holds part of what
+  was put back. `EntryChange.undoesBatch` marks a change
+  an undo made.
+- **`NO_SUCH_BATCH`:** no record held says it is of that batch.
 
 `closeAccount` looks at current versions only, so an entry dated 2062 by
 mistake and then corrected doesn't keep its account open until then. The old

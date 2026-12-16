@@ -92,6 +92,10 @@ pub const VOIDED: &str = "voided";
 /// nothing trusts it: an undo judges each entry by its own history.
 pub const BATCH: &str = "batch";
 
+/// On every record of a batch that undoes another (016 unit 4): the id of
+/// the batch it undoes.
+pub const UNDOES_BATCH: &str = "undoes-batch";
+
 /// Whether `value` is a batch's id as the node writes one.
 pub fn is_batch_identifier(value: &str) -> bool {
     crate::access_record::is_access_record_nonce(value)
@@ -106,7 +110,7 @@ pub const CLIENT_KEY_PREFIX: &str = "ui-";
 
 /// The keys of a correction. A client, or a line typed into the `.bean`, may
 /// not set them.
-pub const NODE_KEYS: [&str; 11] = [
+pub const NODE_KEYS: [&str; 12] = [
     REVERSES,
     REPLACED_BY,
     REPLACES,
@@ -118,6 +122,7 @@ pub const NODE_KEYS: [&str; 11] = [
     RESTORES,
     VOIDED,
     BATCH,
+    UNDOES_BATCH,
 ];
 
 /// Whether `entry` is from the bank feed: it has a link that begins with
@@ -278,6 +283,8 @@ pub struct Change<'a> {
     pub restores: Option<&'a str>,
     /// The batch that made it ([`BATCH`]), if one did.
     pub batch: Option<&'a str>,
+    /// The batch it undoes ([`UNDOES_BATCH`]), if it is of an undo.
+    pub undoes: Option<&'a str>,
     /// When, as its server wrote it ([`CORRECTED_AT`]).
     pub at: &'a str,
     /// Whether it led to the entry as it is now. If not, another server
@@ -598,6 +605,7 @@ impl Corrections {
                     to,
                     restores: restores.map(String::as_str),
                     batch: value(BATCH),
+                    undoes: value(UNDOES_BATCH),
                     at: value(CORRECTED_AT).unwrap_or_default(),
                     applied: false,
                 };
@@ -621,6 +629,7 @@ impl Corrections {
                     to: Some(version),
                     restores: record.metadata.get(RESTORES).map(String::as_str),
                     batch: record.metadata.get(BATCH).map(String::as_str),
+                    undoes: record.metadata.get(UNDOES_BATCH).map(String::as_str),
                     at: at.unwrap_or_default(),
                     applied: false,
                 };
