@@ -151,6 +151,31 @@ impl MutationRoot {
         super::corrections::restore_transactions(context, transaction_identifiers).await
     }
 
+    /// Make several changes to entries as one batch, all or none (016 unit
+    /// 3): at most 100 edits, voids, deletes and restores, each as its own
+    /// call would make it, an entry named once. Every record written says
+    /// which batch it is of (`TransactionBatch.id`, `EntryChange.batchId`).
+    /// If any change would be refused, nothing is written, and `refused` lists
+    /// every one with its place and what its own call would say. The balance
+    /// assertions are checked on what the changes come to together, so
+    /// moving an amount from one entry to another passes; one they break
+    /// together is refused with no place, once no single change is refused.
+    /// A change that changes nothing, or was made already, is passed over: it
+    /// is not refused, and not among the batch's changes; so is a delete of an
+    /// entry deleted already as the version sent, which on its own answers
+    /// `NOT_CURRENT`. With every change passed over, `batch` is null and
+    /// `refused` empty; if one batch made them before, and they are all it
+    /// made, it is answered again (`alreadyExisted`). On other servers the batch's records arrive
+    /// one by one. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn change_transactions(
+        &self,
+        context: &Context<'_>,
+        changes: Vec<super::batches::TransactionChange>,
+    ) -> Result<super::batches::BatchOutcome> {
+        super::batches::change_transactions(context, changes).await
+    }
+
     /// Open an account (FR-3 AC1), with its first metadata (011 unit 3):
     /// `ui-` keys of Beancount's key form and at most 100 characters, each
     /// once, a value of at most 1,000 characters with no control character

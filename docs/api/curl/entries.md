@@ -270,6 +270,58 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Several changes as one batch
+
+All or none, at most 100: with any change refused, nothing is written and
+`refused` lists each with its place.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($changes: [TransactionChange!]!) { changeTransactions(changes: $changes) { alreadyExisted batch { id byName at changeCount changes { entryId kind from to } } refused { place txid code message currentTxid assertionAccount assertionDate notOpen { account openedOn } } } }",
+  "variables": { "changes": [
+    { "void": "YOUR_TXID_HERE" },
+    { "delete": { "txid": "ANOTHER_TXID_HERE", "excludeFromInbox": false } }
+  ] }
+}
+JSON
+```
+
+## Batches of changes
+
+The latest first.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($limit: Int!, $offset: Int!) { transactionBatches(limit: $limit, offset: $offset) { total batches { id byName at changeCount } } }",
+  "variables": { "limit": 50, "offset": 0 }
+}
+JSON
+```
+
+## Several entries by txid
+
+At most 100, in the order asked; null for one not held.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($txids: [TxId!]!) { transactions(txids: $txids) { txid entryId current voided date payee narration postings { account amount { number currency } bankLine totalPrice } } }",
+  "variables": { "txids": ["YOUR_TXID_HERE"] }
+}
+JSON
+```
+
 ## Void entries
 
 Each stays in the lists at zero (`voided`), or is refused on its own

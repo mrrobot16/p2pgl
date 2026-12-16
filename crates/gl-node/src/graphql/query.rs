@@ -540,6 +540,63 @@ impl QueryRoot {
         super::corrections::deleted_entries(context, limit, offset).await
     }
 
+    /// The batches of changes (016 unit 3, `changeTransactions`), the latest
+    /// first: at most 100 a page, each with its latest 100 changes. Any key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn transaction_batches(
+        &self,
+        context: &Context<'_>,
+        #[graphql(default = 50)] limit: i32,
+        #[graphql(default = 0)] offset: i32,
+    ) -> super::batches::TransactionBatchPage {
+        super::batches::transaction_batches(context, limit, offset).await
+    }
+
+    /// One batch of changes by its id (016 unit 3); null: no record held says
+    /// it is of it. Any key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn transaction_batch(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "id")] identifier: String,
+    ) -> Option<super::batches::TransactionBatch> {
+        super::batches::transaction_batch(context, &identifier).await
+    }
+
+    /// Several transactions by their content hashes (016 unit 3), at most
+    /// 100, in the order asked: each that very version, as `transaction`
+    /// answers it, and null for one this server doesn't hold. Any key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn transactions(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "txids")] transaction_identifiers: Vec<TransactionIdentifier>,
+    ) -> async_graphql::Result<Vec<Option<Transaction>>> {
+        if transaction_identifiers.len() > 100 {
+            return Err(async_graphql::Error::new(format!(
+                "at most 100 transactions a call; this one asks for {}",
+                transaction_identifiers.len()
+            ))
+            .extend_with(|_, extension| extension.set("code", "INVALID_INPUT")));
+        }
+        let with_postings = context.look_ahead().field("postings").exists();
+        let Ok(ledger) = context.data::<SharedLedger>() else {
+            return Ok(Vec::new());
+        };
+        let service = ledger.read().await;
+        let read_model = service.read_model();
+        let found = transaction_identifiers.iter().map(|identifier| {
+            let held = read_model.transaction(&identifier.0)?;
+            Some(transaction_to_graphql(
+                read_model,
+                &held.transaction,
+                held.transaction_identifier.clone(),
+                with_postings,
+            ))
+        });
+        Ok(found.collect())
+    }
+
     /// Look up a single transaction by its content hash: that very version,
     /// changed since or not.
     async fn transaction(

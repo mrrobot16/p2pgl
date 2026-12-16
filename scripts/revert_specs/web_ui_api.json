@@ -1167,8 +1167,8 @@
   },
   "WU-R81-register-in-arrival-order": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "        self.sort(&mut entries);\n",
-    "new": "",
+    "old": "        self.sort(&mut entries);\n        // The same per-scale sum",
+    "new": "        // The same per-scale sum",
     "runs": [
       [
         "-p",

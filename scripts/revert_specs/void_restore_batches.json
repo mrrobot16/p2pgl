@@ -53,8 +53,8 @@
   },
   "VR-R5-a-clients-restores-key-taken": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "    EXCLUDED_FROM_INBOX,\n    RESTORES,\n    VOIDED,\n];",
-    "new": "    EXCLUDED_FROM_INBOX,\n    VOIDED,\n    VOIDED,\n];",
+    "old": "    EXCLUDED_FROM_INBOX,\n    RESTORES,\n    VOIDED,\n    BATCH,\n];",
+    "new": "    EXCLUDED_FROM_INBOX,\n    VOIDED,\n    VOIDED,\n    BATCH,\n];",
     "runs": [
       [
         "-p",
@@ -66,8 +66,8 @@
   },
   "VR-R6-a-restore-not-checked": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        let added = added(None, Some(&restored));\n        assertions.check(&added)?;\n",
-    "new": "        let added = added(None, Some(&restored));\n",
+    "old": "                assertions.check(&planned.added)?;\n",
+    "new": "",
     "runs": [
       [
         "-p",
@@ -79,8 +79,8 @@
   },
   "VR-R7-restores-before-it-not-counted": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        assertions.keep(&added);\n        Ok(EditOutcome {\n            transaction_identifier: outcome.transaction_identifier.clone(),",
-    "new": "        Ok(EditOutcome {\n            transaction_identifier: outcome.transaction_identifier.clone(),",
+    "old": "                assertions.keep(&planned.added);\n",
+    "new": "",
     "runs": [
       [
         "-p",
@@ -334,8 +334,8 @@
   },
   "VR-R26-a-clients-voided-key-taken": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "    RESTORES,\n    VOIDED,\n];",
-    "new": "    RESTORES,\n    RESTORES,\n];",
+    "old": "    RESTORES,\n    VOIDED,\n    BATCH,\n];",
+    "new": "    RESTORES,\n    RESTORES,\n    BATCH,\n];",
     "runs": [
       [
         "-p",
@@ -373,8 +373,8 @@
   },
   "VR-R29-a-voids-assertions-not-kept": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        assertions.keep(&added);\n        Ok(EditOutcome {\n            transaction_identifier: replaced_by.clone(),",
-    "new": "        Ok(EditOutcome {\n            transaction_identifier: replaced_by.clone(),",
+    "old": "                assertions.keep(&planned.added);\n",
+    "new": "",
     "runs": [
       [
         "-p",
@@ -574,6 +574,396 @@
         "--bin",
         "gl-node",
         "a_bookkeeper_voids_an_entry"
+      ]
+    ]
+  },
+  "VR-R45-a-batch-with-a-refusal-writes-the-rest": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if !outcome.refused.is_empty() {\n            return Ok(outcome);\n        }\n        if !stages {",
+    "new": "        if !stages {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R46-a-batchs-records-dont-say-which": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            metadata.insert(BATCH.to_owned(), batch.to_owned());\n",
+    "new": "            let _ = (metadata, batch);\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R47-an-entry-changed-twice-in-a-batch": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "let step = if entries.insert(entry) {",
+    "new": "let step = if entries.insert(entry) || true {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R48-a-retried-delete-refused": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "Standing::Deleted { version, delete } if version == deletion.identifier => {",
+    "new": "Standing::Deleted { version, delete } if false && version == deletion.identifier => {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R49-a-retrys-first-batch-not-named": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "outcome.made_before = first.filter(|made| {",
+    "new": "outcome.made_before = first.filter(|_| false).filter(|made| {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R50-a-batch-not-listed": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "if let Some(batch) = batch.filter(|batch| is_batch_identifier(batch)) {",
+    "new": "if let Some(batch) = batch.filter(|batch| false && is_batch_identifier(batch)) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R51-another-change-said-to-be-of-the-batch": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "changes.extend(made.filter(|change| change.batch == Some(batch)));",
+    "new": "changes.extend(made.filter(|change| true || change.batch == Some(batch)));",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R52-a-batch-without-an-id": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "if !writer.batch.is_some_and(is_batch_identifier) {",
+    "new": "if false && !writer.batch.is_some_and(is_batch_identifier) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R53-a-clients-batch-key-taken": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "    VOIDED,\n    BATCH,\n];",
+    "new": "    VOIDED,\n    VOIDED,\n];",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R54-the-rest-made-beside-a-change-refused-before": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if !stages {\n            return Ok(outcome);\n        }\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_changes_several_entries_as_one_batch"
+      ]
+    ]
+  },
+  "VR-R55-a-batch-not-checked-against-the-assertions": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            .check(&together)\n",
+    "new": "            .check(&Added::new())\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_checked_together_and_never_left_half_made"
+      ]
+    ]
+  },
+  "VR-R56-a-batch-not-checked-against-the-room-left": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            .and_then(|()| (writer.fits)(&records))\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_checked_together_and_never_left_half_made"
+      ]
+    ]
+  },
+  "VR-R57-half-a-batch-left-staged": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "                    self.discard_staged_writes();\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_checked_together_and_never_left_half_made"
+      ]
+    ]
+  },
+  "VR-R58-no-limit-on-a-batch": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "    if changes.len() > MAXIMUM_CHANGES {",
+    "new": "    if false && changes.len() > MAXIMUM_CHANGES {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_changes_several_entries_as_one_batch"
+      ]
+    ]
+  },
+  "VR-R59-a-refusal-without-its-place-as-sent": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "let place = refusal.place.map(|place| places[place]);",
+    "new": "let place = refusal.place.map(|place| places[place].min(place));",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_changes_several_entries_as_one_batch"
+      ]
+    ]
+  },
+  "VR-R60-an-account-not-open-not-named": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "                refused.not_open = not_open(service, *date, accounts);\n",
+    "new": "                let _ = (date, accounts);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_changes_several_entries_as_one_batch"
+      ]
+    ]
+  },
+  "VR-R61-a-retry-not-answered-with-its-batch": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "Some(before) => shown(read_model, before),",
+    "new": "Some(_) => None,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_changes_several_entries_as_one_batch"
+      ]
+    ]
+  },
+  "VR-R62-a-historys-change-without-its-batch": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "batch_identifier: change.batch.map(str::to_owned),",
+    "new": "batch_identifier: None,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_changes_several_entries_as_one_batch"
+      ]
+    ]
+  },
+  "VR-R63-a-malformed-entry-fails-the-request": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "                    Err(error) => {\n                        let refused = malformed(place, &identifier, &error);",
+    "new": "                    Err(error) => {\n                        if true {\n                            return Err(error);\n                        }\n                        let refused = malformed(place, &identifier, &error);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_changes_several_entries_as_one_batch"
+      ]
+    ]
+  },
+  "VR-R64-no-limit-on-the-entries-read": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        if transaction_identifiers.len() > 100 {",
+    "new": "        if false && transaction_identifiers.len() > 100 {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_changes_several_entries_as_one_batch"
+      ]
+    ]
+  },
+  "VR-R65-a-batch-deletes-what-cant-go-back": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "            if standing.not_connected {",
+    "new": "            if false && standing.not_connected {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_batch_follows_the_bank_as_single_changes_do"
+      ]
+    ]
+  },
+  "VR-R66-the-other-refusals-not-said": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "            refused.extend(says(service, others));\n",
+    "new": "            let _ = others;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_batch_follows_the_bank_as_single_changes_do"
+      ]
+    ]
+  },
+  "VR-R67-the-inbox-not-told-of-a-batch": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "    if let (Some(plaid), true) = (plaid, touches_the_inbox && outcome.batch.is_some()) {",
+    "new": "    if let (Some(plaid), false) = (plaid, touches_the_inbox && outcome.batch.is_some()) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_batch_follows_the_bank_as_single_changes_do"
+      ]
+    ]
+  },
+  "VR-R68-a-batchs-assertion-not-given": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "            refused.assertion_account = Some(account);\n",
+    "new": "            let _ = account;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_total_price_and_a_broken_assertion_are_said_as_fields"
+      ]
+    ]
+  },
+  "VR-R69-two-batches-answered-as-ones-retry": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "let one_batch = first.is_some() && batches.all(|made| made == first);",
+    "new": "let one_batch = first.is_some() && batches.all(|made| made == first || true);",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R70-some-of-a-batch-answered-as-its-retry": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "one_batch && all.is_some_and(|all| all.changes.len() == changes)",
+    "new": "one_batch && all.is_some_and(|all| all.changes.len() >= changes)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R71-as-it-is-keeps-a-retry-unnamed": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            return Ok(Step::AsSent);\n",
+    "new": "            return Ok(Step::MadeBefore(None));\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R72-a-batchs-changes-in-indexing-order": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        self.sort(&mut entries);\n        let mut changes = Vec::new();",
+    "new": "        let mut changes = Vec::new();",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_is_made_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "VR-R73-a-batchs-change-not-said-to-count": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "                applied: change.applied,\n",
+    "new": "                applied: false,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_changes_several_entries_as_one_batch"
       ]
     ]
   }

@@ -561,6 +561,51 @@ type BankSyncNote {
 }
 
 """
+One change a batch made to an entry.
+"""
+type BatchChange {
+	"""
+	The entry, as `Transaction.entryId`.
+	"""
+	entryId: TxId!
+	kind: ChangeKind!
+	"""
+	The version it was made to.
+	"""
+	from: TxId!
+	"""
+	The version it made; null for a delete.
+	"""
+	to: TxId
+	"""
+	False: another server changed the same version before the two had
+	synced, and that change won, as `EntryChange.applied`.
+	"""
+	applied: Boolean!
+}
+
+"""
+What a `changeTransactions` did.
+"""
+type BatchOutcome {
+	"""
+	The batch made. Null: nothing was changed, because a change was
+	refused (`refused`), or because every change was passed over.
+	"""
+	batch: TransactionBatch
+	"""
+	Every change refused, by place. With any, nothing was changed.
+	"""
+	refused: [RefusedChange!]!
+	"""
+	True: a retry. These changes were made before, from the txids sent,
+	by one batch, and they are all it made: `batch` is that batch, and
+	nothing was written.
+	"""
+	alreadyExisted: Boolean!
+}
+
+"""
 What a key is on this company.
 """
 enum CallerRole {
@@ -749,6 +794,20 @@ type DeletedEntry {
 }
 
 """
+An edit of a batch: as `editTransaction`'s arguments.
+"""
+input EditInput {
+	"""
+	The entry's current version.
+	"""
+	txid: TxId!
+	"""
+	The whole entry as it should be.
+	"""
+	input: TransactionInput!
+}
+
+"""
 A change somebody made to an entry.
 """
 type EntryChange {
@@ -765,6 +824,11 @@ type EntryChange {
 	With `RESTORED`, the txid of the earlier version brought back.
 	"""
 	restores: TxId
+	"""
+	The batch that made it (016 unit 3, `changeTransactions`); null for a
+	change made on its own.
+	"""
+	batchId: String
 	"""
 	The user id of who made it; null: a node's operator key.
 	"""
@@ -1217,6 +1281,25 @@ type MutationRoot {
 	"""
 	restoreTransactions(txids: [TxId!]!): [TransactionChangeResult!]!
 	"""
+	Make several changes to entries as one batch, all or none (016 unit
+	3): at most 100 edits, voids, deletes and restores, each as its own
+	call would make it, an entry named once. Every record written says
+	which batch it is of (`TransactionBatch.id`, `EntryChange.batchId`).
+	If any change would be refused, nothing is written, and `refused` lists
+	every one with its place and what its own call would say. The balance
+	assertions are checked on what the changes come to together, so
+	moving an amount from one entry to another passes; one they break
+	together is refused with no place, once no single change is refused.
+	A change that changes nothing, or was made already, is passed over: it
+	is not refused, and not among the batch's changes; so is a delete of an
+	entry deleted already as the version sent, which on its own answers
+	`NOT_CURRENT`. With every change passed over, `batch` is null and
+	`refused` empty; if one batch made them before, and they are all it
+	made, it is answered again (`alreadyExisted`). On other servers the batch's records arrive
+	one by one. A write key.
+	"""
+	changeTransactions(changes: [TransactionChange!]!): BatchOutcome!
+	"""
 	Open an account (FR-3 AC1), with its first metadata (011 unit 3):
 	`ui-` keys of Beancount's key form and at most 100 characters, each
 	once, a value of at most 1,000 characters with no control character
@@ -1580,6 +1663,22 @@ type QueryRoot {
 	"""
 	deletedEntries(limit: Int! = 100, offset: Int! = 0): DeletedEntriesPage!
 	"""
+	The batches of changes (016 unit 3, `changeTransactions`), the latest
+	first: at most 100 a page, each with its latest 100 changes. Any key.
+	"""
+	transactionBatches(limit: Int! = 50, offset: Int! = 0): TransactionBatchPage!
+	"""
+	One batch of changes by its id (016 unit 3); null: no record held says
+	it is of it. Any key.
+	"""
+	transactionBatch(id: String!): TransactionBatch
+	"""
+	Several transactions by their content hashes (016 unit 3), at most
+	100, in the order asked: each that very version, as `transaction`
+	answers it, and null for one this server doesn't hold. Any key.
+	"""
+	transactions(txids: [TxId!]!): [Transaction]!
+	"""
 	Look up a single transaction by its content hash: that very version,
 	changed since or not.
 	"""
@@ -1699,6 +1798,51 @@ type QueryRoot {
 	`addresses` are for an admin's key or the operator's.
 	"""
 	meshPeers: [MeshPeer!]!
+}
+
+"""
+A change that keeps a `changeTransactions` from being made.
+"""
+type RefusedChange {
+	"""
+	Its place in `changes`, from 0. Null: no one change is refused, but
+	what they come to together (a balance assertion, the room left).
+	"""
+	place: Int
+	"""
+	The txid it names; null with no place.
+	"""
+	txid: TxId
+	"""
+	As the call for that change alone would refuse it: `NOT_CURRENT`,
+	`NO_SUCH_TRANSACTION`, `VOIDED`, `NOT_VOIDABLE`, `NOT_RESTORABLE`,
+	`BANK_LINE_CHANGED`, `BANK_NOT_CONNECTED`, `TOTAL_PRICE`,
+	`ACCOUNT_NOT_OPEN`, …; `INVALID_INPUT` for an entry named twice; and
+	with no place `BREAKS_BALANCE_ASSERTION`, or what the ledger's limits
+	answer (`RESOURCE_LIMIT_EXCEEDED`, …). A refusal with no place is said
+	only once no single change is refused.
+	"""
+	code: String!
+	message: String!
+	"""
+	With `NOT_CURRENT` and `NOT_RESTORABLE`, the entry's version now; null
+	if it was deleted.
+	"""
+	currentTxid: TxId
+	"""
+	With `BREAKS_BALANCE_ASSERTION`, the account of the `balance` the
+	batch would break.
+	"""
+	assertionAccount: String
+	"""
+	With `BREAKS_BALANCE_ASSERTION`, that `balance`'s date.
+	"""
+	assertionDate: Date
+	"""
+	With `ACCOUNT_NOT_OPEN` on an edit, each account of the entry not open
+	on its date, as `classifyBankTransactions` gives them.
+	"""
+	notOpen: [AccountOpening!]!
 }
 
 """
@@ -1905,6 +2049,72 @@ type Transaction {
 	says never moved. Restored, the entry says `REMOVED` again.
 	"""
 	bankChange: BankChange
+}
+
+"""
+Several changes made as one (016 unit 3): the records that say they are
+of it, as this server holds them.
+"""
+type TransactionBatch {
+	"""
+	32 lowercase hex digits, the same on every server.
+	"""
+	id: String!
+	"""
+	The user id of who made it; null: a node's operator key.
+	"""
+	by: String
+	"""
+	When, in UTC, by the clock of the server it was made on.
+	"""
+	at: String!
+	"""
+	How many changes it made, as held here: on another server, fewer
+	until all its records have arrived.
+	"""
+	changeCount: Int!
+	"""
+	Its changes, in the journal's order: the latest 100.
+	"""
+	changes: [BatchChange!]!
+	"""
+	The name of the person in `by`, as `Transaction.enteredByName`.
+	"""
+	byName: String
+}
+
+"""
+A page of `transactionBatches`.
+"""
+type TransactionBatchPage {
+	"""
+	Batches, before `limit` and `offset`.
+	"""
+	total: Int!
+	batches: [TransactionBatch!]!
+}
+
+"""
+One change of a `changeTransactions`: exactly one of the four.
+"""
+input TransactionChange @oneOf {
+	"""
+	As `editTransaction`.
+	"""
+	edit: EditInput
+	"""
+	As `voidTransactions`: the txid of the entry's current version.
+	"""
+	void: TxId
+	"""
+	As `deleteTransactions`.
+	"""
+	delete: DeleteInput
+	"""
+	As `restoreTransactions`: a deleted entry by the txid of any of its
+	versions, a voided one by its current version.
+	"""
+	restore: TxId
 }
 
 """
@@ -2133,6 +2343,10 @@ directive @deprecated(reason: String = "No longer supported") on FIELD_DEFINITIO
 Directs the executor to include this field or fragment only when the `if` argument is true.
 """
 directive @include(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
+"""
+Indicates that an Input Object is a OneOf Input Object (and thus requires exactly one of its field be provided)
+"""
+directive @oneOf on INPUT_OBJECT
 """
 Directs the executor to skip this field or fragment when the `if` argument is true.
 """

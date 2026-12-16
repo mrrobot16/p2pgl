@@ -6,9 +6,9 @@
 
 use super::*;
 use crate::corrections::{
-    is_from_the_bank_feed, is_voided, reversal_of, ChangeKind, BANK_LINK_PREFIX, CLIENT_KEY_PREFIX,
-    CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS, MAXIMUM_SETTLED, REPLACES, RESTORES,
-    REVERSES, VOIDED,
+    is_batch_identifier, is_from_the_bank_feed, is_voided, reversal_of, ChangeKind,
+    BANK_LINK_PREFIX, BATCH, CLIENT_KEY_PREFIX, CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX,
+    FOLLOWS, MAXIMUM_SETTLED, REPLACES, RESTORES, REVERSES, VOIDED,
 };
 use crate::read_model::ExactAmount;
 use crate::weights::{resolve_elided, sum_weights};
@@ -23,6 +23,9 @@ pub struct ChangeWriter<'a> {
     pub fits: &'a mut dyn FnMut(&[Directive]) -> Result<(), ServiceError>,
     /// Signs a record, given its txid, parents and Lamport time.
     pub sign: &'a dyn Fn(&str, &str, &str) -> Option<String>,
+    /// The batch its records belong to (016 unit 3): 32 lowercase hex digits
+    /// of the node's. None for a change made on its own.
+    pub batch: Option<&'a str>,
 }
 
 impl<'a> ChangeWriter<'a> {
@@ -33,6 +36,92 @@ impl<'a> ChangeWriter<'a> {
             at: Some(self.corrected_at),
         }
     }
+
+    /// Say on a record this change writes which batch it is of.
+    fn mark(&self, metadata: &mut Metadata) {
+        if let Some(batch) = self.batch {
+            metadata.insert(BATCH.to_owned(), batch.to_owned());
+        }
+    }
+}
+
+/// One change of a batch (016 unit 3).
+#[derive(Debug)]
+pub enum BatchedChange<'a> {
+    /// As [`LedgerService::edit_transaction_staged`].
+    Edit {
+        identifier: &'a str,
+        input: TransactionInput,
+        own: EntryMetadata,
+    },
+    /// As [`LedgerService::void_transactions_staged`].
+    Void(&'a str),
+    /// As [`LedgerService::delete_transactions_staged`].
+    Delete(Deletion<'a>),
+    /// As [`LedgerService::restore_transactions_staged`].
+    Restore(&'a str),
+}
+
+impl BatchedChange<'_> {
+    /// The txid it names.
+    pub fn identifier(&self) -> &str {
+        match self {
+            BatchedChange::Edit { identifier, .. }
+            | BatchedChange::Void(identifier)
+            | BatchedChange::Restore(identifier) => identifier,
+            BatchedChange::Delete(deletion) => deletion.identifier,
+        }
+    }
+}
+
+/// Why a batch wasn't made: the change at `place` is refused, or with no
+/// place, what the changes come to together.
+#[derive(Debug)]
+pub struct BatchRefusal {
+    pub place: Option<usize>,
+    pub error: ServiceError,
+}
+
+/// What a batch did (016 unit 3).
+#[derive(Debug, Default)]
+pub struct BatchOutcome {
+    /// The records written, in the order peers need them. None with a
+    /// refusal, and none when every change was made already.
+    pub written: Vec<String>,
+    /// Every change refused. With any, nothing was written.
+    pub refused: Vec<BatchRefusal>,
+    /// With nothing written and nothing refused: the batch that made these
+    /// very changes before, if one batch made them all (a retry).
+    pub made_before: Option<String>,
+}
+
+/// What a change writes, worked out and not yet staged.
+struct Planned {
+    /// Its records in the order they are staged, each with the one parent it
+    /// names, if any.
+    records: Vec<(Transaction, Option<String>)>,
+    /// What it adds to the balances.
+    added: Added,
+}
+
+/// What working one change of a batch out came to.
+enum Step {
+    /// It is kept, to be written with the batch.
+    Written,
+    /// Nothing to write: the entry is as sent already.
+    AsSent,
+    /// Nothing to write: the change was made before, from the txid sent, by
+    /// this batch if any.
+    MadeBefore(Option<String>),
+}
+
+/// How a change that is worked out is written.
+enum Writing<'m> {
+    /// At once, checked against the balance assertions as they stand.
+    Now(&'m mut Assertions),
+    /// With the rest of its batch, once every change of it is worked out:
+    /// nothing in memory changes until then.
+    Later(&'m mut Vec<Planned>),
 }
 
 /// An entry to delete.
@@ -66,7 +155,20 @@ impl LedgerService {
         identifier: &str,
         input: TransactionInput,
         own: EntryMetadata,
-        writer: ChangeWriter<'_>,
+        mut writer: ChangeWriter<'_>,
+    ) -> Result<EditOutcome, ServiceError> {
+        self.edit_one(identifier, input, own, None, &mut writer)
+    }
+
+    /// [`Self::edit_transaction_staged`], written at once against the
+    /// assertions it reads itself, or `later` with its batch.
+    fn edit_one(
+        &mut self,
+        identifier: &str,
+        input: TransactionInput,
+        own: EntryMetadata,
+        later: Option<&mut Vec<Planned>>,
+        writer: &mut ChangeWriter<'_>,
     ) -> Result<EditOutcome, ServiceError> {
         let version = self.version_to_change(identifier)?.clone();
         if is_voided(&version) {
@@ -97,16 +199,250 @@ impl LedgerService {
             }
         }
         self.require_current(identifier)?;
+        if let Some(later) = later {
+            let mut writing = Writing::Later(later);
+            return self.replace(identifier, &version, replacement, &mut writing, writer);
+        }
         let accounts = accounts_of([&version, &replacement]);
         let mut assertions = Assertions::on(self, &accounts);
-        let mut writer = writer;
-        self.replace(
-            identifier,
-            &version,
-            replacement,
-            &mut assertions,
-            &mut writer,
-        )
+        let mut writing = Writing::Now(&mut assertions);
+        self.replace(identifier, &version, replacement, &mut writing, writer)
+    }
+
+    /// Write what a change comes to, or keep it for its batch: the txids of
+    /// its records either way.
+    fn write(
+        &mut self,
+        mut planned: Planned,
+        writing: &mut Writing<'_>,
+        writer: &mut ChangeWriter<'_>,
+    ) -> Result<Vec<String>, ServiceError> {
+        for (record, _) in &mut planned.records {
+            self.stamp_identity(&mut record.metadata);
+        }
+        match writing {
+            Writing::Now(assertions) => {
+                assertions.check(&planned.added)?;
+                let records = planned.records.iter();
+                let records: Vec<Directive> = records
+                    .map(|(record, _)| Directive::Transaction(record.clone()))
+                    .collect();
+                (writer.fits)(&records)?;
+                let written = self.stage(planned.records, writer)?;
+                assertions.keep(&planned.added);
+                Ok(written)
+            }
+            Writing::Later(batch) => {
+                let records = planned.records.iter();
+                let written = records
+                    .map(|(record, _)| {
+                        compute_content_identifier(&Directive::Transaction(record.clone()))
+                    })
+                    .collect();
+                batch.push(planned);
+                Ok(written)
+            }
+        }
+    }
+
+    /// Stage `records`, each a child of the parent it names: their txids.
+    fn stage(
+        &mut self,
+        records: Vec<(Transaction, Option<String>)>,
+        writer: &ChangeWriter<'_>,
+    ) -> Result<Vec<String>, ServiceError> {
+        let mut written = Vec::with_capacity(records.len());
+        for (record, parent) in records {
+            let staged = self.stage_own_transaction(record, parent.as_deref(), writer.sign)?;
+            written.push(staged.transaction_identifier);
+        }
+        Ok(written)
+    }
+
+    /// Make every one of `changes` or none (016 unit 3), in memory only. Each
+    /// is worked out and checked as on its own, with nothing staged; then
+    /// what they come to together is checked against the balance assertions
+    /// and the room left; and only then are their records staged, all saying
+    /// which batch they are of (`writer.batch`).
+    ///
+    /// A change that changes nothing, or was made already, is passed over; so
+    /// is a delete of an entry deleted already as the version sent, whoever
+    /// deleted it.
+    /// An entry may be named once. An error is a failure while staging, which
+    /// shouldn't happen: everything staged and not yet committed is then
+    /// taken back, and nothing of the batch is written.
+    pub fn change_transactions_staged(
+        &mut self,
+        changes: Vec<BatchedChange<'_>>,
+        writer: ChangeWriter<'_>,
+    ) -> Result<BatchOutcome, ServiceError> {
+        self.batch(changes, writer, true)
+    }
+
+    /// Why `changes` wouldn't be made as a batch, with nothing staged
+    /// whatever the answer: for a caller that refuses one of the batch's
+    /// changes itself, and still owes every other refusal. Each refusal's
+    /// place is its change's place in `changes`.
+    pub fn refusals_of_a_batch(
+        &mut self,
+        changes: Vec<BatchedChange<'_>>,
+        writer: ChangeWriter<'_>,
+    ) -> Result<Vec<BatchRefusal>, ServiceError> {
+        Ok(self.batch(changes, writer, false)?.refused)
+    }
+
+    fn batch(
+        &mut self,
+        changes: Vec<BatchedChange<'_>>,
+        mut writer: ChangeWriter<'_>,
+        stages: bool,
+    ) -> Result<BatchOutcome, ServiceError> {
+        if !writer.batch.is_some_and(is_batch_identifier) {
+            return Err(ServiceError::InvalidInput {
+                message: "a batch needs an id of 32 lowercase hex digits".to_owned(),
+            });
+        }
+        let mut outcome = BatchOutcome::default();
+        let mut planned = Vec::new();
+        let mut entries = HashSet::new();
+        // Of each change made already: the batch that made it, if one did.
+        let mut made_before: Vec<Option<String>> = Vec::new();
+        for (place, change) in changes.into_iter().enumerate() {
+            let identifier = change.identifier().to_owned();
+            let entry = self.read_model.entry_identifier(&identifier).to_owned();
+            let step = if entries.insert(entry) {
+                self.plan(change, &mut planned, &mut writer)
+            } else {
+                Err(ServiceError::InvalidInput {
+                    message: "this entry is named twice in the batch".to_owned(),
+                })
+            };
+            match step {
+                Ok(Step::Written | Step::AsSent) => {}
+                Ok(Step::MadeBefore(made)) => made_before.push(made),
+                Err(error) => outcome.refused.push(BatchRefusal {
+                    place: Some(place),
+                    error,
+                }),
+            }
+        }
+        if !outcome.refused.is_empty() {
+            return Ok(outcome);
+        }
+        if !stages {
+            return Ok(outcome);
+        }
+        if planned.is_empty() {
+            // A retry: every change made already was made by one batch, and
+            // they are all that batch made.
+            let changes = made_before.len();
+            let mut batches = made_before.into_iter();
+            let first = batches.next().flatten();
+            let one_batch = first.is_some() && batches.all(|made| made == first);
+            outcome.made_before = first.filter(|made| {
+                let all = self.read_model.batch(made);
+                one_batch && all.is_some_and(|all| all.changes.len() == changes)
+            });
+            return Ok(outcome);
+        }
+        // Together: moving an amount from one entry to another passes.
+        let mut together = Added::new();
+        let mut records = Vec::new();
+        for change in &planned {
+            for (key, sums) in &change.added {
+                let held: &mut Vec<(NaiveDate, ExactAmount)> =
+                    together.entry(key.clone()).or_default();
+                for (date, sum) in sums {
+                    match held.iter_mut().find(|(other, _)| other == date) {
+                        Some((_, total)) => *total = total.plus(*sum),
+                        None => held.push((*date, *sum)),
+                    }
+                }
+            }
+            let written = change.records.iter();
+            records.extend(written.map(|(record, _)| Directive::Transaction(record.clone())));
+        }
+        let accounts = together
+            .keys()
+            .map(|(account, _)| account.clone())
+            .collect();
+        let steps = u64::try_from(records.len()).unwrap_or(u64::MAX);
+        let fits = Assertions::on(self, &accounts)
+            .check(&together)
+            .and_then(|()| (writer.fits)(&records))
+            .and_then(|()| self.stamp_in(steps).map(|_| ()));
+        if let Err(error) = fits {
+            outcome.refused.push(BatchRefusal { place: None, error });
+            return Ok(outcome);
+        }
+        for (place, change) in planned.into_iter().enumerate() {
+            let staged = self.stage(change.records, &writer);
+            #[cfg(test)]
+            let staged = staging_fault::at(place, staged);
+            #[cfg(not(test))]
+            let _ = place;
+            match staged {
+                Ok(written) => outcome.written.extend(written),
+                Err(error) => {
+                    self.discard_staged_writes();
+                    return Err(error);
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// Work one change of a batch out into `planned`.
+    fn plan(
+        &mut self,
+        change: BatchedChange<'_>,
+        planned: &mut Vec<Planned>,
+        writer: &mut ChangeWriter<'_>,
+    ) -> Result<Step, ServiceError> {
+        let sent = change.identifier().to_owned();
+        let made = match change {
+            BatchedChange::Edit {
+                identifier,
+                input,
+                own,
+            } => self.edit_one(identifier, input, own, Some(planned), writer)?,
+            BatchedChange::Void(identifier) => {
+                self.void_one(identifier, &mut Writing::Later(planned), writer)?
+            }
+            BatchedChange::Restore(identifier) => {
+                self.restore_one(identifier, &mut Writing::Later(planned), writer)?
+            }
+            BatchedChange::Delete(deletion) => {
+                let deleted = self.delete_one(deletion, &mut Writing::Later(planned), writer);
+                let Err(ServiceError::NotCurrent { current: None }) = deleted else {
+                    return deleted.map(|_| Step::Written);
+                };
+                // Deleted already, as this very version: a retry.
+                let refused = Err(ServiceError::NotCurrent { current: None });
+                return match self.standing(deletion.identifier)? {
+                    Standing::Deleted { version, delete } if version == deletion.identifier => {
+                        Ok(Step::MadeBefore(self.batch_of(&delete)))
+                    }
+                    _ => refused,
+                };
+            }
+        };
+        if !made.written.is_empty() {
+            return Ok(Step::Written);
+        }
+        // The entry as it is, sent as it is; or made from the txid sent.
+        if made.transaction_identifier == sent {
+            return Ok(Step::AsSent);
+        }
+        Ok(Step::MadeBefore(
+            self.batch_of(&made.transaction_identifier),
+        ))
+    }
+
+    /// The batch the record `identifier` says it is of.
+    fn batch_of(&self, identifier: &str) -> Option<String> {
+        let record = self.read_model.transaction(identifier)?;
+        record.transaction.metadata.get(BATCH).cloned()
     }
 
     /// Make `replacement` the next version of the entry whose current version
@@ -117,32 +453,31 @@ impl LedgerService {
         identifier: &str,
         version: &Transaction,
         mut replacement: Transaction,
-        assertions: &mut Assertions,
+        writing: &mut Writing<'_>,
         writer: &mut ChangeWriter<'_>,
     ) -> Result<EditOutcome, ServiceError> {
         // The reversal is stamped right after the replacement.
         self.stamp_in(2)?;
         let order = self.next_stamp()?;
+        writer.mark(&mut replacement.metadata);
         let keys = &mut replacement.metadata;
         keys.insert(REPLACES.to_owned(), identifier.to_owned());
         keys.insert(EDIT_ORDER.to_owned(), order.to_string());
         let mut replacement = self.resolve_own_transaction(replacement)?;
         self.stamp_identity(&mut replacement.metadata);
-        let replacement_record = Directive::Transaction(replacement.clone());
-        let replaced_by = compute_content_identifier(&replacement_record);
+        let replaced_by = compute_content_identifier(&Directive::Transaction(replacement.clone()));
         let reversal = self.reversal(identifier, version, Some(&replaced_by), false, writer)?;
 
-        let added = added(Some(version), Some(&replacement));
-        assertions.check(&added)?;
-        (writer.fits)(&[replacement_record, Directive::Transaction(reversal.clone())])?;
-
-        self.stage_own_transaction(replacement.clone(), None, writer.sign)?;
-        // Its only parent, so a peer never takes the reversal without it.
-        let reversed = self.stage_own_transaction(reversal, Some(&replaced_by), writer.sign)?;
-        assertions.keep(&added);
+        let planned = Planned {
+            added: added(Some(version), Some(&replacement)),
+            // The replacement is the reversal's only parent, so a peer never
+            // takes the reversal without it.
+            records: vec![(replacement, None), (reversal, Some(replaced_by.clone()))],
+        };
+        let written = self.write(planned, writing, writer)?;
         Ok(EditOutcome {
-            transaction_identifier: replaced_by.clone(),
-            written: vec![replaced_by, reversed.transaction_identifier],
+            transaction_identifier: replaced_by,
+            written,
         })
     }
 
@@ -163,16 +498,17 @@ impl LedgerService {
             .filter_map(|identifier| self.version_to_change(identifier).ok());
         let accounts = accounts_of(versions);
         let mut assertions = Assertions::on(self, &accounts);
+        let mut writing = Writing::Now(&mut assertions);
         identifiers
             .iter()
-            .map(|identifier| self.void_one(identifier, &mut assertions, &mut writer))
+            .map(|identifier| self.void_one(identifier, &mut writing, &mut writer))
             .collect()
     }
 
     fn void_one(
         &mut self,
         identifier: &str,
-        assertions: &mut Assertions,
+        writing: &mut Writing<'_>,
         writer: &mut ChangeWriter<'_>,
     ) -> Result<EditOutcome, ServiceError> {
         let version = self.version_to_change(identifier)?.clone();
@@ -209,7 +545,7 @@ impl LedgerService {
             line.cost = None;
             line.price = None;
         }
-        self.replace(identifier, &version, voided, assertions, writer)
+        self.replace(identifier, &version, voided, writing, writer)
     }
 
     /// `version` as this change enters it again: its lines and its own keys,
@@ -247,16 +583,17 @@ impl LedgerService {
         let accounts = accounts_of(versions);
         // Read once for them all, then kept up with each delete.
         let mut assertions = Assertions::on(self, &accounts);
+        let mut writing = Writing::Now(&mut assertions);
         deletions
             .iter()
-            .map(|deletion| self.delete_one(*deletion, &mut assertions, &mut writer))
+            .map(|deletion| self.delete_one(*deletion, &mut writing, &mut writer))
             .collect()
     }
 
     fn delete_one(
         &mut self,
         deletion: Deletion<'_>,
-        assertions: &mut Assertions,
+        writing: &mut Writing<'_>,
         writer: &mut ChangeWriter<'_>,
     ) -> Result<String, ServiceError> {
         let identifier = deletion.identifier;
@@ -264,12 +601,12 @@ impl LedgerService {
         self.require_current(identifier)?;
         let excluded = deletion.excluded_from_inbox && is_from_the_bank_feed(&version);
         let reversal = self.reversal(identifier, &version, None, excluded, writer)?;
-        let added = added(Some(&version), None);
-        assertions.check(&added)?;
-        (writer.fits)(&[Directive::Transaction(reversal.clone())])?;
-        let reversed = self.stage_own_transaction(reversal, None, writer.sign)?;
-        assertions.keep(&added);
-        Ok(reversed.transaction_identifier)
+        let planned = Planned {
+            added: added(Some(&version), None),
+            records: vec![(reversal, None)],
+        };
+        let mut written = self.write(planned, writing, writer)?;
+        Ok(written.remove(0))
     }
 
     /// Post `input`, with `own`, as the next version of the deleted entry
@@ -364,21 +701,22 @@ impl LedgerService {
         let accounts = accounts_of(&back);
         // Read once for them all, then kept up with each restore.
         let mut assertions = Assertions::on(self, &accounts);
+        let mut writing = Writing::Now(&mut assertions);
         identifiers
             .iter()
-            .map(|identifier| self.restore_one(identifier, &mut assertions, &mut writer))
+            .map(|identifier| self.restore_one(identifier, &mut writing, &mut writer))
             .collect()
     }
 
     fn restore_one(
         &mut self,
         identifier: &str,
-        assertions: &mut Assertions,
+        writing: &mut Writing<'_>,
         writer: &mut ChangeWriter<'_>,
     ) -> Result<EditOutcome, ServiceError> {
         let (deleted, delete) = match self.standing(identifier)? {
             Standing::Current(current) => {
-                return self.restore_voided(identifier, current, assertions, writer);
+                return self.restore_voided(identifier, current, writing, writer);
             }
             Standing::Deleted { version, delete } => (version, delete),
             Standing::Neither => {
@@ -397,17 +735,18 @@ impl LedgerService {
             (EDIT_ORDER.to_owned(), order.to_string()),
             (CORRECTED_AT.to_owned(), writer.corrected_at.to_owned()),
         ]);
+        writer.mark(&mut restored.metadata);
         // As it would be entered now: an account closed since refuses it.
         let restored = self.resolve_own_transaction(restored)?;
-        let added = added(None, Some(&restored));
-        assertions.check(&added)?;
-        (writer.fits)(&[Directive::Transaction(restored.clone())])?;
-        // Its parent the delete, so a peer never takes it without that.
-        let outcome = self.stage_own_transaction(restored.clone(), Some(&delete), writer.sign)?;
-        assertions.keep(&added);
+        let planned = Planned {
+            added: added(None, Some(&restored)),
+            // Its parent the delete, so a peer never takes it without that.
+            records: vec![(restored, Some(delete))],
+        };
+        let written = self.write(planned, writing, writer)?;
         Ok(EditOutcome {
-            transaction_identifier: outcome.transaction_identifier.clone(),
-            written: vec![outcome.transaction_identifier],
+            transaction_identifier: written[0].clone(),
+            written,
         })
     }
 
@@ -418,7 +757,7 @@ impl LedgerService {
         &mut self,
         identifier: &str,
         current: String,
-        assertions: &mut Assertions,
+        writing: &mut Writing<'_>,
         writer: &mut ChangeWriter<'_>,
     ) -> Result<EditOutcome, ServiceError> {
         let now = self.version_to_change(&current)?.clone();
@@ -450,7 +789,7 @@ impl LedgerService {
         restored
             .metadata
             .insert(RESTORES.to_owned(), target.to_owned());
-        self.replace(&current, &now, restored, assertions, writer)
+        self.replace(&current, &now, restored, writing, writer)
     }
 
     /// The version the voided entry `now` had before it was voided, with its
@@ -539,6 +878,7 @@ impl LedgerService {
         }
         let entered_by = entered_by_metadata(writer.entered_by)?;
         reversal.metadata.extend(entered_by);
+        writer.mark(&mut reversal.metadata);
         self.stamp_identity(&mut reversal.metadata);
         let directive = Directive::Transaction(reversal);
         enforce_resource_limits_as_stamped(&directive, self.stamps_format())?;
@@ -749,9 +1089,9 @@ fn shown_costs(posting: &Posting) -> (Option<&Amount>, Option<&Amount>) {
 
 /// What a change adds to each account's balance in each currency: what `old`
 /// held, taken back from its date on, and what `new` holds from its own.
-type Added<'a> = HashMap<(&'a str, &'a str), Vec<(NaiveDate, ExactAmount)>>;
+type Added = HashMap<(String, String), Vec<(NaiveDate, ExactAmount)>>;
 
-fn added<'a>(old: Option<&'a Transaction>, new: Option<&'a Transaction>) -> Added<'a> {
+fn added(old: Option<&Transaction>, new: Option<&Transaction>) -> Added {
     let mut added = Added::new();
     for (entry, takes_back) in [(old, true), (new, false)] {
         let Some(entry) = entry else {
@@ -763,9 +1103,8 @@ fn added<'a>(old: Option<&'a Transaction>, new: Option<&'a Transaction>) -> Adde
             };
             let number = ExactAmount::from_decimal(amount.number);
             let number = if takes_back { number.negated() } else { number };
-            let sums = added
-                .entry((&posting.account, &amount.currency))
-                .or_default();
+            let key = (posting.account.clone(), amount.currency.clone());
+            let sums = added.entry(key).or_default();
             match sums.iter_mut().find(|(date, _)| *date == entry.date) {
                 Some((_, sum)) => *sum = sum.plus(number),
                 None => sums.push((entry.date, number)),
@@ -843,15 +1182,15 @@ impl Assertions {
     }
 
     /// Refuse a change after which an assertion that is right wouldn't be.
-    fn check(&self, added: &Added<'_>) -> Result<(), ServiceError> {
+    fn check(&self, added: &Added) -> Result<(), ServiceError> {
         for ((account, currency), sums) in added {
-            let asserted = self.0.get(*account).and_then(|held| held.get(*currency));
+            let asserted = self.0.get(account).and_then(|held| held.get(currency));
             let broken = asserted.into_iter().flatten().find(|assertion| {
                 assertion.off_by.is_zero() && !off_by_after(assertion, sums).is_zero()
             });
             if let Some(assertion) = broken {
                 return Err(ServiceError::BreaksBalanceAssertion {
-                    account: (*account).to_owned(),
+                    account: account.clone(),
                     date: assertion.date,
                 });
             }
@@ -860,10 +1199,10 @@ impl Assertions {
     }
 
     /// The change is made.
-    fn keep(&mut self, added: &Added<'_>) {
+    fn keep(&mut self, added: &Added) {
         for ((account, currency), sums) in added {
-            let asserted = self.0.get_mut(*account);
-            let asserted = asserted.and_then(|held| held.get_mut(*currency));
+            let asserted = self.0.get_mut(account);
+            let asserted = asserted.and_then(|held| held.get_mut(currency));
             for assertion in asserted.into_iter().flatten() {
                 assertion.off_by = off_by_after(assertion, sums);
             }
@@ -874,4 +1213,28 @@ impl Assertions {
 fn off_by_after(assertion: &Assertion, sums: &[(NaiveDate, ExactAmount)]) -> ExactAmount {
     let since = sums.iter().filter(|(date, _)| *date <= assertion.date);
     since.fold(assertion.off_by, |off_by, (_, sum)| off_by.plus(*sum))
+}
+
+/// A test's way to fail the staging of a batch part-way, which nothing else
+/// can: every refusal is found before any record is staged.
+#[cfg(test)]
+pub(super) mod staging_fault {
+    use super::ServiceError;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The change of the next batch on this thread whose staging fails.
+        pub(crate) static FAILS_AT: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn at(
+        place: usize,
+        staged: Result<Vec<String>, ServiceError>,
+    ) -> Result<Vec<String>, ServiceError> {
+        if FAILS_AT.get() == Some(place) {
+            FAILS_AT.set(None);
+            return Err(ServiceError::Io(std::io::Error::other("a test's fault")));
+        }
+        staged
+    }
 }

@@ -2888,6 +2888,58 @@ mutation { voidTransactions(txids: ["…"]) {
   edit, lists the entry's accounts in its reports at zero, and lets the
   entry be edited.
 
+#### Several changes as one batch
+
+A write key makes up to 100 changes as one, all or none, since 0.11.0:
+
+```graphql
+mutation { changeTransactions(changes: [
+    { edit: { txid: "…", input: { … } } }, { void: "…" },
+    { delete: { txid: "…", excludeFromInbox: false } }, { restore: "…" } ]) {
+  alreadyExisted
+  batch { id byName at changeCount changes { entryId kind from to } }
+  refused { place txid code message currentTxid
+            assertionAccount assertionDate notOpen { account openedOn } } } }
+```
+
+- **Each change is one of four:** `edit`, `void`, `delete` or `restore`, as
+  `editTransaction`, `voidTransactions`, `deleteTransactions` and
+  `restoreTransactions` take them. An entry is named once.
+- **All or none.** If any change would be refused, nothing is written, and
+  `refused` lists every one: its `place` in `changes` (from 0), its `txid`,
+  and what its own call would answer, with `currentTxid`, and with
+  `ACCOUNT_NOT_OPEN` on an edit the accounts to open (`notOpen`).
+- **The balance assertions are checked on what the batch comes to,** so two
+  edits that move an amount from one entry to another pass where either
+  alone would not. A batch that breaks one, or doesn't fit in the ledger, is
+  refused with `place` null, once no single change is refused.
+- **A change that changes nothing is passed over,** not refused, and is not
+  among the batch's changes: an edit to what the entry already is, or a
+  change made already. With every change passed over, `batch` is null and
+  `refused` is empty.
+- **A retry writes nothing.** The same changes sent again answer the batch
+  that made them, with `alreadyExisted: true`: every change made already was
+  made from the txid sent by that one batch, and they are all it made. A
+  delete of an entry already deleted as the version sent is passed over too,
+  whoever deleted it; on its own it answers `NOT_CURRENT`.
+- **The batch** is the records that carry its id, a key `batch` only the
+  node writes. `transactionBatches(limit, offset)` lists batches, the latest
+  first, with their `total`; `transactionBatch(id)` gives one; and
+  `EntryChange.batchId` names the batch in an entry's history. `changes` are
+  in the journal's order, the latest 100; one with `applied: false` lost to
+  another server's change.
+- **On other servers a batch arrives record by record,** so for a moment
+  they show some of its changes and a smaller `changeCount`. Each change is
+  whole, as any edit or delete.
+- **`transactions(txids)`** reads up to 100 entries by txid in one call, each
+  that very version, null for one not held: an edit sends the whole entry,
+  and a register row doesn't carry its lines.
+- **Upgrade every server of the company first.** On 0.10.0 the changes
+  count, but no batch is listed, and an edit made there copies the `batch`
+  key to the next version.
+
+An undo for a batch comes with the next unit.
+
 `closeAccount` looks at current versions only, so an entry dated 2062 by
 mistake and then corrected doesn't keep its account open until then. The old
 version and its reversal stay in the node's own file, dated after the `close`,

@@ -422,8 +422,12 @@ binary, on one machine (`docs/RELEASE.md`).
   new one, and what 0.10.0 enters has none: upgrade every server before
   relying on the times.
 - **Upgrade every server of a company before anyone restores a deleted
-  entry or voids one** (`restoreTransactions`, `voidTransactions`). The
-  balances agree on 0.10.0 too, but:
+  entry, voids one or changes several as a batch** (`restoreTransactions`,
+  `voidTransactions`, `changeTransactions`). The balances agree on 0.10.0
+  too, but:
+  - it lists no batch, and its edits copy the new `batch` key to the next
+    version. No server lists that edit as the batch's, but it can change
+    the time and the person a server on 0.11.0 shows for the batch;
   - it shows a restore as `POSTED_AGAIN` and a void as an edit;
   - its reports list a voided entry's accounts, at zero;
   - it lets a voided entry be edited, and its edits copy the new keys

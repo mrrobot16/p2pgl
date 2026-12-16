@@ -2,6 +2,7 @@
 //! who may write their keys, and the books after a restart.
 
 use super::*;
+use crate::corrections::BATCH;
 use crate::corrections::{
     is_voided, reversal_of, ChangeKind, EXCLUDED_FROM_INBOX, FOLLOWS, NODE_KEYS, REPLACES,
     RESTORES, REVERSES, VOIDED,
@@ -152,6 +153,7 @@ fn edit_with(
         corrected_at: AT,
         fits: &mut |_| Ok(()),
         sign: &|_, _, _| None,
+        batch: None,
     };
     let outcome = service.edit_transaction_staged(identifier, input, own, writer)?;
     service.persist_or_reload().expect("commits");
@@ -164,6 +166,7 @@ fn delete(service: &mut LedgerService, identifiers: &[&str]) -> Vec<Result<Strin
         corrected_at: AT,
         fits: &mut |_| Ok(()),
         sign: &|_, _, _| None,
+        batch: None,
     };
     let deletions: Vec<Deletion<'_>> = identifiers
         .iter()
@@ -773,6 +776,7 @@ fn writer(fits: &mut dyn FnMut(&[Directive]) -> Result<(), ServiceError>) -> Cha
         corrected_at: AT,
         fits,
         sign: &|_, _, _| None,
+        batch: None,
     }
 }
 
@@ -1273,5 +1277,304 @@ fn a_voided_entry_deleted_and_restored_is_voided_still() {
         currency: "USD".to_owned(),
     });
     assert_eq!(amounts, [zero.clone(), zero]);
+    remove_ledger_and_journal(&path);
+}
+
+// ── 016 unit 3: batches ──────────────────────────────────────────────────────
+
+const FIRST_BATCH: &str = "0123456789abcdef0123456789abcdef";
+const SECOND_BATCH: &str = "fedcba9876543210fedcba9876543210";
+
+fn batch(
+    service: &mut LedgerService,
+    identifier: &str,
+    changes: Vec<BatchedChange<'_>>,
+) -> BatchOutcome {
+    let fits = &mut |_: &[Directive]| Ok(());
+    let writer = ChangeWriter {
+        batch: Some(identifier),
+        ..writer(fits)
+    };
+    let outcome = service.change_transactions_staged(changes, writer);
+    service.persist_or_reload().expect("commits");
+    outcome.expect("staged")
+}
+
+fn edit_to<'a>(identifier: &'a str, narration: &str, number: Decimal) -> BatchedChange<'a> {
+    BatchedChange::Edit {
+        identifier,
+        input: cash_entry(make_date(2024, 1, 15), narration, number),
+        own: EntryMetadata::default(),
+    }
+}
+
+fn remove(identifier: &str) -> BatchedChange<'_> {
+    BatchedChange::Delete(Deletion {
+        identifier,
+        excluded_from_inbox: false,
+    })
+}
+
+fn refusals(outcome: &BatchOutcome) -> Vec<(Option<usize>, &'static str)> {
+    let refused = outcome.refused.iter();
+    refused
+        .map(|refusal| (refusal.place, refusal.error.error_code()))
+        .collect()
+}
+
+/// A batch edits, voids, deletes and restores entries as one change: every
+/// record it writes says which batch it is of, and the books list the batch,
+/// with what it changed and when, after a restart too. With one change
+/// refused nothing is written, and every refusal is said with its place. An
+/// entry is named once. The same changes sent again are made by no second
+/// batch, and the first is named; a change that changes nothing is passed
+/// over.
+///
+/// Bug-catch: VR-R45 (a batch with a refusal writes the rest), VR-R46 (its
+/// records don't say which batch), VR-R47 (an entry changed twice in one
+/// batch), VR-R48 (a retry made again), VR-R49 (a retry's first batch not
+/// named), VR-R50 (a batch not listed), VR-R51 (a change with no batch said
+/// to be of one), VR-R52 (a batch without an id), VR-R53 (a client's `batch`
+/// taken), VR-R69 (changes of two batches answered as one's retry), VR-R70
+/// (some of a batch's changes answered as its retry), VR-R71 (an entry as it
+/// is keeps a retry from being named), VR-R72 (a batch's changes in the
+/// order its records were indexed).
+#[test]
+fn a_batch_is_made_whole_or_not_at_all() {
+    let (mut service, path) = setup_with_accounts();
+    let day = make_date(2024, 1, 15);
+    let edited = appended(&mut service, cash_entry(day, "Edited", dec!(10)));
+    let voided = appended(&mut service, cash_entry(day, "Voided", dec!(20)));
+    let deleted = appended(&mut service, cash_entry(day, "Deleted", dec!(30)));
+    let restored = appended(&mut service, cash_entry(day, "Restored", dec!(40)));
+    let alone = appended(&mut service, cash_entry(day, "Alone", dec!(1)));
+    delete(&mut service, &[&restored])
+        .remove(0)
+        .expect("deleted");
+    let alone = edit(&mut service, &alone, cash_entry(day, "Alone", dec!(2)));
+    let alone = alone.expect("edited").transaction_identifier;
+
+    // Sent last first: a batch lists its changes in the journal's order.
+    let first = vec![
+        BatchedChange::Restore(&restored),
+        remove(&deleted),
+        BatchedChange::Void(&voided),
+        edit_to(&edited, "Edited", dec!(11)),
+    ];
+    let made = batch(&mut service, FIRST_BATCH, first);
+    assert!(made.refused.is_empty(), "{made:?}");
+    assert_eq!(made.written.len(), 6);
+    for record_identifier in &made.written {
+        let said = record(&service, record_identifier)
+            .metadata
+            .get(BATCH)
+            .cloned();
+        assert_eq!(said.as_deref(), Some(FIRST_BATCH));
+    }
+    assert_eq!(cash(&service), Some(dec!(53)));
+    let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).expect("reboot");
+    for service in [&service, &rebooted] {
+        let read_model = service.read_model();
+        assert_eq!(read_model.batches(), [(FIRST_BATCH, AT)]);
+        let listed = read_model.batch(FIRST_BATCH).expect("the batch");
+        assert_eq!(listed.at, AT);
+        let kinds: Vec<_> = listed.changes.iter().map(|change| change.kind).collect();
+        let all = [
+            ChangeKind::Edited,
+            ChangeKind::Voided,
+            ChangeKind::Deleted,
+            ChangeKind::Restored,
+        ];
+        assert_eq!(kinds, all);
+        assert!(listed
+            .changes
+            .iter()
+            .all(|change| change.batch == Some(FIRST_BATCH)));
+        // A change made on its own is of no batch.
+        let history = read_model.history(&alone).expect("a history");
+        assert_eq!(history.changes[0].batch, None);
+        assert!(read_model.batch(SECOND_BATCH).is_none());
+    }
+    let now = service
+        .read_model()
+        .current_version(&edited)
+        .expect("current")
+        .to_owned();
+    let held = service.dag().length();
+
+    // The same changes again: nothing to do, and the first batch made them.
+    let again = vec![
+        edit_to(&edited, "Edited", dec!(11)),
+        BatchedChange::Void(&voided),
+        remove(&deleted),
+        BatchedChange::Restore(&restored),
+    ];
+    let retried = batch(&mut service, SECOND_BATCH, again);
+    assert!(
+        retried.written.is_empty() && retried.refused.is_empty(),
+        "{retried:?}"
+    );
+    assert_eq!(retried.made_before.as_deref(), Some(FIRST_BATCH));
+    // Beside an entry as it is, the first batch is still named. Some of its
+    // changes alone are not that batch again.
+    let with_one_as_it_is = vec![
+        edit_to(&edited, "Edited", dec!(11)),
+        BatchedChange::Void(&voided),
+        remove(&deleted),
+        BatchedChange::Restore(&restored),
+        edit_to(&alone, "Alone", dec!(2)),
+    ];
+    let retried = batch(&mut service, SECOND_BATCH, with_one_as_it_is);
+    assert_eq!(retried.made_before.as_deref(), Some(FIRST_BATCH));
+    let some = vec![edit_to(&edited, "Edited", dec!(11)), remove(&deleted)];
+    let partly = batch(&mut service, SECOND_BATCH, some);
+    assert!(partly.written.is_empty() && partly.refused.is_empty());
+    assert_eq!(partly.made_before, None);
+    // An entry as it is: passed over, and no batch's retry.
+    let same = batch(
+        &mut service,
+        SECOND_BATCH,
+        vec![edit_to(&now, "Edited", dec!(11))],
+    );
+    assert!(
+        same.written.is_empty() && same.refused.is_empty(),
+        "{same:?}"
+    );
+    assert_eq!(same.made_before, None);
+
+    // One refused: none made, and each refusal with its place.
+    let missing = "0".repeat(64);
+    let partly = vec![
+        edit_to(&now, "Edited", dec!(12)),
+        edit_to(&deleted, "Deleted", dec!(31)),
+        remove(&missing),
+        remove(&now),
+    ];
+    let refused = batch(&mut service, SECOND_BATCH, partly);
+    assert_eq!(
+        refusals(&refused),
+        [
+            (Some(1), "NOT_CURRENT"),
+            (Some(2), "NO_SUCH_TRANSACTION"),
+            (Some(3), "INVALID_INPUT"),
+        ]
+    );
+    assert!(refused.written.is_empty());
+    assert_eq!(service.dag().length(), held);
+    assert_eq!(cash(&service), Some(dec!(53)));
+    assert_eq!(service.read_model().batches().len(), 1);
+
+    // With one to pass over, the rest are made.
+    let mixed = vec![edit_to(&now, "Edited", dec!(11)), remove(&alone)];
+    let made = batch(&mut service, SECOND_BATCH, mixed);
+    assert_eq!((made.written.len(), made.refused.len()), (1, 0));
+    assert_eq!(cash(&service), Some(dec!(51)));
+    // Changes two batches made are no one batch's retry, though they are as
+    // many as the first one made.
+    let third = "00112233445566778899aabbccddeeff";
+    let of_two = vec![
+        edit_to(&edited, "Edited", dec!(11)),
+        BatchedChange::Void(&voided),
+        remove(&deleted),
+        remove(&alone),
+    ];
+    let of_two = batch(&mut service, third, of_two);
+    assert!(of_two.written.is_empty() && of_two.refused.is_empty());
+    assert_eq!(of_two.made_before, None);
+
+    let fits = &mut |_: &[Directive]| Ok(());
+    let nameless = service.change_transactions_staged(vec![remove(&now)], writer(fits));
+    assert!(
+        matches!(nameless, Err(ServiceError::InvalidInput { .. })),
+        "{nameless:?}"
+    );
+    let own = EntryMetadata {
+        entry: BTreeMap::from([(BATCH.to_owned(), FIRST_BATCH.to_owned())]),
+        postings: vec![],
+    };
+    let forged = service.append_transaction_staged_with(
+        cash_entry(day, "Forged", dec!(1)),
+        own,
+        Entered::default(),
+        |_, _, _| None,
+    );
+    assert!(
+        matches!(forged, Err(ServiceError::InvalidInput { .. })),
+        "{forged:?}"
+    );
+    remove_ledger_and_journal(&path);
+}
+
+/// A batch is checked on what it comes to: two edits that move an amount from
+/// one entry to another pass a balance assertion either would break alone.
+/// What breaks it, or doesn't fit, refuses the whole batch with no place. And
+/// if staging fails part-way, which no refusal can cause, what was staged is
+/// taken back: the books are as before, in memory and after a restart.
+///
+/// Bug-catch: VR-R55 (a batch not checked against the assertions), VR-R56
+/// (nor against the room left), VR-R57 (half a batch left staged).
+#[test]
+fn a_batch_is_checked_together_and_never_left_half_made() {
+    let (mut service, path) = setup_with_accounts();
+    let day = make_date(2024, 1, 15);
+    appended(&mut service, cash_entry(day, "Right", dec!(100)));
+    let first = appended(&mut service, cash_entry(day, "First", dec!(5)));
+    let second = appended(&mut service, cash_entry(day, "Second", dec!(5)));
+    append_to_file(&path, "\n2024-02-01 balance Assets:Cash  110 USD\n");
+    service.reconcile_file().expect("the assertion is taken");
+
+    let breaks = vec![edit_to(&first, "First", dec!(7))];
+    let refused = batch(&mut service, FIRST_BATCH, breaks);
+    assert_eq!(refusals(&refused), [(None, "BREAKS_BALANCE_ASSERTION")]);
+    let moves = vec![
+        edit_to(&first, "First", dec!(7)),
+        edit_to(&second, "Second", dec!(3)),
+    ];
+    let full = &mut |_: &[Directive]| {
+        Err(ServiceError::InvalidInput {
+            message: "no room".to_owned(),
+        })
+    };
+    let writer_without_room = ChangeWriter {
+        batch: Some(FIRST_BATCH),
+        ..writer(full)
+    };
+    let refused = service
+        .change_transactions_staged(moves, writer_without_room)
+        .expect("refused");
+    assert_eq!(refusals(&refused), [(None, "INVALID_INPUT")]);
+    assert_eq!(service.read_model().batch_count(), 0);
+
+    let held = service.dag().length();
+    let moves = || {
+        vec![
+            edit_to(&first, "First", dec!(7)),
+            edit_to(&second, "Second", dec!(3)),
+        ]
+    };
+    crate::service::correcting::staging_fault::FAILS_AT.set(Some(1));
+    let fits = &mut |_: &[Directive]| Ok(());
+    let writer_of_the_batch = ChangeWriter {
+        batch: Some(FIRST_BATCH),
+        ..writer(fits)
+    };
+    let failed = service.change_transactions_staged(moves(), writer_of_the_batch);
+    assert!(matches!(failed, Err(ServiceError::Io(_))), "{failed:?}");
+    service.persist_or_reload().expect("nothing to commit");
+    let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).expect("reboot");
+    for service in [&service, &rebooted] {
+        assert_eq!(service.dag().length(), held);
+        assert_eq!(cash(service), Some(dec!(110)));
+        assert_eq!(
+            service.read_model().current_version(&first),
+            Some(first.as_str())
+        );
+        assert_eq!(service.read_model().batch_count(), 0);
+    }
+
+    let made = batch(&mut service, FIRST_BATCH, moves());
+    assert!(made.refused.is_empty(), "{made:?}");
+    assert_eq!(made.written.len(), 4);
+    assert_eq!(cash(&service), Some(dec!(110)));
     remove_ledger_and_journal(&path);
 }

@@ -4,6 +4,9 @@ pub mod bank_inbox;
 #[cfg(test)]
 mod bank_return_tests;
 mod bank_returns;
+#[cfg(test)]
+mod batch_tests;
+pub mod batches;
 pub mod broadcast;
 #[cfg(test)]
 mod cash_flow_tests;

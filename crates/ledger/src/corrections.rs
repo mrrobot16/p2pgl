@@ -53,7 +53,7 @@ pub const REPLACED_BY: &str = "replaced-by-txid";
 pub const REPLACES: &str = "replaces-txid";
 
 /// On a replacement, and on a delete's reversal: its server's Lamport time when
-/// it was made. Of two edits of one version, the higher is current; of an
+/// it was made; for a batch (016), when the batch was. Of two edits of one version, the higher is current; of an
 /// entry's deletes, the highest is the one that deleted it.
 pub const EDIT_ORDER: &str = "edit-order";
 
@@ -87,6 +87,16 @@ pub const RESTORES: &str = "restores-txid";
 /// voided, whatever the key says ([`is_voided`]).
 pub const VOIDED: &str = "voided";
 
+/// On every record a batch writes (016 unit 3): the batch's id, 32 lowercase
+/// hex digits its server made up. A batch is the records that carry its id;
+/// nothing trusts it: an undo judges each entry by its own history.
+pub const BATCH: &str = "batch";
+
+/// Whether `value` is a batch's id as the node writes one.
+pub fn is_batch_identifier(value: &str) -> bool {
+    crate::access_record::is_access_record_nonce(value)
+}
+
 /// How the link of an entry from the bank feed begins.
 pub const BANK_LINK_PREFIX: &str = "plaid-";
 
@@ -96,7 +106,7 @@ pub const CLIENT_KEY_PREFIX: &str = "ui-";
 
 /// The keys of a correction. A client, or a line typed into the `.bean`, may
 /// not set them.
-pub const NODE_KEYS: [&str; 10] = [
+pub const NODE_KEYS: [&str; 11] = [
     REVERSES,
     REPLACED_BY,
     REPLACES,
@@ -107,6 +117,7 @@ pub const NODE_KEYS: [&str; 10] = [
     EXCLUDED_FROM_INBOX,
     RESTORES,
     VOIDED,
+    BATCH,
 ];
 
 /// Whether `entry` is from the bank feed: it has a link that begins with
@@ -265,6 +276,8 @@ pub struct Change<'a> {
     pub to: Option<&'a str>,
     /// For [`ChangeKind::Restored`], the version it brought back.
     pub restores: Option<&'a str>,
+    /// The batch that made it ([`BATCH`]), if one did.
+    pub batch: Option<&'a str>,
     /// When, as its server wrote it ([`CORRECTED_AT`]).
     pub at: &'a str,
     /// Whether it led to the entry as it is now. If not, another server
@@ -584,6 +597,7 @@ impl Corrections {
                     from: version,
                     to,
                     restores: restores.map(String::as_str),
+                    batch: value(BATCH),
                     at: value(CORRECTED_AT).unwrap_or_default(),
                     applied: false,
                 };
@@ -606,6 +620,7 @@ impl Corrections {
                     from,
                     to: Some(version),
                     restores: record.metadata.get(RESTORES).map(String::as_str),
+                    batch: record.metadata.get(BATCH).map(String::as_str),
                     at: at.unwrap_or_default(),
                     applied: false,
                 };

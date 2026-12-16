@@ -28,7 +28,9 @@ use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::access_record::entered_at;
-use crate::corrections::{Change, Corrections, History, REPLACED_BY, RESTORES};
+use crate::corrections::{
+    is_batch_identifier, Change, Corrections, History, BATCH, CORRECTED_AT, REPLACED_BY, RESTORES,
+};
 use crate::hash::{compute_content_identifier, hexadecimal, untimed_digest};
 use crate::model::*;
 use crate::validate::amount_within_cap;
@@ -250,6 +252,17 @@ pub struct IndexedTransaction {
     /// accounts too, and left out of every sum, so its lines at zero add no
     /// account, currency or group to a balance or a report.
     voided: bool,
+}
+
+/// A batch, as the records held tell it (016 unit 3).
+#[derive(Debug, Clone)]
+pub struct BatchChanges<'a> {
+    /// When it was made, by the clock of its server.
+    pub at: &'a str,
+    /// The first of its records indexed here, which says who made it.
+    pub first: &'a str,
+    /// What it changed.
+    pub changes: Vec<Change<'a>>,
 }
 
 /// A deleted entry (014).
@@ -1084,6 +1097,9 @@ pub struct ReadModel {
     /// without one: how a retry finds it (011 unit 26). Not an entry's later
     /// versions, whose correction keys no new entry carries.
     untimed_index: HashMap<[u8; 32], usize>,
+    /// Each batch's records (016 unit 3), by the batch's id, in the order
+    /// they were indexed, with the latest time any of them says.
+    batches: HashMap<String, (Vec<String>, String)>,
     /// Postings index: `account → [txid]`.
     account_postings: HashMap<String, Vec<String>>,
     /// How many postings in the books as they are now (014) each account has
@@ -1117,6 +1133,7 @@ impl ReadModel {
             transactions: Vec::new(),
             transaction_identifier_index: HashMap::new(),
             untimed_index: HashMap::new(),
+            batches: HashMap::new(),
             out_of_display_order: false,
             account_postings: HashMap::new(),
             posting_dates: HashMap::new(),
@@ -1263,6 +1280,53 @@ impl ReadModel {
         })
     }
 
+    /// Every batch (016 unit 3): its id and when it was made, the latest
+    /// first, by the time its server wrote and then by id.
+    pub fn batches(&self) -> Vec<(&str, &str)> {
+        let batches = self.batches.iter();
+        let mut batches: Vec<(&str, &str)> = batches
+            .map(|(batch, (_, at))| (batch.as_str(), at.as_str()))
+            .collect();
+        batches.sort_by_key(|(batch, at)| std::cmp::Reverse((*at, *batch)));
+        batches
+    }
+
+    /// The batch `batch` (016 unit 3), if any record held says it is of it:
+    /// when it was made, the first record it wrote here, and what it changed,
+    /// each entry's changes in its history's order, the entries in the
+    /// journal's. Costs the histories of the entries it changed.
+    pub fn batch(&self, batch: &str) -> Option<BatchChanges<'_>> {
+        let (records, at) = self.batches.get(batch)?;
+        let mut seen = HashSet::new();
+        let entries = records.iter();
+        let entries = entries.map(|record| self.corrections.first_version(record));
+        let entries: Vec<&str> = entries.filter(|entry| seen.insert(*entry)).collect();
+        // In the journal's order, which every server shares.
+        let mut entries: Vec<&IndexedTransaction> = entries
+            .into_iter()
+            .filter_map(|entry| self.transaction(entry))
+            .collect();
+        self.sort(&mut entries);
+        let mut changes = Vec::new();
+        for entry in entries {
+            let Some(history) = self.history(&entry.transaction_identifier) else {
+                continue;
+            };
+            let made = history.changes.into_iter();
+            changes.extend(made.filter(|change| change.batch == Some(batch)));
+        }
+        Some(BatchChanges {
+            at,
+            first: records.first()?,
+            changes,
+        })
+    }
+
+    /// How many batches there are.
+    pub fn batch_count(&self) -> usize {
+        self.batches.len()
+    }
+
     /// Every version that restores a deleted entry (016), in no order. Builds
     /// no history.
     pub fn restores(&self) -> impl Iterator<Item = &IndexedTransaction> {
@@ -1362,6 +1426,16 @@ impl ReadModel {
             // Update running balances — exactly, so arrival order cannot
             // matter (H-17, T76; see `ExactSum`). Not a voided entry's (016).
             let voided = crate::corrections::is_voided(transaction);
+            let batch = transaction.metadata.get(BATCH);
+            if let Some(batch) = batch.filter(|batch| is_batch_identifier(batch)) {
+                let (records, at) = self.batches.entry(batch.clone()).or_default();
+                records.push(transaction_identifier.clone());
+                let said = [CORRECTED_AT, crate::access_record::ENTERED_AT];
+                let said = said.iter().find_map(|key| transaction.metadata.get(*key));
+                if let Some(said) = said.filter(|said| **said > *at) {
+                    at.clone_from(said);
+                }
+            }
             for posting in &transaction.postings {
                 if let Some(amount) = posting.amount.as_ref().filter(|_| !voided) {
                     if !amount_within_cap(amount.number) {

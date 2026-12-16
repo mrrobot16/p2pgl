@@ -801,6 +801,81 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_change_batch",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Change several transactions as one batch",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"ChangeTransactions\",\"query\":\"mutation ChangeTransactions($changes: [TransactionChange!]!) { changeTransactions(changes: $changes) { alreadyExisted batch { id byName at changeCount changes { entryId kind from to } } refused { place txid code message currentTxid assertionAccount assertionDate notOpen { account openedOn } } } }\",\"variables\":{\"changes\":[{\"void\":\"YOUR_TXID_HERE\"},{\"delete\":{\"txid\":\"ANOTHER_TXID_HERE\",\"excludeFromInbox\":false}}]}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_batches",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Batches of changes",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"TransactionBatches\",\"query\":\"query TransactionBatches($limit: Int!, $offset: Int!) { transactionBatches(limit: $limit, offset: $offset) { total batches { id byName at changeCount } } }\",\"variables\":{\"limit\":50,\"offset\":0}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_transactions",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Several transactions by txid",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"Transactions\",\"query\":\"query Transactions($txids: [TxId!]!) { transactions(txids: $txids) { txid entryId current voided date payee narration postings { account amount { number currency } bankLine totalPrice } } }\",\"variables\":{\"txids\":[\"YOUR_TXID_HERE\"]}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_void",
       "_type": "request",
       "parentId": "fld_entries",

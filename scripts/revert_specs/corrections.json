@@ -583,8 +583,8 @@
   },
   "CO-R42-the-reversals-parents-chosen": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "self.stage_own_transaction(reversal, Some(&replaced_by), writer.sign)?",
-    "new": "self.stage_own_transaction(reversal, None, writer.sign)?",
+    "old": "records: vec![(replacement, None), (reversal, Some(replaced_by.clone()))],",
+    "new": "records: vec![(replacement, None), (reversal, None)],",
     "runs": [
       [
         "-p",
@@ -609,8 +609,8 @@
   },
   "CO-R44-an-edit-breaks-an-assertion": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        let added = added(Some(version), Some(&replacement));\n        assertions.check(&added)?;\n",
-    "new": "        let added = added(Some(version), Some(&replacement));\n        let _ = assertions.check(&added);\n",
+    "old": "                assertions.check(&planned.added)?;\n",
+    "new": "",
     "runs": [
       [
         "-p",
@@ -635,8 +635,8 @@
   },
   "CO-R46-a-delete-breaks-an-assertion": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        let added = added(Some(&version), None);\n        assertions.check(&added)?;\n",
-    "new": "        let added = added(Some(&version), None);\n",
+    "old": "                assertions.check(&planned.added)?;\n",
+    "new": "",
     "runs": [
       [
         "-p",
@@ -648,8 +648,8 @@
   },
   "CO-R47-the-calls-earlier-deletes-not-counted": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        assertions.keep(&added);\n        Ok(reversed.transaction_identifier)",
-    "new": "        Ok(reversed.transaction_identifier)",
+    "old": "                assertions.keep(&planned.added);\n",
+    "new": "",
     "runs": [
       [
         "-p",
@@ -1432,8 +1432,8 @@
   },
   "CO-R103-deleted-with-nowhere-to-go": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "            refused.push(not_connected);",
-    "new": "            refused.push(false && not_connected);",
+    "old": "refused.push(standing.not_connected);",
+    "new": "refused.push(false && standing.not_connected);",
     "runs": [
       [
         "-p",
@@ -1446,7 +1446,7 @@
   },
   "CO-R104-refused-though-excluded": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "                && !item.exclude_from_inbox\n",
+    "old": "            && !item.exclude_from_inbox\n",
     "new": "",
     "runs": [
       [
@@ -1813,7 +1813,7 @@
   },
   "CO-R130-refused-bank-not-connected": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "                && !removed\n",
+    "old": "            && !withdrawn\n",
     "new": "",
     "runs": [
       [

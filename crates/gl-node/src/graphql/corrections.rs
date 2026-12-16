@@ -161,6 +161,10 @@ pub struct EntryChange {
     pub to: Option<TransactionIdentifier>,
     /// With `RESTORED`, the txid of the earlier version brought back.
     pub restores: Option<TransactionIdentifier>,
+    /// The batch that made it (016 unit 3, `changeTransactions`); null for a
+    /// change made on its own.
+    #[graphql(name = "batchId")]
+    pub batch_identifier: Option<String>,
     /// The user id of who made it; null: a node's operator key.
     pub by: Option<String>,
     /// When, in UTC, by the clock of the server it was made on.
@@ -276,24 +280,107 @@ pub(super) async fn deleted_entries(
     }
 }
 
+/// A change's kind as the API names it.
+pub(super) fn kind_of(kind: ledger::corrections::ChangeKind) -> ChangeKind {
+    match kind {
+        ledger::corrections::ChangeKind::Edited => ChangeKind::Edited,
+        ledger::corrections::ChangeKind::Deleted => ChangeKind::Deleted,
+        ledger::corrections::ChangeKind::PostedAgain => ChangeKind::PostedAgain,
+        ledger::corrections::ChangeKind::Restored => ChangeKind::Restored,
+        ledger::corrections::ChangeKind::Voided => ChangeKind::Voided,
+    }
+}
+
+/// Why a delete answers `BANK_NOT_CONNECTED`.
+pub(super) const NOT_CONNECTED: &str =
+    "This entry is from the bank feed, and no bank of this server maps its bank's account now, \
+     so it couldn't go back to the bank inbox: map the account again, or delete it with \
+     excludeFromInbox";
+
+/// This server's Plaid service, and the bank accounts its banks map, when it
+/// has any bank (014 unit 4a).
+pub(super) async fn mapped_bank_accounts<'a>(
+    context: &'a Context<'_>,
+) -> Result<(
+    Option<&'a Arc<crate::plaid::PlaidService>>,
+    Option<super::bank_returns::BankAccounts>,
+)> {
+    let plaid = context.data::<Arc<crate::plaid::PlaidService>>().ok();
+    let banks = match plaid {
+        Some(plaid) => {
+            let connections = plaid.connections().await;
+            let connections = connections.map_err(super::plaid::failed)?;
+            (!connections.is_empty()).then(|| super::bank_returns::bank_accounts(connections))
+        }
+        None => None,
+    };
+    Ok((plaid, banks))
+}
+
+/// What the bank's side says of an entry to delete.
+pub(super) struct BankStanding {
+    /// It is from the bank feed.
+    pub from_the_bank: bool,
+    /// The bank withdrew its transaction (unit 4b).
+    pub withdrawn: bool,
+    /// It couldn't go back to the bank inbox: `BANK_NOT_CONNECTED`.
+    pub not_connected: bool,
+}
+
+/// Where the entry `item` deletes stands with this server's banks: `banks`
+/// the accounts they map, none on a server with no bank; `bank_changes` what
+/// the bank did to booked transactions.
+pub(super) fn bank_standing(
+    read_model: &ReadModel,
+    banks: Option<&super::bank_returns::BankAccounts>,
+    bank_changes: Option<&crate::bank_inbox::BankChanges>,
+    item: &DeleteInput,
+) -> BankStanding {
+    let identifier = item.transaction_identifier.0.as_str();
+    let current = read_model.current_version(identifier) == Some(identifier);
+    let entry = read_model
+        .transaction(identifier)
+        .map(|indexed| &indexed.transaction);
+    let bank_account = entry
+        .filter(|entry| is_from_the_bank_feed(entry))
+        .map(|entry| entry.postings.first().map(|line| line.account.as_str()));
+    let withdrawn = entry.is_some_and(|entry| {
+        bank_changes.is_some_and(|changes| {
+            entry.links.iter().any(|link| {
+                link.strip_prefix(ledger::corrections::BANK_LINK_PREFIX)
+                    .and_then(|identifier| changes.get(identifier))
+                    .is_some_and(|change| change.transaction.is_none())
+            })
+        })
+    });
+    let not_mapped = |account: Option<&str>| {
+        let mapped =
+            account.is_some_and(|account| banks.is_some_and(|banks| banks.contains_key(account)));
+        banks.is_some() && !mapped
+    };
+    BankStanding {
+        from_the_bank: bank_account.is_some(),
+        withdrawn,
+        not_connected: current
+            && !item.exclude_from_inbox
+            && !withdrawn
+            && bank_account.is_some_and(not_mapped),
+    }
+}
+
 /// `change` as the API shows it.
-fn shown(read_model: &ReadModel, change: &Change<'_>) -> EntryChange {
+pub(super) fn shown(read_model: &ReadModel, change: &Change<'_>) -> EntryChange {
     let identifier = |identifier: &str| TransactionIdentifier(identifier.to_owned());
     let by = read_model.transaction(change.record).and_then(|record| {
         let metadata = &record.transaction.metadata;
         metadata.get(ledger::access_record::ENTERED_BY).cloned()
     });
     EntryChange {
-        kind: match change.kind {
-            ledger::corrections::ChangeKind::Edited => ChangeKind::Edited,
-            ledger::corrections::ChangeKind::Deleted => ChangeKind::Deleted,
-            ledger::corrections::ChangeKind::PostedAgain => ChangeKind::PostedAgain,
-            ledger::corrections::ChangeKind::Restored => ChangeKind::Restored,
-            ledger::corrections::ChangeKind::Voided => ChangeKind::Voided,
-        },
+        kind: kind_of(change.kind),
         from: identifier(change.from),
         to: change.to.map(identifier),
         restores: change.restores.map(identifier),
+        batch_identifier: change.batch.map(str::to_owned),
         by,
         at: change.at.to_owned(),
         applied: change.applied,
@@ -307,7 +394,7 @@ pub(super) async fn edit_transaction(
     input: inputs::TransactionInput,
 ) -> Result<AppendedTransaction> {
     let (input, own) = entry_from(input)?;
-    let (outcome, edited) = change(context, |service, writer| {
+    let (outcome, edited) = change(context, None, |service, writer| {
         let outcome =
             service.edit_transaction_staged(&transaction_identifier.0, input, own, writer)?;
         let written = outcome.written.clone();
@@ -333,7 +420,7 @@ pub(super) async fn post_again(
     input: ledger::service::TransactionInput,
     own: ledger::service::EntryMetadata,
 ) -> Result<AppendedTransaction> {
-    let (outcome, posted) = change(context, |service, writer| {
+    let (outcome, posted) = change(context, None, |service, writer| {
         let outcome = service.post_again_staged(transaction_identifier, input, own, writer)?;
         let written = outcome.written.clone();
         let posted = transaction(service, &outcome.transaction_identifier);
@@ -362,58 +449,20 @@ pub(super) async fn delete_transactions(
             ),
         }));
     }
-    // The bank accounts this server's banks map, when it has any (unit 4a).
-    let plaid = context.data::<Arc<crate::plaid::PlaidService>>().ok();
-    let banks = match plaid {
-        Some(plaid) => {
-            let connections = plaid.connections().await;
-            let connections = connections.map_err(super::plaid::failed)?;
-            (!connections.is_empty()).then(|| super::bank_returns::bank_accounts(connections))
-        }
-        None => None,
-    };
-    let (outcomes, from_the_bank, withdrawn) = change(context, |service, writer| {
+    let (plaid, banks) = mapped_bank_accounts(context).await?;
+    let (outcomes, from_the_bank, withdrawn) = change(context, None, |service, writer| {
         let read_model = service.read_model();
         // What the bank withdrew of the books' entries (unit 4b), read as
         // late as can be.
         let bank_changes = plaid.map(|plaid| plaid.bank_changes());
-        let removed_by_bank = |entry: &ledger::model::Transaction| {
-            bank_changes.as_ref().is_some_and(|changes| {
-                entry.links.iter().any(|link| {
-                    link.strip_prefix(ledger::corrections::BANK_LINK_PREFIX)
-                        .and_then(|identifier| changes.get(identifier))
-                        .is_some_and(|change| change.transaction.is_none())
-                })
-            })
-        };
         let mut refused = Vec::with_capacity(items.len());
         let mut from_the_bank = Vec::with_capacity(items.len());
         let mut withdrawn = Vec::with_capacity(items.len());
         for item in &items {
-            let identifier = item.transaction_identifier.0.as_str();
-            let current = read_model.current_version(identifier) == Some(identifier);
-            let entry = read_model
-                .transaction(identifier)
-                .map(|indexed| &indexed.transaction);
-            let bank_account = entry
-                .filter(|entry| is_from_the_bank_feed(entry))
-                .map(|entry| entry.postings.first().map(|line| line.account.as_str()));
-            from_the_bank.push(bank_account.is_some());
-            let removed = entry.is_some_and(removed_by_bank);
-            withdrawn.push(removed);
-            let not_mapped = |account: Option<&str>| {
-                let mapped = account.is_some_and(|account| {
-                    banks
-                        .as_ref()
-                        .is_some_and(|banks| banks.contains_key(account))
-                });
-                banks.is_some() && !mapped
-            };
-            let not_connected = current
-                && !item.exclude_from_inbox
-                && !removed
-                && bank_account.is_some_and(not_mapped);
-            refused.push(not_connected);
+            let standing = bank_standing(read_model, banks.as_ref(), bank_changes.as_deref(), item);
+            from_the_bank.push(standing.from_the_bank);
+            withdrawn.push(standing.withdrawn);
+            refused.push(standing.not_connected);
         }
         let deletions: Vec<Deletion<'_>> = items
             .iter()
@@ -449,12 +498,7 @@ pub(super) async fn delete_transactions(
                 transaction_identifier: item.transaction_identifier.clone(),
                 ok: false,
                 code: Some("BANK_NOT_CONNECTED".to_owned()),
-                message: Some(
-                    "This entry is from the bank feed, and no bank of this server maps its bank's \
-                     account now, so it couldn't go back to the bank inbox: map the account again, \
-                     or delete it with excludeFromInbox"
-                        .to_owned(),
-                ),
+                message: Some(NOT_CONNECTED.to_owned()),
                 current_transaction_identifier: None,
                 bank_outcome: None,
                 assertion_account: None,
@@ -506,7 +550,7 @@ pub(super) async fn restore_transactions(
             ),
         }));
     }
-    let (outcomes, from_the_bank) = change(context, |service, writer| {
+    let (outcomes, from_the_bank) = change(context, None, |service, writer| {
         let sent: Vec<&str> = identifiers
             .iter()
             .map(|identifier| identifier.0.as_str())
@@ -548,7 +592,7 @@ pub(super) async fn void_transactions(
             ),
         }));
     }
-    let outcomes = change(context, |service, writer| {
+    let outcomes = change(context, None, |service, writer| {
         let sent: Vec<&str> = identifiers
             .iter()
             .map(|identifier| identifier.0.as_str())
@@ -619,8 +663,9 @@ fn transaction(service: &LedgerService, identifier: &str) -> Option<Transaction>
 /// `appendTransaction`'s write path for a change to entries: `stage` it in
 /// memory and answer with the records it wrote, then one commit for them all,
 /// and only then tell subscribers and peers, in order.
-async fn change<T>(
+pub(super) async fn change<T>(
     context: &Context<'_>,
+    batch: Option<&str>,
     stage: impl FnOnce(&mut LedgerService, ChangeWriter<'_>) -> Result<(T, Vec<String>), ServiceError>,
 ) -> Result<T> {
     let ledger = context.data::<SharedLedger>().map_err(|_| {
@@ -646,6 +691,7 @@ async fn change<T>(
                     lamport,
                 })
             },
+            batch,
         };
         stage(&mut service, writer).map_err(service_error_to_graphql)?
     };

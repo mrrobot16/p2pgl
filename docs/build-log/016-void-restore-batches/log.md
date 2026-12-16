@@ -74,3 +74,37 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Commit:** f883210 (on 1043e63), made while the last run was going: it has the
   tree before the cleanup, which passed the gate too. The cleanup (the dead
   code, its check, and this entry's results) is in the next commit.
+
+## 2026-12-16 — Unit 3: several changes as one batch
+
+- **What changed:** `changeTransactions(changes)` makes up to 100 edits,
+  voids, deletes and restores, all or none: every refusal is listed with its
+  place, the balance assertions are checked on what the batch comes to, and
+  each record written says which batch it is of (`batch`, a new key only the
+  node writes). `transactionBatches`, `transactionBatch(id)`,
+  `EntryChange.batchId`, and `transactions(txids)` for up to 100 entries in
+  one read. Files: `crates/ledger/src/corrections.rs`, `read_model.rs`,
+  `service/correcting.rs`; `crates/gl-node/src/graphql/batches.rs` (new),
+  `corrections.rs`, `mutation.rs`, `query.rs`; README, CHANGELOG,
+  `docs/OPERATIONS.md`, the schema, curl and Insomnia.
+- **Gate:** `scripts/gate.sh` — 2008 passed, 0 failed, 0 ignored, and the upgrade
+  rehearsal from 0.10.0. After it only one test's inputs changed (below);
+  that test and its crate's clippy pass.
+- **Revert checks:** `scripts/revert_specs/void_restore_batches.json` —
+  73 of 73 bite. One didn't at first (VR-R69): the test's retry of two
+  batches' changes was caught by another check too, so it was made to have
+  as many changes as the first batch. Earlier checks re-anchored, since single changes now share
+  one write path: CO-R42, R44, R46, R47, R103, R104, R130 and WU-R81, and
+  VR-R5, R6, R7, R26, R29: 18 of 18 bite, with the others of 014 whose code moved.
+- **Review:** all or nothing confirmed by reading: nothing is staged or
+  changed until every change is judged. No serious fault. Changed after it:
+  a retry is recognised only when its changes are all one batch made, and
+  entries sent as they are no longer hide it; `BatchChange.applied`; the
+  banks asked only for a batch with a delete; a refusal with no place is
+  judged only with no change refused, since the sum would be of the wrong
+  changes. Left as they are: a page of 100 batches reads up to 10,000
+  histories for one heavy request's weight, and a server on 0.10.0 can
+  change the time and person shown for a batch.
+- **Departures from the plan:** `undoable` and `canUndo` wait for unit 4,
+  with the undo they describe (`plan.md`, *Unit 3, as built*).
+- **Commit:**

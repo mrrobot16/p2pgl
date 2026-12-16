@@ -260,3 +260,46 @@ for an entry from the bank feed. Taken, each in the unit named:
 - **Not done:** the random-order test has no generated voids. A fixed test
   takes a void's records in four orders, restored and deleted, through every
   reader (`a_voided_entry_is_listed_and_not_summed_in_any_order`).
+
+### Unit 3, as built (2026-12-16)
+
+- **One way to write a change.** `edit`, `void`, `delete` and `restore` each
+  work their change out (its records, and what it adds to the balances) and
+  hand it to one `write`. On its own a change is checked and staged there;
+  in a batch it is only kept. So a batch runs the very code a single change
+  runs, and stages nothing until every change is worked out.
+- **Then, together:** the balance assertions on what the batch adds up to,
+  the room left, and the clock, in that order; a refusal here has no place.
+  Only then are the records staged, in the order sent.
+- **If staging fails part-way,** which no refusal can cause, everything
+  staged and not yet committed is taken back (`discard_staged_writes`, as
+  after a failed commit) and the call fails. A test fails the staging at the
+  second change and compares the books, in memory and after a restart.
+- **A change the API refuses before the books are asked** (a delete that
+  couldn't go back to the bank inbox, an entry not well formed) keeps its
+  place: the other changes are still judged, with nothing staged whatever
+  the answer (`refusals_of_a_batch`), so every refusal is said at once.
+- **Passed over:** an edit to what the entry is; a change made already from
+  the txid sent; and a delete of an entry deleted already as the version
+  sent, whoever deleted it (on its own that is `NOT_CURRENT`). With nothing
+  left to write, the call is a retry when every change made already was
+  made by one batch and they are all that batch made: that batch is
+  answered again. Entries sent as they are don't count either way.
+- **Refusals are said in two steps** (a departure from "every refusal at
+  once"): each change's own first, and only with none of those the ones with
+  no place. What a batch comes to can't be judged while a change of it is
+  refused: the sum would be of the wrong changes.
+- **A batch's changes** are read from the histories of the entries its
+  records belong to, each change that names the batch, in the journal's
+  order, which every server shares. Who made it is the first record's.
+- **`TransactionBatch`** has `id`, `by`, `byName`, `at`, `changeCount` and
+  `changes` (`entryId`, `kind`, `from`, `to`, `applied`). `undoable`, `canUndo`,
+  `undoes` and `undoneBy` come with the undo, in unit 4.
+- **A delete in a batch** follows the bank as one on its own:
+  `BANK_NOT_CONNECTED` in its place, and the bank inbox told at once. It has
+  no `bankOutcome`; `deleteTransactions` gives that.
+- **`transactions(txids)`** answers null in the place of a txid not held.
+- **Not tested:** the clock's ceiling for a whole batch (`stamp_in` for all
+  its records: the ceiling can't be reached in a test), the caps of 100 on
+  a batch's listed changes and on a page of batches, and the banks asked
+  only for a batch with a delete.

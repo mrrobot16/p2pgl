@@ -539,7 +539,8 @@ async fn a_history_lists_the_latest_hundred() {
 /// error's extensions) and on a delete.
 ///
 /// Bug-catch: CO-R150 (a total price shown as a unit price), CO-R151 (the
-/// edit's assertion not given), CO-R152 (the delete's), VR-R16 (a restore's).
+/// edit's assertion not given), CO-R152 (the delete's), VR-R16 (a restore's),
+/// VR-R68 (a batch's).
 #[tokio::test]
 async fn a_total_price_and_a_broken_assertion_are_said_as_fields() {
     let directory = tempfile::tempdir().expect("a directory");
@@ -633,6 +634,19 @@ async fn a_total_price_and_a_broken_assertion_are_said_as_fields() {
     ]);
     assert_eq!(said, assertion, "{body}");
     assert_eq!(restored["ok"], false);
+
+    // 016 unit 3: and on a batch, with no place: it is what the batch comes
+    // to that would break it.
+    let change = "mutation($changes: [TransactionChange!]!) { \
+        changeTransactions(changes: $changes) { batch { id } \
+        refused { place txid code assertionAccount assertionDate } } }";
+    let changes = json!({ "changes": [{ "delete": { "txid": lunch } }] });
+    let body = run(&schema, change, changes).await;
+    let outcome = &body["data"]["changeTransactions"];
+    assert_eq!(outcome["batch"], Value::Null, "{body}");
+    let refused = json!([{ "place": null, "txid": null, "code": "BREAKS_BALANCE_ASSERTION",
+        "assertionAccount": "Assets:Cash", "assertionDate": "2024-03-03" }]);
+    assert_eq!(outcome["refused"], refused, "{body}");
 }
 
 const RESTORE: &str = "mutation($txids: [TxId!]!) { restoreTransactions(txids: $txids) \

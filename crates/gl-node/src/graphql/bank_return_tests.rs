@@ -68,6 +68,7 @@ async fn delete_elsewhere(fixture: &Fixture, identifier: &str, exclude: bool) {
         corrected_at: "2026-12-01T10:00:00Z",
         fits: &mut |_| Ok(()),
         sign: &|_, _, _| None,
+        batch: None,
     };
     let deletion = ledger::service::Deletion {
         identifier,
@@ -801,6 +802,7 @@ async fn a_restored_bank_entry_leaves_the_inbox() {
             corrected_at: "2026-12-01T10:00:00Z",
             fits: &mut |_| Ok(()),
             sign: &|_, _, _| None,
+            batch: None,
         };
         let restored = service.restore_transactions_staged(&[&first], writer);
         assert!(restored[0].is_ok(), "{restored:?}");
@@ -822,6 +824,7 @@ async fn a_restored_bank_entry_leaves_the_inbox() {
             corrected_at: "2026-12-02T10:00:00Z",
             fits: &mut |_| Ok(()),
             sign: &|_, _, _| None,
+            batch: None,
         };
         let restored = service.restore_transactions_staged(&[&first], writer);
         service.persist_or_reload().expect("commits");
@@ -910,4 +913,59 @@ async fn a_withdrawal_is_remembered_through_a_delete_and_a_restore() {
     assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
     let deleted = delete(&fixture, &back, false).await;
     assert_eq!(deleted, json!([true, null, "REMOVED_BY_BANK"]));
+}
+
+/// 016 unit 3: a batch follows the bank as single changes do. A delete whose
+/// bank account no bank maps is refused in its place, beside every other
+/// refusal of the batch, and nothing is written. Once mapped, a batch's
+/// delete puts the transaction back in the inbox at once, and a batch's
+/// restore takes it out again.
+///
+/// Bug-catch: VR-R65 (a batch deletes what couldn't go back to the inbox),
+/// VR-R66 (the other refusals not said beside the bank's), VR-R67 (the inbox
+/// not told of a batch until it is read).
+#[tokio::test]
+async fn a_batch_follows_the_bank_as_single_changes_do() {
+    let fixture = waiting().await;
+    let first = book(&fixture).await;
+    let mapping = |field: &str, rest: &str| {
+        format!(
+            r#"mutation {{ {field}(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1"{rest})
+            {{ itemId }} }}"#
+        )
+    };
+    let change = |changes: &str| {
+        format!(
+            "mutation {{ changeTransactions(changes: [{changes}]) {{ batch {{ changeCount }} \
+             refused {{ place code }} }} }}"
+        )
+    };
+    let body = operator(&fixture.schema, &mapping("unmapBankAccount", "")).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let missing = "0".repeat(64);
+    let deletes =
+        format!(r#"{{ delete: {{ txid: "{missing}" }} }}, {{ delete: {{ txid: "{first}" }} }}"#);
+    let body = run(&fixture.schema, Role::Write, &change(&deletes)).await;
+    let outcome = &body["data"]["changeTransactions"];
+    assert_eq!(outcome["batch"], Value::Null, "{body}");
+    let refused = json!([
+        { "place": 0, "code": "NO_SUCH_TRANSACTION" },
+        { "place": 1, "code": "BANK_NOT_CONNECTED" },
+    ]);
+    assert_eq!(outcome["refused"], refused, "{body}");
+    assert_eq!(booked_t1(&fixture).await, json!(["2026-11-01", "-12.34"]));
+
+    let mapped = r#", ledgerAccount: "Assets:Bank:Checking""#;
+    let body = operator(&fixture.schema, &mapping("mapBankAccount", mapped)).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let delete = format!(r#"{{ delete: {{ txid: "{first}" }} }}"#);
+    let body = run(&fixture.schema, Role::Write, &change(&delete)).await;
+    let outcome = &body["data"]["changeTransactions"];
+    assert_eq!(outcome["batch"]["changeCount"], 1, "{body}");
+    assert_eq!(waiting_on_disk(&fixture), ["t1", "t4"]);
+    let restore = format!(r#"{{ restore: "{first}" }}"#);
+    let body = run(&fixture.schema, Role::Write, &change(&restore)).await;
+    let outcome = &body["data"]["changeTransactions"];
+    assert_eq!(outcome["batch"]["changeCount"], 1, "{body}");
+    assert_eq!(waiting_on_disk(&fixture), ["t4"]);
 }

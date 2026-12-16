@@ -38,6 +38,17 @@ commands), so `--binary` alone leaves the old command in place.
 
 ### Added
 
+- **Several changes as one batch** (016 unit 3): `changeTransactions(changes)`,
+  with a write key, makes up to 100 edits, voids, deletes and restores, all or
+  none. With any change refused nothing is written, and every refusal is
+  listed with its place. The balance assertions are checked on what the batch
+  comes to. A change that changes nothing is passed over, and the same batch
+  sent again answers the first (`alreadyExisted`). `transactionBatches` and
+  `transactionBatch(id)` list batches, and `EntryChange.batchId` names one in
+  a history. `transactions(txids)` reads up to 100 entries in one call. A new
+  key in the file, `batch`, which only the node writes. Upgrade every server
+  of a company before the first batch. README, *Several changes as one
+  batch*.
 - **Voiding an entry** (016 unit 2): `voidTransactions(txids)`, with a write
   key, at most 100 a call, each voided or refused on its own. The entry stays
   in the lists and registers on its date, every line at zero
