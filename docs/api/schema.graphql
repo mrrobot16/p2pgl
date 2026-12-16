@@ -145,7 +145,9 @@ type AppendedTransaction {
 	The user id of the person who entered it through the API
 	(`entered-by`, `docs/build-log/002-users-and-roles`). None: entered
 	with a node's operator key, typed into the `.bean`, or written before
-	people had keys.
+	people had keys. With `enteredAt` set, none means the operator: their
+	key (or a node with auth off), or a line typed or repaired in the
+	`.bean`. With both none, the entry doesn't say.
 	"""
 	enteredBy: String
 	"""
@@ -622,6 +624,11 @@ enum ChangeKind {
 	inbox (unit 4a): `to` is the version booked.
 	"""
 	POSTED_AGAIN
+	"""
+	The deleted entry was brought back as it was deleted (016,
+	`restoreTransactions`): `to` is the version that brought it back.
+	"""
+	RESTORED
 }
 
 """
@@ -1153,6 +1160,18 @@ type MutationRoot {
 	`BANK_NOT_CONNECTED`. A write key.
 	"""
 	deleteTransactions(items: [DeleteInput!]!): [TransactionDeletion!]!
+	"""
+	Bring back deleted entries (016), at most 100, each restored or
+	refused on its own, in the order given. `txids` name each entry by any
+	of its versions. An entry comes back as it was when it was deleted, the
+	same entry (`entryId`), in a new version; its history says `RESTORED`.
+	One from the bank feed leaves the bank inbox again. Refused with
+	`NO_SUCH_TRANSACTION`, `NOT_DELETED` (it is in the books; `currentTxid`
+	says as which version), `BREAKS_BALANCE_ASSERTION`, or what entering it
+	now would be refused with (`ACCOUNT_CLOSED`, …). Sent again with the
+	version it restored, it writes nothing (`alreadyExisted`). A write key.
+	"""
+	restoreTransactions(txids: [TxId!]!): [TransactionChangeResult!]!
 	"""
 	Open an account (FR-3 AC1), with its first metadata (011 unit 3):
 	`ui-` keys of Beancount's key form and at most 100 characters, each
@@ -1793,7 +1812,9 @@ type Transaction {
 	The user id of the person who entered it through the API
 	(`entered-by`, `docs/build-log/002-users-and-roles`). None: entered
 	with a node's operator key, typed into the `.bean`, or written before
-	people had keys.
+	people had keys. With `enteredAt` set, none means the operator: their
+	key (or a node with auth off), or a line typed or repaired in the
+	`.bean`. With both none, the entry doesn't say.
 	"""
 	enteredBy: String
 	"""
@@ -1826,6 +1847,43 @@ type Transaction {
 	or not from the bank feed, and on a server without the company's banks.
 	"""
 	bankChange: BankChange
+}
+
+"""
+What became of one entry of a `restoreTransactions` (016): changed, or
+refused with a code, on its own.
+"""
+type TransactionChangeResult {
+	"""
+	The txid sent.
+	"""
+	txid: TxId!
+	ok: Boolean!
+	"""
+	Why not: `NO_SUCH_TRANSACTION`, `NOT_DELETED` (the entry is in the
+	books), `NOT_EDITABLE`, `BREAKS_BALANCE_ASSERTION`, or a refusal any
+	write can get (`ACCOUNT_CLOSED`, `RESOURCE_LIMIT_EXCEEDED`, …).
+	"""
+	code: String
+	message: String
+	"""
+	The entry's version now: the one this change made, or with
+	`NOT_DELETED` the one in the books. Null with any other refusal.
+	"""
+	currentTxid: TxId
+	"""
+	True: this very change was made before, and nothing was written.
+	"""
+	alreadyExisted: Boolean!
+	"""
+	With `BREAKS_BALANCE_ASSERTION`, the account of the `balance` it would
+	break.
+	"""
+	assertionAccount: String
+	"""
+	With `BREAKS_BALANCE_ASSERTION`, that `balance`'s date.
+	"""
+	assertionDate: Date
 }
 
 """

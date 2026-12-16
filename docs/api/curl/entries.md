@@ -270,6 +270,23 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Restore deleted entries
+
+Each comes back as it was when it was deleted, or is refused on its own
+(`NOT_DELETED`: it is in the books, as `currentTxid`). At most 100.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($txids: [TxId!]!) { restoreTransactions(txids: $txids) { txid ok code message currentTxid alreadyExisted } }",
+  "variables": { "txids": ["YOUR_TXID_HERE"] }
+}
+JSON
+```
+
 ## Open an account earlier
 
 For history older than the account, such as a bank feed's: the account then

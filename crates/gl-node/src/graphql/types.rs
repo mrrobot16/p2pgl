@@ -60,7 +60,9 @@ pub struct Transaction {
     /// The user id of the person who entered it through the API
     /// (`entered-by`, `docs/build-log/002-users-and-roles`). None: entered
     /// with a node's operator key, typed into the `.bean`, or written before
-    /// people had keys.
+    /// people had keys. With `enteredAt` set, none means the operator: their
+    /// key (or a node with auth off), or a line typed or repaired in the
+    /// `.bean`. With both none, the entry doesn't say.
     pub entered_by: Option<String>,
     /// When this version was entered, in UTC, by the clock of the server it
     /// was entered on, as `EntryChange.at` (011 unit 26):

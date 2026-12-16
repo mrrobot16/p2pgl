@@ -2045,7 +2045,8 @@ books already have; a currency per account; QuickBooks account numbers.
 
 ## Unit 26: when an entry was entered (the UI's item 26)
 
-Built 2026-12-15, as below. The UI can still comment before the release.
+Built 2026-12-15, as below. The UI agreed the same day, and asked only that the
+schema say what `enteredBy` null with a time means: the operator.
 
 The transaction's window lists each edit and delete with its time
 (`EntryChange.at`), but its first line, *Entered by Ana*, has none.

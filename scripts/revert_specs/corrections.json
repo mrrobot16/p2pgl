@@ -635,8 +635,8 @@
   },
   "CO-R46-a-delete-breaks-an-assertion": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        assertions.check(&added)?;\n",
-    "new": "",
+    "old": "        let added = added(Some(&version), None);\n        assertions.check(&added)?;\n",
+    "new": "        let added = added(Some(&version), None);\n",
     "runs": [
       [
         "-p",
@@ -648,8 +648,8 @@
   },
   "CO-R47-the-calls-earlier-deletes-not-counted": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        assertions.keep(&added);\n",
-    "new": "",
+    "old": "        assertions.keep(&added);\n        Ok(reversed.transaction_identifier)",
+    "new": "        Ok(reversed.transaction_identifier)",
     "runs": [
       [
         "-p",
@@ -1264,8 +1264,8 @@
   },
   "CO-R91-put-back-only-at-the-next-read": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "        super::bank_returns::put_back_deleted_now(plaid, super::plaid::ledger(context)?).await;\n",
-    "new": "",
+    "old": "    if let (Some(plaid), true) = (plaid, deleted_from_the_bank) {\n        super::bank_returns::put_back_deleted_now(plaid, super::plaid::ledger(context)?).await;\n",
+    "new": "    if let (Some(plaid), true) = (plaid, deleted_from_the_bank) {\n",
     "runs": [
       [
         "-p",
@@ -2016,8 +2016,8 @@
   },
   "CO-R144-withdrawn-left-with-no-bank-mapped": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "    if owners.is_empty() && changes.values().all(|change| change.transaction.is_some()) {",
-    "new": "    if owners.is_empty() {",
+    "old": "    let no_deletes =\n        owners.is_empty() && changes.values().all(|change| change.transaction.is_some());",
+    "new": "    let no_deletes = owners.is_empty();",
     "runs": [
       [
         "-p",
@@ -2128,8 +2128,8 @@
   },
   "CO-R152-the-deletes-assertion-not-given": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "assertion.unzip();",
-    "new": "None::<(String, DateScalar)>.unzip();",
+    "old": "assertion.unzip();\n        TransactionDeletion {",
+    "new": "None::<(String, DateScalar)>.unzip();\n        TransactionDeletion {",
     "runs": [
       [
         "-p",

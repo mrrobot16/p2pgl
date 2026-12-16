@@ -2226,4 +2226,5 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Revert checks:** WU-R297 to WU-R308, 12 in all, each bites; so do CO-R20,
   CO-R51, CO-R58, SO-R31, U-R54, U-R61 and WU-R60, whose anchors moved.
 - **Gate:** `scripts/gate.sh` — 1,995 passed, 0 failed, 0 ignored (expected).
-- **Commit:** —
+- **Commit:** d16d8de (on 7c5004d). After it, the UI's comment: the schema says
+  that a time with no `enteredBy` is the operator's.

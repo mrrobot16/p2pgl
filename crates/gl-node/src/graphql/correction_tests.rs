@@ -539,7 +539,7 @@ async fn a_history_lists_the_latest_hundred() {
 /// error's extensions) and on a delete.
 ///
 /// Bug-catch: CO-R150 (a total price shown as a unit price), CO-R151 (the
-/// edit's assertion not given), CO-R152 (the delete's).
+/// edit's assertion not given), CO-R152 (the delete's), VR-R16 (a restore's).
 #[tokio::test]
 async fn a_total_price_and_a_broken_assertion_are_said_as_fields() {
     let directory = tempfile::tempdir().expect("a directory");
@@ -610,4 +610,126 @@ async fn a_total_price_and_a_broken_assertion_are_said_as_fields() {
     ]);
     assert_eq!(said, assertion, "{body}");
     assert_eq!(deletion["ok"], false);
+
+    // 016 unit 1: and on a restore. An entry that makes the `balance` wrong
+    // can be deleted, and then not restored.
+    let extra = json!({ "date": "2024-03-02", "narration": "Extra", "postings": [
+        { "account": "Expenses:Food", "amount": { "number": "5", "currency": "USD" } },
+        { "account": "Assets:Cash" },
+    ] });
+    let body = run(&schema, APPEND, json!({ "input": extra })).await;
+    let extra = body["data"]["appendTransaction"]["txid"].clone();
+    assert!(extra.is_string(), "{body}");
+    let body = run(&schema, delete, json!({ "items": [{ "txid": extra }] })).await;
+    assert_eq!(body["data"]["deleteTransactions"][0]["ok"], true, "{body}");
+    let restore = "mutation($txids: [TxId!]!) { restoreTransactions(txids: $txids) \
+        { ok code assertionAccount assertionDate } }";
+    let body = run(&schema, restore, json!({ "txids": [extra] })).await;
+    let restored = &body["data"]["restoreTransactions"][0];
+    let said = json!([
+        restored["code"],
+        restored["assertionAccount"],
+        restored["assertionDate"]
+    ]);
+    assert_eq!(said, assertion, "{body}");
+    assert_eq!(restored["ok"], false);
+}
+
+const RESTORE: &str = "mutation($txids: [TxId!]!) { restoreTransactions(txids: $txids) \
+    { txid ok code currentTxid alreadyExisted } }";
+
+/// 016 unit 1: a bookkeeper restores a deleted entry. It is in the books
+/// again as it was, the same entry in a new version entered by them, and its
+/// history says who restored it. Each entry is restored or refused on its
+/// own: one in the books says as which version. A retry writes nothing, more
+/// than 100 are refused whole, and a read key may not.
+///
+/// Bug-catch: VR-R9 (no limit), VR-R10 (`NOT_DELETED` without the version in
+/// the books), VR-R11 (a retry not said to be one).
+#[tokio::test]
+async fn a_bookkeeper_restores_a_deleted_entry() {
+    let node = with_accounts().await;
+    let mut keys = Vec::new();
+    for role in ["WRITE", "READ"] {
+        let grant = "mutation($role: AccessRole!) { grantAccess(name: \"Ana\", role: $role) \
+            { userId key } }";
+        let body = send(&node, grant, json!({ "role": role })).await;
+        keys.push(body["data"]["grantAccess"].clone());
+    }
+    let key = |index: usize| keys[index]["key"].as_str().expect("a key");
+    let gone = appended(&node, entry("Lunch", "12.50", &[])).await;
+    let kept = appended(&node, entry("Kept", "2.00", &[])).await;
+    let items = json!({ "items": [{ "txid": gone }] });
+    let body = send(&node, DELETE, items).await;
+    assert_eq!(body["data"]["deleteTransactions"][0]["ok"], true, "{body}");
+    assert_eq!(books(&node).await, json!([["Kept"], "2.00"]));
+
+    let absent = "0".repeat(64);
+    let sent = json!({ "txids": [gone, kept, absent] });
+    let refused = send_as(&node, key(1), RESTORE, sent.clone()).await;
+    assert!(refused["data"].is_null(), "a read key: {refused}");
+    let body = send_as(&node, key(0), RESTORE, sent).await;
+    let results = body["data"]["restoreTransactions"].as_array();
+    let results = results.unwrap_or_else(|| panic!("{body}"));
+    let back = results[0]["currentTxid"].as_str().expect("a version");
+    assert_ne!(back, gone);
+    let results: Vec<Value> = results
+        .iter()
+        .map(|result| {
+            json!([
+                result["ok"],
+                result["code"],
+                result["currentTxid"],
+                result["alreadyExisted"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            json!([true, null, back, false]),
+            json!([false, "NOT_DELETED", kept, false]),
+            json!([false, "NO_SUCH_TRANSACTION", null, false]),
+        ]
+    );
+    assert_eq!(books(&node).await[1], "14.50");
+
+    let query = "query($txid: TxId!) { transaction(txid: $txid) { entryId current narration \
+        enteredBy metadata { key value } } deletedEntries { total } \
+        entryHistory(txid: $txid) { currentTxid changes { kind from to byName applied } } }";
+    let body = send(&node, query, json!({ "txid": back })).await;
+    let restored = &body["data"]["transaction"];
+    assert_eq!(restored["entryId"], gone.as_str(), "{body}");
+    assert_eq!(restored["current"], true);
+    assert_eq!(restored["narration"], "Lunch");
+    assert_eq!(restored["enteredBy"], keys[0]["userId"]);
+    let keys = restored["metadata"].as_array().expect("its keys");
+    let own = json!({ "key": "ui-id", "value": "e1" });
+    assert!(keys.contains(&own), "{body}");
+    assert_eq!(body["data"]["deletedEntries"]["total"], 0);
+    let history = &body["data"]["entryHistory"];
+    assert_eq!(history["currentTxid"], back);
+    let restore = json!({ "kind": "RESTORED", "from": gone, "to": back, "byName": "Ana",
+        "applied": true });
+    assert_eq!(history["changes"][1], restore, "{body}");
+    assert_eq!(history["changes"][0]["kind"], "DELETED");
+    assert_eq!(history["changes"][0]["applied"], true);
+
+    let body = send_as(&node, key(0), RESTORE, json!({ "txids": [gone] })).await;
+    let retried = &body["data"]["restoreTransactions"][0];
+    assert_eq!(retried["alreadyExisted"], true, "{body}");
+    assert_eq!(retried["currentTxid"], back);
+    assert_eq!(books(&node).await[1], "14.50");
+
+    let body = send(&node, RESTORE, json!({ "txids": vec![gone; 101] })).await;
+    let code = &body["errors"][0]["extensions"]["code"];
+    assert_eq!(code, "INVALID_INPUT", "{body}");
+
+    for (index, allowed) in [(0, true), (1, false)] {
+        let body = send_as(&node, key(index), "{ me { allowedFields } }", json!({})).await;
+        let fields = body["data"]["me"]["allowedFields"].as_array();
+        let fields = fields.unwrap_or_else(|| panic!("{body}"));
+        let listed = fields.contains(&json!("restoreTransactions"));
+        assert_eq!(listed, allowed, "{body}");
+    }
 }

@@ -1814,6 +1814,8 @@ entered on:
 - **On an edited entry it is the edit's time,** as `enteredBy` is who made the
   edit. The first version's are in `entryHistory`. On a reversal it is when the
   change was made.
+- **With a time and no `enteredBy`, the operator entered it:** with their key,
+  or as a line typed or repaired in the `.bean`.
 - **It is null** for what `syncBank` or a webhook imports, for a line typed into
   the `.bean`, and for an entry written before 0.11.0.
 - **A retry is still one entry.** The same content by the same person through
@@ -2793,12 +2795,49 @@ Any key can read what became of an entry:
 - **`at`** is by the clock of the server the change was made on, in UTC. The
   changes are listed by `edit-order`, whatever the clocks say.
 - **`deletedEntries`** gives each entry as it was when it was deleted, and the
-  delete, the latest first by `at`.
+  delete, the latest first by `at`. `restoreTransactions` brings one back
+  (*Restoring a deleted entry*, below).
 - **`journal(includeCorrected: true)`** lists every record, an entry's old
   versions and reversals beside it where they share its date. `register` has
   no such argument: its balance would not be the books'.
 - **`transactionAppended`** sends every record as it arrives, reversals too:
   take it as a sign to load again, not as a row to add.
+
+#### Restoring a deleted entry
+
+A write key brings deleted entries back, since 0.11.0:
+
+```graphql
+mutation { restoreTransactions(txids: ["…"]) {
+    txid ok code message currentTxid alreadyExisted } }
+```
+
+- **At most 100,** each restored or refused on its own, in the order given.
+  `txids` name each entry by the txid of any of its versions.
+- **It comes back as it was when it was deleted,** with its own keys, costs
+  and prices: the same entry (`entryId`), in a new version that
+  `currentTxid` names. `enteredBy` and `enteredAt` are who restored it and
+  when, and `entryHistory` lists a `RESTORED` change after the delete.
+- **In the books nothing is removed.** The new version names the version it
+  brings back (`restores-txid`) and the delete it follows, so plain Beancount
+  adds the entry up once.
+- **It is checked as if it were entered now.** An account closed since
+  refuses it (`ACCOUNT_CLOSED`), and so does a balance assertion it would
+  break (`BREAKS_BALANCE_ASSERTION`).
+- **`NOT_DELETED`:** the entry is in the books. `currentTxid` says as which
+  version.
+- **A retry writes nothing:** sent again with the txid it restored from, while
+  that restore is the entry's last change, the answer has
+  `alreadyExisted: true`.
+- **An entry from the bank feed** leaves the bank inbox again, from the
+  waiting ones or from the ignored, on the server that holds the banks. If
+  the bank changed the transaction while it waited, that change is not
+  marked on the restored entry until the bank sends it again; nor is one the
+  bank withdrew before the delete marked again.
+- **Upgrade every server of the company first.** 0.10.0 counts a restored
+  entry, but shows the change as `POSTED_AGAIN`, and a bank server on 0.10.0
+  leaves the transaction in its inbox, where booking it answers
+  `ALREADY_BOOKED`.
 
 `closeAccount` looks at current versions only, so an entry dated 2062 by
 mistake and then corrected doesn't keep its account open until then. The old

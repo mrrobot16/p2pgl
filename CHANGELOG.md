@@ -38,6 +38,14 @@ commands), so `--binary` alone leaves the old command in place.
 
 ### Added
 
+- **Restoring a deleted entry** (016 unit 1): `restoreTransactions(txids)`,
+  with a write key, at most 100 a call, each restored or refused on its own.
+  The entry comes back as it was when it was deleted, as the same entry in a
+  new version, and `entryHistory` shows a `RESTORED` change. One in the books
+  is refused (`NOT_DELETED`). One from the bank feed leaves the bank inbox
+  again. The new version carries a new key, `restores-txid`, which only the
+  node writes. Upgrade every server of a company before the first restore.
+  README, *Restoring a deleted entry*.
 - **When an entry was entered** (011 unit 26): `Transaction.enteredAt`, in UTC,
   on every entry made through the API or booked from the bank inbox, the same on
   every server. On an edited entry it is the edit's time. Null on one imported

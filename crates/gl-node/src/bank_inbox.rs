@@ -125,8 +125,10 @@ pub(crate) struct InboxContents {
     pub ignored: BTreeMap<String, IgnoredTransaction>,
     /// The deletes of entries from the bank feed whose bank transaction this
     /// node has put back, waiting or ignored (014 unit 4a), by the txid of the
-    /// delete's reversal: each is put back once. Not in a file an older node
-    /// wrote, which reads and drops it.
+    /// delete's reversal: each is put back once. And the restores of such
+    /// entries it has taken out again (016), by the txid of the version that
+    /// restored it. Not in a file an older node wrote, which reads and drops
+    /// it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub returned: BTreeSet<String>,
     /// What the bank did to transactions the books hold (014 unit 4b). Not in

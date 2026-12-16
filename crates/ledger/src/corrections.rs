@@ -77,6 +77,11 @@ pub const FOLLOWS: &str = "follows-txid";
 /// deletes is not to come back to the bank inbox.
 pub const EXCLUDED_FROM_INBOX: &str = "excluded-from-inbox";
 
+/// On a version that restores an entry (016): the txid of the earlier version
+/// whose content it brings back. For a deleted entry that is the version
+/// deleted, and the version also names the delete it follows ([`FOLLOWS`]).
+pub const RESTORES: &str = "restores-txid";
+
 /// How the link of an entry from the bank feed begins.
 pub const BANK_LINK_PREFIX: &str = "plaid-";
 
@@ -84,9 +89,9 @@ pub const BANK_LINK_PREFIX: &str = "plaid-";
 /// entry's other keys.
 pub const CLIENT_KEY_PREFIX: &str = "ui-";
 
-/// The eight keys of a correction. A client, or a line typed into the `.bean`,
-/// may not set them.
-pub const NODE_KEYS: [&str; 8] = [
+/// The keys of a correction. A client, or a line typed into the `.bean`, may
+/// not set them.
+pub const NODE_KEYS: [&str; 9] = [
     REVERSES,
     REPLACED_BY,
     REPLACES,
@@ -95,6 +100,7 @@ pub const NODE_KEYS: [&str; 8] = [
     CORRECTED_AT,
     FOLLOWS,
     EXCLUDED_FROM_INBOX,
+    RESTORES,
 ];
 
 /// Whether `entry` is from the bank feed: it has a link that begins with
@@ -220,6 +226,8 @@ pub enum ChangeKind {
     /// The deleted entry from the bank feed was booked again from the bank
     /// inbox (unit 4a).
     PostedAgain,
+    /// The deleted entry was brought back as it was deleted (016).
+    Restored,
 }
 
 /// A change somebody made to an entry.
@@ -227,7 +235,7 @@ pub enum ChangeKind {
 pub struct Change<'a> {
     pub kind: ChangeKind,
     /// The record that made it: the reversal, or for [`ChangeKind::PostedAgain`]
-    /// the version posted.
+    /// and [`ChangeKind::Restored`] the version posted.
     pub record: &'a str,
     /// The version it was made to.
     pub from: &'a str,
@@ -559,7 +567,11 @@ impl Corrections {
             if let (Some(_), Some(from)) = (self.follows_the_delete(record, held), older) {
                 let at = record.metadata.get(CORRECTED_AT).map(String::as_str);
                 let change = Change {
-                    kind: ChangeKind::PostedAgain,
+                    kind: if record.metadata.contains_key(RESTORES) {
+                        ChangeKind::Restored
+                    } else {
+                        ChangeKind::PostedAgain
+                    },
                     record: version,
                     from,
                     to: Some(version),
@@ -612,6 +624,12 @@ impl Corrections {
     pub(crate) fn effective(&self) -> impl Iterator<Item = (&str, &str)> {
         let effective = self.effective.iter();
         effective.map(|(reversal, version)| (reversal.as_str(), version.as_str()))
+    }
+
+    /// The versions that follow a delete, posted again or restored, in no
+    /// order.
+    pub(crate) fn following(&self) -> impl Iterator<Item = &str> {
+        self.follows.values().flatten().map(String::as_str)
     }
 
     /// The first versions of the entries with no live version, in no order.

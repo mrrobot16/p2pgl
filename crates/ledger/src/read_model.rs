@@ -28,7 +28,7 @@ use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::access_record::entered_at;
-use crate::corrections::{Change, Corrections, History, REPLACED_BY};
+use crate::corrections::{Change, Corrections, History, REPLACED_BY, RESTORES};
 use crate::hash::{compute_content_identifier, hexadecimal, untimed_digest};
 use crate::model::*;
 use crate::validate::amount_within_cap;
@@ -1257,6 +1257,15 @@ impl ReadModel {
             let record = self.transaction(reversal);
             record.is_some_and(|record| !record.transaction.metadata.contains_key(REPLACED_BY))
         })
+    }
+
+    /// Every version that restores a deleted entry (016), in no order. Builds
+    /// no history.
+    pub fn restores(&self) -> impl Iterator<Item = &IndexedTransaction> {
+        let following = self.corrections.following();
+        following
+            .filter_map(|version| self.transaction(version))
+            .filter(|version| version.transaction.metadata.contains_key(RESTORES))
     }
 
     /// Every record with a link that begins with `prefix`, old versions

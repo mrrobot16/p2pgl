@@ -10,6 +10,9 @@
 //! version; one whose bank account no bank connection maps now, or that finds
 //! the inbox full, waits.
 //!
+//! A deleted entry that is restored (016) takes its transaction out of the
+//! inbox again, once, by the same note.
+//!
 //! What the bank did since it was booked decides what goes back (unit 4b,
 //! [`InboxContents::bank_changes`]): the bank's version when it changed it,
 //! nothing when it withdrew it.
@@ -83,6 +86,10 @@ struct Found {
 ///
 /// It looks at the deletes not handled yet only: with none, a pass over the
 /// deletes in the books, and no history is read.
+///
+/// A restored entry's transaction leaves the inbox first (016), and the
+/// deletes are read from the same books: so a delete made after a restore
+/// puts the transaction where that delete says, waiting or ignored.
 pub(super) async fn put_back_deleted(
     plaid: &PlaidService,
     ledger: &SharedLedger,
@@ -91,17 +98,25 @@ pub(super) async fn put_back_deleted(
     let owners = bank_accounts(plaid.connections().await?);
     // With no bank mapped, only a delete of what the bank withdrew is settled.
     let changes = &inbox.contents().bank_changes;
-    if owners.is_empty() && changes.values().all(|change| change.transaction.is_some()) {
-        return Ok(0);
-    }
-    let found = {
+    let no_deletes =
+        owners.is_empty() && changes.values().all(|change| change.transaction.is_some());
+    let (restored, found) = {
         let service = ledger.read().await;
-        find(service.read_model(), &inbox.contents().returned)
+        let (read_model, returned) = (service.read_model(), &inbox.contents().returned);
+        let found = if no_deletes {
+            Found::default()
+        } else {
+            find(read_model, returned)
+        };
+        (restored(read_model, returned), found)
     };
-    if found.settled.is_empty() && found.deleted.is_empty() {
+    if restored.is_empty() && found.settled.is_empty() && found.deleted.is_empty() {
         return Ok(0);
     }
-    let put_back = inbox.update(|contents| put_back(contents, found, &owners))?;
+    let put_back = inbox.update(|contents| {
+        take_out(contents, restored);
+        put_back(contents, found, &owners)
+    })?;
     for identifier in &put_back {
         inbox.forget_booked(identifier);
     }
@@ -112,6 +127,36 @@ pub(super) async fn put_back_deleted(
         );
     }
     Ok(put_back.len())
+}
+
+/// The restores of entries from the bank feed that `returned` doesn't hold
+/// (016), each with its bank transaction's id. One deleted again since is
+/// taken out too: that delete, read from the same books, puts it back.
+fn restored(read_model: &ReadModel, returned: &BTreeSet<String>) -> Vec<(String, Option<String>)> {
+    let restores = read_model.restores().filter(|version| {
+        is_from_the_bank_feed(&version.transaction)
+            && !returned.contains(&version.transaction_identifier)
+    });
+    restores
+        .map(|version| {
+            let links = version.transaction.links.iter();
+            let mut bank = links.filter_map(|link| link.strip_prefix(BANK_LINK_PREFIX));
+            let identifier = version.transaction_identifier.clone();
+            (identifier, bank.next().map(str::to_owned))
+        })
+        .collect()
+}
+
+/// Take each of `restored` out of `contents`, waiting or ignored, and note
+/// its restore: each is handled once.
+fn take_out(contents: &mut InboxContents, restored: Vec<(String, Option<String>)>) {
+    for (restore, bank) in restored {
+        if let Some(identifier) = bank {
+            contents.waiting.remove(&identifier);
+            contents.ignored.remove(&identifier);
+        }
+        contents.returned.insert(restore);
+    }
 }
 
 /// The deletes of entries from the bank feed that `returned` doesn't hold,

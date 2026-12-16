@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::corrections::{
-    reversal_of, EXCLUDED_FROM_INBOX, FOLLOWS, NODE_KEYS, REPLACES, REVERSES,
+    reversal_of, ChangeKind, EXCLUDED_FROM_INBOX, FOLLOWS, NODE_KEYS, REPLACES, RESTORES, REVERSES,
 };
 use rust_decimal::Decimal;
 
@@ -868,6 +868,179 @@ fn an_entry_from_the_bank_feed_is_posted_again_after_its_delete() {
     assert!(
         matches!(refused, Err(ServiceError::NotEditable { .. })),
         "{refused:?}"
+    );
+    remove_ledger_and_journal(&path);
+}
+
+// ── 016 unit 1: restoring a deleted entry ────────────────────────────────────
+
+fn restore(
+    service: &mut LedgerService,
+    identifiers: &[&str],
+) -> Vec<Result<EditOutcome, ServiceError>> {
+    let fits = &mut |_: &[Directive]| Ok(());
+    let outcomes = service.restore_transactions_staged(identifiers, writer(fits));
+    service.persist_or_reload().expect("commits");
+    outcomes
+}
+
+fn restored(service: &mut LedgerService, identifier: &str) -> String {
+    let outcome = restore(service, &[identifier]).remove(0).expect("restored");
+    assert_eq!(outcome.written.len(), 1, "{outcome:?}");
+    outcome.transaction_identifier
+}
+
+/// A deleted entry is restored as it was deleted, its own keys too: the same
+/// entry, whose new version names the version deleted and the delete, and is
+/// current, after a restart too. Its history says it was restored. Sent
+/// again, the restore writes nothing; an entry in the books isn't restored;
+/// and only the node writes the key.
+///
+/// Bug-catch: VR-R1 (the entry's own keys left behind), VR-R2 (the delete not
+/// named, so the version doesn't count), VR-R3 (a retry written again), VR-R4
+/// (shown as posted again), VR-R5 (a client's `restores-txid` taken).
+#[test]
+fn a_deleted_entry_is_restored_as_it_was() {
+    let (mut service, path) = setup_with_accounts();
+    let own = EntryMetadata {
+        entry: BTreeMap::from([("ui-id".to_owned(), "rent-1".to_owned())]),
+        postings: vec![],
+    };
+    let input = cash_entry(make_date(2024, 1, 15), "Rent", dec!(40));
+    let entry = service
+        .append_transaction_staged_with(input, own, Entered::default(), |_, _, _| None)
+        .expect("the entry")
+        .transaction_identifier;
+    service.persist_or_reload().expect("commits");
+    let before = cash(&service);
+
+    let refused = restore(&mut service, &[&entry]).remove(0);
+    assert!(
+        matches!(&refused, Err(ServiceError::NotDeleted { current }) if *current == entry),
+        "{refused:?}"
+    );
+    let missing = restore(&mut service, &["0".repeat(64).as_str()]).remove(0);
+    assert!(
+        matches!(missing, Err(ServiceError::NoSuchTransaction { .. })),
+        "{missing:?}"
+    );
+
+    let delete_record = delete(&mut service, &[&entry]).remove(0).expect("deleted");
+    assert_ne!(cash(&service), before);
+    let back = restored(&mut service, &entry);
+    let (old, new) = (record(&service, &entry), record(&service, &back));
+    assert_eq!(new.metadata.get(REPLACES), Some(&entry));
+    assert_eq!(new.metadata.get(RESTORES), Some(&entry));
+    assert_eq!(new.metadata.get(FOLLOWS), Some(&delete_record));
+    assert_eq!(
+        new.metadata.get("ui-id").map(String::as_str),
+        Some("rent-1")
+    );
+    let entered_at = new.metadata.get(crate::access_record::ENTERED_AT);
+    assert_eq!(entered_at.map(String::as_str), Some(AT));
+    assert_eq!(
+        (new.date, &new.narration, &new.postings),
+        (old.date, &old.narration, &old.postings)
+    );
+    let held = service.dag().length();
+    let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).expect("reboot");
+    for service in [&service, &rebooted] {
+        assert_eq!(cash(service), before);
+        let read_model = service.read_model();
+        assert_eq!(read_model.current_version(&entry), Some(back.as_str()));
+        let history = read_model.history(&entry).expect("its history");
+        let changes: Vec<_> = history.changes.iter().map(|change| change.kind).collect();
+        assert_eq!(changes, [ChangeKind::Deleted, ChangeKind::Restored]);
+        assert!(history.changes.iter().all(|change| change.applied));
+        assert_eq!(history.changes[1].to, Some(back.as_str()));
+        assert_eq!(read_model.restores().count(), 1);
+    }
+
+    // A retry names the version it restored.
+    let again = restore(&mut service, &[&entry]).remove(0).expect("a retry");
+    assert_eq!(
+        (again.transaction_identifier, again.written),
+        (back.clone(), vec![])
+    );
+    assert_eq!(service.dag().length(), held);
+    let refused = restore(&mut service, &[&back]).remove(0);
+    assert!(
+        matches!(refused, Err(ServiceError::NotDeleted { .. })),
+        "{refused:?}"
+    );
+
+    // Deleted again, it is restored by the txid of any of its versions, as
+    // it was deleted the last time.
+    delete(&mut service, &[&back]).remove(0).expect("deleted");
+    let second = restored(&mut service, &entry);
+    assert_eq!(
+        record(&service, &second).metadata.get(RESTORES),
+        Some(&back)
+    );
+    assert_eq!(cash(&service), before);
+
+    let own = EntryMetadata {
+        entry: BTreeMap::from([(RESTORES.to_owned(), entry.clone())]),
+        postings: vec![],
+    };
+    let input = cash_entry(make_date(2024, 1, 16), "Forged", dec!(1));
+    let refused =
+        service.append_transaction_staged_with(input, own, Entered::default(), |_, _, _| None);
+    assert!(
+        matches!(refused, Err(ServiceError::InvalidInput { .. })),
+        "{refused:?}"
+    );
+    remove_ledger_and_journal(&path);
+}
+
+/// A restore is checked like any change: one that would break a balance
+/// assertion that is right is refused, counting the restores made before it
+/// in the same call; and one whose account was closed since is refused.
+///
+/// Bug-catch: VR-R6 (assertions not checked), VR-R7 (each restore checked
+/// against the books before the call), VR-R8 (restored onto a closed account).
+#[test]
+fn a_restore_is_checked_like_any_change() {
+    let (mut service, path) = setup_with_accounts();
+    let day = make_date(2024, 1, 15);
+    appended(&mut service, cash_entry(day, "Right", dec!(100)));
+    let first = appended(&mut service, cash_entry(day, "First", dec!(5)));
+    let second = appended(&mut service, cash_entry(day, "Second", dec!(5)));
+    let late = appended(
+        &mut service,
+        cash_entry(make_date(2024, 7, 15), "Late", dec!(1)),
+    );
+    for deleted in delete(&mut service, &[&first, &second, &late]) {
+        deleted.expect("deleted");
+    }
+    // Wrong now, at 100; right with one of the two back.
+    append_to_file(&path, "\n2024-02-01 balance Assets:Cash  105 USD\n");
+    service.reconcile_file().expect("the assertion is taken");
+    let outcomes = restore(&mut service, &[&first, &second]);
+    let codes: Vec<_> = outcomes
+        .iter()
+        .map(|outcome| outcome.as_ref().err().map(ServiceError::error_code))
+        .collect();
+    assert_eq!(codes, [None, Some("BREAKS_BALANCE_ASSERTION")]);
+    let alone = restore(&mut service, &[&second]).remove(0);
+    assert_eq!(
+        alone.expect_err("still refused").error_code(),
+        "BREAKS_BALANCE_ASSERTION"
+    );
+    assert_eq!(cash(&service), Some(dec!(105)));
+
+    service
+        .close_account("Assets:Cash".to_owned(), make_date(2024, 6, 30))
+        .expect("closes");
+    let closed = restore(&mut service, &[&late]).remove(0);
+    assert!(
+        matches!(
+            closed,
+            Err(ServiceError::Validation(
+                ValidationError::AccountClosed { .. }
+            ))
+        ),
+        "{closed:?}"
     );
     remove_ledger_and_journal(&path);
 }

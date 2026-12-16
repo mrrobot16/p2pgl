@@ -85,6 +85,32 @@ pub struct TransactionDeletion {
     pub assertion_date: Option<DateScalar>,
 }
 
+/// What became of one entry of a `restoreTransactions` (016): changed, or
+/// refused with a code, on its own.
+#[derive(SimpleObject, Debug, Clone)]
+pub struct TransactionChangeResult {
+    /// The txid sent.
+    #[graphql(name = "txid")]
+    pub transaction_identifier: TransactionIdentifier,
+    pub ok: bool,
+    /// Why not: `NO_SUCH_TRANSACTION`, `NOT_DELETED` (the entry is in the
+    /// books), `NOT_EDITABLE`, `BREAKS_BALANCE_ASSERTION`, or a refusal any
+    /// write can get (`ACCOUNT_CLOSED`, `RESOURCE_LIMIT_EXCEEDED`, …).
+    pub code: Option<String>,
+    pub message: Option<String>,
+    /// The entry's version now: the one this change made, or with
+    /// `NOT_DELETED` the one in the books. Null with any other refusal.
+    #[graphql(name = "currentTxid")]
+    pub current_transaction_identifier: Option<TransactionIdentifier>,
+    /// True: this very change was made before, and nothing was written.
+    pub already_existed: bool,
+    /// With `BREAKS_BALANCE_ASSERTION`, the account of the `balance` it would
+    /// break.
+    pub assertion_account: Option<String>,
+    /// With `BREAKS_BALANCE_ASSERTION`, that `balance`'s date.
+    pub assertion_date: Option<DateScalar>,
+}
+
 /// The most versions, and the most changes, one `entryHistory` lists.
 const MAXIMUM_LISTED: usize = 100;
 
@@ -112,6 +138,9 @@ pub enum ChangeKind {
     /// The deleted entry from the bank feed was booked again from the bank
     /// inbox (unit 4a): `to` is the version booked.
     PostedAgain,
+    /// The deleted entry was brought back as it was deleted (016,
+    /// `restoreTransactions`): `to` is the version that brought it back.
+    Restored,
 }
 
 /// A change somebody made to an entry.
@@ -247,6 +276,7 @@ fn shown(read_model: &ReadModel, change: &Change<'_>) -> EntryChange {
             ledger::corrections::ChangeKind::Edited => ChangeKind::Edited,
             ledger::corrections::ChangeKind::Deleted => ChangeKind::Deleted,
             ledger::corrections::ChangeKind::PostedAgain => ChangeKind::PostedAgain,
+            ledger::corrections::ChangeKind::Restored => ChangeKind::Restored,
         },
         from: identifier(change.from),
         to: change.to.map(identifier),
@@ -447,6 +477,82 @@ pub(super) async fn delete_transactions(
         }
     });
     Ok(deletions.collect())
+}
+
+/// `restoreTransactions`.
+pub(super) async fn restore_transactions(
+    context: &Context<'_>,
+    identifiers: Vec<TransactionIdentifier>,
+) -> Result<Vec<TransactionChangeResult>> {
+    if identifiers.len() > MAXIMUM_DELETIONS {
+        return Err(service_error_to_graphql(ServiceError::InvalidInput {
+            message: format!(
+                "at most {MAXIMUM_DELETIONS} entries a call; this one has {}",
+                identifiers.len()
+            ),
+        }));
+    }
+    let (outcomes, from_the_bank) = change(context, |service, writer| {
+        let sent: Vec<&str> = identifiers
+            .iter()
+            .map(|identifier| identifier.0.as_str())
+            .collect();
+        let outcomes = service.restore_transactions_staged(&sent, writer);
+        let restored = outcomes.iter().flatten();
+        let written: Vec<String> = restored
+            .flat_map(|outcome| outcome.written.iter().cloned())
+            .collect();
+        let read_model = service.read_model();
+        let from_the_bank = written.iter().any(|identifier| {
+            let record = read_model.transaction(identifier);
+            record.is_some_and(|record| is_from_the_bank_feed(&record.transaction))
+        });
+        Ok(((outcomes, from_the_bank), written))
+    })
+    .await?;
+    // Its bank transaction leaves this server's bank inbox, if it has one.
+    let plaid = context.data::<Arc<crate::plaid::PlaidService>>().ok();
+    if let (Some(plaid), true) = (plaid, from_the_bank) {
+        super::bank_returns::put_back_deleted_now(plaid, super::plaid::ledger(context)?).await;
+    }
+    let results = identifiers.into_iter().zip(outcomes);
+    Ok(results
+        .map(|(identifier, outcome)| change_result(identifier, outcome))
+        .collect())
+}
+
+/// What became of the entry sent as `identifier`.
+fn change_result(
+    identifier: TransactionIdentifier,
+    outcome: Result<ledger::service::EditOutcome, ServiceError>,
+) -> TransactionChangeResult {
+    let (made, refusal) = match outcome {
+        Ok(made) => (Some(made), None),
+        Err(refusal) => (None, Some(refusal)),
+    };
+    let assertion = match &refusal {
+        Some(ServiceError::BreaksBalanceAssertion { account, date }) => {
+            Some((account.clone(), DateScalar(*date)))
+        }
+        _ => None,
+    };
+    let (assertion_account, assertion_date) = assertion.unzip();
+    TransactionChangeResult {
+        transaction_identifier: identifier,
+        ok: refusal.is_none(),
+        code: refusal.as_ref().map(|error| error.error_code().to_owned()),
+        message: refusal.as_ref().map(ToString::to_string),
+        already_existed: made.as_ref().is_some_and(|made| made.written.is_empty()),
+        current_transaction_identifier: match (made, refusal) {
+            (Some(made), _) => Some(TransactionIdentifier(made.transaction_identifier)),
+            (None, Some(ServiceError::NotDeleted { current })) => {
+                Some(TransactionIdentifier(current))
+            }
+            _ => None,
+        },
+        assertion_account,
+        assertion_date,
+    }
 }
 
 fn transaction(service: &LedgerService, identifier: &str) -> Option<Transaction> {

@@ -7,7 +7,8 @@
 use super::*;
 use crate::corrections::{
     is_from_the_bank_feed, reversal_of, ChangeKind, BANK_LINK_PREFIX, CLIENT_KEY_PREFIX,
-    CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS, MAXIMUM_SETTLED, REPLACES, REVERSES,
+    CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS, MAXIMUM_SETTLED, REPLACES, RESTORES,
+    REVERSES,
 };
 use crate::read_model::ExactAmount;
 use crate::weights::{resolve_elided, sum_weights};
@@ -170,25 +171,19 @@ impl LedgerService {
         own: EntryMetadata,
         writer: ChangeWriter<'_>,
     ) -> Result<EditOutcome, ServiceError> {
-        let Some(history) = self.read_model.history(identifier) else {
-            return Err(ServiceError::NoSuchTransaction {
-                identifier: identifier.to_owned(),
-            });
+        let (deleted, delete) = match self.standing(identifier)? {
+            Standing::Current(current) => {
+                return Err(ServiceError::NotCurrent {
+                    current: Some(current),
+                });
+            }
+            Standing::Deleted { version, delete } => (version, delete),
+            Standing::Neither => {
+                return Err(ServiceError::NotEditable {
+                    reason: "Only a deleted entry can be posted again",
+                });
+            }
         };
-        if let Some(current) = history.current {
-            return Err(ServiceError::NotCurrent {
-                current: Some(current.to_owned()),
-            });
-        }
-        let is_delete = |change: &&crate::corrections::Change<'_>| {
-            change.applied && change.kind == ChangeKind::Deleted
-        };
-        let Some(delete) = history.changes.iter().rev().find(is_delete) else {
-            return Err(ServiceError::NotEditable {
-                reason: "Only a deleted entry can be posted again",
-            });
-        };
-        let (deleted, delete) = (delete.from.to_owned(), delete.record.to_owned());
         let version = self.version_to_change(&deleted)?.clone();
         if !is_from_the_bank_feed(&version) {
             return Err(ServiceError::NotEditable {
@@ -222,6 +217,118 @@ impl LedgerService {
             transaction_identifier: outcome.transaction_identifier,
             written,
         })
+    }
+
+    /// Bring back the deleted entries `identifiers` are versions of, each on
+    /// its own, as it was deleted (016): the same entry, whose next version
+    /// has the deleted one's content and follows the delete, as one posted
+    /// again does. In memory only, like [`Self::delete_transactions_staged`].
+    ///
+    /// A restore made already, sent again with the version it restored,
+    /// writes nothing while that restore is the entry's last change.
+    pub fn restore_transactions_staged(
+        &mut self,
+        identifiers: &[&str],
+        mut writer: ChangeWriter<'_>,
+    ) -> Vec<Result<EditOutcome, ServiceError>> {
+        let deleted = identifiers.iter().filter_map(|identifier| {
+            let Ok(Standing::Deleted { version, .. }) = self.standing(identifier) else {
+                return None;
+            };
+            self.version_to_change(&version).ok().cloned()
+        });
+        let deleted: Vec<Transaction> = deleted.collect();
+        let accounts = accounts_of(&deleted);
+        // Read once for them all, then kept up with each restore.
+        let mut assertions = Assertions::on(self, &accounts);
+        identifiers
+            .iter()
+            .map(|identifier| self.restore_one(identifier, &mut assertions, &mut writer))
+            .collect()
+    }
+
+    fn restore_one(
+        &mut self,
+        identifier: &str,
+        assertions: &mut Assertions,
+        writer: &mut ChangeWriter<'_>,
+    ) -> Result<EditOutcome, ServiceError> {
+        let (deleted, delete) = match self.standing(identifier)? {
+            Standing::Current(current) => {
+                let keys = self.read_model.transaction(&current);
+                let keys = keys.map(|record| &record.transaction.metadata);
+                let names = |key: &str| {
+                    keys.and_then(|keys| keys.get(key)).map(String::as_str) == Some(identifier)
+                };
+                // A retry: the restore of that very version is the last change.
+                if names(RESTORES) && names(REPLACES) {
+                    return Ok(EditOutcome {
+                        transaction_identifier: current,
+                        written: Vec::new(),
+                    });
+                }
+                return Err(ServiceError::NotDeleted { current });
+            }
+            Standing::Deleted { version, delete } => (version, delete),
+            Standing::Neither => {
+                return Err(ServiceError::NotEditable {
+                    reason: "Only a deleted entry can be restored",
+                });
+            }
+        };
+        let version = self.version_to_change(&deleted)?.clone();
+        let order = self.next_stamp()?;
+        let mut metadata = entered_by_metadata(writer.entered_by)?;
+        let own = own_keys(&version.metadata);
+        metadata.extend(own.map(|(key, value)| (key.clone(), value.clone())));
+        let at = writer.corrected_at.to_owned();
+        metadata.extend([
+            (crate::access_record::ENTERED_AT.to_owned(), at.clone()),
+            (REPLACES.to_owned(), deleted.clone()),
+            (FOLLOWS.to_owned(), delete.clone()),
+            (RESTORES.to_owned(), deleted),
+            (EDIT_ORDER.to_owned(), order.to_string()),
+            (CORRECTED_AT.to_owned(), at),
+        ]);
+        let restored = Transaction {
+            metadata,
+            ..version
+        };
+        // As it would be entered now: an account closed since refuses it.
+        let restored = self.resolve_own_transaction(restored)?;
+        let added = added(None, Some(&restored));
+        assertions.check(&added)?;
+        (writer.fits)(&[Directive::Transaction(restored.clone())])?;
+        // Its parent the delete, so a peer never takes it without that.
+        let outcome = self.stage_own_transaction(restored.clone(), Some(&delete), writer.sign)?;
+        assertions.keep(&added);
+        Ok(EditOutcome {
+            transaction_identifier: outcome.transaction_identifier.clone(),
+            written: vec![outcome.transaction_identifier],
+        })
+    }
+
+    /// Where the entry `identifier` is a version of stands: in the books, or
+    /// deleted, and by which delete of which version.
+    fn standing(&self, identifier: &str) -> Result<Standing, ServiceError> {
+        let Some(history) = self.read_model.history(identifier) else {
+            return Err(ServiceError::NoSuchTransaction {
+                identifier: identifier.to_owned(),
+            });
+        };
+        if let Some(current) = history.current {
+            return Ok(Standing::Current(current.to_owned()));
+        }
+        let is_delete = |change: &&crate::corrections::Change<'_>| {
+            change.applied && change.kind == ChangeKind::Deleted
+        };
+        let delete = history.changes.iter().rev().find(is_delete);
+        Ok(
+            delete.map_or(Standing::Neither, |delete| Standing::Deleted {
+                version: delete.from.to_owned(),
+                delete: delete.record.to_owned(),
+            }),
+        )
     }
 
     /// The record `identifier`, if it can be a version of an entry.
@@ -283,6 +390,16 @@ impl LedgerService {
         // As peers judge it: an account closed since doesn't stop the change.
         Ok(validate_transaction_as_data(&reversal, &self.accounts)?)
     }
+}
+
+/// Where an entry stands.
+enum Standing {
+    /// In the books, as this version.
+    Current(String),
+    /// Deleted: the version deleted, and the delete that took effect.
+    Deleted { version: String, delete: String },
+    /// Neither: no version of it counts, and no delete made it so.
+    Neither,
 }
 
 fn accounts_of<'a>(entries: impl IntoIterator<Item = &'a Transaction>) -> HashSet<String> {

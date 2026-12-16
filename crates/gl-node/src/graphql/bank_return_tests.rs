@@ -734,3 +734,108 @@ fn an_entry_shows_what_the_bank_did_to_any_of_its_links() {
     let kind = change.map(|change| change.kind);
     assert_eq!(kind, Some(crate::graphql::types::BankChangeKind::Removed));
 }
+
+/// Restore the entry `identifier` is a version of: `[ok, code]`, and its
+/// version now.
+async fn restore(fixture: &Fixture, identifier: &str) -> (Value, String) {
+    let query = format!(
+        r#"mutation {{ restoreTransactions(txids: ["{identifier}"]) {{ ok code currentTxid }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &query).await;
+    let result = &body["data"]["restoreTransactions"][0];
+    assert!(result.is_object(), "{body}");
+    let current = result["currentTxid"].as_str().unwrap_or_default();
+    (json!([result["ok"], result["code"]]), current.to_owned())
+}
+
+/// 016 unit 1: a deleted entry from the bank feed that is restored takes its
+/// transaction out of the bank inbox again, at once: from the waiting ones,
+/// or from the ignored when the delete excluded it. The books hold it once.
+/// A restore another server made is taken out before the inbox is read.
+///
+/// A delete made after a restore decides where it goes, even when this server
+/// hears of both at once.
+///
+/// Bug-catch: VR-R15 (a restore deleted again since left where the first
+/// delete put it), VR-R12 (left in the inbox until the next read), VR-R13 (never
+/// taken out), VR-R14 (an excluded one left among the ignored).
+#[tokio::test]
+async fn a_restored_bank_entry_leaves_the_inbox() {
+    let fixture = waiting().await;
+    let first = book(&fixture).await;
+    let deleted = delete(&fixture, &first, false).await;
+    assert_eq!(deleted, json!([true, null, "IN_INBOX"]));
+    assert_eq!(waiting_on_disk(&fixture), ["t1", "t4"]);
+    let (restored, back) = restore(&fixture, &first).await;
+    assert_eq!(restored, json!([true, null]));
+    assert_eq!(waiting_on_disk(&fixture), ["t4"]);
+    let journal = operator(&fixture.schema, "{ journal { links } }").await;
+    let entries = journal["data"]["journal"].as_array().expect("a journal");
+    let link = json!(["plaid-t1"]);
+    let booked = entries.iter().filter(|entry| entry["links"] == link);
+    assert_eq!(booked.count(), 1, "{journal}");
+
+    let deleted = delete(&fixture, &back, true).await;
+    assert_eq!(deleted, json!([true, null, "EXCLUDED"]));
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    assert_eq!(
+        body["data"]["ignoredBankTransactions"]["total"], 1,
+        "{body}"
+    );
+    let (restored, back) = restore(&fixture, &first).await;
+    assert_eq!(restored, json!([true, null]));
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    assert_eq!(
+        body["data"]["ignoredBankTransactions"]["total"], 0,
+        "{body}"
+    );
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+
+    // Restored on another server: in the books, with no word to the inbox.
+    let deleted = delete(&fixture, &back, false).await;
+    assert_eq!(deleted, json!([true, null, "IN_INBOX"]));
+    {
+        let mut service = fixture.ledger.write().await;
+        let writer = ledger::service::ChangeWriter {
+            entered_by: None,
+            corrected_at: "2026-12-01T10:00:00Z",
+            fits: &mut |_| Ok(()),
+            sign: &|_, _, _| None,
+        };
+        let restored = service.restore_transactions_staged(&[&first], writer);
+        assert!(restored[0].is_ok(), "{restored:?}");
+        service.persist_or_reload().expect("commits");
+    }
+    assert_eq!(waiting_on_disk(&fixture), ["t1", "t4"]);
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    assert_eq!(waiting_on_disk(&fixture), ["t4"]);
+
+    // Deleted, restored and deleted again elsewhere, the last time excluded,
+    // all before this server looks: the last delete decides where it goes.
+    let (_, back) = restore(&fixture, &first).await;
+    let deleted = delete(&fixture, &back, false).await;
+    assert_eq!(deleted, json!([true, null, "IN_INBOX"]));
+    let restored = {
+        let mut service = fixture.ledger.write().await;
+        let writer = ledger::service::ChangeWriter {
+            entered_by: None,
+            corrected_at: "2026-12-02T10:00:00Z",
+            fits: &mut |_| Ok(()),
+            sign: &|_, _, _| None,
+        };
+        let restored = service.restore_transactions_staged(&[&first], writer);
+        service.persist_or_reload().expect("commits");
+        restored[0]
+            .as_ref()
+            .expect("restored")
+            .transaction_identifier
+            .clone()
+    };
+    delete_elsewhere(&fixture, &restored, true).await;
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    assert_eq!(
+        body["data"]["ignoredBankTransactions"]["total"], 1,
+        "{body}"
+    );
+}

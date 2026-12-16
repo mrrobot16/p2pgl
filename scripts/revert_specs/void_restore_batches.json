@@ -1,0 +1,218 @@
+{
+  "VR-R1-own-keys-left-behind": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        metadata.extend(own.map(|(key, value)| (key.clone(), value.clone())));\n",
+    "new": "        drop(own);\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_deleted_entry_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R2-the-delete-not-named": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            (FOLLOWS.to_owned(), delete.clone()),\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_deleted_entry_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R3-a-retry-written-again": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "if names(RESTORES) && names(REPLACES) {",
+    "new": "if false && names(RESTORES) && names(REPLACES) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_deleted_entry_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R4-shown-as-posted-again": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "kind: if record.metadata.contains_key(RESTORES) {",
+    "new": "kind: if false {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_deleted_entry_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R5-a-clients-restores-key-taken": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "    EXCLUDED_FROM_INBOX,\n    RESTORES,\n];",
+    "new": "    EXCLUDED_FROM_INBOX,\n    EXCLUDED_FROM_INBOX,\n];",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_deleted_entry_is_restored_as_it_was"
+      ]
+    ]
+  },
+  "VR-R6-a-restore-not-checked": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        let added = added(None, Some(&restored));\n        assertions.check(&added)?;\n",
+    "new": "        let added = added(None, Some(&restored));\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_restore_is_checked_like_any_change"
+      ]
+    ]
+  },
+  "VR-R7-restores-before-it-not-counted": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        assertions.keep(&added);\n        Ok(EditOutcome {\n            transaction_identifier: outcome.transaction_identifier.clone(),",
+    "new": "        Ok(EditOutcome {\n            transaction_identifier: outcome.transaction_identifier.clone(),",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_restore_is_checked_like_any_change"
+      ]
+    ]
+  },
+  "VR-R8-restored-onto-a-closed-account": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "let restored = self.resolve_own_transaction(restored)?;",
+    "new": "let restored = validate_transaction_as_data(&restored, &self.accounts)?;",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_restore_is_checked_like_any_change"
+      ]
+    ]
+  },
+  "VR-R9-no-limit-on-restores": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "    if identifiers.len() > MAXIMUM_DELETIONS {",
+    "new": "    if false && identifiers.len() > MAXIMUM_DELETIONS {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_restores_a_deleted_entry"
+      ]
+    ]
+  },
+  "VR-R10-not-deleted-without-its-version": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "            (None, Some(ServiceError::NotDeleted { current })) => {\n                Some(TransactionIdentifier(current))\n            }\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_restores_a_deleted_entry"
+      ]
+    ]
+  },
+  "VR-R11-a-retry-not-said": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "already_existed: made.as_ref().is_some_and(|made| made.written.is_empty()),",
+    "new": "already_existed: false,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_restores_a_deleted_entry"
+      ]
+    ]
+  },
+  "VR-R12-left-in-the-inbox-until-a-read": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "    if let (Some(plaid), true) = (plaid, from_the_bank) {",
+    "new": "    if let (Some(plaid), false) = (plaid, from_the_bank) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restored_bank_entry_leaves_the_inbox"
+      ]
+    ]
+  },
+  "VR-R13-never-taken-out": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        take_out(contents, restored);\n",
+    "new": "        drop(restored);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restored_bank_entry_leaves_the_inbox"
+      ]
+    ]
+  },
+  "VR-R14-left-among-the-ignored": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            contents.ignored.remove(&identifier);\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restored_bank_entry_leaves_the_inbox"
+      ]
+    ]
+  },
+  "VR-R15-a-later-delete-left-where-the-first-put-it": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        take_out(contents, restored);\n        put_back(contents, found, &owners)\n",
+    "new": "        let put_back = put_back(contents, found, &owners);\n        take_out(contents, restored);\n        put_back\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restored_bank_entry_leaves_the_inbox"
+      ]
+    ]
+  },
+  "VR-R16-the-restores-assertion-not-given": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "assertion.unzip();\n    TransactionChangeResult {",
+    "new": "None::<(String, DateScalar)>.unzip();\n    TransactionChangeResult {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_total_price_and_a_broken_assertion_are_said_as_fields"
+      ]
+    ]
+  }
+}

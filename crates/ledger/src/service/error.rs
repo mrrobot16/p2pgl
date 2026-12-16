@@ -111,6 +111,9 @@ pub enum ServiceError {
     TotalPrice,
     /// 014: an append of the very content of an entry deleted since.
     EntryDeleted,
+    /// 016: a restore of an entry that is in the books; `current` is its
+    /// version now.
+    NotDeleted { current: String },
     /// 014 unit 4a: an edit of an entry from the bank feed changes its date,
     /// its bank link or its first line, the bank's.
     BankLineChanged,
@@ -200,6 +203,10 @@ impl std::fmt::Display for ServiceError {
                 formatter,
                 "A line of this entry has a total price (`@@`), which an edit can only keep as it \
                  is, with its amount: delete the entry and enter it again"
+            ),
+            ServiceError::NotDeleted { .. } => write!(
+                formatter,
+                "This entry is in the books, so there is nothing to restore"
             ),
             ServiceError::EntryDeleted => write!(
                 formatter,
@@ -329,6 +336,7 @@ impl ServiceError {
             ServiceError::BreaksBalanceAssertion { .. } => "BREAKS_BALANCE_ASSERTION",
             ServiceError::TotalPrice => "TOTAL_PRICE",
             ServiceError::EntryDeleted => "ENTRY_DELETED",
+            ServiceError::NotDeleted { .. } => "NOT_DELETED",
             ServiceError::BankLineChanged => "BANK_LINE_CHANGED",
         }
     }

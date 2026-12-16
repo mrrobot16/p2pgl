@@ -421,6 +421,12 @@ binary, on one machine (`docs/RELEASE.md`).
   at a time. But an edit made on 0.10.0 copies the old version's time to the
   new one, and what 0.10.0 enters has none: upgrade every server before
   relying on the times.
+- **Upgrade every server of a company before anyone restores a deleted
+  entry** (`restoreTransactions`). 0.10.0 counts a restored entry, so the
+  books agree, but it shows the change as `POSTED_AGAIN`, an edit made there
+  copies the new `restores-txid` key to the next version, and a bank server
+  on 0.10.0 leaves the restored transaction in its bank inbox (booking it
+  there answers `ALREADY_BOOKED`).
 - **Only the server that starts a company over needs 0.11.0** for that: its
   other servers see nothing of it.
 - **Rolling back to 0.10.0:** follow *Rolling back* above. The backup taken

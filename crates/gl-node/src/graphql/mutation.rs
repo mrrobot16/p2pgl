@@ -102,6 +102,24 @@ impl MutationRoot {
         super::corrections::delete_transactions(context, items).await
     }
 
+    /// Bring back deleted entries (016), at most 100, each restored or
+    /// refused on its own, in the order given. `txids` name each entry by any
+    /// of its versions. An entry comes back as it was when it was deleted, the
+    /// same entry (`entryId`), in a new version; its history says `RESTORED`.
+    /// One from the bank feed leaves the bank inbox again. Refused with
+    /// `NO_SUCH_TRANSACTION`, `NOT_DELETED` (it is in the books; `currentTxid`
+    /// says as which version), `BREAKS_BALANCE_ASSERTION`, or what entering it
+    /// now would be refused with (`ACCOUNT_CLOSED`, …). Sent again with the
+    /// version it restored, it writes nothing (`alreadyExisted`). A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn restore_transactions(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "txids")] transaction_identifiers: Vec<TransactionIdentifier>,
+    ) -> Result<Vec<super::corrections::TransactionChangeResult>> {
+        super::corrections::restore_transactions(context, transaction_identifiers).await
+    }
+
     /// Open an account (FR-3 AC1), with its first metadata (011 unit 3):
     /// `ui-` keys of Beancount's key form and at most 100 characters, each
     /// once, a value of at most 1,000 characters with no control character
