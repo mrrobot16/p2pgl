@@ -233,7 +233,8 @@ for an entry from the bank feed. Taken, each in the unit named:
 
 - **A void** is `voidTransactions`' edit: `replace`, which `editTransaction`
   now shares, writes the version at zero and the reversal. A line typed
-  without its amount is at zero in the currency it came to.
+  without its amount has it by the time it is held, so it is at zero in
+  the currency it came to (tested; no code of its own).
 - **Voided means the key and every amount at zero.** So an edit made on
   0.10.0, which copies the key beside new amounts, isn't a void here.
 - **Left out of every sum, not of the lists.** The read model marks a voided

@@ -1199,8 +1199,7 @@ fn restored_as(service: &mut LedgerService, identifier: &str) -> String {
 /// Bug-catch: VR-R27 (a voided entry restored after a delete comes back
 /// unmarked), VR-R28 (un-voided to the voided version before it), VR-R29 (a
 /// void's assertions not kept through the call), VR-R39 (a late retry
-/// un-voids), VR-R40 (a line without its amount refused), VR-R41 (a voided
-/// entry's restore not checked).
+/// un-voids), VR-R41 (a voided entry's restore not checked).
 #[test]
 fn a_voided_entry_deleted_and_restored_is_voided_still() {
     let (mut service, path) = setup_with_accounts();

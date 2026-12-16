@@ -197,18 +197,8 @@ impl LedgerService {
         }
         let mut voided = self.as_now(&version, writer)?;
         voided.metadata.insert(VOIDED.to_owned(), "true".to_owned());
-        // A line typed without its amount is at zero in the currency it came to.
-        if let Ok((sums, 1)) = sum_weights(&voided.postings) {
-            if let Ok(amount) = resolve_elided(&sums) {
-                let elided = voided
-                    .postings
-                    .iter_mut()
-                    .find(|line| line.amount.is_none());
-                if let Some(line) = elided {
-                    line.amount = Some(amount);
-                }
-            }
-        }
+        // Every line has its amount: one typed without is given it when the
+        // file is read.
         for line in &mut voided.postings {
             let Some(amount) = &mut line.amount else {
                 return Err(ServiceError::NotEditable {

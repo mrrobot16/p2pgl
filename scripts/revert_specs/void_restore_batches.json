@@ -523,19 +523,6 @@
       ]
     ]
   },
-  "VR-R40-a-line-without-its-amount-not-voided": {
-    "file": "crates/ledger/src/service/correcting.rs",
-    "old": "                if let Some(line) = elided {\n                    line.amount = Some(amount);\n                }\n",
-    "new": "                let _ = (elided, amount);\n",
-    "runs": [
-      [
-        "-p",
-        "ledger",
-        "--lib",
-        "a_voided_entry_deleted_and_restored_is_voided_still"
-      ]
-    ]
-  },
   "VR-R41-a-voided-entrys-restore-not-checked": {
     "file": "crates/ledger/src/service/correcting.rs",
     "old": "return self.before_the_void(now).map(|(_, before)| before.clone());",

@@ -52,14 +52,25 @@ to commit. The commit hash is filled in once the maintainer has committed.
   `crates/gl-node/src/graphql/corrections.rs`, `mutation.rs`, `types.rs`,
   `query.rs`, `register.rs`, `bank_returns.rs`; README, CHANGELOG,
   `docs/OPERATIONS.md`, the schema, curl and Insomnia.
-- **Gate:** GATE_RESULT
+- **Gate:** `scripts/gate.sh` — 2004 passed, 0 failed, 0 ignored. The upgrade
+  rehearsal from 0.10.0 passed on the tree before the last cleanup (dead
+  code removed from the void).
 - **Revert checks:** `scripts/revert_specs/void_restore_batches.json` —
-  REVERT_RESULT. Nine of 014's were re-anchored (CO-R12, R13, R24, R25, R37,
-  R44, R115, R131, R137): CO_RESULT.
-- **Review:** REVIEW_RESULT
+  43 of 43 bite. Nine of 014's were re-anchored (CO-R12, R13, R24, R25, R37,
+  R44, R115, R131, R137): 15 of 15 bite, with six more of 014's whose code moved.
+- **Review:** one fault, fixed: the restore of an entry voided and then
+  deleted, sent again late with an older txid, brought its amounts back.
+  Now only the current version un-voids (VR-R39). Also from it: a voided
+  row adds nothing to its register's balance, and four untested mechanisms
+  got tests. A check that didn't bite showed the void's fill of a missing
+  amount was dead code: removed. Left as it is: with a withdrawal kept, the
+  bank's server with no account mapped looks at the deletes on every read
+  of the inbox.
 - **Departures from the plan:** none of substance; what the UI asked for on
   2026-12-15 is in (`plan.md`, *What the UI session said* and *Unit 2, as
   built*). The random-order test gained no generated voids: a fixed test
   covers the orders.
 - **Also in this commit:** unit 1's hash, and the UI's answers in the plan.
-- **Commit:**
+- **Commit:** f883210 (on 1043e63), made while the last run was going: it has the
+  tree before the cleanup, which passed the gate too. The cleanup (the dead
+  code, its check, and this entry's results) is in the next commit.
