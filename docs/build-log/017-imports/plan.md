@@ -206,6 +206,39 @@ when an import makes it; a client's stays at 100.
   unit 5, which marks a feed's row that looks like an entry in the books
   (`possibleDuplicate`).
 
+### Unit 3: entries the app read (2026-12-17)
+
+QuickBooks' *Journal* and *Transaction List* exports are read by the web
+app, which sends entries, not a file (*Who reads which file*). They go
+through unit 2's list, by the same calls.
+
+- **Two more sources** for `beginImport`: `quickbooks-journal` and
+  `quickbooks-transactions`. `StagedImport.source` says which.
+- **`addToImport(id, part, text, entries)`:** a `bean` import's part is
+  `text`; a part of the other two is `entries`, each as `appendTransaction`
+  takes one (`TransactionInput`), at most 5,000 a part. The wrong one for
+  the import's source, both, or neither, is `INVALID_INPUT`.
+- **An entry is checked as a client's on the way in:** its flag, and its
+  keys by the rule every client write is held to (`ui-` keys only). Then
+  it is written as the node writes an entry and read back: one that
+  doesn't read back as itself (a name that is no account, say) refuses the
+  part, `INVALID_INPUT`, saying which entry of the part. Nothing of the
+  part is kept.
+- **A part is kept as that text,** entries one after another. So the parts
+  joined are a Beancount file of transactions alone, and `finishImport` is
+  unit 2's from there: judged whole against the books, duplicates
+  skipped, `notOpen`, a bank feed's link left off, 50,000 entries and
+  32 MiB at most. The same entries in the same order are the same bytes
+  however the parts were cut, so the retry rule holds as it is.
+- **No lines:** an entry of these sources has its place and no line, in
+  the list and in a refusal.
+- **No accounts:** these exports name accounts without their types; the
+  chart import (011 unit 27) comes first, and `notOpen` says what is
+  missing or opened too late.
+- **Proof:** the UI's calls: parts out of order, a part refused whole, the
+  wrong kind of part, an entry the books have, the same entries cut
+  otherwise, an account not open, an approval. Revert checks for each.
+
 ## Bank statements
 
 - **Pending without Plaid:** the bank inbox is opened by the ledger, not by

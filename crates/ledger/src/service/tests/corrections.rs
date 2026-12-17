@@ -2128,3 +2128,75 @@ fn an_import_opens_its_accounts_with_its_entries_or_writes_nothing() {
     }
     remove_ledger_and_journal(&path);
 }
+
+/// 017 unit 3: an entry the app read is kept as the node writes one, and
+/// only if that reads back as the entry sent: with its payee, tags, links,
+/// keys and a line without its amount. One with a name that is no account,
+/// or a currency that is none, is refused; so is one whose words would
+/// read back as lines of their own, or as another entry. A payee with no
+/// narration is kept, with an empty one.
+///
+/// Bug-catch: IM-R51 (an entry that reads back as another kept), IM-R55 (a
+/// payee with no narration refused).
+#[test]
+fn an_entry_the_web_application_read_is_kept_only_if_it_reads_back_as_itself() {
+    let whole = || {
+        let mut input = cash_entry(make_date(2024, 1, 15), "Dinner", dec!(20));
+        input.payee = Some("Chez \"Nous\"".to_owned());
+        input.tags = vec!["trip".to_owned(), "food".to_owned()];
+        input.links = vec!["plaid-abc123".to_owned(), "invoice-7".to_owned()];
+        input.postings[1].amount = None;
+        input
+    };
+    let own = EntryMetadata {
+        entry: BTreeMap::from([("ui-id".to_owned(), "d1".to_owned())]),
+        postings: vec![
+            BTreeMap::from([("ui-dim-project".to_owned(), "P-1".to_owned())]),
+            BTreeMap::new(),
+        ],
+    };
+    let written = entry_as_text(whole(), own).expect("kept");
+    let read = crate::parse::parse_file(&written).expect("read back");
+    let [Directive::Transaction(read)] = read.as_slice() else {
+        panic!("one entry: {read:?}");
+    };
+    assert_eq!(read.payee.as_deref(), Some("Chez \"Nous\""));
+    assert_eq!(read.links, ["invoice-7", "plaid-abc123"]);
+    assert_eq!(read.tags, ["food", "trip"]);
+    assert_eq!(read.metadata.get("ui-id").map(String::as_str), Some("d1"));
+    let project = read.postings[0].metadata.get("ui-dim-project");
+    assert_eq!(project.map(String::as_str), Some("P-1"));
+    assert_eq!(read.postings[1].amount, None);
+    // A payee and no narration, as a row with a name and no memo has.
+    let mut named = whole();
+    named.narration = None;
+    let written = entry_as_text(named, EntryMetadata::default()).expect("kept");
+    let read = crate::parse::parse_file(&written).expect("read back");
+    let [Directive::Transaction(read)] = read.as_slice() else {
+        panic!("one entry: {read:?}");
+    };
+    let (payee, narration) = (read.payee.as_deref(), read.narration.as_deref());
+    assert_eq!((payee, narration), (Some("Chez \"Nous\""), Some("")));
+
+    let refused = |change: &dyn Fn(&mut TransactionInput)| {
+        let mut input = whole();
+        change(&mut input);
+        let kept = entry_as_text(input, EntryMetadata::default());
+        assert!(
+            matches!(kept, Err(ServiceError::InvalidInput { .. })),
+            "{kept:?}"
+        );
+    };
+    refused(&|input| input.postings[0].account = "not an account".to_owned());
+    refused(&|input| {
+        let amount = input.postings[0].amount.as_mut().expect("an amount");
+        amount.currency = "us dollars".to_owned();
+    });
+    refused(&|input| {
+        input.narration = Some("x\"\n  Assets:Cash  5 USD\n  Equity:Opening".to_owned());
+    });
+    // These are read, as another entry: a link that reads as a link and a
+    // tag, and an account whose end reads as a comment.
+    refused(&|input| input.links = vec!["invoice #paid".to_owned()]);
+    refused(&|input| input.postings[0].account = "Assets:Cash ;x".to_owned());
+}

@@ -75,6 +75,37 @@ pub fn keep_what_an_import_brings(transaction: &mut Transaction) -> usize {
     links - transaction.links.len()
 }
 
+/// The entry `input` and its own metadata describe, as the node writes an
+/// entry, for an import's part (017 unit 3); or why it can't be kept: it
+/// must read back as itself, which an entry with a name that is no account,
+/// or a currency that is none, doesn't. Its tags and links are kept in the
+/// order the node writes them, sorted; and a payee with no narration has an
+/// empty one, as the node writes and reads that.
+pub fn entry_as_text(input: TransactionInput, own: EntryMetadata) -> Result<String, ServiceError> {
+    let mut entry = LedgerService::own_transaction(input, own, Entered::default())?;
+    entry.tags.sort();
+    entry.links.sort();
+    if entry.payee.is_some() && entry.narration.is_none() {
+        entry.narration = Some(String::new());
+    }
+    let directive = Directive::Transaction(entry);
+    let written = crate::serialize::economic_canonical_serialize(&directive);
+    let unreadable = |why: String| ServiceError::InvalidInput {
+        message: format!("this entry can't be written as an entry: {why}"),
+    };
+    match crate::parse::parse_file(&written) {
+        Ok(read) if read == [directive] => Ok(written),
+        Ok(_) => Err(unreadable("it reads back as another".to_owned())),
+        Err(errors) => {
+            let first = errors.first();
+            Err(unreadable(first.map_or_else(
+                || "it can't be read back".to_owned(),
+                |error| error.message.clone(),
+            )))
+        }
+    }
+}
+
 /// `open` as an account to open, with the keys the node doesn't write.
 pub fn account_to_open(open: Open) -> AccountToOpen {
     let fields = open.metadata.into_iter();

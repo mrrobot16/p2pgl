@@ -345,12 +345,17 @@ impl ImportStore {
         Ok(self.write_whole(&path, bytes)?)
     }
 
+    /// What was said when `identifier` was begun.
+    pub(crate) fn begun(&self, identifier: &str) -> Result<Begun, ImportError> {
+        let begun = Self::read_whole(&self.path(identifier, "begun")?, MAXIMUM_BYTES);
+        let begun = begun.map_err(|_| ImportError::NoSuchImport)?;
+        Ok(serde_json::from_slice(&begun).map_err(std::io::Error::other)?)
+    }
+
     /// What was said when `identifier` was begun, and its parts joined in the order
     /// of their numbers.
     pub(crate) fn joined(&self, identifier: &str) -> Result<(Begun, Vec<u8>), ImportError> {
-        let begun = Self::read_whole(&self.path(identifier, "begun")?, MAXIMUM_BYTES);
-        let begun = begun.map_err(|_| ImportError::NoSuchImport)?;
-        let begun: Begun = serde_json::from_slice(&begun).map_err(std::io::Error::other)?;
+        let begun = self.begun(identifier)?;
         let mut joined = Vec::new();
         for (_, path) in self.parts(identifier) {
             joined.extend(Self::read_whole(&path, MAXIMUM_BYTES)?);

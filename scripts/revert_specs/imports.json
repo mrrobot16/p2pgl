@@ -631,5 +631,115 @@
         "a_refused_file_names_its_accounts_and_a_bank_link_is_left_off"
       ]
     ]
+  },
+  "IM-R48-text-taken-for-an-import-of-entries": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        (true, Some(text), None) => text,",
+    "new": "        (_, Some(text), None) => text,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_entries_the_web_application_read"
+      ]
+    ]
+  },
+  "IM-R49-entries-taken-for-a-beancount-file": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        (true, ..) => return Err(wrong(\"a part of a `bean` import is `text`, and only that\")),\n        (false, None, Some(entries)) => kept_of(entries)?,",
+    "new": "        (_, None, Some(entries)) => kept_of(entries)?,\n        (true, ..) => return Err(wrong(\"a part of a `bean` import is `text`, and only that\")),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_entries_the_web_application_read"
+      ]
+    ]
+  },
+  "IM-R50-a-bad-entry-left-out-and-the-rest-of-its-part-kept": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "            error.extend_with(|_, extension| extension.set(\"place\", place))\n        })?;",
+    "new": "            error.extend_with(|_, extension| extension.set(\"place\", place))\n        });\n        let written = written.unwrap_or_default();",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_entries_the_web_application_read"
+      ]
+    ]
+  },
+  "IM-R51-an-entry-that-doesnt-read-back-kept": {
+    "file": "crates/ledger/src/service/importing.rs",
+    "old": "        Ok(read) if read == [directive] => Ok(written),",
+    "new": "        Ok(read) if read == [directive] || !read.is_empty() => Ok(written),",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_the_web_application_read_is_kept_only_if_it_reads_back_as_itself"
+      ]
+    ]
+  },
+  "IM-R52-a-refused-parts-entry-not-said": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "            error.extend_with(|_, extension| extension.set(\"place\", place))\n        })?;",
+    "new": "            let _ = place;\n            error\n        })?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_entries_the_web_application_read"
+      ]
+    ]
+  },
+  "IM-R53-an-entry-the-app-read-given-a-line": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        let line = (begun.source == BEAN).then_some(line);",
+    "new": "        let line = Some(line);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_entries_the_web_application_read"
+      ]
+    ]
+  },
+  "IM-R54-no-limit-on-a-parts-entries": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    if entries.len() > MAXIMUM_ENTRIES_A_PART {",
+    "new": "    if false && entries.len() > MAXIMUM_ENTRIES_A_PART {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_entries_the_web_application_read"
+      ]
+    ]
+  },
+  "IM-R55-a-payee-with-no-narration-refused": {
+    "file": "crates/ledger/src/service/importing.rs",
+    "old": "    if entry.payee.is_some() && entry.narration.is_none() {",
+    "new": "    if false && entry.payee.is_some() && entry.narration.is_none() {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_entry_the_web_application_read_is_kept_only_if_it_reads_back_as_itself"
+      ]
+    ]
   }
 }

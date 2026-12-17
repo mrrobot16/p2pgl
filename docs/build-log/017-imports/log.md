@@ -152,3 +152,39 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** none.
 - **Also in this commit:** unit 2's hash.
 - **Commit:** 5d46614 (on 27b0939)
+
+## 2026-12-17 — Unit 3: entries the app read
+
+- **What changed:** `beginImport` takes `quickbooks-journal` and
+  `quickbooks-transactions`, and `addToImport` their parts as `entries`
+  (`plan.md`, *Unit 3*). A part is kept as the node writes entries, so
+  from `finishImport` on it is unit 2's list. Files:
+  `crates/ledger/src/service/importing.rs` (`entry_as_text`),
+  `crates/gl-node/src/graphql/imports.rs` (`kept_of`, `add_to_import`),
+  `import_store.rs` (`begun`), `mutation.rs`, `import_tests.rs`; README,
+  CHANGELOG, the schema, curl and Insomnia.
+- **Gate:** passed, 2,030 tests. The upgrade rehearsal from 0.10.0
+  (`shipped_binary`, `an_upgrade`) passed.
+- **Revert checks:** `scripts/revert_specs/imports.json` — 54 of 54 bite;
+  the eight new ones are IM-R48 to IM-R55.
+- **Review:** an independent read looked for a way to put more than the
+  entry sent into the kept text (a second entry, an `open`, a key of the
+  node's) and found none: every string is written quoted on one line and
+  must read back as itself. It found, and these are mended:
+  - An entry with a payee and no narration was refused: the node writes
+    that with an empty narration and reads it back so. A QuickBooks row
+    with a name and no memo is such an entry (IM-R55).
+  - IM-R51 couldn't fail: the test's refused entries all failed to be read
+    at all. The test now has two that are read, as another entry.
+  - A bad flag answers `INVALID_FLAG`, not `INVALID_INPUT`: said.
+  - A line that couldn't be read would have had a line number for an
+    import of entries, where it means nothing: left off.
+- **Known and left:** the same entries sent as `quickbooks-journal` and as
+  `quickbooks-transactions` are two imports; the second's entries are
+  skipped once the first's are approved.
+- **Departures from the plan:** an entry's tags and links are kept sorted,
+  as the node writes them: found when an entry with two links didn't read
+  back as sent. A payee with no narration is kept with an empty one, for
+  the same reason (the review).
+- **Also in this commit:** the hash of 011's unit 28.
+- **Commit:**

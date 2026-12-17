@@ -2253,6 +2253,31 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_import_add_entries",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Import: add a part of entries",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"AddEntriesToImport\",\"query\":\"mutation AddEntriesToImport($id: String!, $part: Int!, $entries: [TransactionInput!]) { addToImport(id: $id, part: $part, entries: $entries) }\",\"variables\":{\"id\":\"YOUR_IMPORT_ID_HERE\",\"part\":0,\"entries\":[{\"date\":\"2026-02-01\",\"payee\":\"Corner Shop\",\"narration\":\"Lunch\",\"postings\":[{\"account\":\"Expenses:Food\",\"amount\":{\"number\":\"12.50\",\"currency\":\"USD\"}},{\"account\":\"Assets:Bank:Checking\"}]}]}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_import_approve",
       "_type": "request",
       "parentId": "fld_entries",

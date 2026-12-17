@@ -1487,21 +1487,33 @@ type MutationRoot {
 	"""
 	Begin an import (017 unit 2): a file whose transactions are to be
 	looked at before they reach the books. `source` says what kind of file:
-	`bean`, a Beancount file, which the node reads. The answer is the
-	import's id, for `addToImport` and `finishImport`. An import begun and
+	`bean`, a Beancount file, which the node reads; or
+	`quickbooks-journal` or `quickbooks-transactions`, a QuickBooks
+	Online export the app has read, sent as entries (017 unit 3). The
+	answer is the import's id, for `addToImport` and `finishImport`. An
+	import begun and
 	not finished is dropped after a day, or at once with `discardImport`;
 	at most 10 are being sent at a time. A write key.
 	"""
 	beginImport(name: String!, source: String!): String!
 	"""
-	Send a part of an import's file (017 unit 2). The parts are joined in
-	the order of their numbers, exactly as sent, so a cut may fall
-	anywhere, in the middle of a line too. A part sent again under its
-	number replaces the one before, so a retry is safe. At most 1,000
-	parts and 32 MiB in all; a request is at most 2 MiB. `NO_SUCH_IMPORT`:
-	never begun, finished already, or dropped. A write key.
+	Send a part of an import (017 units 2 and 3). A `bean` import's part
+	is `text`: the parts are joined in the order of their numbers,
+	exactly as sent, so a cut may fall anywhere, in the middle of a line
+	too. A part of an import the app read (`quickbooks-journal`,
+	`quickbooks-transactions`) is `entries`, each as `appendTransaction`
+	takes one, at most 5,000: they follow one another in the order of
+	the parts' numbers. An entry a client may not send, or with a name
+	that is no account or currency, refuses the whole part
+	(`INVALID_INPUT`, or `INVALID_FLAG`, with the entry's `place` in the
+	part beside the code), as does the wrong kind of part for the
+	import. A part sent
+	again under its number replaces the one before, so a retry is safe.
+	At most 1,000 parts and 32 MiB in all; a request is at most 2 MiB.
+	`NO_SUCH_IMPORT`: never begun, finished already, or dropped. A write
+	key.
 	"""
-	addToImport(id: String!, part: Int!, text: String!): Boolean!
+	addToImport(id: String!, part: Int!, text: String, entries: [TransactionInput!]): Boolean!
 	"""
 	Read an import's file and stage it (017 unit 2): nothing is written to
 	the books. Its transactions and the accounts it opens are taken; its
@@ -2315,7 +2327,8 @@ type StagedEntry {
 	"""
 	place: Int!
 	"""
-	The line it starts on in the file sent, from 1.
+	The line it starts on in the file sent, from 1; null for an entry
+	the app read (017 unit 3).
 	"""
 	line: Int
 	state: StagedState!
@@ -2349,7 +2362,8 @@ type StagedImport {
 	"""
 	name: String!
 	"""
-	The kind of file: `bean`.
+	The kind of file: `bean`, `quickbooks-journal` or
+	`quickbooks-transactions`.
 	"""
 	source: String!
 	"""

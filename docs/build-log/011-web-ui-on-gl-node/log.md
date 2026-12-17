@@ -2289,4 +2289,4 @@ to commit. The commit hash is filled in once the maintainer has committed.
   upgrade rehearsal from 0.10.0.
 - **Also in this commit:** the hash of 017's unit 2b, and in 017's plan
   what the UI asked to ship together.
-- **Commit:**
+- **Commit:** 9d958ec (on 5d46614)

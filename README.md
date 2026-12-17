@@ -3249,6 +3249,45 @@ mutation { discardImport(id: "…", entries: [7]) { waiting } }
   `entries` the whole import, one still being sent too. Nothing is written,
   and what was approved stays in the books.
 
+#### Entries the app read: QuickBooks Online's exports
+
+QuickBooks' *Journal* and *Transaction List* exports are read by the web
+app, which knows their columns and maps their account names to the books'.
+It sends entries, not a file, through the same calls and the same list
+(017 unit 3):
+
+```graphql
+mutation { beginImport(name: "journal.csv", source: "quickbooks-journal") }
+mutation($entries: [TransactionInput!]) {
+  addToImport(id: "…", part: 0, entries: $entries) }
+mutation { finishImport(id: "…") { refusedTotal refused { place code message }
+    notOpenTotal notOpen { account openedOn firstDate }
+    import { id source waiting approved skipped } } }
+```
+
+- **`source`** is `quickbooks-journal` or `quickbooks-transactions`. A part
+  of such an import is `entries`, each as `appendTransaction` takes one, at
+  most 5,000 a part; a `bean` import's part is `text`. The wrong one, both
+  or neither is `INVALID_INPUT`.
+- **A part is checked on the way in:** each entry's flag and keys as any
+  client write (`ui-` keys only), and that it can be written as an entry
+  at all: one with a name that is no account or no currency can't. One bad
+  entry refuses the whole part, `INVALID_INPUT` (`INVALID_FLAG` for a
+  flag), with the entry's `place` in the part beside the code, and nothing
+  of the part is kept.
+- **The entries follow one another** in the order of the parts' numbers.
+  The same entries in the same order are the same import however the
+  parts were cut, so the retry rule above holds.
+- **From `finishImport` on it is the list above:** judged whole against the
+  books, an entry they have skipped, a bank feed's link left off, 50,000
+  entries at most, approved in batches and undone as one. An entry has its
+  `place` and no `line`, in the list and in a refusal. Its tags and links
+  are kept sorted, as the node writes them, and a payee with no narration
+  has an empty one.
+- **No accounts come with the entries.** Import the chart first (*Open Many
+  Accounts in One Call*); `notOpen` lists what is missing or opened too
+  late.
+
 ### Downloading the books as a Beancount file
 
 `GET /ledgers/<name>/ledger.bean` answers a company's books as a clean

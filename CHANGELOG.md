@@ -44,6 +44,12 @@ commands), so `--binary` alone leaves the old command in place.
   can show the project on the expense's line without a second request.
   Worked out only for a request that asks for it; a page with more than
   100,000 of them in all is refused (`TOO_MANY_LINES`). README, *Register*.
+- **Importing entries the app read** (017 unit 3): `beginImport` takes two
+  more sources, `quickbooks-journal` and `quickbooks-transactions`, and
+  `addToImport` takes their parts as `entries`, each as `appendTransaction`
+  takes one, at most 5,000 a part. They go through the same review list:
+  staged whole, an entry the books have skipped, approved as batches.
+  README, *Entries the app read*.
 - **Importing a Beancount file through a review list** (017 unit 2):
   `beginImport`, `addToImport` and `finishImport` send a `.bean` file in
   parts; the node reads it and stages its transactions and the accounts it

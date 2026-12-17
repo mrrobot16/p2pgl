@@ -22,7 +22,9 @@ use sha2::{Digest, Sha256};
 
 use super::batches::{said, RefusedChange};
 use super::broadcast::TransactionBroadcast;
-use super::mutation::{entered_by, gossip_after_unlock, now_in_utc, service_error_to_graphql};
+use super::mutation::{
+    entered_by, entry_from, gossip_after_unlock, now_in_utc, service_error_to_graphql,
+};
 use super::query::{
     clamp_journal_limit, clamp_journal_offset, posting_to_graphql, shown_metadata,
     transaction_to_graphql,
@@ -50,8 +52,16 @@ const MAXIMUM_NOT_OPEN: usize = 500;
 /// What `leftOut` calls the links of a bank feed left off a file's entries.
 const BANK_LINKS_LEFT_OUT: &str = "plaid-link";
 
-/// The kinds of file an import takes.
-const SOURCES: [&str; 1] = ["bean"];
+/// A Beancount file, which the node reads: its parts are text.
+const BEAN: &str = "bean";
+
+/// The kinds of file an import takes: a Beancount file, and QuickBooks'
+/// *Journal* and *Transaction List* exports, which the web app reads and
+/// sends as entries.
+const SOURCES: [&str; 3] = [BEAN, "quickbooks-journal", "quickbooks-transactions"];
+
+/// The most entries one part of an import holds.
+const MAXIMUM_ENTRIES_A_PART: usize = 5_000;
 
 /// Where an entry of an import stands.
 #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +99,8 @@ pub struct ShownEntry {
     /// Its place in the import, from 0: what `approveImport` and
     /// `discardImport` take.
     pub place: i32,
-    /// The line it starts on in the file sent, from 1.
+    /// The line it starts on in the file sent, from 1; null for an entry
+    /// the app read (017 unit 3).
     pub line: Option<i32>,
     pub state: StagedState,
     /// `APPROVED`: the entry it wrote, as it is now. `SKIPPED`: the entry
@@ -125,7 +136,8 @@ pub struct StagedImport {
     pub identifier: String,
     /// The file's name, as `beginImport` was told.
     pub name: String,
-    /// The kind of file: `bean`.
+    /// The kind of file: `bean`, `quickbooks-journal` or
+    /// `quickbooks-transactions`.
     pub source: String,
     /// The user id of who sent it; null: a node's operator key.
     pub by: Option<String>,
@@ -441,12 +453,42 @@ pub(super) async fn begin_import(
     Ok(identifier)
 }
 
+/// `entries`, a part of an import the app read, as the text kept of it: each
+/// as the node writes an entry, one after another. An entry that a client
+/// may not send, or that doesn't read back as itself, refuses them all,
+/// saying which it is (`place`, beside the code).
+fn kept_of(entries: Vec<super::inputs::TransactionInput>) -> Result<String> {
+    if entries.len() > MAXIMUM_ENTRIES_A_PART {
+        return Err(service_error_to_graphql(ServiceError::InvalidInput {
+            message: format!(
+                "a part is at most {MAXIMUM_ENTRIES_A_PART} entries; this one has {}",
+                entries.len()
+            ),
+        }));
+    }
+    let mut kept = String::new();
+    for (place, entry) in entries.into_iter().enumerate() {
+        let written = entry_from(entry).and_then(|(input, own)| {
+            ledger::service::entry_as_text(input, own).map_err(service_error_to_graphql)
+        });
+        let written = written.map_err(|mut error| {
+            error.message = format!("entry {place} of the part: {}", error.message);
+            let place = i32::try_from(place).unwrap_or(i32::MAX);
+            error.extend_with(|_, extension| extension.set("place", place))
+        })?;
+        kept.push_str(&written);
+        kept.push('\n');
+    }
+    Ok(kept)
+}
+
 /// `addToImport`.
 pub(super) async fn add_to_import(
     context: &Context<'_>,
     identifier: &str,
     part: i32,
-    text: &str,
+    text: Option<String>,
+    entries: Option<Vec<super::inputs::TransactionInput>>,
 ) -> Result<bool> {
     let store = store_of(context).await?;
     let part = u32::try_from(part).map_err(|_| {
@@ -454,8 +496,19 @@ pub(super) async fn add_to_import(
             message: "a part's number is not below 0".to_owned(),
         })
     })?;
+    let begun = store.begun(identifier).map_err(failed)?;
+    let wrong = |message: &str| {
+        let message = message.to_owned();
+        service_error_to_graphql(ServiceError::InvalidInput { message })
+    };
+    let kept = match (begun.source == BEAN, text, entries) {
+        (true, Some(text), None) => text,
+        (true, ..) => return Err(wrong("a part of a `bean` import is `text`, and only that")),
+        (false, None, Some(entries)) => kept_of(entries)?,
+        (false, ..) => return Err(wrong("a part of this import is `entries`, and only that")),
+    };
     store
-        .add_part(identifier, part, text.as_bytes())
+        .add_part(identifier, part, kept.as_bytes())
         .map_err(failed)?;
     Ok(true)
 }
@@ -532,9 +585,11 @@ pub(super) async fn finish_import(
     }
     if file.error_total > 0 {
         store.drop_begun(identifier);
+        // A line of the kept text means nothing to an app that sent entries.
+        let with_lines = begun.source == BEAN;
         let refused = file.errors.into_iter().map(|error| RefusedLine {
             place: None,
-            line: i32::try_from(error.line).ok(),
+            line: i32::try_from(error.line).ok().filter(|_| with_lines),
             code: "PARSE_ERROR".to_owned(),
             message: error.message,
         });
@@ -557,18 +612,20 @@ pub(super) async fn finish_import(
     // feed were left off its entries.
     let mut first_dates: BTreeMap<String, chrono::NaiveDate> = BTreeMap::new();
     let mut links_left_off = 0;
-    let mut refuse = |place: usize, line: usize, code: &str, message: String| {
+    let mut refuse = |place: usize, line: Option<usize>, code: &str, message: String| {
         unfit_total += 1;
         if unfit.len() < MAXIMUM_REFUSALS {
             unfit.push(RefusedLine {
                 place: i32::try_from(place).ok(),
-                line: i32::try_from(line).ok(),
+                line: line.and_then(|line| i32::try_from(line).ok()),
                 code: code.to_owned(),
                 message,
             });
         }
     };
     for (place, (line, mut entry)) in file.entries.into_iter().enumerate() {
+        // Entries the app read came from no line of a file.
+        let line = (begun.source == BEAN).then_some(line);
         // A node's own file has every old version and reversal as entries:
         // entered as plain ones, they would be counted twice.
         if let Some(key) = correction_key_of(&entry) {
@@ -599,7 +656,7 @@ pub(super) async fn finish_import(
             continue;
         };
         entries.push(StagedEntry {
-            line: Some(line),
+            line,
             date: entry.date,
             offset: kept.len() as u64,
             length: u32::try_from(written.len()).unwrap_or(u32::MAX),

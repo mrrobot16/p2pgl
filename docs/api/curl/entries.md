@@ -368,6 +368,33 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Import entries the app read (QuickBooks Online's exports)
+
+`source` is `quickbooks-journal` or `quickbooks-transactions`; a part is
+`entries`, at most 5,000, each as `appendTransaction` takes one. Finish,
+list and approve as for a Beancount file.
+
+```bash
+ID=$(curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d '{"query":"mutation { beginImport(name: \"journal.csv\", source: \"quickbooks-journal\") }"}' \
+  | jq -r .data.beginImport)
+
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<JSON | jq .
+{
+  "query": "mutation(\$id: String!, \$entries: [TransactionInput!]) { addToImport(id: \$id, part: 0, entries: \$entries) }",
+  "variables": { "id": "$ID", "entries": [
+    { "date": "2026-02-01", "payee": "Corner Shop", "narration": "Lunch", "postings": [
+      { "account": "Expenses:Food", "amount": { "number": "12.50", "currency": "USD" } },
+      { "account": "Assets:Bank:Checking" } ] } ] }
+}
+JSON
+```
+
 ## Approve an import's entries
 
 With no `entries`, the first 2,000 still waiting, by date; call again until

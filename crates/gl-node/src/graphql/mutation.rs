@@ -207,8 +207,11 @@ impl MutationRoot {
 
     /// Begin an import (017 unit 2): a file whose transactions are to be
     /// looked at before they reach the books. `source` says what kind of file:
-    /// `bean`, a Beancount file, which the node reads. The answer is the
-    /// import's id, for `addToImport` and `finishImport`. An import begun and
+    /// `bean`, a Beancount file, which the node reads; or
+    /// `quickbooks-journal` or `quickbooks-transactions`, a QuickBooks
+    /// Online export the app has read, sent as entries (017 unit 3). The
+    /// answer is the import's id, for `addToImport` and `finishImport`. An
+    /// import begun and
     /// not finished is dropped after a day, or at once with `discardImport`;
     /// at most 10 are being sent at a time. A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
@@ -221,21 +224,31 @@ impl MutationRoot {
         super::imports::begin_import(context, name, source).await
     }
 
-    /// Send a part of an import's file (017 unit 2). The parts are joined in
-    /// the order of their numbers, exactly as sent, so a cut may fall
-    /// anywhere, in the middle of a line too. A part sent again under its
-    /// number replaces the one before, so a retry is safe. At most 1,000
-    /// parts and 32 MiB in all; a request is at most 2 MiB. `NO_SUCH_IMPORT`:
-    /// never begun, finished already, or dropped. A write key.
+    /// Send a part of an import (017 units 2 and 3). A `bean` import's part
+    /// is `text`: the parts are joined in the order of their numbers,
+    /// exactly as sent, so a cut may fall anywhere, in the middle of a line
+    /// too. A part of an import the app read (`quickbooks-journal`,
+    /// `quickbooks-transactions`) is `entries`, each as `appendTransaction`
+    /// takes one, at most 5,000: they follow one another in the order of
+    /// the parts' numbers. An entry a client may not send, or with a name
+    /// that is no account or currency, refuses the whole part
+    /// (`INVALID_INPUT`, or `INVALID_FLAG`, with the entry's `place` in the
+    /// part beside the code), as does the wrong kind of part for the
+    /// import. A part sent
+    /// again under its number replaces the one before, so a retry is safe.
+    /// At most 1,000 parts and 32 MiB in all; a request is at most 2 MiB.
+    /// `NO_SUCH_IMPORT`: never begun, finished already, or dropped. A write
+    /// key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn add_to_import(
         &self,
         context: &Context<'_>,
         #[graphql(name = "id")] identifier: String,
         part: i32,
-        text: String,
+        text: Option<String>,
+        entries: Option<Vec<inputs::TransactionInput>>,
     ) -> Result<bool> {
-        super::imports::add_to_import(context, &identifier, part, &text).await
+        super::imports::add_to_import(context, &identifier, part, text, entries).await
     }
 
     /// Read an import's file and stage it (017 unit 2): nothing is written to

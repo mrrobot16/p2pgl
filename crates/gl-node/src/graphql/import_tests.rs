@@ -599,3 +599,172 @@ async fn a_refused_file_names_its_accounts_and_a_bank_link_is_left_off() {
     let voided = json!({ "ok": true, "code": null });
     assert_eq!(body["data"]["voidTransactions"][0], voided, "{body}");
 }
+
+/// 017 unit 3: a bookkeeper imports entries the app read from a QuickBooks
+/// export. They are sent in parts, as entries, in any order, and follow one
+/// another by the parts' numbers. A part with an entry a client may not
+/// send, or one with a name that is no account, is refused whole, saying
+/// which entry; so is text for such an import, and entries for a Beancount
+/// file. Finished, they are in unit 2's list: with their places and no
+/// lines, the one the books have skipped, a bank feed's link left off. The
+/// same entries cut into other parts are the same import. An entry on an
+/// account not open refuses the import, with its place and the account.
+/// Approved, they are entered by who approves.
+///
+/// Bug-catch: IM-R48 (text taken for an import of entries), IM-R49 (entries
+/// taken for a Beancount file), IM-R50 (a bad entry left out and the rest
+/// of its part kept), IM-R52 (a refused part's entry not said), IM-R53 (an
+/// entry the app read given a line), IM-R54 (no limit on a part's entries).
+#[tokio::test]
+async fn a_bookkeeper_imports_entries_the_web_application_read() {
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in ["Assets:Bank", "Expenses:Food"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let grant = "mutation { grantAccess(name: \"Ana\", role: WRITE) { key } }";
+    let body = send_as(&node, OPERATOR, grant, json!({})).await;
+    let ana = body["data"]["grantAccess"]["key"].as_str().expect("a key");
+    let entry = |date: &str, narration: &str, number: &str, account: &str| {
+        json!({ "date": date, "narration": narration, "postings": [
+            { "account": account, "amount": { "number": number, "currency": "USD" } },
+            { "account": "Assets:Bank" } ] })
+    };
+    let lunch = entry("2026-02-01", "Lunch", "12.50", "Expenses:Food");
+    let held = entry("2026-01-15", "Held", "5.00", "Expenses:Food");
+    let append =
+        "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }";
+    let body = send_as(&node, OPERATOR, append, json!({ "input": held })).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let mut dinner = entry("2026-02-03", "Dinner", "20.00", "Expenses:Food");
+    dinner["payee"] = json!("Chez \"Nous\"");
+    dinner["links"] = json!(["plaid-abc123", "invoice-7"]);
+    dinner["metadata"] = json!([{ "key": "ui-id", "value": "d1" }]);
+    dinner["postings"][0]["metadata"] = json!([{ "key": "ui-dim-project", "value": "P-1" }]);
+
+    let begin =
+        "mutation($source: String!) { beginImport(name: \"journal.csv\", source: $source) }";
+    let begun = async |source: &str| {
+        let body = send_as(&node, ana, begin, json!({ "source": source })).await;
+        let identifier = body["data"]["beginImport"].as_str();
+        identifier.unwrap_or_else(|| panic!("{body}")).to_owned()
+    };
+    let add = "mutation($id: String!, $part: Int!, $text: String, $entries: [TransactionInput!]) \
+        { addToImport(id: $id, part: $part, text: $text, entries: $entries) }";
+    let added = async |identifier: &str, part: i32, entries: Value| {
+        let sent = json!({ "id": identifier, "part": part, "entries": entries });
+        send_as(&node, ana, add, sent).await
+    };
+    let refused = |body: &Value| {
+        let extensions = &body["errors"][0]["extensions"];
+        json!([extensions["code"], extensions["place"]])
+    };
+    let finish = format!(
+        "mutation($id: String!) {{ finishImport(id: $id) {{ alreadyExisted refusedTotal \
+         refused {{ place line code }} notOpen {{ account openedOn firstDate }} \
+         import {{ {IMPORT} }} }} }}"
+    );
+
+    let identifier = begun("quickbooks-journal").await;
+    // The wrong kind of part, either way; and a part with an entry no
+    // client may send, or one no entry can be: nothing of it is kept.
+    let text = json!({ "id": identifier, "part": 0, "text": "2026-02-01 * \"Lunch\"\n" });
+    let body = send_as(&node, ana, add, text).await;
+    assert_eq!(refused(&body), json!(["INVALID_INPUT", null]), "{body}");
+    let bean = begun("bean").await;
+    let body = added(&bean, 0, json!([lunch])).await;
+    assert_eq!(refused(&body), json!(["INVALID_INPUT", null]), "{body}");
+    let mut keyed = lunch.clone();
+    keyed["metadata"] = json!([{ "key": "reverses-txid", "value": "ab" }]);
+    let body = added(&identifier, 0, json!([lunch, keyed])).await;
+    assert_eq!(refused(&body), json!(["INVALID_INPUT", 1]), "{body}");
+    let nowhere = entry("2026-02-02", "Nowhere", "1.00", "not an account");
+    let body = added(&identifier, 0, json!([lunch, lunch, nowhere])).await;
+    assert_eq!(refused(&body), json!(["INVALID_INPUT", 2]), "{body}");
+    let too_many = vec![lunch.clone(); 5_001];
+    let body = added(&identifier, 0, json!(too_many)).await;
+    assert_eq!(refused(&body), json!(["INVALID_INPUT", null]), "{body}");
+
+    // Two parts, the second first; one sent again.
+    for (part, entries) in [
+        (1, json!([dinner])),
+        (0, json!([dinner])),
+        (0, json!([lunch, held])),
+    ] {
+        let body = added(&identifier, part, entries).await;
+        assert_eq!(body["data"]["addToImport"], true, "{body}");
+    }
+    let body = send_as(&node, ana, &finish, json!({ "id": identifier })).await;
+    let staged = &body["data"]["finishImport"];
+    assert_eq!(staged["refused"], json!([]), "{body}");
+    let import = &staged["import"];
+    assert_eq!(import["source"], "quickbooks-journal", "{body}");
+    let counts = |import: &Value| json!([import["waiting"], import["approved"], import["skipped"]]);
+    assert_eq!(counts(import), json!([2, 0, 1]), "{body}");
+    let links = json!([{ "kind": "plaid-link", "count": 1 }]);
+    assert_eq!(import["leftOut"], links, "{body}");
+
+    let listed = "query($id: String!) { stagedImport(id: $id) { entries(state: WAITING) \
+        { entries { place line entry { date payee narration links \
+        metadata { key value } postings { account amount { number } metadata { key value } } \
+        } } } } }";
+    let body = send_as(&node, ana, listed, json!({ "id": identifier })).await;
+    let waiting = &body["data"]["stagedImport"]["entries"]["entries"];
+    assert_eq!(
+        json!([
+            waiting[0]["place"],
+            waiting[0]["line"],
+            waiting[0]["entry"]["narration"]
+        ]),
+        json!([0, null, "Lunch"]),
+        "{body}"
+    );
+    let as_sent = json!({ "place": 2, "line": null, "entry": {
+        "date": "2026-02-03", "payee": "Chez \"Nous\"", "narration": "Dinner",
+        "links": ["invoice-7"], "metadata": [{ "key": "ui-id", "value": "d1" }],
+        "postings": [
+            { "account": "Expenses:Food", "amount": { "number": "20.00" },
+              "metadata": [{ "key": "ui-dim-project", "value": "P-1" }] },
+            { "account": "Assets:Bank", "amount": { "number": "-20.00" }, "metadata": [] },
+        ] } });
+    assert_eq!(waiting[1], as_sent, "{body}");
+
+    // The same entries, cut into other parts: the same import.
+    let again = begun("quickbooks-journal").await;
+    for (part, entries) in [(0, json!([lunch])), (5, json!([held, dinner]))] {
+        let body = added(&again, part, entries).await;
+        assert_eq!(body["data"]["addToImport"], true, "{body}");
+    }
+    let body = send_as(&node, ana, &finish, json!({ "id": again })).await;
+    let same = &body["data"]["finishImport"];
+    assert_eq!(same["alreadyExisted"], true, "{body}");
+    assert_eq!(same["import"]["id"], identifier.as_str(), "{body}");
+
+    // An account not open: the entry's place, no line, and the account.
+    let other = begun("quickbooks-transactions").await;
+    let travel = entry("2026-02-05", "Train", "20.00", "Expenses:Travel");
+    let body = added(&other, 0, json!([lunch, travel])).await;
+    assert_eq!(body["data"]["addToImport"], true, "{body}");
+    let body = send_as(&node, ana, &finish, json!({ "id": other })).await;
+    let refusal = &body["data"]["finishImport"];
+    let place = json!([{ "place": 1, "line": null, "code": "ACCOUNT_NOT_OPEN" }]);
+    assert_eq!(refusal["refused"], place, "{body}");
+    let not_open = json!([{ "account": "Expenses:Travel", "openedOn": null,
+        "firstDate": "2026-02-05" }]);
+    assert_eq!(refusal["notOpen"], not_open, "{body}");
+
+    // Approved: in the books, entered by who approves.
+    let approve = "mutation($id: String!) { approveImport(id: $id) { batchId entered \
+        refused { code } import { waiting approved skipped } } }";
+    let body = send_as(&node, ana, approve, json!({ "id": identifier })).await;
+    let approval = &body["data"]["approveImport"];
+    assert_eq!(approval["entered"], 2, "{body}");
+    assert_eq!(counts(&approval["import"]), json!([0, 2, 1]), "{body}");
+    let batch = "query($id: String!) { transactionBatch(id: $id) { byName changeCount } }";
+    let sent = json!({ "id": approval["batchId"] });
+    let body = send_as(&node, ana, batch, sent).await;
+    let entered = json!({ "byName": "Ana", "changeCount": 2 });
+    assert_eq!(body["data"]["transactionBatch"], entered, "{body}");
+    assert_eq!(food_and_travel(&node).await, json!(["37.50", null]));
+}
