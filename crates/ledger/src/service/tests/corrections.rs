@@ -2025,3 +2025,106 @@ fn a_batch_enters_new_entries_and_its_undo_deletes_them() {
     assert_eq!(evens.written.len(), 2);
     remove_ledger_and_journal(&path);
 }
+
+// ── 017 unit 2: an import's accounts and entries ─────────────────────────────
+
+fn import(
+    service: &mut LedgerService,
+    accounts: Vec<AccountToOpen>,
+    entries: Vec<TransactionInput>,
+    stages: bool,
+) -> BatchOutcome {
+    let fits = &mut |_: &[Directive]| Ok(());
+    let writer = ChangeWriter {
+        batch: Some(FIRST_BATCH),
+        ..writer(fits)
+    };
+    let accounts = ImportedAccounts {
+        accounts,
+        sign: &|_, _, _| None,
+    };
+    let entries = entries.into_iter();
+    let entries = entries.map(|entry| (entry, EntryMetadata::default()));
+    let outcome = service.import_staged(accounts, entries.collect(), writer, stages);
+    service.persist_or_reload().expect("commits");
+    outcome.expect("judged")
+}
+
+/// An import's entries are judged with the accounts it opens open, and
+/// written with them, the opens first: all or none. Judged only, nothing is
+/// written, and each entry's txid is the one it then gets. With an entry
+/// refused, neither it nor an account is written. An account the books have
+/// is not opened again, and one named twice is opened once, as first named.
+/// A record of a correction is no entry to enter.
+///
+/// Bug-catch: IM-R22 (an import's entries judged without its accounts),
+/// IM-R23 (an account opened though an entry was refused), IM-R24 (an
+/// account named twice stops the import), IM-R25 (judging an import writes
+/// it), IM-R26 (a correction's record not told from an entry).
+#[test]
+fn an_import_opens_its_accounts_with_its_entries_or_writes_nothing() {
+    let (mut service, path) = setup_with_accounts();
+    let travel = |day: u32| AccountToOpen {
+        name: "Expenses:Travel".to_owned(),
+        date: make_date(2024, 1, day),
+        currencies: Vec::new(),
+        fields: Metadata::new(),
+        entries: Vec::new(),
+    };
+    let cash = AccountToOpen {
+        name: "Assets:Cash".to_owned(),
+        ..travel(1)
+    };
+    let to = |account: &str| {
+        let mut entry = cash_entry(make_date(2024, 1, 15), "Train", dec!(-20));
+        entry.postings[1].account = account.to_owned();
+        entry
+    };
+    let held = service.dag().length();
+    let opened = |service: &LedgerService| {
+        let accounts = service.accounts();
+        accounts.first_opening("Expenses:Travel").map(|open| open.0)
+    };
+
+    let judged = import(
+        &mut service,
+        vec![travel(10)],
+        vec![to("Expenses:Travel")],
+        false,
+    );
+    assert!(judged.refused.is_empty(), "{judged:?}");
+    assert!(judged.written.is_empty(), "{judged:?}");
+    assert_eq!(judged.entered.len(), 1);
+    assert_eq!((service.dag().length(), opened(&service)), (held, None));
+
+    let entries = vec![to("Expenses:Travel"), to("Expenses:Nowhere")];
+    let refused = import(&mut service, vec![travel(10)], entries, true);
+    assert_eq!(refusals(&refused), [(Some(1), "ACCOUNT_NOT_OPEN")]);
+    assert_eq!((service.dag().length(), opened(&service)), (held, None));
+    // Without its account an entry of the import is refused too.
+    let alone = import(&mut service, Vec::new(), vec![to("Expenses:Travel")], true);
+    assert_eq!(refusals(&alone), [(Some(0), "ACCOUNT_NOT_OPEN")]);
+
+    let accounts = vec![travel(10), cash, travel(12)];
+    let made = import(&mut service, accounts, vec![to("Expenses:Travel")], true);
+    assert!(made.refused.is_empty(), "{made:?}");
+    assert_eq!(made.written.len(), 2);
+    assert_eq!(made.entered, judged.entered);
+    assert_eq!(made.written[1], made.entered[0].1);
+    assert!(matches!(
+        service.get_directive(&made.written[0]),
+        Some(Directive::Open(_))
+    ));
+    let on = Some(make_date(2024, 1, 10));
+    assert_eq!((service.dag().length(), opened(&service)), (held + 2, on));
+
+    let mut plain = record(&service, &made.entered[0].1);
+    plain.metadata.remove(BATCH);
+    assert_eq!(correction_key_of(&plain), None);
+    for key in NODE_KEYS {
+        let mut corrected = plain.clone();
+        corrected.metadata.insert(key.to_owned(), "x".to_owned());
+        assert_eq!(correction_key_of(&corrected), Some(key));
+    }
+    remove_ledger_and_journal(&path);
+}

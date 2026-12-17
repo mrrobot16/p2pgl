@@ -259,7 +259,7 @@ enum Prepared {
 }
 
 /// What a refusal says of an edit: its date and accounts, for `notOpen`.
-type Dated = Option<(chrono::NaiveDate, Vec<String>)>;
+pub(super) type Dated = Option<(chrono::NaiveDate, Vec<String>)>;
 
 /// `changeTransactions`.
 pub(super) async fn change_transactions(
@@ -587,7 +587,7 @@ fn malformed(
 
 /// The ledger's refusal as the API says it: of the change at `place`, or of
 /// the batch as a whole.
-fn said(
+pub(super) fn said(
     service: &LedgerService,
     place: Option<usize>,
     identifiers: &[String],

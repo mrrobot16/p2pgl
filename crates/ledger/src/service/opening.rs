@@ -248,7 +248,7 @@ impl LedgerService {
     /// The `open` this call would write for `account`, checked as
     /// [`Self::open_account_staged_by`] checks one, with no envelope; none
     /// for a name the books have already, open or closed.
-    fn open_as_it_would_be(
+    pub(super) fn open_as_it_would_be(
         &self,
         account: &AccountToOpen,
         entered_by: Option<&str>,

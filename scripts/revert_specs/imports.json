@@ -1,0 +1,551 @@
+{
+  "IM-R1-a-balance-assertion-imported": {
+    "file": "crates/ledger/src/import.rs",
+    "old": "second.filter(|word| LEFT_OUT_DATED.contains(word))",
+    "new": "second.filter(|word| false && LEFT_OUT_DATED.contains(word))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_file_is_read_for_its_entries_and_opens"
+      ]
+    ]
+  },
+  "IM-R2-an-errors-line-counted-within-its-block": {
+    "file": "crates/ledger/src/import.rs",
+    "old": "line: error.line + at,",
+    "new": "line: error.line,",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_file_is_read_for_its_entries_and_opens"
+      ]
+    ]
+  },
+  "IM-R3-an-option-line-refuses-the-file": {
+    "file": "crates/ledger/src/import.rs",
+    "old": "Some(first).filter(|word| LEFT_OUT_UNDATED.contains(word))",
+    "new": "Some(first).filter(|word| false && LEFT_OUT_UNDATED.contains(word))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_file_is_read_for_its_entries_and_opens"
+      ]
+    ]
+  },
+  "IM-R4-parts-joined-out-of-order": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "parts.sort_unstable_by_key(|(number, _)| *number);",
+    "new": "parts.sort_unstable_by_key(|(number, _)| std::cmp::Reverse(*number));",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_is_kept_in_parts_and_then_by_its_entries"
+      ]
+    ]
+  },
+  "IM-R6-an-id-used-as-a-path": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "        if !is_identifier(identifier) {",
+    "new": "        if false && !is_identifier(identifier) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_is_kept_in_parts_and_then_by_its_entries"
+      ]
+    ]
+  },
+  "IM-R7-no-limit-on-an-imports-size": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "if held + bytes.len() as u64 > MAXIMUM_BYTES {",
+    "new": "if false && held + bytes.len() as u64 > MAXIMUM_BYTES {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_is_kept_in_parts_and_then_by_its_entries"
+      ]
+    ]
+  },
+  "IM-R8-staged-entries-written-to-the-books": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "service.import_staged(accounts, to_enter, writer, false)",
+    "new": "service.import_staged(accounts, to_enter, writer, true)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_beancount_file"
+      ]
+    ]
+  },
+  "IM-R9-an-entry-the-books-have-staged-as-waiting": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        entries[place].have = Some(have);\n",
+    "new": "        let _ = (place, have);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_beancount_file"
+      ]
+    ]
+  },
+  "IM-R10-the-same-file-staged-twice": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "same.find(|staged| staged.waiting > 0)",
+    "new": "same.find(|staged| false && staged.waiting > 0)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_beancount_file"
+      ]
+    ]
+  },
+  "IM-R11-a-file-half-staged": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    if !judged.refused.is_empty() {",
+    "new": "    if false && !judged.refused.is_empty() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_beancount_file"
+      ]
+    ]
+  },
+  "IM-R12-a-refusal-without-its-line": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": ".and_then(|place| lines.get(place).copied().flatten())",
+    "new": ".and_then(|place| lines.get(place).copied().flatten().filter(|_| false))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_beancount_file"
+      ]
+    ]
+  },
+  "IM-R13-an-approval-takes-entries-not-waiting": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "let place = usize::try_from(place).ok().filter(|place| waits(*place));",
+    "new": "let place = usize::try_from(place).ok().filter(|place| waits(*place) || *place < states.len());",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_beancount_file"
+      ]
+    ]
+  },
+  "IM-R14-an-approval-not-noted-on-the-import": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "            staged.entries[places[*place]].written = Some(written.clone());\n",
+    "new": "            let _ = (place, written);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_beancount_file"
+      ]
+    ]
+  },
+  "IM-R15-approved-for-good-after-an-undo": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "read_model.current_version(held).map(str::to_owned)",
+    "new": "read_model.current_version(held).map(str::to_owned).or(Some(held.clone()))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_beancount_file"
+      ]
+    ]
+  },
+  "IM-R16-an-imports-account-not-opened-with-it": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "            accounts: opens,\n",
+    "new": "            accounts: opens.into_iter().take(0).collect(),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_beancount_file"
+      ]
+    ]
+  },
+  "IM-R17-no-limit-on-an-approval": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        waiting.truncate(MAXIMUM_APPROVED);\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_approval_takes_the_first_two_thousand_by_date"
+      ]
+    ]
+  },
+  "IM-R18-the-first-waiting-not-by-date": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        waiting.sort_by_key(|place| (staged.entries[*place].date, *place));\n",
+    "new": "",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_approval_takes_the_first_two_thousand_by_date"
+      ]
+    ]
+  },
+  "IM-R19-a-stray-indented-line-passed-over": {
+    "file": "crates/ledger/src/import.rs",
+    "old": "            if header.starts_with([' ', '\\t']) && !said.is_empty() && !said.starts_with(';') {",
+    "new": "            if false && header.starts_with([' ', '\\t']) && !said.is_empty() && !said.starts_with(';') {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_line_under_no_entry_is_an_error_and_reading_stops_at_the_most"
+      ]
+    ]
+  },
+  "IM-R20-no-end-to-the-entries-read": {
+    "file": "crates/ledger/src/import.rs",
+    "old": "Directive::Transaction(_) if read.entries.len() >= maximum_entries => {",
+    "new": "Directive::Transaction(_) if false && read.entries.len() >= maximum_entries => {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_line_under_no_entry_is_an_error_and_reading_stops_at_the_most"
+      ]
+    ]
+  },
+  "IM-R21-an-account-opened-twice-kept-twice": {
+    "file": "crates/ledger/src/import.rs",
+    "old": "            match places.get(&open.account) {",
+    "new": "            match places.get(&open.account).filter(|_| false) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_line_under_no_entry_is_an_error_and_reading_stops_at_the_most"
+      ]
+    ]
+  },
+  "IM-R22-an-imports-entries-judged-without-its-accounts": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "let accounts = with_them.as_ref().unwrap_or(&self.accounts);",
+    "new": "let accounts = with_them.as_ref().filter(|_| false).unwrap_or(&self.accounts);",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_import_opens_its_accounts_with_its_entries_or_writes_nothing"
+      ]
+    ]
+  },
+  "IM-R23-an-account-opened-though-an-entry-was-refused": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if !outcome.refused.is_empty() {\n            return Ok(outcome);\n        }\n        if !stages {",
+    "new": "        if !stages {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_import_opens_its_accounts_with_its_entries_or_writes_nothing"
+      ]
+    ]
+  },
+  "IM-R24-an-account-named-twice-stops-the-import": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            if !named.insert(account.name.clone()) {",
+    "new": "            if false && !named.insert(account.name.clone()) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_import_opens_its_accounts_with_its_entries_or_writes_nothing"
+      ]
+    ]
+  },
+  "IM-R25-judging-an-import-writes-it": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if !stages {\n            return Ok(outcome);\n        }\n        if planned.is_empty() {",
+    "new": "        if planned.is_empty() {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_import_opens_its_accounts_with_its_entries_or_writes_nothing"
+      ]
+    ]
+  },
+  "IM-R26-a-corrections-record-not-told-from-an-entry": {
+    "file": "crates/ledger/src/service/importing.rs",
+    "old": "        .find(|key| transaction.metadata.contains_key(*key))",
+    "new": "        .find(|key| false && transaction.metadata.contains_key(*key))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "an_import_opens_its_accounts_with_its_entries_or_writes_nothing"
+      ]
+    ]
+  },
+  "IM-R27-an-imports-file-readable-by-others": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "            options.mode(0o600);",
+    "new": "            options.mode(0o644);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_imports_files_are_private_and_counted"
+      ]
+    ]
+  },
+  "IM-R28-a-file-anyone-could-have-written-read": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "        let checked = open_checked(path, &options, FileTrust::NodePrivate, LABEL)?;",
+    "new": "        let checked = open_checked(path, &options, FileTrust::OperatorConfiguration, LABEL)?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_imports_files_are_private_and_counted"
+      ]
+    ]
+  },
+  "IM-R29-no-limit-on-imports-being-sent": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "        if self.named(\".begun\").len() >= MAXIMUM_BEGUN {",
+    "new": "        if false && self.named(\".begun\").len() >= MAXIMUM_BEGUN {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_imports_files_are_private_and_counted"
+      ]
+    ]
+  },
+  "IM-R30-no-limit-on-the-list": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "        if self.named(\".json\").len() >= MAXIMUM_STAGED {",
+    "new": "        if false && self.named(\".json\").len() >= MAXIMUM_STAGED {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_imports_files_are_private_and_counted"
+      ]
+    ]
+  },
+  "IM-R31-an-import-being-sent-cant-be-dropped": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "        self.drop_begun(identifier);\n        Ok(())",
+    "new": "        Err(ImportError::NoSuchImport)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_imports_files_are_private_and_counted"
+      ]
+    ]
+  },
+  "IM-R32-an-import-begun-and-left-kept-for-ever": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "            if let (true, Some(identifier)) = (stale, name.strip_suffix(\".begun\")) {",
+    "new": "            if let (true, true, Some(identifier)) = (false, stale, name.strip_suffix(\".begun\")) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_is_left_behind_is_dropped_after_a_day"
+      ]
+    ]
+  },
+  "IM-R33-each-call-with-a-lock-of-its-own": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "            Arc::clone(locks.entry(self.directory.clone()).or_default())",
+    "new": "            { let _ = locks.entry(self.directory.clone()).or_default(); Arc::<tokio::sync::Mutex<()>>::default() }",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "one_call_at_a_time_changes_a_ledgers_imports"
+      ]
+    ]
+  },
+  "IM-R34-a-corrections-record-entered-as-an-entry": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        if let Some(key) = correction_key_of(&entry) {",
+    "new": "        if let Some(key) = correction_key_of(&entry).filter(|_| false) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_is_staged_and_approved_once_and_a_nodes_own_file_refused"
+      ]
+    ]
+  },
+  "IM-R35-a-retried-finish-finds-no-import": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    if let Ok(staged) = store.load(identifier) {",
+    "new": "    if let Some(staged) = store.load(identifier).ok().filter(|_| false) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_is_staged_and_approved_once_and_a_nodes_own_file_refused"
+      ]
+    ]
+  },
+  "IM-R36-two-approvals-at-once-lose-the-firsts-marks": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    let _changing = store.changing().await;\n    let mut staged = store.load(identifier).map_err(failed)?;",
+    "new": "    let mut staged = store.load(identifier).map_err(failed)?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_is_staged_and_approved_once_and_a_nodes_own_file_refused"
+      ]
+    ]
+  },
+  "IM-R37-no-limit-on-an-imports-parts": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "        if part >= MAXIMUM_PARTS {",
+    "new": "        if false && part >= MAXIMUM_PARTS {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_is_kept_in_parts_and_then_by_its_entries"
+      ]
+    ]
+  },
+  "IM-R38-what-a-crash-left-kept-for-ever": {
+    "file": "crates/gl-node/src/import_store.rs",
+    "old": "                && is_stale(whose)",
+    "new": "                && false",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "what_is_left_behind_is_dropped_after_a_day"
+      ]
+    ]
+  },
+  "IM-R39-two-finishes-at-once-stage-a-file-twice": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    let _changing = store.changing().await;\n    // Finished already",
+    "new": "    // Finished already",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_is_staged_and_approved_once_and_a_nodes_own_file_refused"
+      ]
+    ]
+  },
+  "IM-R40-an-approval-answered-as-failed-when-its-note-cant-be-kept": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    if let Err(error) = store.save(&staged) {\n        tracing::error!(\n            ?error,\n            identifier,\n            \"an approval is in the books and could not be noted on its import\"\n        );\n    }",
+    "new": "    store.save(&staged).map_err(failed)?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_is_staged_and_approved_once_and_a_nodes_own_file_refused"
+      ]
+    ]
+  },
+  "IM-R41-an-import-dropped-during-its-approval-comes-back": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    let _changing = store.changing().await;\n    let Some(entries) = entries else {",
+    "new": "    let Some(entries) = entries else {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_is_staged_and_approved_once_and_a_nodes_own_file_refused"
+      ]
+    ]
+  }
+}

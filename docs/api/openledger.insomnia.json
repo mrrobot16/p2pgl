@@ -2151,6 +2151,131 @@
       "authentication": {},
       "settingStoreCookies": false,
       "settingSendCookies": false
+    },
+    {
+      "_id": "req_import_begin",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Import: begin",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"BeginImport\",\"query\":\"mutation BeginImport($name: String!) { beginImport(name: $name, source: \\\"bean\\\") }\",\"variables\":{\"name\":\"old.bean\"}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_import_add",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Import: add a part",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"AddToImport\",\"query\":\"mutation AddToImport($id: String!, $part: Int!, $text: String!) { addToImport(id: $id, part: $part, text: $text) }\",\"variables\":{\"id\":\"YOUR_IMPORT_ID_HERE\",\"part\":0,\"text\":\"2026-01-02 * \\\"Lunch\\\"\\n  Expenses:Food  10 USD\\n  Assets:Bank\\n\"}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_import_finish",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Import: finish",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"FinishImport\",\"query\":\"mutation FinishImport($id: String!) { finishImport(id: $id) { alreadyExisted refusedTotal refused { place line code message } import { id waiting approved skipped accounts leftOut { kind count } } } }\",\"variables\":{\"id\":\"YOUR_IMPORT_ID_HERE\"}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_import_list",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Import: the review list",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"StagedImports\",\"query\":\"query StagedImports { stagedImports { id name byName at waiting approved skipped batches } }\",\"variables\":{}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_import_approve",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Import: approve",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"ApproveImport\",\"query\":\"mutation ApproveImport($id: String!, $entries: [Int!]) { approveImport(id: $id, entries: $entries) { batchId entered refused { place code message } import { waiting approved skipped batches } } }\",\"variables\":{\"id\":\"YOUR_IMPORT_ID_HERE\"}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
     }
   ]
 }

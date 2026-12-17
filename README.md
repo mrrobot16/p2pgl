@@ -3126,6 +3126,99 @@ The bank's line is the entry's first line, as `syncBank` and the bank inbox
 write it. An entry typed into the `.bean` with a `plaid-` link should have it
 first too.
 
+### Importing a Beancount file
+
+A company moving in brings its books: the old app's file, or any Beancount
+file. Since 0.11.0 a write key sends it, and nothing reaches the books until
+a person has looked. The file waits in a **review list**, kept beside the
+books on the server it was sent to (`imports/` in the company's folder). It
+is not in the books, and the company's other servers don't have it.
+
+```graphql
+mutation { beginImport(name: "old.bean", source: "bean") }       # the import's id
+mutation { addToImport(id: "…", part: 0, text: "…") }            # as many as it takes
+mutation { finishImport(id: "…") { alreadyExisted refusedTotal
+    refused { place line code message }
+    import { id waiting approved skipped accounts leftOut { kind count } } } }
+```
+
+- **In parts.** A request is at most 2 MiB, so a file is sent in parts,
+  joined in the order of their numbers exactly as sent: a cut may fall
+  anywhere. A part sent again under its number replaces the one before. At
+  most 1,000 parts, 32 MiB and 50,000 entries. An import begun and not
+  finished is dropped after a day, or at once with `discardImport`.
+- **So many at a time:** a company has at most 10 imports being sent and 50
+  in its list. Past that, `beginImport` or `finishImport` answers
+  `INVALID_INPUT`: approve or drop one.
+- **What is taken:** the file's transactions, and the accounts it opens.
+  Its balance assertions, prices, notes, closes, options and the rest are
+  left out, and counted in `leftOut`: so a tag or key that a `pushtag` or
+  `pushmeta` line would add is not added. An entry's own keys are kept,
+  whatever they are called (only a client's are held to `ui-`); who entered
+  it in the file is not: whoever approves it enters it. An account the file
+  opens twice is opened once, on the earlier date.
+- **All or none.** Every entry is judged as `appendTransaction` would judge
+  it (its accounts on its date, its amounts, its size), with the file's own
+  accounts open. If a line can't be read (`PARSE_ERROR`), or an entry
+  couldn't be entered (an account nobody opens: `ACCOUNT_NOT_OPEN`),
+  nothing is staged, the import is dropped, and `refused` lists the first
+  100: an entry's or a line's with its line in the whole file. Mend the
+  file and begin again.
+- **A blank line ends an entry,** as does a comment at the margin, as in the
+  node's own file: an indented line after one belongs to no entry, and is a
+  `PARSE_ERROR`, not a posting left out without a word.
+- **An account must be open by its entries' dates.** If the books opened it
+  later than the file's first entry on it, those entries are
+  `ACCOUNT_NOT_OPEN`: move the opening back with `openAccountEarlier`, then
+  send the file again.
+- **A node's own file is refused** (`INVALID_INPUT`, with the line): it has
+  every old version and reversal as entries of their own, which entered as
+  plain entries would be counted twice. Send the clean download
+  (*Downloading the books as a Beancount file*).
+- **An entry the books already have is skipped:** the same date, payee,
+  narration and lines, as `changeTransactions`' `add` judges it, copy for
+  copy. The same file sent again while its import has entries waiting
+  answers that import, with `alreadyExisted: true`; so does `finishImport`
+  again for an import already staged, when its answer was lost.
+
+The list is read with any key, and its entries approved or dropped with a
+write key:
+
+```graphql
+{ stagedImports { id name byName at waiting approved skipped batches }
+  stagedImport(id: "…") { entries(state: WAITING, limit: 100, offset: 0) {
+      total entries { place line state txid
+        entry { date payee narration postings { account amount { number currency } } } } } } }
+mutation { approveImport(id: "…", entries: [0, 4]) {
+    batchId entered refused { place code message }
+    import { waiting approved skipped batches } } }
+mutation { discardImport(id: "…", entries: [7]) { waiting } }
+```
+
+- **Where an entry stands is read from the books:** `APPROVED` while the
+  entry it wrote is in them, edited or not; `SKIPPED` while they have the
+  one it was skipped for; `WAITING` otherwise. So after an undo, or once a
+  person deletes an imported entry, it waits again.
+- **`approveImport`** writes the entries at `entries` (their places, at most
+  2,000) as one batch, all or none, with the accounts the file opens that
+  the books lack. With no `entries` it takes the first 2,000 still waiting,
+  by date and then by place: the same call again takes the next, until
+  `waiting` is 0. The entries are entered by who approves. A refusal stops
+  the whole approval: an entry's with its place in the import, and what
+  they come to together (`BREAKS_BALANCE_ASSERTION`) with none. Each
+  approval is checked against the books' balance assertions as the books
+  then stand, so part of a file can break one that the whole file keeps.
+- **One call at a time** changes a company's imports: an approval sent
+  twice writes its entries once, and the second answers with no batch.
+- **Each approval is a batch** (*Several changes as one batch*): the answer
+  has its id (`batchId`; null when nothing was written) and how many
+  entries it wrote (`entered`), `transactionBatch` lists it, and the import
+  lists its batches, the latest first. `undoBatch` deletes its entries; the
+  accounts it opened stay.
+- **`discardImport`** drops waiting entries from the list, or with no
+  `entries` the whole import, one still being sent too. Nothing is written,
+  and what was approved stays in the books.
+
 ### Downloading the books as a Beancount file
 
 `GET /ledgers/<name>/ledger.bean` answers a company's books as a clean

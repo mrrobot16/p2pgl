@@ -339,6 +339,66 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Import a Beancount file
+
+Begin, send the file's text in parts (2 MiB a request), finish. Nothing is
+in the books until `approveImport`. Send the clean download
+(`/ledgers/<name>/ledger.bean`), not a node's own file, which is refused.
+
+```bash
+ID=$(curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d '{"query":"mutation { beginImport(name: \"old.bean\", source: \"bean\") }"}' \
+  | jq -r .data.beginImport)
+
+jq -n --arg id "$ID" --rawfile text old.bean \
+  '{query: "mutation($id: String!, $text: String!) { addToImport(id: $id, part: 0, text: $text) }",
+    variables: {id: $id, text: $text}}' \
+  | curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+      -H "Content-Type: application/json" -H "X-Api-Key: $OPENLEDGER_KEY" -d @- | jq .
+
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<JSON | jq .
+{
+  "query": "mutation(\$id: String!) { finishImport(id: \$id) { alreadyExisted refusedTotal refused { place line code message } import { id waiting approved skipped accounts leftOut { kind count } } } }",
+  "variables": { "id": "$ID" }
+}
+JSON
+```
+
+## Approve an import's entries
+
+With no `entries`, the first 2,000 still waiting, by date; call again until
+`waiting` is 0. Each call is a batch, undone with `undoBatch`.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($id: String!, $entries: [Int!]) { approveImport(id: $id, entries: $entries) { batchId entered refused { place code message } import { waiting approved skipped batches } } }",
+  "variables": { "id": "YOUR_IMPORT_ID_HERE" }
+}
+JSON
+```
+
+## The review list
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "query($id: String!) { stagedImports { id name byName at waiting approved skipped batches } stagedImport(id: $id) { entries(state: WAITING, limit: 100, offset: 0) { total entries { place line state txid entry { date payee narration postings { account amount { number currency } } } } } } }",
+  "variables": { "id": "YOUR_IMPORT_ID_HERE" }
+}
+JSON
+```
+
 ## Void entries
 
 Each stays in the lists at zero (`voided`), or is refused on its own

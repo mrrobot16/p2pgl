@@ -205,6 +205,97 @@ impl MutationRoot {
         super::batches::undo_batch(context, batch_identifier).await
     }
 
+    /// Begin an import (017 unit 2): a file whose transactions are to be
+    /// looked at before they reach the books. `source` says what kind of file:
+    /// `bean`, a Beancount file, which the node reads. The answer is the
+    /// import's id, for `addToImport` and `finishImport`. An import begun and
+    /// not finished is dropped after a day, or at once with `discardImport`;
+    /// at most 10 are being sent at a time. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn begin_import(
+        &self,
+        context: &Context<'_>,
+        name: String,
+        source: String,
+    ) -> Result<String> {
+        super::imports::begin_import(context, name, source).await
+    }
+
+    /// Send a part of an import's file (017 unit 2). The parts are joined in
+    /// the order of their numbers, exactly as sent, so a cut may fall
+    /// anywhere, in the middle of a line too. A part sent again under its
+    /// number replaces the one before, so a retry is safe. At most 1,000
+    /// parts and 32 MiB in all; a request is at most 2 MiB. `NO_SUCH_IMPORT`:
+    /// never begun, finished already, or dropped. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn add_to_import(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "id")] identifier: String,
+        part: i32,
+        text: String,
+    ) -> Result<bool> {
+        super::imports::add_to_import(context, &identifier, part, &text).await
+    }
+
+    /// Read an import's file and stage it (017 unit 2): nothing is written to
+    /// the books. Its transactions and the accounts it opens are taken; its
+    /// balance assertions, prices, notes, closes and options are left out,
+    /// and counted (`leftOut`). Every entry is judged as `appendTransaction`
+    /// would judge it, with the file's own accounts open; with any refusal
+    /// nothing is staged, the import is dropped, and `refused` lists the
+    /// first 100, an entry's or a line's with its line in the whole file. A
+    /// node's own file, which has corrections' records, is refused: send the
+    /// clean download. An entry the books already have is staged as
+    /// skipped. At most 50,000 entries, and 50 imports in the list. The same
+    /// import finished again, or the same file while its import still has
+    /// entries waiting, answers that import (`alreadyExisted`). A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn finish_import(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "id")] identifier: String,
+    ) -> Result<super::imports::ImportOutcome> {
+        super::imports::finish_import(context, &identifier).await
+    }
+
+    /// Write an import's waiting entries to the books as one batch, all or
+    /// none (017 unit 2): those at `entries`, their places in the import, at
+    /// most 2,000; or with none given, the first 2,000 still waiting, by date
+    /// and then by place, so the same call again takes the next. The accounts
+    /// the file opens that the books lack are opened in the same commit. The
+    /// entries are entered by who approves, as `changeTransactions`' `add`
+    /// enters them: one the books have by now is skipped. A refusal stops the
+    /// whole approval: an entry's with its place in the import, and what
+    /// they come to together (`BREAKS_BALANCE_ASSERTION`) with none. The
+    /// batch (`batchId`, listed by `transactionBatch`) is undone with
+    /// `undoBatch`, which deletes its entries; they then wait again. A write
+    /// key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn approve_import(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "id")] identifier: String,
+        entries: Option<Vec<i32>>,
+    ) -> Result<super::imports::ImportApproval> {
+        super::imports::approve_import(context, &identifier, entries).await
+    }
+
+    /// Drop an import from the review list, or with `entries` those of its
+    /// waiting entries (017 unit 2). Nothing is written to the books, and
+    /// what was approved stays in them. With no `entries`, an import still
+    /// being sent is dropped too. The answer is the import as it is then;
+    /// null when the whole import was dropped. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn discard_import(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "id")] identifier: String,
+        entries: Option<Vec<i32>>,
+    ) -> Result<Option<super::imports::StagedImport>> {
+        super::imports::discard_import(context, &identifier, entries).await
+    }
+
     /// Open many accounts in one call, all or none (011 unit 27): a chart of
     /// accounts brought from another system. At most 500, each as
     /// `openAccount` takes one, with entries of its own (its opening balance)

@@ -38,6 +38,18 @@ commands), so `--binary` alone leaves the old command in place.
 
 ### Added
 
+- **Importing a Beancount file through a review list** (017 unit 2):
+  `beginImport`, `addToImport` and `finishImport` send a `.bean` file in
+  parts; the node reads it and stages its transactions and the accounts it
+  opens, all or none, with nothing written to the books. `stagedImports` and
+  `stagedImport` list what waits; `approveImport` writes entries as one
+  batch, up to 2,000 a call, which `undoBatch` takes back out; and
+  `discardImport` drops them. An entry the books already have is skipped.
+  A node's own file, with its corrections' records, is refused: the clean
+  download is the one to send. The list is kept beside the books
+  (`imports/`), on the server the file was sent to, in files only the
+  node's user can read; a company has at most 10 imports being sent and 50
+  in its list. README, *Importing a Beancount file*.
 - **New entries in a batch** (017 unit 1): `changeTransactions` takes `add`,
   a new entry as `appendTransaction` takes one, beside its edits, voids,
   deletes and restores. One the books already have is passed over. The

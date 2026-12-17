@@ -540,6 +540,29 @@ impl QueryRoot {
         super::corrections::deleted_entries(context, limit, offset).await
     }
 
+    /// The imports in the review list (017 unit 2), the latest first: files
+    /// sent to this server whose entries wait to be approved, or were. The
+    /// list is this server's: other servers of the company don't have it.
+    /// Any key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn staged_imports(
+        &self,
+        context: &Context<'_>,
+    ) -> async_graphql::Result<Vec<super::imports::StagedImport>> {
+        super::imports::staged_imports(context).await
+    }
+
+    /// One import of the review list by its id (017 unit 2); null: none such
+    /// on this server. Any key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn staged_import(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "id")] identifier: String,
+    ) -> async_graphql::Result<Option<super::imports::StagedImport>> {
+        super::imports::staged_import(context, &identifier).await
+    }
+
     /// The batches of changes (016 unit 3, `changeTransactions`), the latest
     /// first: at most 100 a page, each with its latest 100 changes. Any key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
@@ -1207,7 +1230,7 @@ pub(super) fn shown_metadata(metadata: &ledger::model::Metadata) -> Vec<Metadata
 }
 
 /// Convert one domain posting to its GraphQL shape.
-fn posting_to_graphql(posting: &ledger::model::Posting) -> Posting {
+pub(super) fn posting_to_graphql(posting: &ledger::model::Posting) -> Posting {
     let graphql_amount = posting.amount.as_ref().map(|amount| Amount {
         number: DecimalScalar(amount.number),
         currency: amount.currency.clone(),

@@ -17,7 +17,9 @@
 ## The review list
 
 A file beside the books, `imports.json`, on the server the file was sent
-to, written as the bank inbox is (whole, on a copy, then renamed).
+to, written as the bank inbox is (whole, on a copy, then renamed). As
+built it is a folder, `imports/`, with two files an import (*Unit 2, as
+built*).
 
 ```graphql
 type Mutation {
@@ -99,6 +101,67 @@ when an import makes it; a client's stays at 100.
 - **The limit stays 100** for a client's batch. The 2,000 of an approval
   comes with unit 2, which calls the ledger itself.
 
+### Unit 2, as built (2026-12-16)
+
+- **The node reads the file block by block** (`ledger::import::read_bean`):
+  a transaction or an `open` is handed to the parser that reads the node's
+  own file; every other directive, and `option` and its like, is counted
+  and left out. An error's line is its line in the whole file.
+- **Staging judges the file as one approval of all of it would,** with
+  nothing staged (`LedgerService::import_staged`, the batch of unit 1 with
+  an import's accounts open for its entries). So what is refused at staging
+  is what an approval would refuse, but for what entries come to together.
+- **Two files an import:** `imports/<id>.json` (what it is, and for each
+  entry its line, its date, where its text is, the entry the books had for
+  it, the entry an approval wrote for it, whether it was dropped) and
+  `imports/<id>.entries` (the entries as the node writes them, each found
+  by its offset). A page of a large import reads its own entries only.
+- **An entry's state is not stored.** It is read from the books: approved
+  while the entry written for it is in them, skipped while the one it was
+  skipped for is, waiting otherwise.
+- **An approval** opens the file's accounts the books lack and enters the
+  entries in one commit, as one batch; the import is noted once the commit
+  is durable. If the node stops between the two, the entries are in the
+  books and the import says they wait: the next approval finds the books
+  have them, and marks them skipped.
+- **A line written without its amount** is kept with the amount it comes
+  to.
+- **Ids are the node's:** 32 hex digits, checked before they are part of a
+  path.
+- **After the review** (the log has the findings):
+  - A record of a correction (any of `corrections::NODE_KEYS` on an entry)
+    refuses the file. A node's own file has an entry's old versions and
+    reversals as entries; the duplicate rule leaves reversals out, so they
+    would have been entered as plain entries and counted twice.
+  - One lock a ledger's imports (`ImportStore::changing`), held from before
+    an import is read until it is written back, by `finishImport`,
+    `approveImport` and `discardImport`. Order: that lock, then the write
+    permit, then the ledger's lock.
+  - The files are node-private as the bank inbox's is: a fresh `0600` file,
+    synced, renamed, the folder synced; read through `open_checked`.
+  - 10 imports being sent and 50 in the list, a ledger; the three
+    mutations that write files weigh as the other writes do.
+  - An approval is told to subscribers and peers before it is noted on the
+    import, and a note that can't be kept is logged, not answered as a
+    failure: the entries are in the books.
+  - An account the file opens twice is opened once, on the earliest date
+    (a node's file opens one again when `openAccountEarlier` was used).
+  - An indented line under no entry is an error, as in the node's own
+    file. What is judged at staging is the entry as read back from what is
+    kept, which is what an approval enters.
+- **`approveImport` answers the batch's id and a count,** not the batch:
+  with the batch, the answer offered 75 fields, over the 63 a heavy field's
+  weight covers (011 unit 7c). `transactionBatch` has the rest.
+- **Left as it is, to decide:** a `plaid-` link in a file is kept, as
+  `appendTransaction` keeps one, so the entry is a bank-feed entry: on a
+  server where that bank isn't connected it can't be deleted or its batch
+  undone (`BANK_NOT_CONNECTED`). Unit 4 settles what a bank entry from a
+  file is. And the books' own later `open` refuses earlier entries; the
+  person moves it back with `openAccountEarlier`.
+- **Not done here:** `source` other than `bean` (unit 3). Measuring a file
+  of 50,000 entries, the staging's hold on the books (it takes the write
+  lock to judge), and the list's file (unit 6).
+
 ## Bank statements
 
 - **Pending without Plaid:** the bank inbox is opened by the ledger, not by
@@ -166,11 +229,17 @@ The shape suits: staging, one approval as a batch, `passedOver`. Taken, each
 in the unit named; where it differs, this replaces the API above.
 
 - **An import is sent in parts (unit 2).** A request is at most 2 MiB, about
-  5,600 entries or 11,000 lines of a `.bean`. So: `beginImport(name, source)`
+  5,600 entries, or 11,000 in a `.bean`'s text. So: `beginImport(name, source)`
   gives an id; `addToImport(id, part, text | entries)` adds a part, the
   parts kept in a file beside the books; `finishImport(id)` reads, checks
   and stages it. At most 50,000 entries, or 32 MiB of text. An import begun
   and not finished is dropped after a day.
+  - A `.bean`'s parts are joined exactly as sent, so a cut may fall in the
+    middle of a line; a refusal's line counts over the whole file, and an
+    entry's place over the whole import.
+  - A part sent again under its number replaces the one before, so a retry
+    after a lost answer is safe.
+  - No accounts beside the entries: the chart import comes first.
 - **An outcome, not a list entry (unit 2):** `finishImport` answers
   `{ import, refused, refusedTotal, alreadyExisted }`. With any refusal
   `import` is null. A `.bean`'s refusals have their line; at most 100 are

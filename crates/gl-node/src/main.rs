@@ -13,6 +13,7 @@ mod fiscal_year;
 mod graphql;
 mod health;
 mod http_server;
+mod import_store;
 mod ledger_admin;
 mod ledger_cli;
 mod ledger_commit;

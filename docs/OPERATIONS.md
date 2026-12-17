@@ -441,6 +441,16 @@ binary, on one machine (`docs/RELEASE.md`).
   the entry is deleted (`bankChanges`), and notes the restores it has handled
   beside the deletes (`returned`). Nothing to do. 0.10.0 reads the file as
   it is.
+- **A company's folder gains `imports/`** once someone sends a file to
+  import: the files waiting to be approved, and each one's entries, readable
+  by the node's user only (folder `0700`, files `0600`; one that others
+  could write is not read, and the log says so). It is that server's alone,
+  is not in the books, and is in every backup of the data folder: restore
+  it with the folder's owner and modes kept (`cp -p`, `rsync -a`). Deleting
+  it loses only what still waits. 0.10.0 leaves it alone. Starting a
+  company over leaves it too: every entry of its imports then waits again,
+  those approved before as well, to be approved into the new books or
+  dropped.
 - **Only the server that starts a company over needs 0.11.0** for that: its
   other servers see nothing of it.
 - **Rolling back to 0.10.0:** follow *Rolling back* above. The backup taken

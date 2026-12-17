@@ -21,6 +21,9 @@ mod entry_tests;
 #[cfg(test)]
 mod fiscal_year_tests;
 pub mod grouped_report;
+#[cfg(test)]
+mod import_tests;
+pub mod imports;
 pub mod inputs;
 pub mod me;
 pub mod mutation;

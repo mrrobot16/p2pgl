@@ -736,8 +736,8 @@
   },
   "VR-R57-half-a-batch-left-staged": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "                    self.discard_staged_writes();\n",
-    "new": "",
+    "old": "                    self.discard_staged_writes();\n                    return Err(error);\n                }\n            }\n        }\n        Ok(outcome)\n",
+    "new": "                    return Err(error);\n                }\n            }\n        }\n        Ok(outcome)\n",
     "runs": [
       [
         "-p",

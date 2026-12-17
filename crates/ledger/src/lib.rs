@@ -11,6 +11,7 @@ pub mod error;
 pub mod file_watcher;
 pub mod fiscal_year_record;
 pub mod hash;
+pub mod import;
 pub mod journal;
 pub mod label_record;
 pub mod limits;

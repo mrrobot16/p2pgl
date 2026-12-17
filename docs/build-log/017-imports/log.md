@@ -38,3 +38,78 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Also in this commit:** the intent and plan of 017, and the hash of 011's
   unit 27.
 - **Commit:** a63181a (on bdd1012)
+
+## 2026-12-16 — Unit 2: the review list, with Beancount files
+
+- **What changed:** a `.bean` file is sent in parts (`beginImport`,
+  `addToImport`, `finishImport`), read by the node and staged, all or none,
+  with nothing written to the books. `stagedImports` and `stagedImport` list
+  what waits; `approveImport` writes entries as one batch, with the accounts
+  the file opens; `discardImport` drops them. Files:
+  `crates/ledger/src/import.rs` (new), `service/importing.rs` (new),
+  `service/correcting.rs`, `service/opening.rs`;
+  `crates/gl-node/src/import_store.rs` (new), `graphql/imports.rs` (new),
+  `mutation.rs`, `query.rs`; README, CHANGELOG, `docs/OPERATIONS.md`, the
+  schema, curl and Insomnia.
+- **Gate:** passed, 2,025 tests. The run before it failed one test that
+  has nothing of the imports, `a_company_started_over_leaves_its_other_server_until_invited_or_restored`:
+  its second server found its port taken (`Address already in use`); it
+  passed in the run before that and in this one. The upgrade rehearsal from
+  0.10.0 (`shipped_binary`, `an_upgrade`) passed.
+- **Revert checks:** `scripts/revert_specs/imports.json` — 40 of 40 bite
+  (IM-R1 to IM-R41, no R5). IM-R39 didn't at first: two finishes in one
+  test never ran at once, so the test now holds the lock itself and sees
+  the finish wait. The 17 batch checks whose code this unit moved
+  (`void_restore_batches.json`: VR-R45, R47, R57, R93 to R106) bite too.
+- **Review:** an independent read of the diff found two important things
+  and several smaller ones. Fixed here, each with a test and a check:
+  - *A node's own file was imported wrongly.* Its reversals lost their keys
+    and were entered as plain entries, so a deleted entry was taken off
+    twice. A record of a correction now refuses the file, with its line
+    (IM-R26, IM-R34).
+  - *Two calls at once wrote over each other's marks.* A doubled approval
+    showed its entries as skipped and lost its batch; an import dropped
+    during an approval came back without its entries. One lock a ledger's
+    imports now (IM-R33, IM-R36, IM-R39, IM-R41).
+  - A file that opened an account twice staged, and then could never be
+    approved (IM-R21, IM-R24).
+  - `beginImport`, `addToImport` and `discardImport` had no weight, and
+    nothing limited how many imports a ledger held (IM-R29, IM-R30).
+  - A failure to note an approval on its import was answered as a failure
+    of the approval, with subscribers and peers not told (IM-R40).
+  - The files were written with default modes and no sync, and read
+    without the checked open (IM-R27, IM-R28).
+  - An indented line after a blank line was passed over without a word
+    (IM-R19). The limit on entries was applied after the whole file was
+    read (IM-R20).
+  - `finishImport` again after a lost answer found no import (IM-R35). An
+    import being sent couldn't be dropped (IM-R31). What a crash left was
+    never cleared (IM-R32, IM-R38). An entry that couldn't be read back was
+    left off its page without a word: staging now judges the entry as read
+    back, and a page that can't read one says so.
+  - Docs that said more than the code did: *as `appendTransaction` would*,
+    *each with its line*, *opened with the first approval*, the start-over
+    note in OPERATIONS, *written as the bank inbox is*.
+- **Known and left:**
+  - A `plaid-` link in a file is kept, so the entry is a bank-feed entry:
+    where that bank isn't connected it can't be deleted, nor its batch
+    undone. To decide with unit 4.
+  - The books' own later `open` refuses a file's earlier entries; the
+    person moves it back with `openAccountEarlier`. Likely to be met when
+    a chart is imported before its transactions: the chart's dates should
+    be early enough.
+  - Undoing an approval, approving again, then undoing the undo leaves the
+    entry twice: a deleted entry doesn't count as had (unit 1's rule).
+  - Staging holds the ledger's write lock while it judges, and the file in
+    memory several times over (unit 6 measures).
+  - No test of the 100-refusal cut, of a file that isn't UTF-8, or of the
+    50,000 limit at the API (the reader's limit is tested with small
+    numbers). Nothing tests a node stopped between a commit and its note.
+- **Departures from the plan:** the API is the one the UI session asked
+  for (`plan.md`, *What the UI session said*): parts, an outcome with its
+  refusals, the same file answered again, entries by state. `approveImport`
+  answers the batch's id and how many entries it wrote, not the batch: with
+  the batch its answer offered 75 fields, over the 63 a heavy field's
+  weight covers, which the gate's own test caught.
+- **Before it:** 549ff9c, the UI's comments in the plan and unit 1's hash.
+- **Commit:**

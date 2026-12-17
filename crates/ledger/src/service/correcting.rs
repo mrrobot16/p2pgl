@@ -114,6 +114,33 @@ pub struct BatchOutcome {
     /// The places of the changes passed over: an entry as it was sent, a
     /// change made already, a new entry the books have.
     pub passed_over: Vec<usize>,
+    /// Each new entry the batch enters: its place and its txid. With
+    /// nothing staged, the txid it would have.
+    pub entered: Vec<(usize, String)>,
+    /// Each new entry passed over: its place, and the current version of
+    /// the entry the books have for it.
+    pub have: Vec<(usize, String)>,
+}
+
+/// The accounts an import opens with its entries (017 unit 2): those of them
+/// the books don't have are opened in the same commit, before the entries,
+/// which are judged as if they were open already.
+pub struct ImportedAccounts<'a> {
+    pub accounts: Vec<AccountToOpen>,
+    /// Signs an `open`, given its id, parents and Lamport time.
+    pub sign: &'a dyn Fn(&str, &str, &str) -> Option<String>,
+}
+
+/// What a new entry of a batch comes to.
+enum Judged {
+    /// The books have it: the entry's current version, and the batch that
+    /// entered it, if one did.
+    Have {
+        current: String,
+        batch: Option<String>,
+    },
+    /// It is to be entered, as this.
+    Enter(Transaction),
 }
 
 /// What an undo did (016 unit 4).
@@ -314,7 +341,24 @@ impl LedgerService {
         changes: Vec<BatchedChange<'_>>,
         writer: ChangeWriter<'_>,
     ) -> Result<BatchOutcome, ServiceError> {
-        self.batch(changes, writer, true)
+        self.batch(changes, writer, true, None)
+    }
+
+    /// Enter an import's entries as one batch (017 unit 2), each as
+    /// [`BatchedChange::Add`] enters one, opening first those of its accounts
+    /// the books don't have; all or none, in memory only. With `stages`
+    /// false nothing is staged whatever the answer: what would be refused,
+    /// what the books have already, and the txid each entry would get.
+    pub fn import_staged(
+        &mut self,
+        accounts: ImportedAccounts<'_>,
+        entries: Vec<(TransactionInput, EntryMetadata)>,
+        writer: ChangeWriter<'_>,
+        stages: bool,
+    ) -> Result<BatchOutcome, ServiceError> {
+        let entries = entries.into_iter();
+        let changes = entries.map(|(input, own)| BatchedChange::Add { input, own });
+        self.batch(changes.collect(), writer, stages, Some(accounts))
     }
 
     /// Why `changes` wouldn't be made as a batch, with nothing staged
@@ -326,7 +370,7 @@ impl LedgerService {
         changes: Vec<BatchedChange<'_>>,
         writer: ChangeWriter<'_>,
     ) -> Result<Vec<BatchRefusal>, ServiceError> {
-        Ok(self.batch(changes, writer, false)?.refused)
+        Ok(self.batch(changes, writer, false, None)?.refused)
     }
 
     fn batch(
@@ -334,6 +378,7 @@ impl LedgerService {
         changes: Vec<BatchedChange<'_>>,
         mut writer: ChangeWriter<'_>,
         stages: bool,
+        imported: Option<ImportedAccounts<'_>>,
     ) -> Result<BatchOutcome, ServiceError> {
         if !writer.batch.is_some_and(is_batch_identifier) {
             return Err(ServiceError::InvalidInput {
@@ -341,6 +386,31 @@ impl LedgerService {
             });
         }
         let mut outcome = BatchOutcome::default();
+        // An import's accounts the books don't have: judged, and open for
+        // its entries, before any of them is.
+        let mut with_them = None;
+        let mut to_open = Vec::new();
+        let mut opens = Vec::new();
+        let sign_open = imported.as_ref().map(|imported| imported.sign);
+        let mut named = HashSet::new();
+        for account in imported.into_iter().flat_map(|imported| imported.accounts) {
+            // Named twice, an account is opened once, as it was first named.
+            if !named.insert(account.name.clone()) {
+                continue;
+            }
+            match self.open_as_it_would_be(&account, writer.entered_by) {
+                Ok(None) => {}
+                Ok(Some(open)) => {
+                    let directive = Directive::Open(open.clone());
+                    let identifier = compute_content_identifier(&directive);
+                    let accounts = with_them.get_or_insert_with(|| self.accounts.clone());
+                    accounts.record_open(&open, &identifier);
+                    opens.push(directive);
+                    to_open.push(account);
+                }
+                Err(error) => outcome.refused.push(BatchRefusal { place: None, error }),
+            }
+        }
         let mut planned = Vec::new();
         let mut entries = HashSet::new();
         // How many new entries alike the batch has had so far, by what each
@@ -357,11 +427,36 @@ impl LedgerService {
             let identifier = change.identifier().to_owned();
             let entry = self.read_model.entry_identifier(&identifier).to_owned();
             let step = if let BatchedChange::Add { input, own } = change {
-                let new = self.plan_new(input, own, &mut entered, &mut planned, &mut writer);
-                new.map(|(step, same)| {
-                    alike.push((place, same));
-                    step
-                })
+                let accounts = with_them.as_ref().unwrap_or(&self.accounts);
+                let new =
+                    Self::own_transaction(input, own, writer.entered()).and_then(|mut new| {
+                        writer.mark(&mut new.metadata);
+                        self.judge_new(new, &mut entered, accounts)
+                    });
+                match new {
+                    Err(error) => Err(error),
+                    Ok((judged, same)) => {
+                        alike.push((place, same));
+                        match judged {
+                            Judged::Have { current, batch } => {
+                                outcome.have.push((place, current));
+                                Ok(Step::EnteredBefore(batch))
+                            }
+                            Judged::Enter(new) => {
+                                let made = Planned {
+                                    added: added(None, Some(&new)),
+                                    records: vec![(new, None)],
+                                };
+                                let mut later = Writing::Later(&mut planned);
+                                self.write(made, &mut later, &mut writer)
+                                    .map(|mut written| {
+                                        outcome.entered.push((place, written.remove(0)));
+                                        Step::Written
+                                    })
+                            }
+                        }
+                    }
+                }
             } else if entries.insert(entry) {
                 self.plan(change, &mut planned, &mut writer)
             } else {
@@ -431,6 +526,7 @@ impl LedgerService {
             .keys()
             .map(|(account, _)| account.clone())
             .collect();
+        records.extend(opens);
         let steps = u64::try_from(records.len()).unwrap_or(u64::MAX);
         let fits = Assertions::on(self, &accounts)
             .check(&together)
@@ -439,6 +535,25 @@ impl LedgerService {
         if let Err(error) = fits {
             outcome.refused.push(BatchRefusal { place: None, error });
             return Ok(outcome);
+        }
+        // An import's accounts first, so every entry finds its own open.
+        for account in to_open {
+            let sign = sign_open.unwrap_or(&|_, _, _| None);
+            let opened = self.open_account_staged_by(
+                account.name,
+                account.date,
+                account.currencies,
+                account.fields,
+                writer.entered_by,
+                sign,
+            );
+            match opened {
+                Ok(written) => outcome.written.push(written),
+                Err(error) => {
+                    self.discard_staged_writes();
+                    return Err(error);
+                }
+            }
         }
         for (place, change) in planned.into_iter().enumerate() {
             let staged = self.stage(change.records, &writer);
@@ -553,9 +668,9 @@ impl LedgerService {
         });
         let changes: Vec<BatchedChange<'_>> = changes.collect();
         let mut outcome = if refused_before.is_empty() {
-            self.batch(changes, writer, true)?
+            self.batch(changes, writer, true, None)?
         } else {
-            self.batch(changes, writer, false)?
+            self.batch(changes, writer, false, None)?
         };
         refused_before.append(&mut outcome.refused);
         outcome.refused = refused_before;
@@ -567,19 +682,17 @@ impl LedgerService {
         })
     }
 
-    /// Work a new entry of a batch out into `planned` (017). One the books
-    /// have already, or the batch has already, is passed over: if a batch
-    /// entered it, as made before by that batch.
-    fn plan_new(
-        &mut self,
-        input: TransactionInput,
-        own: EntryMetadata,
+    /// Judge a new entry of a batch (017), against `accounts`: the books', or
+    /// those with an import's own open. The books' entries that are the same
+    /// transaction are passed over one for one, by `entered`, which counts
+    /// those alike the batch has had; the rest are to be entered. Also, each
+    /// entry that is or was the same transaction.
+    fn judge_new(
+        &self,
+        mut entry: Transaction,
         entered: &mut HashMap<[u8; 32], usize>,
-        planned: &mut Vec<Planned>,
-        writer: &mut ChangeWriter<'_>,
-    ) -> Result<(Step, Vec<String>), ServiceError> {
-        let mut entry = Self::own_transaction(input, own, writer.entered())?;
-        writer.mark(&mut entry.metadata);
+        accounts: &AccountState,
+    ) -> Result<(Judged, Vec<String>), ServiceError> {
         let alike = self.read_model.entries_alike(&entry);
         let same: Vec<String> = alike
             .iter()
@@ -592,8 +705,14 @@ impl LedgerService {
         *before += 1;
         if let Some((held, _)) = in_the_books.nth(*before - 1) {
             let keys = &held.transaction.metadata;
-            let entered_by = keys.get(BATCH).filter(|_| !keys.contains_key(REPLACES));
-            return Ok((Step::EnteredBefore(entered_by.cloned()), same));
+            let batch = keys.get(BATCH).filter(|_| !keys.contains_key(REPLACES));
+            let first = &held.transaction_identifier;
+            let current = self.read_model.current_version(first).unwrap_or(first);
+            let have = Judged::Have {
+                current: current.to_owned(),
+                batch: batch.cloned(),
+            };
+            return Ok((have, same));
         }
         // The second of two alike that this batch enters says which it is,
         // or the two would be one record.
@@ -601,13 +720,8 @@ impl LedgerService {
         if copy > 1 {
             entry.metadata.insert(COPY.to_owned(), copy.to_string());
         }
-        let entry = self.resolve_own_transaction(entry)?;
-        let made = Planned {
-            added: added(None, Some(&entry)),
-            records: vec![(entry, None)],
-        };
-        self.write(made, &mut Writing::Later(planned), writer)?;
-        Ok((Step::Written, same))
+        let entry = self.resolve_own_transaction_on(entry, accounts)?;
+        Ok((Judged::Enter(entry), same))
     }
 
     /// The batch a call with nothing to write is the retry of: the one batch
@@ -664,9 +778,12 @@ impl LedgerService {
             BatchedChange::Restore(identifier) => {
                 self.restore_one(identifier, &mut Writing::Later(planned), writer)?
             }
-            BatchedChange::Add { input, own } => {
-                let new = self.plan_new(input, own, &mut HashMap::new(), planned, writer);
-                return new.map(|(step, _)| step);
+            // A new entry is worked out by its batch, which counts those
+            // alike.
+            BatchedChange::Add { .. } => {
+                return Err(ServiceError::InvalidInput {
+                    message: "a new entry is entered by its batch".to_owned(),
+                });
             }
             BatchedChange::Revert { identifier, to } => {
                 let version = self.version_to_change(identifier)?.clone();

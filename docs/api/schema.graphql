@@ -1038,6 +1038,55 @@ type IgnoredEntry {
 }
 
 """
+What an `approveImport` did.
+"""
+type ImportApproval {
+	"""
+	The id of the batch the approval made, for `undoBatch` and
+	`transactionBatch`; null if a refusal stopped it, or if the books had
+	every entry already.
+	"""
+	batchId: String
+	"""
+	How many entries it wrote to the books.
+	"""
+	entered: Int!
+	"""
+	With any, nothing was written. `place` is the entry's place in the
+	import; null for what the entries come to together.
+	"""
+	refused: [RefusedChange!]!
+	"""
+	The import after it, with how many still wait.
+	"""
+	import: StagedImport!
+}
+
+"""
+What a `finishImport` did.
+"""
+type ImportOutcome {
+	"""
+	The import, staged. Null with any refusal: nothing is staged then.
+	"""
+	import: StagedImport
+	"""
+	The first 100 refusals, in the file's order.
+	"""
+	refused: [RefusedLine!]!
+	"""
+	How many refusals there are in all.
+	"""
+	refusedTotal: Int!
+	"""
+	True: this import was finished before, or this very file was and its
+	import still has entries waiting; `import` is that one, and nothing
+	new was staged.
+	"""
+	alreadyExisted: Boolean!
+}
+
+"""
 How many transactions wait in one bank account (011 unit 2d).
 """
 type InboxAccountCount {
@@ -1162,6 +1211,17 @@ type LedgerRecord {
 	`record` among them.
 	"""
 	metadata: [Metadata!]!
+}
+
+"""
+How many directives of a kind an import left out.
+"""
+type LeftOut {
+	"""
+	The directive's word: `balance`, `price`, `note`, `close`, `option`, …
+	"""
+	kind: String!
+	count: Int!
 }
 
 """
@@ -1392,6 +1452,62 @@ type MutationRoot {
 	held says it is of that batch. A write key.
 	"""
 	undoBatch(batchId: String!): BatchOutcome!
+	"""
+	Begin an import (017 unit 2): a file whose transactions are to be
+	looked at before they reach the books. `source` says what kind of file:
+	`bean`, a Beancount file, which the node reads. The answer is the
+	import's id, for `addToImport` and `finishImport`. An import begun and
+	not finished is dropped after a day, or at once with `discardImport`;
+	at most 10 are being sent at a time. A write key.
+	"""
+	beginImport(name: String!, source: String!): String!
+	"""
+	Send a part of an import's file (017 unit 2). The parts are joined in
+	the order of their numbers, exactly as sent, so a cut may fall
+	anywhere, in the middle of a line too. A part sent again under its
+	number replaces the one before, so a retry is safe. At most 1,000
+	parts and 32 MiB in all; a request is at most 2 MiB. `NO_SUCH_IMPORT`:
+	never begun, finished already, or dropped. A write key.
+	"""
+	addToImport(id: String!, part: Int!, text: String!): Boolean!
+	"""
+	Read an import's file and stage it (017 unit 2): nothing is written to
+	the books. Its transactions and the accounts it opens are taken; its
+	balance assertions, prices, notes, closes and options are left out,
+	and counted (`leftOut`). Every entry is judged as `appendTransaction`
+	would judge it, with the file's own accounts open; with any refusal
+	nothing is staged, the import is dropped, and `refused` lists the
+	first 100, an entry's or a line's with its line in the whole file. A
+	node's own file, which has corrections' records, is refused: send the
+	clean download. An entry the books already have is staged as
+	skipped. At most 50,000 entries, and 50 imports in the list. The same
+	import finished again, or the same file while its import still has
+	entries waiting, answers that import (`alreadyExisted`). A write key.
+	"""
+	finishImport(id: String!): ImportOutcome!
+	"""
+	Write an import's waiting entries to the books as one batch, all or
+	none (017 unit 2): those at `entries`, their places in the import, at
+	most 2,000; or with none given, the first 2,000 still waiting, by date
+	and then by place, so the same call again takes the next. The accounts
+	the file opens that the books lack are opened in the same commit. The
+	entries are entered by who approves, as `changeTransactions`' `add`
+	enters them: one the books have by now is skipped. A refusal stops the
+	whole approval: an entry's with its place in the import, and what
+	they come to together (`BREAKS_BALANCE_ASSERTION`) with none. The
+	batch (`batchId`, listed by `transactionBatch`) is undone with
+	`undoBatch`, which deletes its entries; they then wait again. A write
+	key.
+	"""
+	approveImport(id: String!, entries: [Int!]): ImportApproval!
+	"""
+	Drop an import from the review list, or with `entries` those of its
+	waiting entries (017 unit 2). Nothing is written to the books, and
+	what was approved stays in them. With no `entries`, an import still
+	being sent is dropped too. The answer is the import as it is then;
+	null when the whole import was dropped. A write key.
+	"""
+	discardImport(id: String!, entries: [Int!]): StagedImport
 	"""
 	Open many accounts in one call, all or none (011 unit 27): a chart of
 	accounts brought from another system. At most 500, each as
@@ -1771,6 +1887,18 @@ type QueryRoot {
 	"""
 	deletedEntries(limit: Int! = 100, offset: Int! = 0): DeletedEntriesPage!
 	"""
+	The imports in the review list (017 unit 2), the latest first: files
+	sent to this server whose entries wait to be approved, or were. The
+	list is this server's: other servers of the company don't have it.
+	Any key.
+	"""
+	stagedImports: [StagedImport!]!
+	"""
+	One import of the review list by its id (017 unit 2); null: none such
+	on this server. Any key.
+	"""
+	stagedImport(id: String!): StagedImport
+	"""
 	The batches of changes (016 unit 3, `changeTransactions`), the latest
 	first: at most 100 a page, each with its latest 100 changes. Any key.
 	"""
@@ -1984,6 +2112,31 @@ type RefusedChange {
 }
 
 """
+A line of a file an import can't take.
+"""
+type RefusedLine {
+	"""
+	The entry's place among the file's entries, from 0; null for a line
+	that couldn't be read, and for an account.
+	"""
+	place: Int
+	"""
+	Its line in the whole file, from 1; null for an account, and for the
+	file as a whole.
+	"""
+	line: Int
+	"""
+	`PARSE_ERROR` for a line that can't be read; `INVALID_INPUT` for a
+	record of a correction, which only a node's own file has, and for a
+	file with too many entries; else as `appendTransaction` or
+	`openAccount` would refuse it: `ACCOUNT_NOT_OPEN`,
+	`UNBALANCED_TRANSACTION`, `INVALID_CURRENCY`, …
+	"""
+	code: String!
+	message: String!
+}
+
+"""
 A page of `register` and how many rows its filters match (011 unit 13),
 from one read of the books, so the two always agree.
 """
@@ -2104,6 +2257,132 @@ input SplitLineInput {
 	account: String!
 	amount: Decimal!
 	metadata: [MetadataInput!]! = []
+}
+
+"""
+One entry of an import.
+"""
+type StagedEntry {
+	"""
+	Its place in the import, from 0: what `approveImport` and
+	`discardImport` take.
+	"""
+	place: Int!
+	"""
+	The line it starts on in the file sent, from 1.
+	"""
+	line: Int
+	state: StagedState!
+	"""
+	`APPROVED`: the entry it wrote, as it is now. `SKIPPED`: the entry
+	the books had. Null while it waits.
+	"""
+	txid: TxId
+	entry: StagedTransaction!
+}
+
+"""
+A page of an import's entries.
+"""
+type StagedEntryPage {
+	"""
+	Entries in that state, before `limit` and `offset`.
+	"""
+	total: Int!
+	entries: [StagedEntry!]!
+}
+
+"""
+A file waiting to be approved (017): kept beside the books on the server
+it was sent to. It is not in the books, and other servers don't have it.
+"""
+type StagedImport {
+	id: String!
+	"""
+	The file's name, as `beginImport` was told.
+	"""
+	name: String!
+	"""
+	The kind of file: `bean`.
+	"""
+	source: String!
+	"""
+	The user id of who sent it; null: a node's operator key.
+	"""
+	by: String
+	"""
+	When it was begun, in UTC.
+	"""
+	at: String!
+	"""
+	Entries not in the books, to approve or drop.
+	"""
+	waiting: Int!
+	"""
+	Entries in the books, written by an approval of this import.
+	"""
+	approved: Int!
+	"""
+	Entries the books had already: the same date, payee, narration and
+	lines, as `changeTransactions`' `add` judges it.
+	"""
+	skipped: Int!
+	"""
+	What the file had that an import doesn't take, by kind.
+	"""
+	leftOut: [LeftOut!]!
+	"""
+	The accounts the file opens that the books don't have, each on the
+	earliest date the file opens it: opened by the first approval that
+	writes an entry.
+	"""
+	accounts: [String!]!
+	"""
+	The batches its approvals made, the latest first: each is undone
+	with `undoBatch`, and its entries then wait again.
+	"""
+	batches: [String!]!
+	"""
+	The name of the person in `by`, as `Transaction.enteredByName`.
+	"""
+	byName: String
+	"""
+	Its entries in `state`, in the file's order: at most 100 a page.
+	"""
+	entries(state: StagedState!, limit: Int! = 100, offset: Int! = 0): StagedEntryPage!
+}
+
+"""
+Where an entry of an import stands.
+"""
+enum StagedState {
+	"""
+	Not in the books: never approved, or what was written for it has been
+	deleted since, by an undo or by hand.
+	"""
+	WAITING
+	"""
+	In the books: `txid` is the entry it wrote, as it is now.
+	"""
+	APPROVED
+	"""
+	The books had it already: `txid` is that entry.
+	"""
+	SKIPPED
+}
+
+"""
+A transaction as a file has it: not in the books, so with no txid.
+"""
+type StagedTransaction {
+	date: Date!
+	flag: String!
+	payee: String
+	narration: String
+	tags: [String!]!
+	links: [String!]!
+	postings: [Posting!]!
+	metadata: [Metadata!]!
 }
 
 type SubscriptionRoot {
