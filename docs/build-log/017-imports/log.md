@@ -187,4 +187,51 @@ to commit. The commit hash is filled in once the maintainer has committed.
   back as sent. A payee with no narration is kept with an empty one, for
   the same reason (the review).
 - **Also in this commit:** the hash of 011's unit 28.
+- **Commit:** 75cd34b (on 9d958ec)
+
+## 2026-12-17 — Unit 4: Pending without Plaid
+
+- **What changed:** a server without the company's bank connections
+  answers its bank inbox and its list of banks with nothing, where it
+  refused them; `me.bankFeed` says which kind of server it is. The inbox
+  is asked by ledger account, and `journal` and `journalPage` take
+  `fromBank` (`plan.md`, *Unit 4*). **Breaking:** `InboxEntry.itemId` and
+  `accountId`, `InboxAccountCount.itemId` and `accountId`, and
+  `IgnoredEntry.itemId` are nullable. Files:
+  `crates/gl-node/src/graphql/bank_inbox.rs`, `plaid.rs`
+  (`connected_banks`), `me.rs`, `query.rs`;
+  `crates/ledger/src/read_model.rs` (`JournalFilter::from_the_bank`);
+  README, CHANGELOG, the schema, curl and Insomnia.
+- **Gate:** passed, 2,032 tests. The upgrade rehearsal from 0.10.0
+  (`shipped_binary`, `an_upgrade`) passed.
+- **Revert checks:** `scripts/revert_specs/imports.json`, IM-R56 to IM-R68:
+  13 of 13 bite. `web_ui_api.json`, six whose code this unit moved
+  (WU-R123, R141, R142, R143, R145, R146): 6 of 6 bite. `plaid.json`:
+  PL-R21 retired (below).
+- **Review:** an independent read found no defect: the role check still
+  runs before the new answers, so a read key is refused the inbox on any
+  server; with Plaid on, each field answers as before; the counts are
+  narrowed by `itemId` alone; each revert compiles and fails its test.
+  Wording mended after it: `fromBank` is every entry with a bank feed's
+  link, a typed one too; `allowedFields` lists the six for a key whose
+  role may run them; and the README says that an empty inbox on a server
+  without the connections says nothing of the company's inbox, which is
+  on the server that holds them.
+- **Known and left:** a server that had Plaid once and has it off answers
+  an empty inbox though its `bank-inbox.json` may hold rows; unit 5 opens
+  the store there. A client that doesn't read `me.bankFeed` can take
+  `NOT_IN_INBOX` from such a server for "gone".
+- **Departures from the plan:** the inbox's own store on a server without
+  Plaid, and the manual bank accounts, are unit 5's: until a statement is
+  uploaded such a server's inbox holds nothing a person can act on, and
+  the store's file has to change for a row with no bank item, which is
+  decided with the rows.
+- **A rule turned round:** since 007 a node without Plaid refused
+  `connectedBanks` (`PL-R21`: "a node without the service answering as if
+  it held none"). The UI asked for the list of banks and the inbox to
+  answer there, so its banking screens can be shown on a server that only
+  takes files, and `me.bankFeed` now tells the two kinds of server apart.
+  `PL-R21` is retired; `IM-R66` holds the new rule. What makes or changes
+  a bank connection is refused there as before.
+- **Also in this commit:** the hash of unit 3.
 - **Commit:**

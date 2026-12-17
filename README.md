@@ -744,6 +744,7 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 | `linkPrefix` | Only the entries with a link that starts with this, with or without its `^`; `plaid-` gives the bank feed's (each entry it books carries `^plaid-<transaction id>`). An empty prefix keeps every entry with a link | `linkPrefix: \"plaid-\"` |
 | `newestFirst` | Newest first (default: oldest first). Either way the order every node shares: date, then lamport, then txid, so an entry that reaches a node late takes its place. An edited entry keeps its first version's place within a day | `newestFirst: true` |
 | `includeCorrected` | Every record: old versions, deleted entries and the reversals too, each with `current: false` (*Edited and deleted entries*) | `includeCorrected: true` |
+| `fromBank` | Only the entries from the bank: those with a bank feed's link, whichever account they are on (since 0.11.0) | `fromBank: true` |
 | `limit` | Max results (default: 100) | `limit: 50` |
 | `offset` | Skip N results (for pagination) | `offset: 20` |
 
@@ -1909,13 +1910,23 @@ curl -s -X POST http://127.0.0.1:4000/ledgers/acme/graphql \
   the key may run **on this node**: the ones its role allows, by the rule the
   role check enforces, less the ones this node's settings refuse — the people
   fields without an access list (`NO_ACCESS_LIST`) and their changes on a
-  node outside `auth.adminNodes` (`NOT_AN_ADMIN_NODE`), the bank feed's
-  fields on every node but the one holding the company's bank connections
-  (`PLAID_NOT_ENABLED`), Plaid's sandbox helpers off the sandbox
+  node outside `auth.adminNodes` (`NOT_AN_ADMIN_NODE`), the fields that
+  make or use a bank connection on every node but the one holding the
+  company's (`PLAID_NOT_ENABLED`; since 0.11.0 not `connectedBanks` nor
+  the bank inbox's own fields, which such a node answers with nothing),
+  Plaid's sandbox helpers off the sandbox
   (`PLAID_SANDBOX_ONLY`), and `updateBankWebhooks` and `fireSandboxWebhook`
   without a `plaid.webhookUrl` (`PLAID_NO_WEBHOOK_URL`). A UI can hide whatever is not listed; a field
   listed can still fail on its arguments or on Plaid itself. No name is both
   a query and a mutation, so a bare name says which it is.
+
+- `bankFeed` (since 0.11.0) says whether this node holds the company's
+  bank connections: Plaid is on for the company here. Where it is false,
+  `connectedBanks`, `bankInbox` and `ignoredBankTransactions` answer with
+  nothing, booking, ignoring and restoring answer each transaction as one
+  the inbox doesn't hold (`NOT_IN_INBOX`, `NOT_IGNORED`), and connecting,
+  mapping, syncing and fetching are refused (`PLAID_NOT_ENABLED`). So a
+  banking screen can be shown on a server that only takes files.
 
 The role check covers a whole request before anything runs, so a request
 that pairs `me` with a field the key may not run is refused whole: send `me`
@@ -1939,8 +1950,13 @@ a new record, so the books keep every label the company had.
 A company can connect its bank accounts through [Plaid](https://plaid.com).
 **One node per company** holds the connections: set `plaid.enabled` in that
 ledger's config (its `ledger.json`, or the config file for `default`) on that
-node only. Every other node refuses the Plaid fields with `PLAID_NOT_ENABLED`,
-so no bank is held twice. An invitation never carries the setting.
+node only. Every other node refuses to connect, map, sync or fetch with
+`PLAID_NOT_ENABLED`, so no bank is held twice; it lists no banks and its
+bank inbox is empty (`me { bankFeed }` is false there). Empty there says
+nothing of the company's inbox, which is on the node that holds the
+connections: a transaction answered `NOT_IN_INBOX` by another node may be
+waiting on that one. A client reads `bankFeed` before it shows a bank
+screen as the company's. An invitation never carries the setting.
 
 The node needs three values in its environment, never in a config file:
 
@@ -2067,7 +2083,15 @@ and `total` to it (with `itemId` too, both hold), and `waitingByAccount {
 itemId accountId waiting }` says how many wait in each account — of
 `itemId`'s bank when given, of every bank otherwise, whatever `accountId` —
 so one call answers the cards and the table; an account with none waiting
-is not listed. `fetchBankTransactions` and
+is not listed. By ledger account (017 unit 4, since 0.11.0):
+`bankInbox(ledgerAccount: "Assets:Bank:Checking")` and
+`ignoredBankTransactions(ledgerAccount:)` give the rows of the bank
+accounts mapped to it now, and each `waitingByAccount` count says its
+`ledgerAccount` (null: not mapped), whatever was asked for. A row's
+`itemId` and `accountId`, a count's, and an ignored row's `itemId` are
+nullable since 0.11.0: a feed's row always has them; a row that comes
+from no bank connection (a statement, in a later unit) won't.
+`fetchBankTransactions` and
 `syncBank` share the bank's place at Plaid and run one at a time
 (`SYNC_IN_PROGRESS`): each transaction goes to whichever runs first, never
 both, and `syncBank` leaves what the inbox holds to the bookkeeper (its
@@ -2183,6 +2207,11 @@ key:
 ```graphql
 { journalPage(account: "Assets:Bank:Checking", linkPrefix: "plaid-", newestFirst: true, limit: 100) { total entries { txid date flag payee narration links postings { account amount { number currency } } } } }
 ```
+
+Across every account, and on a server without the company's bank
+connections too, `journalPage(fromBank: true, newestFirst: true)` gives
+the entries from the bank in one ordered page (017 unit 4, since 0.11.0);
+`journal` takes it as well.
 
 This lists both what `classifyBankTransactions` booked (flag `*`) and what
 `syncBank` imported to the suspense account (flag `!`), and any entry typed

@@ -741,5 +741,187 @@
         "an_entry_the_web_application_read_is_kept_only_if_it_reads_back_as_itself"
       ]
     ]
+  },
+  "IM-R56-the-inbox-refused-without-plaid": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {\n        return Ok(BankInboxPage {\n            total: 0,\n            transactions: Vec::new(),\n            waiting_by_account: Vec::new(),\n            bank_changed: 0,\n        });\n    };",
+    "new": "    let plaid = service(context)?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "IM-R57-the-ignored-list-refused-without-plaid": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {\n        return Ok(IgnoredBankPage {\n            total: 0,\n            transactions: Vec::new(),\n        });\n    };",
+    "new": "    let plaid = service(context)?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "IM-R58-a-restore-refused-without-plaid": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {\n        let none = transaction_identifiers.iter().map(|identifier| {\n            let message = \"no such transaction is ignored in the bank inbox\";\n            BankBooking::refused(identifier, \"NOT_IGNORED\", message)\n        });\n        return Ok(none.collect());\n    };",
+    "new": "    let plaid = service(context)?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "IM-R59-a-booking-refused-without-plaid": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {\n        return Ok(none_waits(\n            items.iter().map(|item| &item.transaction_identifier),\n        ));\n    };\n    let ledger = ledger(context)?;",
+    "new": "    let plaid = service(context)?;\n    let ledger = ledger(context)?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "IM-R60-ledger-account-ignored-by-the-inbox": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "            if of_the_account && of_the_ledger_account {",
+    "new": "            if of_the_account {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_inbox_answers_by_ledger_account"
+      ]
+    ]
+  },
+  "IM-R61-the-counts-narrowed-to-the-ledger-account": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "            *counts.entry(bank_account).or_default() += 1;\n            let of_the_account = account_identifier\n                .as_ref()\n                .is_none_or(|account| &transaction.account_identifier == account);\n            let of_the_ledger_account = ledger_account\n                .as_ref()\n                .is_none_or(|wanted| mapped.get(&bank_account) == Some(&wanted.as_str()));",
+    "new": "            let of_the_account = account_identifier\n                .as_ref()\n                .is_none_or(|account| &transaction.account_identifier == account);\n            let of_the_ledger_account = ledger_account\n                .as_ref()\n                .is_none_or(|wanted| mapped.get(&bank_account) == Some(&wanted.as_str()));\n            if of_the_ledger_account {\n                *counts.entry(bank_account).or_default() += 1;\n            }",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_inbox_answers_by_ledger_account"
+      ]
+    ]
+  },
+  "IM-R62-a-count-without-its-ledger-account": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                ledger_account: mapped.get(&(item, account)).map(|name| (*name).to_owned()),",
+    "new": "                ledger_account: None,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_inbox_answers_by_ledger_account"
+      ]
+    ]
+  },
+  "IM-R63-ledger-account-ignored-by-the-ignored-list": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "            && ledger_account.as_ref().is_none_or(|wanted| {",
+    "new": "            && ledger_account.as_ref().filter(|_| false).is_none_or(|wanted| {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_inbox_answers_by_ledger_account"
+      ]
+    ]
+  },
+  "IM-R64-from-bank-ignored": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "            from_the_bank: filter.from_bank,",
+    "new": "            from_the_bank: false,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_posted_list_is_the_entries_from_the_bank"
+      ]
+    ]
+  },
+  "IM-R65-an-ignore-refused-without-plaid": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {\n        return Ok(none_waits(\n            items.iter().map(|item| &item.transaction_identifier),\n        ));\n    };\n    let by = client_user_identifier(context);",
+    "new": "    let plaid = service(context)?;\n    let by = client_user_identifier(context);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "IM-R66-the-list-of-banks-refused-without-plaid": {
+    "file": "crates/gl-node/src/graphql/plaid.rs",
+    "old": "    let Some(plaid) = context.data_opt::<Arc<PlaidService>>() else {\n        return Ok(Vec::new());\n    };",
+    "new": "    let plaid = service(context)?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "IM-R67-bank-feed-said-on-everywhere": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "        allowed_fields: allowed_fields(caller.role, settings),\n        bank_feed: plaid.is_some(),",
+    "new": "        allowed_fields: allowed_fields(caller.role, settings),\n        bank_feed: true,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "IM-R68-an-inbox-field-left-out-without-plaid": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "pub(crate) const BANK_FEED_FIELDS: &[&str] = &[\n    \"createPlaidLinkToken\",",
+    "new": "pub(crate) const BANK_FEED_FIELDS: &[&str] = &[\n    \"bankInbox\",\n    \"createPlaidLinkToken\",",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
   }
 }

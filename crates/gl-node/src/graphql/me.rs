@@ -67,14 +67,21 @@ pub struct Me {
     pub expires: Option<DateScalar>,
     /// Every root query and mutation of this endpoint the key may run here,
     /// by field name, sorted: left out are those its role forbids and those
-    /// this node's settings refuse (the bank feed's fields where Plaid is off
-    /// for this company on this node, the sandbox tools unless Plaid is in
+    /// this node's settings refuse (the bank connections' fields where Plaid
+    /// is off for this company on this node, though not the bank inbox's,
+    /// which such a node answers with nothing; the sandbox tools unless
+    /// Plaid is in
     /// sandbox, `updateBankWebhooks` and `fireSandboxWebhook` without a
     /// `plaid.webhookUrl`, the people
     /// fields without an access list and their changes off
     /// `auth.adminNodes`). A field listed can still fail on its arguments or
     /// on Plaid itself.
     pub allowed_fields: Vec<String>,
+    /// Whether this node holds the company's bank connections (017 unit 4):
+    /// Plaid is on for it here. Where it is false, `connectedBanks` and the
+    /// bank inbox answer with nothing, and connecting a bank is refused
+    /// (`PLAID_NOT_ENABLED`).
+    pub bank_feed: bool,
 }
 
 /// One root field of a ledger's schema.
@@ -134,11 +141,10 @@ pub(crate) const PEOPLE_CHANGE_FIELDS: &[&str] = &["grantAccess", "revokeAccess"
 
 /// The bank feed's fields (`super::plaid`, `super::bank_inbox`): refused,
 /// `PLAID_NOT_ENABLED`, by every node but the one holding this company's
-/// bank connections (`plaid.enabled` in its config).
+/// bank connections (`plaid.enabled` in its config). Not among them (017
+/// unit 4): the inbox's own fields and `connectedBanks`, which such a node
+/// answers with nothing (`INBOX_FIELDS`, which the tests list).
 pub(crate) const BANK_FEED_FIELDS: &[&str] = &[
-    "connectedBanks",
-    "bankInbox",
-    "ignoredBankTransactions",
     "createPlaidLinkToken",
     "connectBank",
     "disconnectBank",
@@ -149,11 +155,20 @@ pub(crate) const BANK_FEED_FIELDS: &[&str] = &[
     "updateBankWebhooks",
     "fireSandboxWebhook",
     "resetSandboxLogin",
+    "fetchBankTransactions",
+    "syncBank",
+];
+
+/// The bank inbox's fields, and the list of banks: every node answers them,
+/// one without the company's bank connections with nothing (017 unit 4).
+#[cfg(test)]
+pub(crate) const INBOX_FIELDS: &[&str] = &[
+    "connectedBanks",
+    "bankInbox",
+    "ignoredBankTransactions",
     "classifyBankTransactions",
     "ignoreBankTransactions",
     "restoreBankTransactions",
-    "fetchBankTransactions",
-    "syncBank",
 ];
 
 /// Plaid's sandbox helpers: refused, `PLAID_SANDBOX_ONLY`, unless
@@ -271,6 +286,7 @@ pub(super) async fn me(context: &Context<'_>) -> Result<Me> {
         name,
         expires,
         allowed_fields: allowed_fields(caller.role, settings),
+        bank_feed: plaid.is_some(),
     })
 }
 
@@ -523,8 +539,8 @@ mod tests {
     /// `me` end to end, through the real router and auth: the operator key is
     /// `OPERATOR` with no person and every field this node serves; a person
     /// is their role, id, name and expiry, and is offered exactly the fields
-    /// their role may run. On a node without Plaid, no key is offered the
-    /// bank feed.
+    /// their role may run. On a node without Plaid, no key is offered what
+    /// makes or uses a bank connection.
     ///
     /// Bug-catch: report the operator key as an admin and a UI cannot tell
     /// the node's key from a person's; list fields by role alone and every
@@ -599,7 +615,10 @@ mod tests {
     /// Every field `me` leaves out for a setting is one the node refuses for
     /// it: without an access list the people fields (`NO_ACCESS_LIST`), off
     /// `auth.adminNodes` the people changes (`NOT_AN_ADMIN_NODE`), without
-    /// Plaid every bank-feed field (`PLAID_NOT_ENABLED`), on Plaid's
+    /// Plaid every field that needs a bank connection (`PLAID_NOT_ENABLED`;
+    /// the inbox's own fields and the list of banks are listed there, and
+    /// answer with nothing, and `bankFeed` says which it is: 017 unit 4,
+    /// IM-R56 to IM-R59 and IM-R65 to IM-R68), on Plaid's
     /// production the sandbox helpers (`PLAID_SANDBOX_ONLY`), without a
     /// `plaid.webhookUrl` `updateBankWebhooks` and `fireSandboxWebhook`
     /// (`PLAID_NO_WEBHOOK_URL`, nothing sent; 0.6.0, the UI's item 16) — and
@@ -714,23 +733,60 @@ mod tests {
                 r#"mutation { syncBank(itemId: "item") { imported } }"#,
             ),
         ];
+        let every = BANK_FEED_FIELDS.iter().chain(INBOX_FIELDS).copied();
         assert_eq!(
             bank_feed
                 .iter()
                 .map(|(field, _)| *field)
                 .collect::<BTreeSet<_>>(),
-            BANK_FEED_FIELDS.iter().copied().collect::<BTreeSet<_>>(),
+            every.collect::<BTreeSet<_>>(),
             "one request per bank-feed field"
         );
         let me_of = |body: Value| -> BTreeSet<String> { listed(&body["data"]["me"]) };
 
+        // Without Plaid: what needs a bank connection is left out and
+        // refused; the inbox's own fields and the list of banks are listed,
+        // and answer with nothing (017 unit 4).
         let off = fixture_with(None).await;
-        let fields = me_of(run(&off.schema, Role::Admin, "{ me { allowedFields } }").await);
+        let body = run(
+            &off.schema,
+            Role::Admin,
+            "{ me { allowedFields bankFeed } }",
+        )
+        .await;
+        assert_eq!(body["data"]["me"]["bankFeed"], false, "{body}");
+        let fields = me_of(body);
         for (field, request) in bank_feed {
-            assert!(!fields.contains(field), "Plaid off: {field}");
             let body = run(&off.schema, Role::Admin, request).await;
-            assert_eq!(code(&body), Some("PLAID_NOT_ENABLED"), "{field}: {body}");
+            if INBOX_FIELDS.contains(&field) {
+                assert!(fields.contains(field), "Plaid off: {field}");
+                assert!(body["errors"].is_null(), "{field}: {body}");
+            } else {
+                assert!(!fields.contains(field), "Plaid off: {field}");
+                assert_eq!(code(&body), Some("PLAID_NOT_ENABLED"), "{field}: {body}");
+            }
         }
+        let empty = "{ connectedBanks { itemId } \
+            bankInbox(ledgerAccount: \"Assets:Bank\") { total transactions { transactionId } \
+            waitingByAccount { waiting } bankChanged } \
+            ignoredBankTransactions { total transactions { transactionId } } }";
+        let body = run(&off.schema, Role::Admin, empty).await;
+        let nothing = json!({ "connectedBanks": [],
+            "bankInbox": { "total": 0, "transactions": [], "waitingByAccount": [],
+                "bankChanged": 0 },
+            "ignoredBankTransactions": { "total": 0, "transactions": [] } });
+        assert_eq!(body["data"], nothing, "{body}");
+        let refused = "mutation { \
+            booked: classifyBankTransactions(items: [{ transactionId: \"t\", \
+                account: \"Expenses:Office\" }]) { transactionId ok code } \
+            ignored: ignoreBankTransactions(items: [{ transactionId: \"t\" }]) { ok code } \
+            restored: restoreBankTransactions(transactionIds: [\"t\"]) { ok code } }";
+        let body = run(&off.schema, Role::Admin, refused).await;
+        let each = json!({
+            "booked": [{ "transactionId": "t", "ok": false, "code": "NOT_IN_INBOX" }],
+            "ignored": [{ "ok": false, "code": "NOT_IN_INBOX" }],
+            "restored": [{ "ok": false, "code": "NOT_IGNORED" }] });
+        assert_eq!(body["data"], each, "{body}");
 
         let production = fixture_with(Some(crate::config::PlaidConfiguration {
             environment: crate::config::PlaidEnvironment::Production,
@@ -756,7 +812,14 @@ mod tests {
         // and `fireSandboxWebhook` (0.6.0, the UI's api-gaps item 16) are
         // left out, and refused with nothing sent to Plaid.
         let sandbox = fixture_with(Some(crate::plaid::tests::enabled())).await;
-        let fields = me_of(run(&sandbox.schema, Role::Admin, "{ me { allowedFields } }").await);
+        let body = run(
+            &sandbox.schema,
+            Role::Admin,
+            "{ me { allowedFields bankFeed } }",
+        )
+        .await;
+        assert_eq!(body["data"]["me"]["bankFeed"], true, "{body}");
+        let fields = me_of(body);
         // By what the node does, not by `WEBHOOK_FIELDS`, the list `me`
         // reads (checked against itself, dropping a field from it went
         // unnoticed): a field listed is not refused for want of a URL, one
@@ -786,7 +849,7 @@ mod tests {
             )
             .await,
         );
-        for field in BANK_FEED_FIELDS {
+        for field in BANK_FEED_FIELDS.iter().chain(INBOX_FIELDS) {
             assert!(
                 fields.contains(*field),
                 "sandbox with a webhook URL: {field}"

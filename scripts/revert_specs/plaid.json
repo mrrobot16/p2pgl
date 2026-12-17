@@ -160,14 +160,6 @@
       ["-p", "gl-node", "--bin", "gl-node", "a_bank_plaid_cannot_describe_is_still_kept"]
     ]
   },
-  "PL-R21-banks-listed-where-plaid-is-off": {
-    "file": "crates/gl-node/src/graphql/plaid.rs",
-    "old": "    let connections = service(context)?.connections().await.map_err(failed)?;\n",
-    "new": "    let Ok(plaid) = service(context) else {\n        return Ok(Vec::new());\n    };\n    let connections = plaid.connections().await.map_err(failed)?;\n",
-    "runs": [
-      ["-p", "gl-node", "--bin", "gl-node", "plaid_fields_are_refused_where_plaid_is_off"]
-    ]
-  },
   "PL-R22-token-in-the-description": {
     "file": "crates/gl-node/src/plaid.rs",
     "old": "connected_on: Some(chrono::Utc::now().date_naive().to_string()),",

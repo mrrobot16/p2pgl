@@ -440,7 +440,10 @@ impl QueryRoot {
     /// their old versions and the reversals too, `current: false`. With
     /// `bankChanged` (014 unit 4c), only the entries the bank changed or
     /// withdrew since they were booked, as `bankChange` says: none on a server
-    /// without the company's banks.
+    /// without the company's banks. With `fromBank` (017 unit 4), only the
+    /// entries from the bank, on any server: those with a bank feed's link
+    /// (`plaid-…`), which the feed wrote, a person booked from the bank
+    /// inbox, or someone typed; the Posted list in one ordered page.
     ///
     /// Weighted by the page it returns, not as one flat scan (M-45); see
     /// [`journal_complexity`].
@@ -457,6 +460,7 @@ impl QueryRoot {
         #[graphql(default)] newest_first: bool,
         #[graphql(default)] include_corrected: bool,
         #[graphql(default)] bank_changed: bool,
+        #[graphql(default)] from_bank: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> Vec<Transaction> {
@@ -468,6 +472,7 @@ impl QueryRoot {
             link_prefix,
             include_corrected,
             bank_changed,
+            from_bank,
         };
         // M-45: postings are the bulk of a row (up to 1,000 each), so they
         // are materialized only when the query selects them. The weight
@@ -481,7 +486,8 @@ impl QueryRoot {
     /// `journal`'s page and how many entries its filters match before
     /// `limit` and `offset` (011 unit 13), from one read of the books, so the
     /// total always matches the page. Weighed like `journal`. Any key.
-    /// `bankChanged`'s total is what `bankInbox { bankChanged }` counts.
+    /// `bankChanged`'s total is what `bankInbox { bankChanged }` counts;
+    /// `fromBank` as on `journal`.
     #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
     #[allow(clippy::too_many_arguments)]
     async fn journal_page(
@@ -495,6 +501,7 @@ impl QueryRoot {
         #[graphql(default)] newest_first: bool,
         #[graphql(default)] include_corrected: bool,
         #[graphql(default)] bank_changed: bool,
+        #[graphql(default)] from_bank: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> super::types::JournalPage {
@@ -506,6 +513,7 @@ impl QueryRoot {
             link_prefix,
             include_corrected,
             bank_changed,
+            from_bank,
         };
         // M-45, as `journal`: postings only when selected.
         let with_postings = context
@@ -811,7 +819,8 @@ impl QueryRoot {
     }
 
     /// The banks connected through Plaid (007), on the node that holds this
-    /// ledger's connections: institution, accounts, last digits. Never a token.
+    /// ledger's connections: institution, accounts, last digits. Never a
+    /// token. None on any other node (017 unit 4; `me.bankFeed`).
     async fn connected_banks(
         &self,
         context: &Context<'_>,
@@ -821,15 +830,19 @@ impl QueryRoot {
 
     /// The bank transactions waiting in this ledger's bank inbox (008), to be
     /// booked by a bookkeeper: of bank `itemId`, or of every bank, and of
-    /// bank account `accountId` when given (011 unit 2d); oldest first,
-    /// `first` of them (at most 1000) from `offset`; with how many wait in
-    /// each account (`waitingByAccount`), whatever `accountId`. A write key.
+    /// bank account `accountId` when given (011 unit 2d), and of the bank
+    /// accounts mapped to `ledgerAccount` now when given (017 unit 4);
+    /// oldest first, `first` of them (at most 1000) from `offset`; with how
+    /// many wait in each account (`waitingByAccount`), whatever `accountId`
+    /// and `ledgerAccount`. Empty on a server that doesn't hold the
+    /// company's bank connections (`me.bankFeed`). A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn bank_inbox(
         &self,
         context: &Context<'_>,
         #[graphql(name = "itemId")] item_identifier: Option<String>,
         #[graphql(name = "accountId")] account_identifier: Option<String>,
+        ledger_account: Option<String>,
         #[graphql(default = 200)] first: u32,
         #[graphql(default = 0)] offset: u32,
     ) -> async_graphql::Result<super::bank_inbox::BankInboxPage> {
@@ -837,6 +850,7 @@ impl QueryRoot {
             context,
             item_identifier,
             account_identifier,
+            ledger_account,
             first as usize,
             offset as usize,
         )
@@ -846,15 +860,19 @@ impl QueryRoot {
     /// The transactions ignored in this ledger's bank inbox (011, the UI's
     /// item 1): of bank `itemId`, or of every bank, and of bank account
     /// `accountId` when given (unit 2d; an ignore an older node wrote kept no
-    /// account, and is listed only without it); the latest ignored first,
-    /// `first` of them (at most 1000) from `offset`, each with who ignored it,
-    /// when and why, and the transaction as it waited. A write key.
+    /// account, and is listed only without it), and of the bank accounts
+    /// mapped to `ledgerAccount` now when given (017 unit 4); the latest
+    /// ignored first, `first` of them (at most 1000) from `offset`, each
+    /// with who ignored it, when and why, and the transaction as it waited.
+    /// Empty on a server that doesn't hold the company's bank connections.
+    /// A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn ignored_bank_transactions(
         &self,
         context: &Context<'_>,
         #[graphql(name = "itemId")] item_identifier: Option<String>,
         #[graphql(name = "accountId")] account_identifier: Option<String>,
+        ledger_account: Option<String>,
         #[graphql(default = 200)] first: u32,
         #[graphql(default = 0)] offset: u32,
     ) -> async_graphql::Result<super::bank_inbox::IgnoredBankPage> {
@@ -862,6 +880,7 @@ impl QueryRoot {
             context,
             item_identifier,
             account_identifier,
+            ledger_account,
             first as usize,
             offset as usize,
         )
@@ -1311,6 +1330,7 @@ struct JournalArguments {
     link_prefix: Option<String>,
     include_corrected: bool,
     bank_changed: bool,
+    from_bank: bool,
 }
 
 /// The `plaid-` links of the entries the bank changed or withdrew since they
@@ -1360,6 +1380,7 @@ async fn journal_page(
                 .map(|prefix| prefix.strip_prefix('^').unwrap_or(prefix)),
             include_corrected: filter.include_corrected,
             any_link: bank_changed.as_ref(),
+            from_the_bank: filter.from_bank,
         },
         newest_first,
         clamp_journal_limit(limit),

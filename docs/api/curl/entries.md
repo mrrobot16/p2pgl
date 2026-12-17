@@ -238,6 +238,21 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+Every entry from the bank, newest first, with what waits for one ledger
+account and whether this server holds the company's bank connections (the
+banking screen in one call; a write key, for `bankInbox`):
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "{ me { bankFeed } journalPage(fromBank: true, newestFirst: true, limit: 100) { total entries { txid date payee narration links } } bankInbox(ledgerAccount: \"Assets:Bank:Checking\") { total transactions { transactionId itemId accountId date amount { number currency } description } waitingByAccount { itemId accountId ledgerAccount waiting } } }"
+}
+JSON
+```
+
 ## What became of an entry
 
 By the txid of any of its versions.

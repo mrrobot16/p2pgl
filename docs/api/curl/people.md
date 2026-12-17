@@ -14,7 +14,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "{ me { ledger label fiscalYearStart role userId name expires allowedFields } }",
+  "query": "{ me { ledger label fiscalYearStart role userId name expires allowedFields bankFeed } }",
   "variables": {}
 }
 JSON

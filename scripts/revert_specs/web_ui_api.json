@@ -1775,8 +1775,8 @@
   },
   "WU-R123-journal-page-unweighed": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "    /// total always matches the page. Weighed like `journal`. Any key.\n    /// `bankChanged`'s total is what `bankInbox { bankChanged }` counts.\n    #[graphql(complexity = \"journal_complexity(limit, child_complexity)\")]\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
-    "new": "    /// total always matches the page. Weighed like `journal`. Any key.\n    /// `bankChanged`'s total is what `bankInbox { bankChanged }` counts.\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
+    "old": "    /// `fromBank` as on `journal`.\n    #[graphql(complexity = \"journal_complexity(limit, child_complexity)\")]\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
+    "new": "    /// `fromBank` as on `journal`.\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
     "runs": [
       [
         "-p",
@@ -2025,8 +2025,8 @@
   },
   "WU-R141-journal-drops-link-prefix": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "            link_prefix,\n            include_corrected,\n            bank_changed,\n        };\n        // M-45: postings are the bulk",
-    "new": "            link_prefix: link_prefix.filter(|_| false),\n            include_corrected,\n            bank_changed,\n        };\n        // M-45: postings are the bulk",
+    "old": "            link_prefix,\n            include_corrected,\n            bank_changed,\n            from_bank,\n        };\n        // M-45: postings are the bulk",
+    "new": "            link_prefix: link_prefix.filter(|_| false),\n            include_corrected,\n            bank_changed,\n            from_bank,\n        };\n        // M-45: postings are the bulk",
     "runs": [
       [
         "-p",
@@ -2039,8 +2039,8 @@
   },
   "WU-R142-inbox-account-ignored": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "                .is_none_or(|account| &transaction.account_identifier == account)\n            {\n                waiting.push",
-    "new": "                .is_none_or(|account| true || &transaction.account_identifier == account)\n            {\n                waiting.push",
+    "old": "                .is_none_or(|account| &transaction.account_identifier == account);\n            let of_the_ledger_account",
+    "new": "                .is_none_or(|account| true || &transaction.account_identifier == account);\n            let of_the_ledger_account",
     "runs": [
       [
         "-p",
@@ -2053,8 +2053,8 @@
   },
   "WU-R143-inbox-counts-narrowed-to-account": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "                .or_default() += 1;\n            if account_identifier\n",
-    "new": "                .or_default() += usize::from(account_identifier.as_ref().is_none_or(|account| &transaction.account_identifier == account));\n            if account_identifier\n",
+    "old": "            *counts.entry(bank_account).or_default() += 1;\n            let of_the_account = account_identifier\n",
+    "new": "            *counts.entry(bank_account).or_default() += usize::from(account_identifier.as_ref().is_none_or(|account| &transaction.account_identifier == account));\n            let of_the_account = account_identifier\n",
     "runs": [
       [
         "-p",
@@ -2081,8 +2081,8 @@
   },
   "WU-R145-ignored-account-ignored": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "                    && account_identifier.as_ref().is_none_or(|account| {\n",
-    "new": "                    && account_identifier.as_ref().is_none_or(|account| true || {\n",
+    "old": "        let of_the_account = account_identifier.as_ref().is_none_or(|account| {\n",
+    "new": "        let of_the_account = account_identifier.as_ref().is_none_or(|account| true || {\n",
     "runs": [
       [
         "-p",
@@ -2095,8 +2095,8 @@
   },
   "WU-R146-old-ignore-under-every-account": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "                            .is_some_and(|transaction| &transaction.account_identifier == account)\n",
-    "new": "                            .is_none_or(|transaction| &transaction.account_identifier == account)\n",
+    "old": "            transaction.is_some_and(|transaction| &transaction.account_identifier == account)\n",
+    "new": "            transaction.is_none_or(|transaction| &transaction.account_identifier == account)\n",
     "runs": [
       [
         "-p",

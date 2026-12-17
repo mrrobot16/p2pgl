@@ -1009,7 +1009,7 @@
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"query Me { me { ledger label fiscalYearStart role userId name expires allowedFields } }\",\"variables\":{},\"operationName\":\"Me\"}"
+        "text": "{\"query\":\"query Me { me { ledger label fiscalYearStart role userId name expires allowedFields bankFeed } }\",\"variables\":{},\"operationName\":\"Me\"}"
       },
       "headers": [
         {

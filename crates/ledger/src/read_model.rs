@@ -2136,7 +2136,8 @@ fn page_of<'a>(
 /// dated between them, inclusive; with `account`, those with a line on it.
 /// With `include_corrected` (014), old versions and reversals too. With
 /// `any_link` (014 unit 4c), only the entries in the books carrying one of
-/// those links, whatever `include_corrected`.
+/// those links, whatever `include_corrected`. With `from_the_bank` (017 unit
+/// 4), only the entries from the bank.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JournalFilter<'a> {
     pub account: Option<&'a str>,
@@ -2146,6 +2147,9 @@ pub struct JournalFilter<'a> {
     pub link_prefix: Option<&'a str>,
     pub include_corrected: bool,
     pub any_link: Option<&'a HashSet<String>>,
+    /// Only the entries from the bank (017 unit 4), as
+    /// [`crate::corrections::is_from_the_bank_feed`] says.
+    pub from_the_bank: bool,
 }
 
 /// A page of the journal and how many entries its filter matches before
@@ -2169,6 +2173,7 @@ impl JournalFilter<'_> {
                     .iter()
                     .any(|carried| carried.starts_with(prefix))
             })
+            && (!self.from_the_bank || crate::corrections::is_from_the_bank_feed(transaction))
             && self.any_link.is_none_or(|links| {
                 indexed.counted
                     && transaction

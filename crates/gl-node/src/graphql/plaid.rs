@@ -316,7 +316,12 @@ pub(super) async fn disconnect_bank(
 }
 
 pub(super) async fn connected_banks(context: &Context<'_>) -> Result<Vec<ConnectedBank>> {
-    let connections = service(context)?.connections().await.map_err(failed)?;
+    // None on a server without the company's bank connections (017 unit 4):
+    // its banking screens show a file's rows, and no bank.
+    let Some(plaid) = context.data_opt::<Arc<PlaidService>>() else {
+        return Ok(Vec::new());
+    };
+    let connections = plaid.connections().await.map_err(failed)?;
     Ok(connections.into_iter().map(ConnectedBank::from).collect())
 }
 
@@ -999,18 +1004,28 @@ pub(super) mod tests {
         assert!(body["errors"].is_null(), "{body}");
     }
 
-    /// On a node without Plaid for the ledger every Plaid field is refused,
-    /// naming the rule.
+    /// On a node without Plaid for the ledger every field that makes or
+    /// changes a bank connection is refused, naming the rule. The list of
+    /// banks is not (017 unit 4): such a node has none, and says so, so a
+    /// banking screen can be shown on a server that only takes files;
+    /// `me.bankFeed` tells the two apart.
     ///
-    /// Bug-catch: a node without the service answering as if it held none.
+    /// Bug-catch: a node without the service connecting a bank as if it
+    /// held the company's connections; IM-R66 (the list refused there).
     #[tokio::test]
     async fn plaid_fields_are_refused_where_plaid_is_off() {
         let fixture = fixture(false).await;
         let disconnect = format!(r#"mutation {{ disconnectBank(itemId: "{ITEM_IDENTIFIER}") }}"#);
-        for query in [LINK, CONNECT, BANKS, disconnect.as_str()] {
+        for query in [LINK, CONNECT, disconnect.as_str()] {
             let body = run(&fixture.schema, Role::Admin, query).await;
             assert_eq!(code(&body), Some("PLAID_NOT_ENABLED"), "{query}: {body}");
         }
+        let body = run(&fixture.schema, Role::Admin, BANKS).await;
+        assert_eq!(
+            body["data"]["connectedBanks"],
+            serde_json::json!([]),
+            "{body}"
+        );
     }
 
     /// The whole flow — link token, connect, list, disconnect — never puts the

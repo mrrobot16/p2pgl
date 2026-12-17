@@ -36,7 +36,31 @@ commands), so `--binary` alone leaves the old command in place.
   peers have caught it up, is a second entry. Until 0.10.0 the same content
   from the same person there was one.
 
+### Breaking
+
+- **Three bank-inbox ids are nullable** (017 unit 4): `InboxEntry.itemId`
+  and `accountId`, `InboxAccountCount.itemId` and `accountId`, and
+  `IgnoredEntry.itemId`. A row from the bank feed has them as before; a row
+  that comes from no bank connection, which a later unit adds, has none. A
+  client generated from the schema must take null there.
+- **A server without the company's bank connections no longer refuses its
+  bank inbox** (017 unit 4): `connectedBanks`, `bankInbox` and
+  `ignoredBankTransactions` answer with nothing where they answered
+  `PLAID_NOT_ENABLED`, `classifyBankTransactions`,
+  `ignoreBankTransactions` and `restoreBankTransactions` answer each
+  transaction `NOT_IN_INBOX` or `NOT_IGNORED`, and `me.allowedFields` lists
+  the six on every server, for a key whose role may run them. A client
+  that told such a server by the
+  refusal reads `me { bankFeed }`. Connecting, mapping, syncing and
+  fetching are refused there as before.
+
 ### Added
+
+- **The bank inbox by ledger account, and the entries from the bank** (017
+  unit 4): `bankInbox` and `ignoredBankTransactions` take `ledgerAccount`,
+  each `waitingByAccount` count says its `ledgerAccount`, `journal` and
+  `journalPage` take `fromBank: true`, and `me.bankFeed` says whether this
+  server holds the company's bank connections. README, *Bank feed*.
 
 - **A register row's other lines** (011 unit 28): `RegisterRow.otherLines`,
   the entry's lines on accounts other than the row's, in the entry's

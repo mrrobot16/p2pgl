@@ -4,6 +4,7 @@
 //! (a write key). Booking from it is a separate step, by a person.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use async_graphql::{Context, InputObject, Result, SimpleObject};
 use ledger::model::Metadata;
@@ -58,12 +59,15 @@ pub struct InboxEntry {
     /// Plaid's id for it; booking and ignoring take it.
     #[graphql(name = "transactionId")]
     pub transaction_identifier: String,
+    /// The bank it is from: `connectedBanks { itemId }`. Null for a row
+    /// that came from no bank connection (017 unit 4).
     #[graphql(name = "itemId")]
-    pub item_identifier: String,
+    pub item_identifier: Option<String>,
     pub institution_name: Option<String>,
     /// The bank account it is from: Plaid's id, its name and last digits.
+    /// Null as `itemId` is.
     #[graphql(name = "accountId")]
-    pub account_identifier: String,
+    pub account_identifier: Option<String>,
     pub account_name: Option<String>,
     pub account_mask: Option<String>,
     /// The ledger account the bank account is mapped to now: the side of the
@@ -90,9 +94,9 @@ pub struct BankInboxPage {
     /// Oldest first, then by Plaid's id.
     pub transactions: Vec<InboxEntry>,
     /// How many wait in each bank account (011 unit 2d): of bank `itemId`
-    /// when one was asked for, of every bank otherwise, whatever `accountId`.
-    /// An account with none waiting is not listed. By `itemId`, then
-    /// `accountId`.
+    /// when one was asked for, of every bank otherwise, whatever `accountId`
+    /// and `ledgerAccount`. An account with none waiting is not listed. By
+    /// `itemId`, then `accountId`.
     pub waiting_by_account: Vec<InboxAccountCount>,
     /// How many entries in the books the bank changed or withdrew since they
     /// were booked (014 unit 4c), of every bank: `journalPage(bankChanged:
@@ -103,15 +107,37 @@ pub struct BankInboxPage {
 /// How many transactions wait in one bank account (011 unit 2d).
 #[derive(SimpleObject, Debug, Clone)]
 pub struct InboxAccountCount {
-    /// The bank: `connectedBanks { itemId }`.
+    /// The bank: `connectedBanks { itemId }`. Null as `InboxEntry.itemId`
+    /// is.
     #[graphql(name = "itemId")]
-    pub item_identifier: String,
+    pub item_identifier: Option<String>,
     /// The bank account: `connectedBanks { accounts { accountId } }`, as
     /// `InboxEntry.accountId`.
     #[graphql(name = "accountId")]
-    pub account_identifier: String,
+    pub account_identifier: Option<String>,
+    /// The ledger account it is mapped to now (017 unit 4): what
+    /// `bankInbox(ledgerAccount:)` takes. Null: not mapped.
+    pub ledger_account: Option<String>,
     /// How many of its transactions wait; at least 1.
     pub waiting: usize,
+}
+
+/// The ledger account each bank account of `connections` is mapped to now,
+/// by bank and bank account.
+fn mapped_accounts(connections: &[crate::plaid::BankConnection]) -> HashMap<(&str, &str), &str> {
+    let mut mapped = HashMap::new();
+    for bank in connections {
+        for account in &bank.accounts {
+            if let Some(ledger_account) = &account.ledger_account {
+                let bank_account = (
+                    bank.item_identifier.as_str(),
+                    account.account_identifier.as_str(),
+                );
+                mapped.insert(bank_account, ledger_account.as_str());
+            }
+        }
+    }
+    mapped
 }
 
 /// The most transactions one `bankInbox` returns.
@@ -419,11 +445,22 @@ pub(super) async fn bank_inbox(
     context: &Context<'_>,
     item_identifier: Option<String>,
     account_identifier: Option<String>,
+    ledger_account: Option<String>,
     first: usize,
     offset: usize,
 ) -> Result<BankInboxPage> {
-    let plaid = service(context)?;
+    // A server without the company's bank connections has no row a person
+    // can act on (017 unit 4): empty, not a refusal.
+    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {
+        return Ok(BankInboxPage {
+            total: 0,
+            transactions: Vec::new(),
+            waiting_by_account: Vec::new(),
+            bank_changed: 0,
+        });
+    };
     let connections = plaid.connections().await.map_err(failed)?;
+    let mapped = mapped_accounts(&connections);
     let (mut waiting, waiting_by_account) = {
         let mut open = plaid.open_inbox().await.map_err(failed)?;
         super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;
@@ -440,24 +477,27 @@ pub(super) async fn bank_inbox(
                     .is_none_or(|item| &transaction.item_identifier == item)
             })
         {
-            *counts
-                .entry((
-                    transaction.item_identifier.as_str(),
-                    transaction.account_identifier.as_str(),
-                ))
-                .or_default() += 1;
-            if account_identifier
+            let bank_account = (
+                transaction.item_identifier.as_str(),
+                transaction.account_identifier.as_str(),
+            );
+            *counts.entry(bank_account).or_default() += 1;
+            let of_the_account = account_identifier
                 .as_ref()
-                .is_none_or(|account| &transaction.account_identifier == account)
-            {
+                .is_none_or(|account| &transaction.account_identifier == account);
+            let of_the_ledger_account = ledger_account
+                .as_ref()
+                .is_none_or(|wanted| mapped.get(&bank_account) == Some(&wanted.as_str()));
+            if of_the_account && of_the_ledger_account {
                 waiting.push(transaction.clone());
             }
         }
         let waiting_by_account: Vec<InboxAccountCount> = counts
             .into_iter()
             .map(|((item, account), count)| InboxAccountCount {
-                item_identifier: item.to_owned(),
-                account_identifier: account.to_owned(),
+                item_identifier: Some(item.to_owned()),
+                account_identifier: Some(account.to_owned()),
+                ledger_account: mapped.get(&(item, account)).map(|name| (*name).to_owned()),
                 waiting: count,
             })
             .collect();
@@ -520,8 +560,8 @@ fn inbox_entry(
         account_mask: account.and_then(|account| account.mask.clone()),
         ledger_account: account.and_then(|account| account.ledger_account.clone()),
         transaction_identifier: transaction.transaction_identifier,
-        item_identifier: transaction.item_identifier,
-        account_identifier: transaction.account_identifier,
+        item_identifier: Some(transaction.item_identifier),
+        account_identifier: Some(transaction.account_identifier),
         date: DateScalar(transaction.date),
         amount: Amount {
             number: DecimalScalar(transaction.amount),
@@ -540,8 +580,9 @@ fn inbox_entry(
 pub struct IgnoredEntry {
     #[graphql(name = "transactionId")]
     pub transaction_identifier: String,
+    /// Null as `InboxEntry.itemId` is.
     #[graphql(name = "itemId")]
-    pub item_identifier: String,
+    pub item_identifier: Option<String>,
     /// When it was ignored (RFC 3339, UTC).
     pub ignored_at: String,
     /// Who ignored it: a user id, or `operator`.
@@ -571,11 +612,38 @@ pub(super) async fn ignored_bank_transactions(
     context: &Context<'_>,
     item_identifier: Option<String>,
     account_identifier: Option<String>,
+    ledger_account: Option<String>,
     first: usize,
     offset: usize,
 ) -> Result<IgnoredBankPage> {
-    let plaid = service(context)?;
+    // Empty on a server without the company's bank connections, as
+    // `bank_inbox` is.
+    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {
+        return Ok(IgnoredBankPage {
+            total: 0,
+            transactions: Vec::new(),
+        });
+    };
     let connections = plaid.connections().await.map_err(failed)?;
+    let mapped = mapped_accounts(&connections);
+    // Of the bank account, and of the ledger account it is mapped to now:
+    // an ignore that kept no transaction has neither.
+    let of_the_accounts = |ignored: &IgnoredTransaction| {
+        let transaction = ignored.transaction.as_ref();
+        let of_the_account = account_identifier.as_ref().is_none_or(|account| {
+            transaction.is_some_and(|transaction| &transaction.account_identifier == account)
+        });
+        of_the_account
+            && ledger_account.as_ref().is_none_or(|wanted| {
+                transaction.is_some_and(|transaction| {
+                    let bank_account = (
+                        transaction.item_identifier.as_str(),
+                        transaction.account_identifier.as_str(),
+                    );
+                    mapped.get(&bank_account) == Some(&wanted.as_str())
+                })
+            })
+    };
     let mut ignored: Vec<(String, IgnoredTransaction)> = {
         let mut open = plaid.open_inbox().await.map_err(failed)?;
         super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;
@@ -587,12 +655,7 @@ pub(super) async fn ignored_bank_transactions(
                 item_identifier
                     .as_ref()
                     .is_none_or(|item| &ignored.item_identifier == item)
-                    && account_identifier.as_ref().is_none_or(|account| {
-                        ignored
-                            .transaction
-                            .as_ref()
-                            .is_some_and(|transaction| &transaction.account_identifier == account)
-                    })
+                    && of_the_accounts(ignored)
             })
             .map(|(identifier, ignored)| (identifier.clone(), ignored.clone()))
             .collect()
@@ -608,7 +671,7 @@ pub(super) async fn ignored_bank_transactions(
         .take(first.min(MAXIMUM_PAGE))
         .map(|(identifier, ignored)| IgnoredEntry {
             transaction_identifier: identifier,
-            item_identifier: ignored.item_identifier,
+            item_identifier: Some(ignored.item_identifier),
             ignored_at: ignored.at,
             ignored_by: ignored.by,
             reason: ignored.reason,
@@ -632,8 +695,16 @@ pub(super) async fn restore_bank_transactions(
     context: &Context<'_>,
     transaction_identifiers: Vec<String>,
 ) -> Result<Vec<BankBooking>> {
-    let plaid = service(context)?;
     too_many(transaction_identifiers.len())?;
+    // Without the company's bank connections this server's inbox holds
+    // nothing a person can act on (017 unit 4): none is ignored.
+    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {
+        let none = transaction_identifiers.iter().map(|identifier| {
+            let message = "no such transaction is ignored in the bank inbox";
+            BankBooking::refused(identifier, "NOT_IGNORED", message)
+        });
+        return Ok(none.collect());
+    };
     let connected: std::collections::HashSet<String> = plaid
         .connections()
         .await
@@ -820,6 +891,16 @@ impl BankBooking {
     }
 }
 
+/// Each of `identifiers` refused as a transaction the inbox doesn't hold:
+/// what a server without the company's bank connections answers (017 unit
+/// 4), its inbox holding nothing a person can act on.
+fn none_waits<'a>(identifiers: impl Iterator<Item = &'a String>) -> Vec<BankBooking> {
+    let message = "no such transaction waits in the bank inbox";
+    let refused =
+        identifiers.map(|identifier| BankBooking::refused(identifier, "NOT_IN_INBOX", message));
+    refused.collect()
+}
+
 fn too_many(count: usize) -> Result<()> {
     if count > MAXIMUM_BOOKINGS {
         return Err(refused(
@@ -847,9 +928,13 @@ pub(super) async fn classify_bank_transactions(
     context: &Context<'_>,
     items: Vec<ClassifyInput>,
 ) -> Result<Vec<BankBooking>> {
-    let plaid = service(context)?;
-    let ledger = ledger(context)?;
     too_many(items.len())?;
+    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {
+        return Ok(none_waits(
+            items.iter().map(|item| &item.transaction_identifier),
+        ));
+    };
+    let ledger = ledger(context)?;
     let mut open = plaid.open_inbox().await.map_err(failed)?;
     super::bank_returns::put_back_into(plaid, ledger, &mut open.inbox).await;
     // The bank side is the account's mapping now, not when it was fetched.
@@ -1209,8 +1294,12 @@ pub(super) async fn ignore_bank_transactions(
     context: &Context<'_>,
     items: Vec<IgnoreInput>,
 ) -> Result<Vec<BankBooking>> {
-    let plaid = service(context)?;
     too_many(items.len())?;
+    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {
+        return Ok(none_waits(
+            items.iter().map(|item| &item.transaction_identifier),
+        ));
+    };
     let by = client_user_identifier(context);
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut open = plaid.open_inbox().await.map_err(failed)?;
@@ -2775,6 +2864,107 @@ mod tests {
             "it is listed by its bank"
         );
         assert_eq!(ignored("first: 200").await.1, 2);
+    }
+
+    /// 017 unit 4, as the banking screen calls it for one ledger account:
+    /// `bankInbox(ledgerAccount:)` gives the rows of the bank accounts
+    /// mapped to it now, with every account's count beside them whatever
+    /// was asked for, each saying its ledger account (null: not mapped). A
+    /// ledger account no bank account is mapped to has no rows.
+    /// `ignoredBankTransactions(ledgerAccount:)` likewise; an ignore that
+    /// kept no transaction is listed by none. A feed's row has its `itemId`
+    /// and `accountId`, as before.
+    ///
+    /// Bug-catch: IM-R60 (`ledgerAccount` ignored by the inbox), IM-R61 (the
+    /// counts narrowed to the ledger account asked for), IM-R62 (a count
+    /// without its ledger account), IM-R63 (`ledgerAccount` ignored by the
+    /// ignored list).
+    #[tokio::test]
+    async fn the_inbox_answers_by_ledger_account() {
+        const CHECKING: &str = "Assets:Bank:Checking";
+        let fixture = waiting().await;
+        // t1 and t4 wait in acc1, mapped to the checking account; t3 in
+        // acc2, mapped to nothing; t8 was ignored by an older node.
+        let plaid = fixture.plaid.clone().expect("Plaid on");
+        plaid
+            .open_inbox()
+            .await
+            .expect("open")
+            .inbox
+            .update(|contents| {
+                let unmapped = InboxTransaction {
+                    transaction_identifier: "t3".to_owned(),
+                    account_identifier: "acc2".to_owned(),
+                    ..contents.waiting["t1"].clone()
+                };
+                contents.waiting.insert("t3".to_owned(), unmapped);
+                contents.ignored.insert(
+                    "t8".to_owned(),
+                    IgnoredTransaction {
+                        item_identifier: ITEM_IDENTIFIER.to_owned(),
+                        at: "2026-11-01T00:00:00Z".to_owned(),
+                        by: "operator".to_owned(),
+                        reason: None,
+                        transaction: None,
+                    },
+                );
+            })
+            .expect("written");
+
+        let inbox = |ledger_account: &'static str| {
+            let schema = &fixture.schema;
+            async move {
+                let query = format!(
+                    "{{ bankInbox(ledgerAccount: \"{ledger_account}\") {{ total \
+                     transactions {{ transactionId itemId accountId ledgerAccount }} \
+                     waitingByAccount {{ itemId accountId ledgerAccount waiting }} }} }}"
+                );
+                let body = run(schema, Role::Write, &query).await;
+                assert!(body["errors"].is_null(), "{body}");
+                body["data"]["bankInbox"].clone()
+            }
+        };
+        let row = |identifier: &str| {
+            json!({ "transactionId": identifier, "itemId": ITEM_IDENTIFIER,
+                "accountId": "acc1", "ledgerAccount": CHECKING })
+        };
+        let counts = json!([
+            { "itemId": ITEM_IDENTIFIER, "accountId": "acc1", "ledgerAccount": CHECKING,
+              "waiting": 2 },
+            { "itemId": ITEM_IDENTIFIER, "accountId": "acc2", "ledgerAccount": null,
+              "waiting": 1 },
+        ]);
+        let of_checking = json!({ "total": 2, "transactions": [row("t1"), row("t4")],
+            "waitingByAccount": counts });
+        assert_eq!(inbox(CHECKING).await, of_checking);
+        let of_another = json!({ "total": 0, "transactions": [], "waitingByAccount": counts });
+        assert_eq!(inbox("Expenses:Office").await, of_another);
+
+        let both = ignore(r#"{ transactionId: "t4" }, { transactionId: "t3" }"#);
+        let body = run(&fixture.schema, Role::Write, &both).await;
+        assert_eq!(
+            body["data"]["ignoreBankTransactions"][1]["ok"], true,
+            "{body}"
+        );
+        let ignored = |arguments: &'static str| {
+            let schema = &fixture.schema;
+            async move {
+                let query = format!(
+                    "{{ ignoredBankTransactions({arguments}) {{ total \
+                     transactions {{ transactionId itemId }} }} }}"
+                );
+                let body = run(schema, Role::Write, &query).await;
+                assert!(body["errors"].is_null(), "{body}");
+                body["data"]["ignoredBankTransactions"].clone()
+            }
+        };
+        let of_checking = json!({ "total": 1, "transactions": [
+            { "transactionId": "t4", "itemId": ITEM_IDENTIFIER }] });
+        assert_eq!(
+            ignored(r#"ledgerAccount: "Assets:Bank:Checking""#).await,
+            of_checking
+        );
+        assert_eq!(ignored("first: 200").await["total"], 3);
     }
 
     // ── Splitting a bank transaction (011 unit 4b) ────────────────────────

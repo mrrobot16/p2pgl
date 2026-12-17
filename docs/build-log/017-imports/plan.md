@@ -239,6 +239,44 @@ through unit 2's list, by the same calls.
   wrong kind of part, an entry the books have, the same entries cut
   otherwise, an account not open, an approval. Revert checks for each.
 
+### Unit 4: Pending without Plaid (2026-12-17)
+
+What the UI needs to show its banking screens on a server that only takes
+files, and to tell a file's rows from a feed's (*What the UI session
+said*). The breaking change is here.
+
+- **No refusal without Plaid.** On a server where Plaid is off for the
+  company, `bankInbox`, `ignoredBankTransactions` and `connectedBanks`
+  answer empty, not `PLAID_NOT_ENABLED`; `classifyBankTransactions`,
+  `ignoreBankTransactions` and `restoreBankTransactions` answer each item
+  as they do one the inbox doesn't hold (`NOT_IN_INBOX`, `NOT_IGNORED`).
+  `me.allowedFields` lists these six whatever Plaid is. What only a bank
+  connection can do still refuses: the link token, connecting, mapping,
+  syncing, `fetchBankTransactions`.
+- **`me.bankFeed`:** whether this server holds the company's bank
+  connections (Plaid on for it here).
+- **Breaking:** `InboxEntry.itemId` and `accountId`,
+  `InboxAccountCount.itemId` and `accountId`, and `IgnoredEntry.itemId`
+  become nullable: a row from a file (unit 5) has no bank item. A feed's
+  row has them as before.
+- **By ledger account:** `bankInbox` and `ignoredBankTransactions` take
+  `ledgerAccount`, the rows of the bank accounts mapped to it now;
+  `InboxAccountCount` says its `ledgerAccount` (null: not mapped).
+- **`fromBank: true`** on `journal` and `journalPage`: the entries from the
+  bank, by the one rule the books have for it
+  (`corrections::is_from_the_bank_feed`): today a bank feed's link, with
+  unit 5 a statement's too. The Posted tab in one ordered page.
+- **Moved to unit 5:** the inbox's own store on a server without Plaid, and
+  the manual bank accounts. Until a statement is uploaded such a server's
+  inbox has nothing a person can act on, and the store's file must change
+  for a row with no bank item, which is decided with the rows themselves.
+  A server that had Plaid once and has it off keeps its `bank-inbox.json`
+  unread, as today.
+- **Proof:** the UI's calls on a server without Plaid and on one with:
+  empty answers, each mutation's refusal, `allowedFields`, `bankFeed`, a
+  page by ledger account with its counts, `fromBank`. Revert checks for
+  each.
+
 ## Bank statements
 
 - **Pending without Plaid:** the bank inbox is opened by the ledger, not by

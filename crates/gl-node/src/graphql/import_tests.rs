@@ -768,3 +768,42 @@ async fn a_bookkeeper_imports_entries_the_web_application_read() {
     assert_eq!(body["data"]["transactionBatch"], entered, "{body}");
     assert_eq!(food_and_travel(&node).await, json!(["37.50", null]));
 }
+
+/// 017 unit 4, the Posted list: `journalPage(fromBank: true)` and `journal`
+/// with it give the entries from the bank, those with a bank feed's link,
+/// in the journal's order and with the filter's total; on a server without
+/// the company's bank connections too.
+///
+/// Bug-catch: IM-R64 (`fromBank` ignored).
+#[tokio::test]
+async fn the_posted_list_is_the_entries_from_the_bank() {
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in ["Assets:Bank", "Expenses:Food"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let append =
+        "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }";
+    for (date, narration, links) in [
+        ("2026-02-01", "Lunch", json!([])),
+        ("2026-02-02", "Fee", json!(["plaid-abc123"])),
+        ("2026-02-03", "Card", json!(["invoice-7", "plaid-def456"])),
+        ("2026-02-04", "Note", json!(["invoice-8"])),
+    ] {
+        let input = json!({ "date": date, "narration": narration, "links": links,
+            "postings": [
+                { "account": "Assets:Bank", "amount": { "number": "-5.00", "currency": "USD" } },
+                { "account": "Expenses:Food" } ] });
+        let body = send_as(&node, OPERATOR, append, json!({ "input": input })).await;
+        assert!(body["errors"].is_null(), "{body}");
+    }
+    let query = "{ all: journalPage { total } \
+        posted: journalPage(fromBank: true, newestFirst: true) { total entries { narration } } \
+        journal(fromBank: true, to: \"2026-02-02\") { narration } }";
+    let body = send_as(&node, OPERATOR, query, json!({})).await;
+    let posted = json!({ "all": { "total": 4 },
+        "posted": { "total": 2, "entries": [{ "narration": "Card" }, { "narration": "Fee" }] },
+        "journal": [{ "narration": "Fee" }] });
+    assert_eq!(body["data"], posted, "{body}");
+}
