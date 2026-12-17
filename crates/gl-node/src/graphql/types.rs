@@ -290,6 +290,15 @@ pub struct RegisterRow {
     pub exact: bool,
     /// The entry's other accounts, sorted, each once (the split column).
     pub other_accounts: Vec<String>,
+    /// The entry's lines on accounts other than this row's, in the entry's
+    /// order, each as `Transaction.postings` shows it (011 unit 28): a
+    /// project is on the expense's line, not the bank's. A second line on
+    /// the row's own account is left out, as `otherAccounts` leaves it out;
+    /// a voided entry's are at zero. Worked out only for a request that
+    /// selects it. A page whose rows' other lines come to more than 100,000
+    /// in all is refused, `TOO_MANY_LINES`: ask for fewer rows (100 rows
+    /// always fit).
+    pub other_lines: Vec<Posting>,
     /// The entry's metadata, as on `Transaction`.
     pub entry_metadata: Vec<MetadataEntry>,
     /// This line's metadata, as on `Posting`.

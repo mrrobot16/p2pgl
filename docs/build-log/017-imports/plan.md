@@ -190,6 +190,11 @@ when an import makes it; a client's stays at 100.
   transactions new ids. Rejected: keeping the link and marking the entry
   with a key of the node's (every bank rule would have to read it, and a
   server on 0.10.0 wouldn't), and refusing the file.
+- **To ship together** (the UI session, 2026-12-17): until unit 5 marks a
+  feed's row that looks like an entry in the books, nothing warns the
+  person in the case below, and booking such a row counts it twice. If
+  0.11.0 is ever cut short, this unit and that part of unit 5 go out in
+  the same release.
 - **Where the link would have matched** (the review): a company started
   over with `FETCH_AGAIN` keeps its bank connections, and its inbox fetches
   the bank's history again. If the old books' clean download is then

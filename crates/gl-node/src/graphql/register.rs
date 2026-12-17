@@ -4,20 +4,30 @@
 
 use std::collections::BTreeSet;
 
-use async_graphql::{Context, Result};
+use async_graphql::{Context, ErrorExtensions, Result};
 use ledger::read_model::RegisterLine;
 
 use super::query::{
     amounts_to_graphql, clamp_journal_limit, clamp_journal_offset, out_of_range_error,
-    shown_metadata,
+    posting_to_graphql, shown_metadata,
 };
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
-use super::types::{Amount, MetadataMatch, RegisterPage, RegisterRow};
+use super::types::{Amount, MetadataMatch, Posting, RegisterPage, RegisterRow};
 use super::SharedLedger;
 
 /// The node's own (envelope) keys, which a filter never matches and a report
 /// is never grouped by.
 pub(super) const ENVELOPE_KEY_PREFIX: &str = "openledger-";
+
+/// `RegisterRow.otherLines`, as a request names it.
+const OTHER_LINES: &str = "otherLines";
+
+/// The most other lines the rows of one page come to. An entry with many
+/// lines on one account has a row for each, every one with all the entry's
+/// other lines, so without a limit a page could answer hundreds of times
+/// what the books hold, at a weight that counts rows. A page of 100 rows
+/// always fits: an entry has at most 1,000 lines.
+const MAXIMUM_OTHER_LINES: usize = 100_000;
 
 /// Whether `line` carries every one of `matches`: a line's own value for a
 /// key decides; a line without the key takes the entry's. The node's own
@@ -36,8 +46,24 @@ fn carries(line: &RegisterLine<'_>, matches: &[MetadataMatch]) -> bool {
     })
 }
 
-/// `line` as the API shows a register row.
-fn row(account: &str, line: &RegisterLine<'_>) -> RegisterRow {
+/// The lines of `transaction` on accounts other than `account`, in the
+/// entry's order, each as `Transaction.postings` shows it.
+fn other_lines(account: &str, transaction: &ledger::model::Transaction) -> Vec<Posting> {
+    let from_the_bank = ledger::corrections::is_from_the_bank_feed(transaction);
+    let lines = transaction.postings.iter().enumerate();
+    let others = lines.filter(|(_, other)| other.account != account);
+    let shown = others.map(|(place, other)| {
+        let mut shown = posting_to_graphql(other);
+        // The bank's line is a bank feed's entry's first.
+        shown.bank_line = from_the_bank && place == 0;
+        shown
+    });
+    shown.collect()
+}
+
+/// `line` as the API shows a register row; its entry's other lines too with
+/// `with_other_lines`, which a request that doesn't select them leaves off.
+fn row(account: &str, line: &RegisterLine<'_>, with_other_lines: bool) -> RegisterRow {
     let transaction = line.transaction;
     let posting = &transaction.postings[line.posting_index];
     let entry = transaction
@@ -76,6 +102,11 @@ fn row(account: &str, line: &RegisterLine<'_>) -> RegisterRow {
         period_balance: amounts_to_graphql(&line.period_balance),
         exact: line.exact,
         other_accounts: other_accounts.into_iter().map(str::to_owned).collect(),
+        other_lines: if with_other_lines {
+            other_lines(account, transaction)
+        } else {
+            Vec::new()
+        },
         entry_metadata: shown_metadata(&transaction.metadata),
         line_metadata: shown_metadata(&posting.metadata),
         voided: ledger::corrections::is_voided(transaction),
@@ -170,11 +201,33 @@ pub(super) async fn register_page(
         })
         .collect();
     let total = i32::try_from(kept.len()).unwrap_or(i32::MAX);
-    let rows = kept
+    // A row's other lines are copied only for a request that selects them:
+    // on `register`'s rows, or on `registerPage`'s under `rows`.
+    let selected = context.look_ahead();
+    let with_other_lines =
+        selected.field(OTHER_LINES).exists() || selected.field("rows").field(OTHER_LINES).exists();
+    let page = kept
         .iter()
         .skip(clamp_journal_offset(offset))
-        .take(clamp_journal_limit(limit))
-        .map(|(name, line)| row(name, line))
+        .take(clamp_journal_limit(limit));
+    let page: Vec<&(&str, &RegisterLine<'_>)> = page.collect();
+    if with_other_lines {
+        let others = |(name, line): &&(&str, &RegisterLine<'_>)| {
+            let lines = line.transaction.postings.iter();
+            lines.filter(|other| other.account != *name).count()
+        };
+        if page.iter().map(others).sum::<usize>() > MAXIMUM_OTHER_LINES {
+            let message = format!(
+                "this page's rows have more than {MAXIMUM_OTHER_LINES} other lines in all; \
+                 ask for fewer rows"
+            );
+            return Err(async_graphql::Error::new(message)
+                .extend_with(|_, extension| extension.set("code", "TOO_MANY_LINES")));
+        }
+    }
+    let rows = page
+        .into_iter()
+        .map(|(name, line)| row(name, line, with_other_lines))
         .collect();
     Ok(RegisterPage { rows, total })
 }
@@ -933,5 +986,156 @@ mod tests {
             ],
             "each account's own: Income:Fees, then Income:Sales"
         );
+    }
+
+    /// 011 unit 28 (the UI's item 28): a register row lists its entry's
+    /// lines on other accounts, in the entry's order, each as the entry
+    /// shows it, with its keys: a project is on the expense's line, not the
+    /// bank's. A second line on the row's own account is left out. On
+    /// `register` and on `registerPage`'s rows, under another name and
+    /// through a fragment too. A
+    /// bank feed's entry seen from its other account has the bank's line
+    /// marked. A voided entry's are at zero. A row built for a request that
+    /// doesn't ask for them has none.
+    ///
+    /// Bug-catch: WU-R324 (a row's other lines never worked out), WU-R325
+    /// (nor for `registerPage`'s rows), WU-R326 (worked out unasked),
+    /// WU-R327 (the row's own account's lines among them), WU-R328 (the
+    /// bank's line not marked), WU-R329 (the other lines sorted, not in the
+    /// entry's order).
+    #[tokio::test]
+    async fn a_register_row_lists_its_entrys_other_lines() {
+        const ROWS: &str = "query($account: String!) { register(account: $account, \
+            oldestFirst: true) { narration otherAccounts otherLines { account \
+            amount { number currency } metadata { key value } bankLine } } }";
+        const PAGE: &str = "query($account: String!) { registerPage(account: $account, \
+            oldestFirst: true) { total rows { ...Row } } } \
+            fragment Row on RegisterRow { narration \
+            lines: otherLines { account amount { number } bankLine } }";
+        let node = node(true, None);
+        for account in ["Assets:Bank", "Expenses:Travel", "Expenses:Food"] {
+            let body = send(&node, OPEN, json!({ "name": account })).await;
+            assert_eq!(body["data"]["openAccount"], true, "{body}");
+        }
+        let usd = |number: &str| json!({ "number": number, "currency": "USD" });
+        let trip = json!({ "input": { "date": "2026-01-10", "narration": "Trip", "postings": [
+            { "account": "Assets:Bank", "amount": usd("-60.00") },
+            { "account": "Expenses:Travel", "amount": usd("60.00"),
+              "metadata": entries(&[("ui-dim-project", "P-1")]) },
+            { "account": "Assets:Bank", "amount": usd("-40.00") },
+            { "account": "Expenses:Food", "amount": usd("40.00") },
+        ] } });
+        let body = send(&node, APPEND, trip).await;
+        let trip = body["data"]["appendTransaction"]["txid"].clone();
+        assert!(trip.is_string(), "{body}");
+        let fee = json!({ "input": { "date": "2026-01-11", "narration": "Fee",
+            "links": ["plaid-abc123"], "postings": [
+                { "account": "Assets:Bank", "amount": usd("-5.00") },
+                { "account": "Expenses:Food", "amount": usd("5.00") },
+        ] } });
+        let body = send(&node, APPEND, fee).await;
+        assert!(body["errors"].is_null(), "{body}");
+
+        // The bank's register: both of the trip's lines on it, each with
+        // the entry's other two, in the entry's order.
+        let body = send(&node, ROWS, json!({ "account": "Assets:Bank" })).await;
+        let rows = &body["data"]["register"];
+        let others = json!([
+            { "account": "Expenses:Travel", "amount": usd("60.00"), "bankLine": false,
+              "metadata": [{ "key": "ui-dim-project", "value": "P-1" }] },
+            { "account": "Expenses:Food", "amount": usd("40.00"), "bankLine": false,
+              "metadata": [] },
+        ]);
+        for place in [0, 1] {
+            assert_eq!(rows[place]["narration"], "Trip", "{body}");
+            assert_eq!(rows[place]["otherLines"], others, "{body}");
+        }
+        let sorted = json!(["Expenses:Food", "Expenses:Travel"]);
+        assert_eq!(rows[0]["otherAccounts"], sorted, "{body}");
+        let fee = json!([{ "account": "Expenses:Food", "amount": usd("5.00"),
+            "bankLine": false, "metadata": [] }]);
+        assert_eq!(rows[2]["otherLines"], fee, "{body}");
+
+        // A page of the expense's: the bank's two lines and the other
+        // expense; and of the bank feed's entry, the bank's line, marked.
+        let line = |account: &str, number: &str, bank_line: bool| json!({ "account": account, "amount": { "number": number }, "bankLine": bank_line });
+        let body = send(&node, PAGE, json!({ "account": "Expenses:Food" })).await;
+        let page = &body["data"]["registerPage"];
+        assert_eq!(page["total"], 2, "{body}");
+        let trip_lines = json!([
+            line("Assets:Bank", "-60.00", false),
+            line("Expenses:Travel", "60.00", false),
+            line("Assets:Bank", "-40.00", false),
+        ]);
+        assert_eq!(page["rows"][0]["lines"], trip_lines, "{body}");
+        let fee_lines = json!([line("Assets:Bank", "-5.00", true)]);
+        assert_eq!(page["rows"][1]["lines"], fee_lines, "{body}");
+
+        // Voided, the trip's other lines are at zero.
+        let void = "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) { ok } }";
+        let body = send(&node, void, json!({ "txids": [trip] })).await;
+        assert_eq!(body["data"]["voidTransactions"][0]["ok"], true, "{body}");
+        let body = send(&node, PAGE, json!({ "account": "Expenses:Food" })).await;
+        let lines = body["data"]["registerPage"]["rows"][0]["lines"].as_array();
+        let lines = lines.unwrap_or_else(|| panic!("{body}"));
+        assert_eq!(lines.len(), 3, "{body}");
+        for line in lines {
+            let number = line["amount"]["number"].as_str().expect("a number");
+            let number: rust_decimal::Decimal = number.parse().expect("a decimal");
+            assert!(number.is_zero(), "{body}");
+        }
+
+        // A request that doesn't ask has a row built without them.
+        let service = node.ledger.read().await;
+        let read_model = service.read_model();
+        let lines = read_model.try_register_lines_from("Assets:Bank", None);
+        let lines = lines.expect("the bank's lines");
+        let unasked = super::row("Assets:Bank", &lines[0], false);
+        assert!(unasked.other_lines.is_empty());
+        assert_eq!(
+            super::row("Assets:Bank", &lines[0], true).other_lines.len(),
+            2
+        );
+    }
+
+    /// 011 unit 28: an entry with many lines on an account has a row for
+    /// each, every one with all its other lines. A page whose rows' other
+    /// lines come to more than 100,000 is refused whole, `TOO_MANY_LINES`,
+    /// not answered at hundreds of times what the books hold; fewer rows of
+    /// it are answered, and so is the same page without its other lines.
+    ///
+    /// Bug-catch: WU-R330 (no limit on a page's other lines).
+    #[tokio::test]
+    async fn a_page_with_too_many_other_lines_is_refused() {
+        const ROWS: &str = "query($limit: Int!) { register(account: \"Assets:Bank\", \
+            limit: $limit) { otherLines { account } } }";
+        const PLAIN: &str = "query($limit: Int!) { register(account: \"Assets:Bank\", \
+            limit: $limit) { otherAccounts } }";
+        let node = node(true, None);
+        for account in ["Assets:Bank", "Expenses:Food"] {
+            let body = send(&node, OPEN, json!({ "name": account })).await;
+            assert_eq!(body["data"]["openAccount"], true, "{body}");
+        }
+        // 400 lines on each account: 400 rows, each with 400 other lines.
+        let line = |account: &str, number: &str| json!({ "account": account, "amount": { "number": number, "currency": "USD" } });
+        let mut postings = vec![line("Assets:Bank", "-1.00"); 400];
+        postings.extend(vec![line("Expenses:Food", "1.00"); 400]);
+        let many = json!({ "input": { "date": "2026-01-10", "narration": "Many",
+            "postings": postings } });
+        let body = send(&node, APPEND, many).await;
+        assert!(body["errors"].is_null(), "{body}");
+
+        let body = send(&node, ROWS, json!({ "limit": 400 })).await;
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"], "TOO_MANY_LINES",
+            "{body}"
+        );
+        let body = send(&node, ROWS, json!({ "limit": 250 })).await;
+        let rows = body["data"]["register"].as_array();
+        let rows = rows.unwrap_or_else(|| panic!("{body}"));
+        assert_eq!(rows.len(), 250);
+        assert_eq!(rows[0]["otherLines"].as_array().map(Vec::len), Some(400));
+        let body = send(&node, PLAIN, json!({ "limit": 400 })).await;
+        assert_eq!(body["data"]["register"].as_array().map(Vec::len), Some(400));
     }
 }

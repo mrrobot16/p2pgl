@@ -2261,3 +2261,36 @@ type AccountsOpened {
 - **Proof:** the UI's call on one node and across a restart; revert checks
   for half a chart left by a refusal, an entry checked before its account
   is open, a skipped account's entries judged, a name taken twice.
+
+## Unit 28: a register row's other lines (the UI's item 28)
+
+A register row has its own line's keys (`lineMetadata`), and of the
+entry's other lines their accounts alone (`otherAccounts`). A project is
+on the expense line, not the bank's, so the register of a bank account
+can't show it without a second request for every page.
+
+- **`RegisterRow.otherLines: [Posting!]!`** (the maintainer, 2026-12-17: in
+  0.11.0): the entry's lines on accounts other than the row's, in the
+  entry's order, each as `Transaction.postings` shows a line: its
+  `account`, `amount`, `cost`, `price`, `totalPrice`, `metadata` and
+  `bankLine`. A second line on the row's own account is left out, as
+  `otherAccounts` leaves it out. A voided entry's are at zero.
+  `otherAccounts` stays as it is.
+- **Worked out only when asked for:** `register` and `registerPage` look at
+  what the request selects, and a row's other lines are copied only if
+  `otherLines` is among it. A page that doesn't ask pays nothing.
+- **Weight:** a row offers 16 fields more, 48 in all, and a page 50: under
+  the 63 a heavy field's weight covers. A page of 100 rows with
+  `otherLines { account amount { number currency } metadata { key value } }`
+  still weighs the least a page can.
+- **A limit on a page's other lines** (after the review): an entry with
+  500 lines on the bank and 500 on an expense has 500 rows in the bank's
+  register, each with 500 other lines, so a page of 10,000 rows could
+  answer some 250 times what the books hold, at a weight that counts
+  rows. A page whose rows' other lines come to more than 100,000 in all
+  is refused whole, `TOO_MANY_LINES`, counted before any is copied. A page
+  of 100 rows always fits, an entry having at most 1,000 lines.
+- **Proof:** through the API, on both fields, with an alias: an entry of
+  four lines, two of them on the row's account; a bank feed's entry seen
+  from its other account; a voided entry. A row built unasked has none.
+  Revert checks for each.

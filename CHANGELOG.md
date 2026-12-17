@@ -38,6 +38,12 @@ commands), so `--binary` alone leaves the old command in place.
 
 ### Added
 
+- **A register row's other lines** (011 unit 28): `RegisterRow.otherLines`,
+  the entry's lines on accounts other than the row's, in the entry's
+  order, each as `Transaction.postings` shows a line, so a bank register
+  can show the project on the expense's line without a second request.
+  Worked out only for a request that asks for it; a page with more than
+  100,000 of them in all is refused (`TOO_MANY_LINES`). README, *Register*.
 - **Importing a Beancount file through a review list** (017 unit 2):
   `beginImport`, `addToImport` and `finishImport` send a `.bean` file in
   parts; the node reads it and stages its transactions and the accounts it

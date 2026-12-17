@@ -151,4 +151,4 @@ to commit. The commit hash is filled in once the maintainer has committed.
   off the list; the `open`'s own refusal is in `refused`.
 - **Departures from the plan:** none.
 - **Also in this commit:** unit 2's hash.
-- **Commit:**
+- **Commit:** 5d46614 (on 27b0939)

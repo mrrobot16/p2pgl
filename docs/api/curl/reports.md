@@ -176,7 +176,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<'JSON' | jq .
 {
-  "query": "query($account: String!, $from: Date, $to: Date, $where: [MetadataMatch!]!, $oldestFirst: Boolean!, $limit: Int!, $offset: Int!) { register(account: $account, from: $from, to: $to, where: $where, oldestFirst: $oldestFirst, limit: $limit, offset: $offset) { id txid date payee narration amount { number currency } balance { number currency } exact otherAccounts entryMetadata { key value } lineMetadata { key value } } }",
+  "query": "query($account: String!, $from: Date, $to: Date, $where: [MetadataMatch!]!, $oldestFirst: Boolean!, $limit: Int!, $offset: Int!) { register(account: $account, from: $from, to: $to, where: $where, oldestFirst: $oldestFirst, limit: $limit, offset: $offset) { id txid date payee narration amount { number currency } balance { number currency } exact otherAccounts otherLines { account amount { number currency } metadata { key value } } entryMetadata { key value } lineMetadata { key value } } }",
   "variables": {
     "account": "Assets:Bank:Checking",
     "from": null,

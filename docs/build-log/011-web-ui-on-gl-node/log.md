@@ -2258,3 +2258,35 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Gate:** `scripts/gate.sh` — 2013 passed, 0 failed, 0 ignored, and the upgrade rehearsal
   from 0.10.0.
 - **Commit:** bdd1012 (on 5419f52)
+
+## 2026-12-17 — Unit 28: a register row's other lines (the UI's item 28)
+
+- **Built:** as the plan's *Unit 28*. `RegisterRow.otherLines`: the entry's
+  lines on accounts other than the row's, in the entry's order, each as
+  `Transaction.postings` shows one, the bank's line of a bank feed's entry
+  marked. `register` and `registerPage` look at what the request selects
+  (`Context::look_ahead`), and a row's other lines are copied only when
+  `otherLines` is among it. `gl-node`: `graphql/register.rs`
+  (`other_lines`, `row`), `graphql/types.rs`.
+- **Decision (maintainer, 2026-12-17):** in 0.11.0, before the rest of the
+  imports.
+- **Tests:** `a_register_row_lists_its_entrys_other_lines`, through the
+  API: both fields, under another name and through a fragment, a bank
+  feed's entry, a voided entry, and a row built unasked.
+  `a_page_with_too_many_other_lines_is_refused`: an entry of 800 lines.
+- **Weight:** a row offers 48 fields now and a page 50, under the 63 a
+  heavy field's weight covers (`everything_a_field_offers_fits_its_weight`).
+- **Review (subagent):** no defect found. The look-ahead was read against
+  async-graphql 7.2.1: another name, a fragment, `@skip` and `@include`,
+  and a field selected twice all answer rightly. One thing changed after
+  it: an entry with many lines on one account has a row for each, every
+  one with all its other lines, so a page could answer hundreds of times
+  what the books hold at a weight that counts rows. A page whose rows'
+  other lines come to more than 100,000 is now refused, `TOO_MANY_LINES`.
+- **Revert checks:** WU-R324 to WU-R330, 7 in all (WU-R330 after the
+  review), each bites; and WU-R154, whose anchor moved.
+- **Gate:** `scripts/gate.sh` — 2028 passed, 0 failed, 0 ignored, and the
+  upgrade rehearsal from 0.10.0.
+- **Also in this commit:** the hash of 017's unit 2b, and in 017's plan
+  what the UI asked to ship together.
+- **Commit:**

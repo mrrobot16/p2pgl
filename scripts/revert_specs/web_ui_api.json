@@ -2216,8 +2216,8 @@
   },
   "WU-R154-row-given-the-account-asked-for": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "        .map(|(name, line)| row(name, line))\n",
-    "new": "        .map(|(_, line)| row(&account, line))\n",
+    "old": "        .map(|(name, line)| row(name, line, with_other_lines))\n",
+    "new": "        .map(|(_, line)| row(&account, line, with_other_lines))\n",
     "runs": [
       [
         "-p",
@@ -4551,6 +4551,104 @@
         "--bin",
         "gl-node",
         "a_bookkeeper_imports_a_chart_of_accounts"
+      ]
+    ]
+  },
+  "WU-R324-a-rows-other-lines-never-worked-out": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        selected.field(OTHER_LINES).exists() || selected.field(\"rows\").field(OTHER_LINES).exists();",
+    "new": "        false || selected.field(\"rows\").field(OTHER_LINES).exists();",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_register_row_lists_its_entrys_other_lines"
+      ]
+    ]
+  },
+  "WU-R325-nor-for-a-pages-rows": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "selected.field(OTHER_LINES).exists() || selected.field(\"rows\").field(OTHER_LINES).exists();",
+    "new": "selected.field(OTHER_LINES).exists() || false;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_register_row_lists_its_entrys_other_lines"
+      ]
+    ]
+  },
+  "WU-R326-other-lines-worked-out-unasked": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        other_lines: if with_other_lines {",
+    "new": "        other_lines: if true || with_other_lines {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_register_row_lists_its_entrys_other_lines"
+      ]
+    ]
+  },
+  "WU-R327-the-rows-own-accounts-lines-among-them": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "    let others = lines.filter(|(_, other)| other.account != account);",
+    "new": "    let others = lines.filter(|(_, other)| true || other.account != account);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_register_row_lists_its_entrys_other_lines"
+      ]
+    ]
+  },
+  "WU-R328-the-banks-line-not-marked": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        shown.bank_line = from_the_bank && place == 0;",
+    "new": "        shown.bank_line = false && from_the_bank && place == 0;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_register_row_lists_its_entrys_other_lines"
+      ]
+    ]
+  },
+  "WU-R329-the-other-lines-sorted": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "    shown.collect()",
+    "new": "    let mut sorted: Vec<Posting> = shown.collect();\n    sorted.sort_by(|first, second| first.account.cmp(&second.account));\n    sorted",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_register_row_lists_its_entrys_other_lines"
+      ]
+    ]
+  },
+  "WU-R330-no-limit-on-a-pages-other-lines": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        if page.iter().map(others).sum::<usize>() > MAXIMUM_OTHER_LINES {",
+    "new": "        if false && page.iter().map(others).sum::<usize>() > MAXIMUM_OTHER_LINES {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_page_with_too_many_other_lines_is_refused"
       ]
     ]
   }

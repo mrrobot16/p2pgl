@@ -801,6 +801,19 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   restart and through an edit that keeps the `ui-id`. It is unique while no
   two entries share a `ui-id`: the UI writes one per entry. A line of the
   account twice in one entry is two rows.
+- **`otherLines`** (011 unit 28, since 0.11.0): the entry's lines on
+  accounts other than the row's, in the entry's order, each as
+  `Transaction.postings` shows a line (`account`, `amount`, `cost`,
+  `price`, `totalPrice`, `metadata`, `bankLine`). A project is on the
+  expense's line, not the bank's, so a bank register reads it here:
+  `otherLines { account amount { number currency } metadata { key value } }`.
+  A second line on the row's own account is left out, as `otherAccounts`
+  leaves it out; a voided entry's are at zero. The node works them out
+  only for a request that asks, and a page of 100 rows with them weighs
+  what it did. An entry with many lines on the account has a row for each,
+  every one with all its other lines, so a page whose rows' other lines
+  come to more than 100,000 in all is refused whole (`TOO_MANY_LINES`):
+  ask for fewer rows. A page of 100 rows always fits.
 - `from`, `to`, `limit` and `offset` as for `journal`, paged after the
   filters, and weighed like it.
 - **`registerPage`**: the page and the number of rows the filters match,
