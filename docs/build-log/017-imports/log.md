@@ -234,4 +234,78 @@ to commit. The commit hash is filled in once the maintainer has committed.
   `PL-R21` is retired; `IM-R66` holds the new rule. What makes or changes
   a bank connection is refused there as before.
 - **Also in this commit:** the hash of unit 3.
+- **Commit:** 71b7fac (on 75cd34b)
+
+## 2026-12-17 — Unit 5a: statement rows in Pending
+
+- **What changed:** `uploadBankStatement` puts the rows a person's app read
+  from a statement in the bank inbox for a ledger account, on any server;
+  a row an earlier upload of the account had is skipped, by the bank's id
+  for it or copy for copy. `bankInbox` and `ignoredBankTransactions` list
+  them beside a bank feed's (`source`, `uploadId`), ignoring and restoring
+  take them, `statementUploads` lists the uploads and
+  `removeStatementUpload` takes one back out (`plan.md`, *Unit 5, in
+  three*). Files: `crates/gl-node/src/statement_inbox.rs` (new: the rule),
+  `bank_inbox.rs` (the store, for a second file), `graphql/statements.rs`
+  (new), `graphql/bank_inbox.rs`, `mutation.rs`, `query.rs`,
+  `access_control.rs`, `start_over.rs`; README, CHANGELOG,
+  `docs/OPERATIONS.md`, the schema, curl and Insomnia.
+- **Decision (maintainer, 2026-12-17):** a statement's entry carries
+  `bankfile-…` (booking is unit 5b).
+- **As built:**
+  - The rows are in `statement-inbox.json`, not `bank-inbox.json`: 0.10.0
+    reads the bank inbox at boot and couldn't read a row with no bank
+    item.
+  - The file is read for each call and written back by it, under one lock
+    a ledger's folder; nothing of it is held between calls. A ledger that
+    stops closes the store: the call in hand ends, and none begins until
+    it is started again.
+  - The account's rows are remembered once each, by what a later upload
+    knows them by and with every upload that had them, whatever became of
+    the row since; so a row booked or ignored still counts, and an upload
+    taken out takes only what was its alone and still waited.
+- **Gate:** passed, 2,037 tests. The upgrade rehearsal from 0.10.0
+  (`shipped_binary`, `an_upgrade`) passed.
+- **Revert checks:** 35 of 35 bite. `imports.json`: IM-R69 to IM-R96, the
+  28 of this unit, and IM-R56 and IM-R57, moved by it. Moved too, and
+  biting: BI-R8 and BI-R26 (`bank_inbox.json`), WU-R134
+  (`web_ui_api.json`), SO-R4 and SO-R51 (`start_over.json`).
+- **Review:** two independent reads. The first found the duplicate rule
+  wrong in two ways, and these are mended:
+  - Taking an upload out lost the rows a later upload had skipped for it,
+    without a word. A row is now of every upload that has it, and an
+    upload taken out takes only the rows that are its alone (IM-R86).
+  - A statement gone on with after another had come took a row twice: the
+    rule counted "earlier uploads". It no longer knows of order (IM-R73).
+  - A call in hand could write the old rows back after a start-over moved
+    the file. A ledger that stops closes the store (IM-R89, IM-R90).
+  - An upload taken out could be gone on with (IM-R92).
+  - No test had a statement's rows among a bank feed's: one has now
+    (IM-R91); nor the limits on a row's text (IM-R88).
+  The second read, of the rule as reworked, found those mended and no
+  defect that stops the unit, and three things, mended too:
+  - Of two rows alike, which one a later statement's row was depended on
+    which had been booked. One booked or ignored comes first (IM-R93).
+  - A call sent again after a lost answer took its rows twice. A call has
+    a number, `part`, and one sent again under it takes nothing (IM-R94,
+    IM-R96).
+  - A row whose uploads were all taken out stayed nobody's when a later
+    upload had it (IM-R95).
+- **Asked by the UI, for unit 5b:** `source` as an argument of `bankInbox`
+  and `ignoredBankTransactions`, so an account's statement rows page on
+  their own.
+- **Not done here:** booking a statement's row
+  (`classifyBankTransactions` answers one `NOT_IN_INBOX` until unit 5b),
+  and a deleted entry's row going back to Pending. No measurement of a
+  large statement file; nothing on several servers.
+- **Known and left:**
+  - Nothing forgets a row once booked or ignored: the file grows with
+    every row ever uploaded, and past its 64 MiB (some 300,000 rows) an
+    upload is refused, cleanly, for good. `statementUploads` counts each
+    upload's waiting rows by reading them all. To measure in unit 6.
+  - A row with a bank id is known by that alone: the same statement as
+    OFX and as CSV is two sets of rows. Unit 5c marks them.
+  - A call with no `part` sent twice is twice as many rows, where its rows
+    have no bank id: nothing tells a retry from more payments alike.
+- **Also in this commit:** the hash of unit 4.
 - **Commit:**

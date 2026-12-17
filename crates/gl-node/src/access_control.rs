@@ -96,9 +96,11 @@ pub const ADMIN_FIELDS: &[&str] = &[
 
 /// Query root fields that need a write key, not a read one: the bank-feed
 /// inbox (build-log 008) holds bank transactions not yet booked, which only
-/// a bookkeeper — who can book them — may see; and the ones ignored (011,
-/// the UI's item 1), which a bookkeeper may put back.
-pub const WRITE_QUERY_FIELDS: &[&str] = &["bankInbox", "ignoredBankTransactions"];
+/// a bookkeeper — who can book them — may see; the ones ignored (011, the
+/// UI's item 1), which a bookkeeper may put back; and the statements
+/// uploaded (017 unit 5a), whose rows are in that inbox.
+pub const WRITE_QUERY_FIELDS: &[&str] =
+    &["bankInbox", "ignoredBankTransactions", "statementUploads"];
 
 /// The schema extension that enforces [`Role`]s; see the module doc.
 pub struct AccessControl;

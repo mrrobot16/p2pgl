@@ -46,8 +46,8 @@
   },
   "BI-R8-inbox-open-to-read-keys": {
     "file": "crates/gl-node/src/access_control.rs",
-    "old": "pub const WRITE_QUERY_FIELDS: &[&str] = &[\"bankInbox\", \"ignoredBankTransactions\"];",
-    "new": "pub const WRITE_QUERY_FIELDS: &[&str] = &[\"ignoredBankTransactions\"];",
+    "old": "    &[\"bankInbox\", \"ignoredBankTransactions\", \"statementUploads\"];",
+    "new": "    &[\"ignoredBankTransactions\", \"statementUploads\"];",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "the_inbox_is_a_bookkeepers_and_fetching_an_admins"],
       ["-p", "gl-node", "--bin", "gl-node", "the_bank_inbox_needs_a_write_key"]
@@ -157,8 +157,8 @@
   },
   "BI-R26-an-ignore-reason-unbounded": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "                    reason.chars().count() > MAXIMUM_REASON_CHARS",
-    "new": "                    false && reason.chars().count() > MAXIMUM_REASON_CHARS",
+    "old": "        reason.chars().count() > MAXIMUM_REASON_CHARS || reason.chars().any(char::is_control)",
+    "new": "        false && reason.chars().count() > MAXIMUM_REASON_CHARS || reason.chars().any(char::is_control)",
     "runs": [["-p", "gl-node", "--bin", "gl-node", "booking_checks_the_mapping_and_the_text"]]
   },
   "BI-R27-a-webhook-writes-entries-by-default": {

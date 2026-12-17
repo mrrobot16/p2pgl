@@ -33,6 +33,7 @@ mod request_guard;
 mod request_log;
 mod secret_store;
 mod start_over;
+mod statement_inbox;
 #[cfg(test)]
 mod test_support;
 mod user_cli;

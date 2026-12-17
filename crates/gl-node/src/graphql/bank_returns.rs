@@ -226,6 +226,8 @@ fn deleted(read_model: &ReadModel, entry: &DeletedEntry<'_>, fetched_at: &str) -
             description: version.narration.clone(),
             category: None,
             fetched_at: fetched_at.to_owned(),
+            ledger_account: None,
+            upload: None,
         },
     })
 }

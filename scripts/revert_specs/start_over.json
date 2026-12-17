@@ -43,8 +43,8 @@
   },
   "SO-R4-the-node-key-kept": {
     "file": "crates/gl-node/src/start_over.rs",
-    "old": "const BOOK_FILES: [&str; 2] = [crate::bank_inbox::BANK_INBOX_FILE, NODE_KEY_FILE];",
-    "new": "const BOOK_FILES: [&str; 2] = [crate::bank_inbox::BANK_INBOX_FILE, \"not-a-book-file\"];",
+    "old": "    crate::bank_inbox::STATEMENT_INBOX_FILE,\n    NODE_KEY_FILE,\n];",
+    "new": "    crate::bank_inbox::STATEMENT_INBOX_FILE,\n    \"not-a-book-file\",\n];",
     "runs": [
       [
         "-p",
@@ -738,8 +738,8 @@
       },
       {
         "file": "crates/gl-node/src/start_over.rs",
-        "old": "const BOOK_FILES: [&str; 2] = [crate::bank_inbox::BANK_INBOX_FILE, NODE_KEY_FILE];",
-        "new": "const BOOK_FILES: [&str; 1] = [crate::bank_inbox::BANK_INBOX_FILE];"
+        "old": "const BOOK_FILES: [&str; 3] = [\n    crate::bank_inbox::BANK_INBOX_FILE,\n    crate::bank_inbox::STATEMENT_INBOX_FILE,\n    NODE_KEY_FILE,\n];",
+        "new": "const BOOK_FILES: [&str; 2] = [\n    crate::bank_inbox::BANK_INBOX_FILE,\n    crate::bank_inbox::STATEMENT_INBOX_FILE,\n];"
       }
     ],
     "runs": [

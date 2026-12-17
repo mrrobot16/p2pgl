@@ -1927,8 +1927,8 @@
   },
   "WU-R134-ignored-list-open-to-read-keys": {
     "file": "crates/gl-node/src/access_control.rs",
-    "old": "pub const WRITE_QUERY_FIELDS: &[&str] = &[\"bankInbox\", \"ignoredBankTransactions\"];",
-    "new": "pub const WRITE_QUERY_FIELDS: &[&str] = &[\"bankInbox\"];",
+    "old": "    &[\"bankInbox\", \"ignoredBankTransactions\", \"statementUploads\"];",
+    "new": "    &[\"bankInbox\", \"statementUploads\"];",
     "runs": [
       [
         "-p",

@@ -333,6 +333,7 @@ connecting node, so admitting or removing one needs no restart.
 | `ledgersDir/<name>/start-over.json` | There only while a start-over or a restore is under way; the next start of the node finishes it | With the folder; never delete it by hand |
 | `ledgersDir/<name>/secrets.json` | A company's bank tokens (Plaid), encrypted under `GL_NODE_SECRETS_KEY` | **Yes** (it is in `data/`); the key apart, in `/opt/openledger/secrets.env` — *Bank connections (Plaid)* |
 | `ledgersDir/<name>/bank-inbox.json` | A company's bank-feed inbox (008): bank transactions fetched and not yet booked, and the ignored ones; plain, owner-only, on the bank node only | **Yes** (it is in `data/`): Plaid does not send a transaction again once fetched, so one lost with the inbox before it was booked must be entered by hand from the bank statement. If the file cannot be read the company is not served (`docker logs openledger-node` names it): restore it from the last backup, or move it aside — the company is served again, and what it held must be entered by hand |
+| `ledgersDir/<name>/statement-inbox.json` | The rows of the bank statements uploaded for a company (017), waiting or ignored, and what each upload held; plain, owner-only, on the server each statement was sent to | **Yes** (it is in `data/`). Lost, upload the statements again: a row booked before is offered again. If the file cannot be read the bank inbox answers an error (the log names the file): restore it from the last backup, or move it aside |
 
 **The node key** is the node's identity on the mesh and the key its records are
 signed with. Lose it and the node must rejoin under a new identity (every peer's
@@ -441,6 +442,14 @@ binary, on one machine (`docs/RELEASE.md`).
   the entry is deleted (`bankChanges`), and notes the restores it has handled
   beside the deletes (`returned`). Nothing to do. 0.10.0 reads the file as
   it is.
+- **A company's folder gains `statement-inbox.json`** once someone uploads
+  a bank statement: the statements' rows waiting to be booked, the ignored
+  ones, and what each upload held. It is that server's alone, readable by
+  the node's user only, and is in every backup of the data folder. Lost,
+  the statements are uploaded again; a row booked before is then offered
+  again, so check it against the books. 0.10.0 leaves the file alone, and
+  the rows are there again after the next upgrade. Starting a company over
+  moves it into the archive with the books, as `bank-inbox.json`.
 - **A company's folder gains `imports/`** once someone sends a file to
   import: the files waiting to be approved, and each one's entries, readable
   by the node's user only (folder `0700`, files `0600`; one that others

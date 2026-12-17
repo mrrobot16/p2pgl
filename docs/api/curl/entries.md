@@ -383,6 +383,44 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Upload a bank statement
+
+The rows the app read from a bank's CSV or OFX, for a ledger account: they
+wait in the bank inbox, and nothing is written to the books. At most 5,000
+a call; go on with `uploadId`.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($account: String!, $rows: [StatementRow!]!, $upload: String) { uploadBankStatement(ledgerAccount: $account, name: \"march.csv\", rows: $rows, uploadId: $upload) { id sent added skipped waiting } }",
+  "variables": { "account": "Assets:Bank:Checking", "upload": null, "rows": [
+    { "date": "2026-03-01", "amount": "-900.00", "currency": "USD", "description": "RENT", "bankId": "F1" },
+    { "date": "2026-03-03", "amount": "-4.50", "currency": "USD", "description": "COFFEE" } ] }
+}
+JSON
+```
+
+The uploads, and taking one back out:
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "{ statementUploads { id ledgerAccount name byName at sent added skipped waiting } bankInbox(ledgerAccount: \"Assets:Bank:Checking\") { total transactions { transactionId source uploadId date amount { number currency } description } } }"
+}
+JSON
+
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d '{"query":"mutation { removeStatementUpload(id: \"YOUR_UPLOAD_ID_HERE\") }"}' | jq .
+```
+
 ## Import entries the app read (QuickBooks Online's exports)
 
 `source` is `quickbooks-journal` or `quickbooks-transactions`; a part is

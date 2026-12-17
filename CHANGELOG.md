@@ -56,6 +56,13 @@ commands), so `--binary` alone leaves the old command in place.
 
 ### Added
 
+- **Bank statements in the bank inbox** (017 unit 5a):
+  `uploadBankStatement(ledgerAccount, name, rows, uploadId, part)` puts the rows
+  the app read from a statement in the inbox, on a server with Plaid or
+  without; a row an earlier upload of the account had is skipped, by its
+  `bankId` or copy for copy. `statementUploads` lists the uploads and
+  `removeStatementUpload` takes one back out. `InboxEntry` gains `source`
+  (`FEED`, `FILE`) and `uploadId`. README, *Bank statements*.
 - **The bank inbox by ledger account, and the entries from the bank** (017
   unit 4): `bankInbox` and `ignoredBankTransactions` take `ledgerAccount`,
   each `waitingByAccount` count says its `ledgerAccount`, `journal` and

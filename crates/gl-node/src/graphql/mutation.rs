@@ -780,6 +780,50 @@ impl MutationRoot {
         super::bank_inbox::ignore_bank_transactions(context, items).await
     }
 
+    /// Put the rows a person's app read from a bank statement in the bank
+    /// inbox, for `ledgerAccount`, an open account (017 unit 5a). Nothing is
+    /// written to the books: each row waits to be booked or ignored, as a
+    /// bank feed's does. At most 5,000 rows a call; a longer statement goes
+    /// on in further calls with the `uploadId` the first answered (`id`).
+    /// Give each call of a statement its `part`, a number of your own: a
+    /// call sent again under a number the upload has had takes nothing, so
+    /// a retry after a lost answer is safe. A
+    /// row another upload of the account has is skipped: by its `bankId`;
+    /// or, with none, the same date, amount, currency, description and
+    /// payee, copy for copy, so two rows alike in one statement are two
+    /// payments. Kept on the server it is sent to. `NO_SUCH_UPLOAD`,
+    /// `ACCOUNT_NOT_OPEN`, `BANK_INBOX_FULL`; a row that can't be taken
+    /// refuses the call, `INVALID_INPUT`, saying which. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn upload_bank_statement(
+        &self,
+        context: &Context<'_>,
+        ledger_account: String,
+        name: String,
+        rows: Vec<super::statements::StatementRowInput>,
+        #[graphql(name = "uploadId")] upload_identifier: Option<String>,
+        part: Option<i32>,
+    ) -> Result<super::statements::StatementUpload> {
+        let going_on = upload_identifier;
+        let statement = (ledger_account, name, rows);
+        super::statements::upload_bank_statement(context, statement, going_on, part).await
+    }
+
+    /// Take a statement's upload back out (017 unit 5a): the rows that are
+    /// its alone and still wait leave the inbox, so the statement can be
+    /// sent again. A row another upload has too stays; one booked or
+    /// ignored since stays as it is, and still counts against a later
+    /// upload. The upload is listed no more. The answer is how many rows
+    /// left. `NO_SUCH_UPLOAD`. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn remove_statement_upload(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "id")] identifier: String,
+    ) -> Result<i32> {
+        super::statements::remove_statement_upload(context, &identifier).await
+    }
+
     /// Put ignored transactions back in the bank inbox (011, the UI's item
     /// 1), up to 200 a call, to be booked or ignored again. Each is restored
     /// or refused on its own: `NOT_IGNORED`, `NO_DETAILS` (ignored by an older

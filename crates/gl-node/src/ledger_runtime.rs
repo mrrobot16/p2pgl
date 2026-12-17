@@ -326,6 +326,12 @@ async fn start_ledger(
         );
     }
 
+    // 017 unit 5a: the statements' rows are taken again, which a stop of
+    // this ledger earlier in this process refused.
+    crate::statement_inbox::Statements::beside(service.file_path())
+        .reopen()
+        .await;
+
     // Wrap in Arc<RwLock> for concurrent access (§3.5).
     let shared_ledger: SharedLedger = Arc::new(RwLock::new(service));
 
@@ -988,6 +994,14 @@ impl RunningLedger {
         if let Some(plaid) = &self.plaid {
             plaid.close().await;
         }
+        // 017 unit 5a: and the statements' rows, which every ledger has: the
+        // call that holds them ends, and none reads or writes them after,
+        // so a start-over finds the file as it will leave it.
+        let statements = {
+            let service = self.ledger.read().await;
+            crate::statement_inbox::Statements::beside(service.file_path())
+        };
+        statements.close().await;
         // Stop file watcher if running.
         if let Some(handle) = self.file_watcher {
             handle.abort();

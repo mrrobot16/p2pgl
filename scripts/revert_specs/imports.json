@@ -744,8 +744,8 @@
   },
   "IM-R56-the-inbox-refused-without-plaid": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {\n        return Ok(BankInboxPage {\n            total: 0,\n            transactions: Vec::new(),\n            waiting_by_account: Vec::new(),\n            bank_changed: 0,\n        });\n    };",
-    "new": "    let plaid = service(context)?;",
+    "old": "    let plaid = context.data_opt::<Arc<crate::plaid::PlaidService>>();\n    let connections = match plaid {\n        Some(plaid) => plaid.connections().await.map_err(failed)?,\n        None => Vec::new(),\n    };\n    let mapped = mapped_accounts(&connections);\n    let feed = if let Some(plaid) = plaid {",
+    "new": "    let plaid = Some(service(context)?);\n    let connections = match plaid {\n        Some(plaid) => plaid.connections().await.map_err(failed)?,\n        None => Vec::new(),\n    };\n    let mapped = mapped_accounts(&connections);\n    let feed = if let Some(plaid) = plaid {",
     "runs": [
       [
         "-p",
@@ -758,8 +758,8 @@
   },
   "IM-R57-the-ignored-list-refused-without-plaid": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "    let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {\n        return Ok(IgnoredBankPage {\n            total: 0,\n            transactions: Vec::new(),\n        });\n    };",
-    "new": "    let plaid = service(context)?;",
+    "old": "    let plaid = context.data_opt::<Arc<crate::plaid::PlaidService>>();\n    let connections = match plaid {\n        Some(plaid) => plaid.connections().await.map_err(failed)?,\n        None => Vec::new(),\n    };\n    let mapped = mapped_accounts(&connections);\n    // Of the bank account",
+    "new": "    let plaid = Some(service(context)?);\n    let connections = match plaid {\n        Some(plaid) => plaid.connections().await.map_err(failed)?,\n        None => Vec::new(),\n    };\n    let mapped = mapped_accounts(&connections);\n    // Of the bank account",
     "runs": [
       [
         "-p",
@@ -921,6 +921,398 @@
         "--bin",
         "gl-node",
         "a_field_left_out_for_a_setting_is_one_the_node_refuses"
+      ]
+    ]
+  },
+  "IM-R69-a-row-an-earlier-upload-had-taken-again": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "            let free = |record: &usize| !records[*record].uploads.contains(&upload);",
+    "new": "            let free = |record: &usize| false && !records[*record].uploads.contains(&upload);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_are_taken_once"
+      ]
+    ]
+  },
+  "IM-R70-two-rows-alike-in-one-statement-taken-as-one": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "            let free = |record: &usize| !records[*record].uploads.contains(&upload);",
+    "new": "            let free = |record: &usize| true || !records[*record].uploads.contains(&upload);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_are_taken_once"
+      ]
+    ]
+  },
+  "IM-R71-another-accounts-upload-counted": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "        if row.ledger_account == uploading.ledger_account {",
+    "new": "        if true || row.ledger_account == uploading.ledger_account {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_are_taken_once"
+      ]
+    ]
+  },
+  "IM-R72-a-banks-id-not-known-again": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "        if let Some(bank_identifier) = &self.bank_identifier {",
+    "new": "        if let Some(bank_identifier) = self.bank_identifier.as_ref().filter(|_| false) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_are_taken_once"
+      ]
+    ]
+  },
+  "IM-R73-an-upload-not-noted-on-a-row-it-shares": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "                row.uploads.push(upload.clone());",
+    "new": "                let _ = &row.uploads;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_are_taken_once"
+      ]
+    ]
+  },
+  "IM-R74-an-upload-taken-out-still-counted": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "                waiting.remove(&row.identifier);\n                left += 1;\n                return false;",
+    "new": "                waiting.remove(&row.identifier);\n                left += 1;\n                return true;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_are_taken_once"
+      ]
+    ]
+  },
+  "IM-R75-a-booked-row-forgotten-with-its-upload": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "                transaction.upload = now_of;\n            }\n        }\n        true",
+    "new": "                transaction.upload = now_of;\n            }\n        }\n        !row.uploads.is_empty()",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_are_taken_once"
+      ]
+    ]
+  },
+  "IM-R76-a-statements-rows-not-listed": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    if item_identifier.is_none() {\n        let statements = statements_of(context).await?;",
+    "new": "    if false && item_identifier.is_none() {\n        let statements = statements_of(context).await?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R77-a-statements-row-shown-as-a-banks": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    if transaction.ledger_account.is_some() {",
+    "new": "    if false && transaction.ledger_account.is_some() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R78-a-statements-rows-listed-for-a-bank": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    if item_identifier.is_none() {\n        let statements = statements_of(context).await?;",
+    "new": "    if true || item_identifier.is_none() {\n        let statements = statements_of(context).await?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R79-a-statements-count-without-its-ledger-account": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "            ledger_account: Some(of.to_owned()),",
+    "new": "            ledger_account: None,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R80-a-statements-row-cant-be-ignored": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    among_the_statements(context, &mut bookings, \"NOT_IN_INBOX\", ignore).await?;",
+    "new": "    let _ = &ignore;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R81-nor-put-back": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    among_the_statements(context, &mut bookings, \"NOT_IGNORED\", restore).await?;",
+    "new": "    let _ = &restore;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R82-a-statement-taken-for-an-account-not-open": {
+    "file": "crates/gl-node/src/graphql/statements.rs",
+    "old": "        if !open_now.any(|account| account.name == ledger_account) {",
+    "new": "        if false && !open_now.any(|account| account.name == ledger_account) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R83-no-limit-on-a-calls-rows": {
+    "file": "crates/gl-node/src/graphql/statements.rs",
+    "old": "    if rows.is_empty() || rows.len() > MAXIMUM_ROWS {",
+    "new": "    if rows.is_empty() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R84-a-statements-uploads-read-with-a-read-key": {
+    "file": "crates/gl-node/src/access_control.rs",
+    "old": "    &[\"bankInbox\", \"ignoredBankTransactions\", \"statementUploads\"];",
+    "new": "    &[\"bankInbox\", \"ignoredBankTransactions\"];",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R85-a-start-over-leaves-a-statements-rows": {
+    "file": "crates/gl-node/src/start_over.rs",
+    "old": "    crate::bank_inbox::STATEMENT_INBOX_FILE,\n    NODE_KEY_FILE,",
+    "new": "    \"not-a-book-file\",\n    NODE_KEY_FILE,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_stopped_at_any_step_is_finished_by_the_next_start"
+      ]
+    ]
+  },
+  "IM-R86-a-row-another-upload-has-leaves-with-the-first": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "            if now_of.is_none() {",
+    "new": "            if true || now_of.is_none() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_are_taken_once"
+      ]
+    ]
+  },
+  "IM-R87-a-row-left-to-another-upload-still-says-the-firsts": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "            waits.upload = now_of;",
+    "new": "            let _ = (&waits, now_of);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_are_taken_once"
+      ]
+    ]
+  },
+  "IM-R88-a-rows-text-or-a-statements-name-unbounded": {
+    "file": "crates/gl-node/src/graphql/statements.rs",
+    "old": "        text.chars().count() <= MAXIMUM_TEXT_CHARS && !text.chars().any(char::is_control)",
+    "new": "        true || text.chars().count() <= MAXIMUM_TEXT_CHARS && !text.chars().any(char::is_control)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R89-a-stopped-ledgers-statement-rows-still-written": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "        if *changing {",
+    "new": "        if false && *changing {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_stopped_ledgers_statements_are_left_alone"
+      ]
+    ]
+  },
+  "IM-R90-a-stop-that-doesnt-wait-for-the-call-in-hand": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "        *self.lock().lock().await = true;",
+    "new": "        if let Ok(mut closed) = self.lock().try_lock() {\n            *closed = true;\n        }",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_stopped_ledgers_statements_are_left_alone"
+      ]
+    ]
+  },
+  "IM-R91-a-statements-rows-not-sorted-among-the-feeds": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    waiting.sort_by(|first, second| {\n        (first.date, &first.transaction_identifier)\n            .cmp(&(second.date, &second.transaction_identifier))\n    });",
+    "new": "    let _ = &mut waiting;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_wait_beside_the_feeds"
+      ]
+    ]
+  },
+  "IM-R92-an-upload-taken-out-still-listed": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "    contents.uploads.remove(place);\n    let mut left = 0;",
+    "new": "    let _ = place;\n    let mut left = 0;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R93-a-row-that-waits-taken-for-the-one-booked": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "            others().find(settled).or_else(|| others().next())",
+    "new": "            others().find(|record| false && settled(record)).or_else(|| others().next())",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_row_booked_counts_before_one_that_waits"
+      ]
+    ]
+  },
+  "IM-R94-a-call-sent-again-taken-again": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "        if contents.uploads[place].parts.contains(&part) {\n            return Ok(place);\n        }",
+    "new": "        let _ = &contents.uploads[place].parts;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_row_booked_counts_before_one_that_waits"
+      ]
+    ]
+  },
+  "IM-R95-a-row-nobodys-stays-nobodys": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "            if row.uploads.len() == 1 {",
+    "new": "            if false && row.uploads.len() == 1 {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_row_booked_counts_before_one_that_waits"
+      ]
+    ]
+  },
+  "IM-R96-a-calls-number-not-passed-on": {
+    "file": "crates/gl-node/src/graphql/statements.rs",
+    "old": "        fresh: &fresh,\n        part,",
+    "new": "        fresh: &fresh,\n        part: part.filter(|_| false),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_uploads_a_bank_statement"
       ]
     ]
   }

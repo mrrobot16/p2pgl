@@ -28,6 +28,13 @@ use ledger::journal::{open_checked, read_to_end_capped, FileTrust};
 /// The inbox's file name inside a ledger folder.
 pub(crate) const BANK_INBOX_FILE: &str = "bank-inbox.json";
 
+/// The file of the rows a person uploaded from bank statements (017 unit
+/// 5a), beside [`BANK_INBOX_FILE`] and written as it is. A file of its own:
+/// a row with no bank item is one a 0.10.0 node can't read, and that node
+/// reads [`BANK_INBOX_FILE`] at boot, so after a rollback it wouldn't serve
+/// the company. It leaves this file alone.
+pub(crate) const STATEMENT_INBOX_FILE: &str = "statement-inbox.json";
+
 const FORMAT_VERSION: u32 = 1;
 
 /// The most transactions waiting at once: months of a busy company's banks.
@@ -77,6 +84,56 @@ pub(crate) struct InboxTransaction {
     pub category: Option<String>,
     /// When it was fetched (RFC 3339, UTC).
     pub fetched_at: String,
+    /// A statement's row (017 unit 5a): the ledger account it was uploaded
+    /// for. None for a bank feed's, whose bank account's mapping says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_account: Option<String>,
+    /// A statement's row: the upload it came with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<String>,
+}
+
+/// One row of a ledger account's statements, as it is remembered for the
+/// duplicate rule whatever became of it since (booked, ignored, still
+/// waiting). A row two statements both have is one row, of both.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StatementRowRecord {
+    /// The row's id in the inbox.
+    #[serde(rename = "id")]
+    pub identifier: String,
+    pub ledger_account: String,
+    /// What it is, for a later upload to know it by: the bank's own id for
+    /// it when the statement had one, else a digest of its date, amount,
+    /// currency, description and payee.
+    pub known_by: String,
+    /// The uploads that had it, the first first. None: every upload that
+    /// had it was taken back out after it was booked or ignored; it still
+    /// counts.
+    pub uploads: Vec<String>,
+}
+
+/// A bank statement a person uploaded for a ledger account (017 unit 5a).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StatementUpload {
+    #[serde(rename = "id")]
+    pub identifier: String,
+    pub ledger_account: String,
+    /// The file's name, as the person's app said it.
+    pub name: String,
+    /// Who sent it (a user id; none: the operator), and when (RFC 3339, UTC).
+    #[serde(default)]
+    pub by: Option<String>,
+    pub at: String,
+    /// How many rows were sent; how many of them it brought to the inbox,
+    /// and how many another upload of the account had already.
+    pub sent: usize,
+    pub added: usize,
+    pub skipped: usize,
+    /// The numbers of the calls it has had, of those that gave one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<u32>,
 }
 
 /// A transaction a bookkeeper ignored: never booked, never fetched again.
@@ -139,6 +196,17 @@ pub(crate) struct InboxContents {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub bank_changes: BankChanges,
+    /// The statements uploaded (017 unit 5a), the oldest first: in
+    /// [`STATEMENT_INBOX_FILE`] only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uploads: Vec<StatementUpload>,
+    /// Every row the uploads brought, in the order they came: there too.
+    #[serde(
+        default,
+        rename = "statementRows",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub statement_rows: Vec<StatementRowRecord>,
 }
 
 impl InboxContents {
@@ -235,6 +303,8 @@ impl InboxContents {
                 description: transaction.name.clone(),
                 category: transaction.category.clone(),
                 fetched_at: heard_at.to_owned(),
+                ledger_account: None,
+                upload: None,
             };
             let heard = self.bank_changes.get(identifier);
             let heard = heard.and_then(|change| change.transaction.as_ref());
@@ -365,8 +435,18 @@ impl BankInbox {
     /// Open `folder`'s inbox. No file is an empty inbox (nothing is written
     /// until a change). Temp files a crashed write left are deleted first.
     pub(crate) fn open(folder: &Path) -> Result<Self, InboxError> {
-        sweep_leftover_temporary_files(folder);
-        let path = folder.join(BANK_INBOX_FILE);
+        Self::open_named(folder, BANK_INBOX_FILE)
+    }
+
+    /// Open `folder`'s statement rows (017 unit 5a): the same store, in
+    /// [`STATEMENT_INBOX_FILE`].
+    pub(crate) fn open_statements(folder: &Path) -> Result<Self, InboxError> {
+        Self::open_named(folder, STATEMENT_INBOX_FILE)
+    }
+
+    fn open_named(folder: &Path, file_name: &str) -> Result<Self, InboxError> {
+        sweep_leftover_temporary_files(folder, file_name);
+        let path = folder.join(file_name);
         let contents = read_inbox_file(&path)?.unwrap_or_default();
         let published = Arc::new(RwLock::new(Arc::new(contents.bank_changes.clone())));
         Ok(Self {
@@ -478,8 +558,10 @@ impl BankInbox {
             _ => Path::new("."),
         };
         let random = crate::access_list::random_bytes();
+        let file_name = self.path.file_name().and_then(|name| name.to_str());
         let temporary = folder.join(format!(
-            ".{BANK_INBOX_FILE}.{}.tmp",
+            ".{}.{}.tmp",
+            file_name.unwrap_or(BANK_INBOX_FILE),
             hex::encode(&random[..8])
         ));
         let mut options = std::fs::OpenOptions::new();
@@ -543,18 +625,19 @@ fn read_inbox_file(path: &Path) -> Result<Option<InboxContents>, InboxError> {
     Ok(Some(file.contents))
 }
 
-/// The name of a temp file a crashed write left: `.bank-inbox.json.<hex>.tmp`.
-fn is_leftover_temporary_file(name: &str) -> bool {
-    name.strip_prefix(&format!(".{BANK_INBOX_FILE}."))
+/// The name of a temp file a crashed write of `file_name` left:
+/// `.bank-inbox.json.<hex>.tmp`.
+fn is_leftover_temporary_file(name: &str, file_name: &str) -> bool {
+    name.strip_prefix(&format!(".{file_name}."))
         .and_then(|rest| rest.strip_suffix(".tmp"))
         .is_some_and(|middle| {
             !middle.is_empty() && middle.bytes().all(|byte| byte.is_ascii_hexdigit())
         })
 }
 
-/// Delete the temp files a crashed write left in `folder`: regular files this
-/// uid owns only.
-fn sweep_leftover_temporary_files(folder: &Path) {
+/// Delete the temp files a crashed write of `file_name` left in `folder`:
+/// regular files this uid owns only.
+fn sweep_leftover_temporary_files(folder: &Path, file_name: &str) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
@@ -562,7 +645,7 @@ fn sweep_leftover_temporary_files(folder: &Path) {
         if !entry
             .file_name()
             .to_str()
-            .is_some_and(is_leftover_temporary_file)
+            .is_some_and(|name| is_leftover_temporary_file(name, file_name))
         {
             continue;
         }
@@ -602,6 +685,8 @@ pub(crate) mod tests {
             description: Some("STAPLES #1234".to_owned()),
             category: Some("GENERAL_MERCHANDISE".to_owned()),
             fetched_at: "2026-11-14T10:00:00Z".to_owned(),
+            ledger_account: None,
+            upload: None,
         }
     }
 

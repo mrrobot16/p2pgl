@@ -1150,9 +1150,19 @@ A bank transaction waiting to be booked.
 """
 type InboxEntry {
 	"""
-	Plaid's id for it; booking and ignoring take it.
+	Its id, which booking and ignoring take: Plaid's for a bank feed's
+	row, the node's own for a statement's.
 	"""
 	transactionId: String!
+	"""
+	Where it came from (017 unit 5a): a bank connected through Plaid, or
+	a statement a person uploaded.
+	"""
+	source: InboxSource!
+	"""
+	`FILE`: the upload it came with, `statementUploads { id }`.
+	"""
+	uploadId: String
 	"""
 	The bank it is from: `connectedBanks { itemId }`. Null for a row
 	that came from no bank connection (017 unit 4).
@@ -1168,7 +1178,8 @@ type InboxEntry {
 	accountMask: String
 	"""
 	The ledger account the bank account is mapped to now: the side of the
-	entry booking writes for the bank. Null once unmapped.
+	entry booking writes for the bank. Null once unmapped. A statement's
+	row always has the one it was uploaded for.
 	"""
 	ledgerAccount: String
 	date: Date!
@@ -1192,6 +1203,20 @@ type InboxEntry {
 	When it was fetched (RFC 3339, UTC).
 	"""
 	fetchedAt: String!
+}
+
+"""
+Where a row of the bank inbox came from.
+"""
+enum InboxSource {
+	"""
+	A bank connected through Plaid.
+	"""
+	FEED
+	"""
+	A bank statement a person uploaded (017 unit 5a).
+	"""
+	FILE
 }
 
 """
@@ -1750,6 +1775,32 @@ type MutationRoot {
 	"""
 	ignoreBankTransactions(items: [IgnoreInput!]!): [BankBooking!]!
 	"""
+	Put the rows a person's app read from a bank statement in the bank
+	inbox, for `ledgerAccount`, an open account (017 unit 5a). Nothing is
+	written to the books: each row waits to be booked or ignored, as a
+	bank feed's does. At most 5,000 rows a call; a longer statement goes
+	on in further calls with the `uploadId` the first answered (`id`).
+	Give each call of a statement its `part`, a number of your own: a
+	call sent again under a number the upload has had takes nothing, so
+	a retry after a lost answer is safe. A
+	row another upload of the account has is skipped: by its `bankId`;
+	or, with none, the same date, amount, currency, description and
+	payee, copy for copy, so two rows alike in one statement are two
+	payments. Kept on the server it is sent to. `NO_SUCH_UPLOAD`,
+	`ACCOUNT_NOT_OPEN`, `BANK_INBOX_FULL`; a row that can't be taken
+	refuses the call, `INVALID_INPUT`, saying which. A write key.
+	"""
+	uploadBankStatement(ledgerAccount: String!, name: String!, rows: [StatementRow!]!, uploadId: String, part: Int): StatementUpload!
+	"""
+	Take a statement's upload back out (017 unit 5a): the rows that are
+	its alone and still wait leave the inbox, so the statement can be
+	sent again. A row another upload has too stays; one booked or
+	ignored since stays as it is, and still counts against a later
+	upload. The upload is listed no more. The answer is how many rows
+	left. `NO_SUCH_UPLOAD`. A write key.
+	"""
+	removeStatementUpload(id: String!): Int!
+	"""
 	Put ignored transactions back in the bank inbox (011, the UI's item
 	1), up to 200 a call, to be booked or ignored again. Each is restored
 	or refused on its own: `NOT_IGNORED`, `NO_DETAILS` (ignored by an older
@@ -2070,6 +2121,13 @@ type QueryRoot {
 	company's bank connections (`me.bankFeed`). A write key.
 	"""
 	bankInbox(itemId: String, accountId: String, ledgerAccount: String, first: Int! = 200, offset: Int! = 0): BankInboxPage!
+	"""
+	The bank statements uploaded on this server (017 unit 5a), of
+	`ledgerAccount` or of every account, the latest first, each with who
+	sent it and how many of its rows still wait. A ledger account with
+	an upload is a manual bank account. A write key.
+	"""
+	statementUploads(ledgerAccount: String): [StatementUpload!]!
 	"""
 	The transactions ignored in this ledger's bank inbox (011, the UI's
 	item 1): of bank `itemId`, or of every bank, and of bank account
@@ -2477,6 +2535,74 @@ type StagedTransaction {
 	links: [String!]!
 	postings: [Posting!]!
 	metadata: [Metadata!]!
+}
+
+"""
+A row of a bank statement, as the app read it.
+"""
+input StatementRow {
+	date: Date!
+	"""
+	As the bank account's line will carry it: money out is negative.
+	"""
+	amount: Decimal!
+	currency: String!
+	"""
+	The bank's text for it.
+	"""
+	description: String
+	payee: String
+	"""
+	The bank's own id for the transaction, when the statement has one
+	(an OFX `FITID`): a later upload knows the row by it, whatever else
+	it says.
+	"""
+	bankId: String
+}
+
+"""
+A bank statement uploaded for a ledger account (017 unit 5a): kept on the
+server it was sent to, as the bank inbox is.
+"""
+type StatementUpload {
+	id: String!
+	ledgerAccount: String!
+	"""
+	The file's name, as `uploadBankStatement` was told.
+	"""
+	name: String!
+	"""
+	The user id of who sent it; null: a node's operator key.
+	"""
+	by: String
+	"""
+	When it was begun, in UTC.
+	"""
+	at: String!
+	"""
+	The rows sent, over every call of the upload.
+	"""
+	sent: Int!
+	"""
+	Those it brought to the inbox.
+	"""
+	added: Int!
+	"""
+	Those the account's statements had already when they were sent: by
+	the bank's id, or with none the same date, amount, currency,
+	description and payee, copy for copy. Such a row is this upload's
+	too.
+	"""
+	skipped: Int!
+	"""
+	Its rows still waiting in the inbox now, not yet booked or ignored:
+	those it brought, and those it shares.
+	"""
+	waiting: Int!
+	"""
+	The name of the person in `by`, as `Transaction.enteredByName`.
+	"""
+	byName: String
 }
 
 type SubscriptionRoot {

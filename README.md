@@ -2089,8 +2089,8 @@ is not listed. By ledger account (017 unit 4, since 0.11.0):
 accounts mapped to it now, and each `waitingByAccount` count says its
 `ledgerAccount` (null: not mapped), whatever was asked for. A row's
 `itemId` and `accountId`, a count's, and an ignored row's `itemId` are
-nullable since 0.11.0: a feed's row always has them; a row that comes
-from no bank connection (a statement, in a later unit) won't.
+nullable since 0.11.0: a feed's row always has them; a statement's row
+(*Bank statements*, below) has none.
 `fetchBankTransactions` and
 `syncBank` share the bank's place at Plaid and run one at a time
 (`SYNC_IN_PROGRESS`): each transaction goes to whichever runs first, never
@@ -2207,6 +2207,64 @@ key:
 ```graphql
 { journalPage(account: "Assets:Bank:Checking", linkPrefix: "plaid-", newestFirst: true, limit: 100) { total entries { txid date flag payee narration links postings { account amount { number currency } } } } }
 ```
+
+#### Bank statements
+
+A bank that isn't connected, or a server with no Plaid at all, is kept up
+from its statements (017 unit 5a, since 0.11.0). The web app reads the
+file (a bank's CSV or OFX) and sends its rows for a ledger account; they
+wait in the same inbox, beside a bank feed's, and nothing is written to
+the books until a person books them. A write key:
+
+```graphql
+mutation($rows: [StatementRow!]!) {
+  uploadBankStatement(ledgerAccount: "Assets:Bank:Checking", name: "march.csv", rows: $rows) {
+    id sent added skipped waiting } }
+{ statementUploads(ledgerAccount: "Assets:Bank:Checking") {
+    id name byName at sent added skipped waiting } }
+mutation { removeStatementUpload(id: "…") }
+```
+
+- **A row** is `{ date, amount, currency, description, payee, bankId }`,
+  the amount as the bank account's line will carry it (money out
+  negative). At most 5,000 a call; a longer statement goes on in further
+  calls with `uploadId`, the `id` the first answered. Give each call its
+  `part`, a number of your own: a call sent again under a number the
+  upload has had takes nothing, so a retry after a lost answer is safe
+  (without one, a call sent twice is twice as many rows). The account must be
+  open now (`ACCOUNT_NOT_OPEN`). A row that can't be taken (a currency
+  that is none, a text over 500 characters) refuses the call,
+  `INVALID_INPUT`, saying which row.
+- **A row the account's statements already have is skipped,** whatever
+  became of it since (waiting, booked, ignored), and counted in `skipped`:
+  one with a `bankId` (an OFX `FITID`) that an upload of the account had;
+  or, with no `bankId`, one with the same date, amount, currency,
+  description and payee as a row of an earlier upload, copy for copy. Two
+  rows alike in one statement are two payments: both are taken into an
+  account that had none, one into an account that had one. So statements
+  that overlap can be sent as they come, in as many calls as they take. A
+  row with a `bankId` is known by that alone: the same statement once as
+  OFX and once as CSV is two sets of rows.
+- **In the inbox** a statement's row has `source: FILE`, its `uploadId` and
+  its `ledgerAccount`, and no `itemId`, `accountId` or bank's name;
+  `bankInbox(ledgerAccount:)` gives an account's rows, and
+  `waitingByAccount` has a count for each such account, with no ids and
+  always its `ledgerAccount`. `itemId` or `accountId` given leaves
+  statements' rows out. `ignoreBankTransactions` and
+  `restoreBankTransactions` take their `transactionId` as a feed's.
+- **`statementUploads`** lists the uploads, the latest first, each with who
+  sent it and how many of its rows still wait: those it brought, and those
+  it shares with another upload. A ledger account with an upload is a
+  manual bank account.
+- **`removeStatementUpload`** takes an upload back out: the rows that are
+  its alone and still wait leave the inbox (the answer is how many), and
+  the statement can be sent again. A row another upload has too stays, as
+  that upload's. A row booked or ignored since stays as it is, and still
+  counts against a later upload. The upload is listed no more, and can't
+  be gone on with.
+- **On the server it was sent to:** the rows are kept beside the books
+  (`statement-inbox.json`), as the bank inbox is, and the company's other
+  servers don't have them.
 
 Across every account, and on a server without the company's bank
 connections too, `journalPage(fromBank: true, newestFirst: true)` gives

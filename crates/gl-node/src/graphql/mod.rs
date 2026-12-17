@@ -37,6 +37,9 @@ pub mod register;
 mod report_periods_tests;
 pub(crate) mod request_shape;
 pub mod scalars;
+#[cfg(test)]
+mod statement_tests;
+pub mod statements;
 pub mod subscription;
 pub mod types;
 

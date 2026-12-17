@@ -303,6 +303,71 @@ type StatementUpload { added: Int!, skipped: Int!, possibleDuplicates: Int! }
 - **Booking** writes the entry with a link of its own kind (`file-…`), so a
   delete puts it back in Pending as a bank feed's does.
 
+### Unit 5, in three (2026-12-17)
+
+The sketch above stands but for what follows. Each part is a commit.
+
+- **The link is `bankfile-<row id>`** (the maintainer, 2026-12-17), not
+  `file-`: a link a person types that starts `file-` would have made a
+  bank entry of theirs.
+- **A store of its own:** `statement-inbox.json` beside the books, on the
+  server the statement was sent to, written as `bank-inbox.json` is and by
+  the same code. Not in `bank-inbox.json`: a row with no bank item can't be
+  read by 0.10.0, which would then not serve a company with Plaid after a
+  rollback. 0.10.0 leaves the new file alone, and a statement's rows are
+  there again after the next upgrade. Every ledger opens it, with or
+  without Plaid; a start-over moves it away with the books.
+- **5a, statement rows in Pending.**
+  - `part`, a number the app gives each call of a statement (after the
+    second review): a call sent again under a number the upload has had
+    takes nothing. Of rows alike, a later statement's row is one booked or
+    ignored before one that waits.
+  - `uploadBankStatement(ledgerAccount, name, rows, uploadId)`: at most
+    5,000 rows a call, each `{ date, amount, currency, description, payee,
+    bankId }`, the amount in the inbox's sign (money out negative), for an
+    open account. A longer statement goes on in further calls with the
+    `uploadId` the first answered. The answer is the upload: its id, how
+    many rows were sent, added and skipped.
+  - **Skipped, the sure duplicates:** a row whose `bankId` an upload of
+    that account already had; or, with no `bankId`, a row the same in
+    date, amount, currency, description and payee as one of an earlier
+    upload of the account, copy for copy: a statement with two alike adds
+    two to an account that had none, and one to an account that had one.
+    Rows alike within one upload are all taken.
+  - **As built, a row is of every upload that has it** (after the review):
+    the account's rows are remembered once each, with the uploads that had
+    them. A row of an upload is the next such row of the account that
+    isn't that upload's yet, or a new one. So it doesn't matter in how
+    many calls a statement comes or what came between them, and an upload
+    taken out takes only the rows that were its alone. The first build
+    counted rows against "earlier uploads": taking one out lost the rows a
+    later upload had skipped for it, and a statement gone on with after
+    another had come took a row twice.
+  - `bankInbox` and `ignoredBankTransactions` list them beside the feed's,
+    by date: `source: FILE`, `uploadId`, `ledgerAccount`, no `itemId` or
+    `accountId`. `waitingByAccount` has a count for each such ledger
+    account, with no ids and always its `ledgerAccount` (what the UI keys
+    a manual account's card by). `itemId` or `accountId` given leaves them
+    out. Ignoring and restoring take their ids as a feed's.
+  - `statementUploads(ledgerAccount)`: the uploads, the latest first, each
+    with who sent it, when, and how many of its rows still wait. A manual
+    bank account is a ledger account with an upload.
+  - `removeStatementUpload(id)`: the rows that are its alone and still wait
+    leave Pending, so the file can be sent again. A row another upload has
+    stays; rows booked or ignored stay as they are, and still count.
+- **5b, booking them.** `classifyBankTransactions` books a statement's row
+  to its ledger account, with the link `bankfile-<row id>`. The books' one
+  rule for an entry from the bank
+  (`corrections::is_from_the_bank_feed`) takes either link: not voidable,
+  the bank line and the date kept on an edit, `bankLine`, `fromBank`,
+  `excludeFromInbox`, `bankOutcome`. A deleted one goes back to Pending on
+  a server that has an upload for its account. An import leaves a
+  `bankfile-` link off as it does a `plaid-` one.
+- **5c, the possible duplicate.** `possibleDuplicate` on a row of either
+  source, worked out when the inbox is read: the same ledger account, date
+  and amount as an entry in the books or another row waiting, with which.
+  This is the part to ship with unit 2 (*To ship together*).
+
 ## Order of work
 1. **New entries in a batch,** and their undo.
 2. **The review list, with `.bean` files:** staging, the list, approving,

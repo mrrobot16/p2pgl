@@ -857,6 +857,19 @@ impl QueryRoot {
         .await
     }
 
+    /// The bank statements uploaded on this server (017 unit 5a), of
+    /// `ledgerAccount` or of every account, the latest first, each with who
+    /// sent it and how many of its rows still wait. A ledger account with
+    /// an upload is a manual bank account. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn statement_uploads(
+        &self,
+        context: &Context<'_>,
+        ledger_account: Option<String>,
+    ) -> async_graphql::Result<Vec<super::statements::StatementUpload>> {
+        super::statements::statement_uploads(context, ledger_account).await
+    }
+
     /// The transactions ignored in this ledger's bank inbox (011, the UI's
     /// item 1): of bank `itemId`, or of every bank, and of bank account
     /// `accountId` when given (unit 2d; an ignore an older node wrote kept no

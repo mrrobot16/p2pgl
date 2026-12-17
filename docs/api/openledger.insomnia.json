@@ -2278,6 +2278,81 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_statement_upload",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Statement: upload rows",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"UploadBankStatement\",\"query\":\"mutation UploadBankStatement($account: String!, $rows: [StatementRow!]!, $upload: String) { uploadBankStatement(ledgerAccount: $account, name: \\\"march.csv\\\", rows: $rows, uploadId: $upload) { id sent added skipped waiting } }\",\"variables\":{\"account\":\"Assets:Bank:Checking\",\"upload\":null,\"rows\":[{\"date\":\"2026-03-01\",\"amount\":\"-900.00\",\"currency\":\"USD\",\"description\":\"RENT\",\"bankId\":\"F1\"}]}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_statement_uploads",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Statement: the uploads",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"StatementUploads\",\"query\":\"query StatementUploads { statementUploads { id ledgerAccount name byName at sent added skipped waiting } }\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_statement_remove",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Statement: take an upload out",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"RemoveStatementUpload\",\"query\":\"mutation RemoveStatementUpload($id: String!) { removeStatementUpload(id: $id) }\",\"variables\":{\"id\":\"YOUR_UPLOAD_ID_HERE\"}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_import_approve",
       "_type": "request",
       "parentId": "fld_entries",

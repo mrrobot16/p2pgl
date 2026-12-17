@@ -44,9 +44,14 @@ pub(crate) const ARCHIVES_FOLDER: &str = "archives";
 pub(crate) const MARKER_FILE: &str = "start-over.json";
 /// What an archive is: in each archive's folder.
 const ARCHIVE_FILE: &str = "archive.json";
-/// The bank inbox and the node key: the books' besides the ledger files.
+/// The bank inbox, the statements' rows (017 unit 5a) and the node key: the
+/// books' besides the ledger files.
 const NODE_KEY_FILE: &str = "iroh.secret";
-const BOOK_FILES: [&str; 2] = [crate::bank_inbox::BANK_INBOX_FILE, NODE_KEY_FILE];
+const BOOK_FILES: [&str; 3] = [
+    crate::bank_inbox::BANK_INBOX_FILE,
+    crate::bank_inbox::STATEMENT_INBOX_FILE,
+    NODE_KEY_FILE,
+];
 
 /// What the company keeps, read from the books before they move.
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq)]
@@ -1281,6 +1286,7 @@ mod tests {
             ("ledger.bean", "2026-01-01 open Assets:Bank\n"),
             ("ledger.bean.journal", "journal"),
             ("bank-inbox.json", "{}"),
+            ("statement-inbox.json", "{}"),
             ("iroh.secret", "key"),
             ("ledger.bean.lock", ""),
         ] {
@@ -1303,7 +1309,13 @@ mod tests {
     /// writing.
     fn assert_finished(folder: &Path) {
         let archive = folder.join("archives/20261213T100000Z-clean-slate");
-        for name in ["ledger.bean", "ledger.bean.journal", "bank-inbox.json"] {
+        let books = [
+            "ledger.bean",
+            "ledger.bean.journal",
+            "bank-inbox.json",
+            "statement-inbox.json",
+        ];
+        for name in books {
             assert!(archive.join(name).is_file(), "{name} archived");
             assert!(!folder.join(name).exists(), "{name} moved");
         }
@@ -1345,7 +1357,9 @@ mod tests {
     /// Bug-catch: SO-R5 (the marker not acted on): a company stopped mid-way
     /// boots on half its books, or on none, with its old settings; SO-R11 (a
     /// settings copy already there kept): a copy a crash cut short is the
-    /// archive's settings for good, and the old mesh is lost.
+    /// archive's settings for good, and the old mesh is lost; IM-R85 (the
+    /// statements' rows left behind): the new books have the old books'
+    /// bank statements waiting.
     #[test]
     fn a_start_over_stopped_at_any_step_is_finished_by_the_next_start() {
         let settings = "{ \"new\": true }\n".to_owned();
