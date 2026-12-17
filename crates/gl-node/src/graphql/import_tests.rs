@@ -56,7 +56,8 @@ async fn imported(node: &TestNode, key: &str, text: &str) -> Value {
     }
     let finish = format!(
         "mutation($id: String!) {{ finishImport(id: $id) {{ alreadyExisted refusedTotal \
-         refused {{ place line code }} import {{ {IMPORT} }} }} }}"
+         refused {{ place line code }} notOpenTotal notOpen {{ account openedOn firstDate }} \
+         import {{ {IMPORT} }} }} }}"
     );
     let body = send_as(node, key, &finish, json!({ "id": identifier })).await;
     assert!(body["errors"].is_null(), "{body}");
@@ -492,4 +493,109 @@ async fn an_import_is_staged_and_approved_once_and_a_nodes_own_file_refused() {
         body["errors"][0]["extensions"]["code"], "NO_SUCH_IMPORT",
         "{body}"
     );
+}
+
+/// A file whose entries are on accounts before they are open: one the books
+/// opened later, though the file opens it in time; one the file itself
+/// opens later; one nobody opens. And an entry that a bank feed wrote, with
+/// its link.
+const EARLY: &str = "2026-02-10 open Expenses:Travel\n\
+    2026-01-01 open Expenses:Rent\n\
+    2026-01-01 open Expenses:Food\n\
+    2026-02-01 * \"Lunch\"\n\
+    \x20 Expenses:Food  10 USD\n\
+    \x20 Assets:Bank\n\
+    2026-01-20 * \"Breakfast\"\n\
+    \x20 Expenses:Food  5 USD\n\
+    \x20 Assets:Bank\n\
+    2026-02-05 * \"Train\"\n\
+    \x20 Expenses:Travel  20 USD\n\
+    \x20 Assets:Bank\n\
+    2026-02-06 * \"Nowhere\"\n\
+    \x20 Expenses:Nowhere  1 USD\n\
+    \x20 Assets:Bank\n\
+    2026-02-08 * \"From the bank\" ^plaid-abc123 ^invoice-7\n\
+    \x20 Assets:Bank  -30 USD\n\
+    \x20 Expenses:Rent\n";
+
+/// 017 unit 2b. A file refused for entries dated before their accounts
+/// opened names every such account over the whole file, each once: with the
+/// books' opening for one they have, whatever the file's own `open` of it
+/// says, and the file's first date on it. With
+/// each opened by then, as the list says how, the same file is staged. A
+/// bank feed's link is left off an imported entry, and counted: the entry is
+/// a plain one, which voids as a bank feed's entry can't.
+///
+/// Bug-catch: IM-R42 (a refused file doesn't say which accounts to open),
+/// IM-R43 (the file's own later open taken for an account open in time),
+/// IM-R44 (an account named by its last date in the file, not its first),
+/// IM-R45 (a bank feed's link kept on an imported entry), IM-R46 (the links
+/// left off not counted), IM-R47 (the file's open taken for an account the
+/// books opened later).
+#[tokio::test]
+async fn a_refused_file_names_its_accounts_and_a_bank_link_is_left_off() {
+    let node = node(true, None);
+    let open = "mutation($name: String!, $date: Date!) { openAccount(name: $name, date: $date) }";
+    let opened = async |name: &str, date: &str| {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": name, "date": date })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    };
+    opened("Assets:Bank", "2026-01-01").await;
+    opened("Expenses:Food", "2026-03-01").await;
+
+    let refused = imported(&node, OPERATOR, EARLY).await;
+    assert_eq!(refused["import"], Value::Null, "{refused}");
+    assert_eq!(refused["refusedTotal"], 4, "{refused}");
+    let not_open = json!([
+        { "account": "Expenses:Food", "openedOn": "2026-03-01", "firstDate": "2026-01-20" },
+        { "account": "Expenses:Nowhere", "openedOn": null, "firstDate": "2026-02-06" },
+        { "account": "Expenses:Travel", "openedOn": null, "firstDate": "2026-02-05" },
+    ]);
+    assert_eq!(refused["notOpen"], not_open, "{refused}");
+    assert_eq!(refused["notOpenTotal"], 3, "{refused}");
+
+    // Each opened by its first date, as the list says: the file is staged.
+    let earlier = "mutation { openAccountEarlier(name: \"Expenses:Food\", date: \"2026-01-20\") }";
+    let body = send_as(&node, OPERATOR, earlier, json!({})).await;
+    assert_eq!(body["data"]["openAccountEarlier"], true, "{body}");
+    opened("Expenses:Nowhere", "2026-02-06").await;
+    opened("Expenses:Travel", "2026-02-05").await;
+    let staged = imported(&node, OPERATOR, EARLY).await;
+    assert_eq!(staged["refused"], json!([]), "{staged}");
+    assert_eq!(
+        json!([staged["notOpen"], staged["notOpenTotal"]]),
+        json!([[], 0])
+    );
+    let import = &staged["import"];
+    assert_eq!(import["waiting"], 5, "{staged}");
+    assert_eq!(import["accounts"], json!(["Expenses:Rent"]), "{staged}");
+    let links = json!([{ "kind": "plaid-link", "count": 1 }]);
+    assert_eq!(import["leftOut"], links, "{staged}");
+
+    // The bank's entry is shown and written without the bank's link.
+    let identifier = import["id"].as_str().expect("an id");
+    let listed = "query($id: String!) { stagedImport(id: $id) { entries(state: WAITING) \
+        { entries { place entry { narration links } } } } }";
+    let body = send_as(&node, OPERATOR, listed, json!({ "id": identifier })).await;
+    let waiting = &body["data"]["stagedImport"]["entries"]["entries"];
+    let from_the_bank = json!({ "place": 4, "entry": {
+        "narration": "From the bank", "links": ["invoice-7"] } });
+    assert_eq!(waiting[4], from_the_bank, "{body}");
+    let approve = "mutation($id: String!) { approveImport(id: $id, entries: [4]) \
+        { entered refused { code } } }";
+    let body = send_as(&node, OPERATOR, approve, json!({ "id": identifier })).await;
+    assert_eq!(body["data"]["approveImport"]["entered"], 1, "{body}");
+    let approved = "query($id: String!) { stagedImport(id: $id) { entries(state: APPROVED) \
+        { entries { txid } } } }";
+    let body = send_as(&node, OPERATOR, approved, json!({ "id": identifier })).await;
+    let written = body["data"]["stagedImport"]["entries"]["entries"][0]["txid"].clone();
+    assert!(written.is_string(), "{body}");
+    let entry = "query($txid: TxId!) { transaction(txid: $txid) { links } }";
+    let body = send_as(&node, OPERATOR, entry, json!({ "txid": written })).await;
+    let links = &body["data"]["transaction"]["links"];
+    assert_eq!(*links, json!(["invoice-7"]), "{body}");
+    let void = "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) { ok code } }";
+    let body = send_as(&node, OPERATOR, void, json!({ "txids": [written] })).await;
+    let voided = json!({ "ok": true, "code": null });
+    assert_eq!(body["data"]["voidTransactions"][0], voided, "{body}");
 }

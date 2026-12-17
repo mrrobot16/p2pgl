@@ -3139,6 +3139,7 @@ mutation { beginImport(name: "old.bean", source: "bean") }       # the import's 
 mutation { addToImport(id: "…", part: 0, text: "…") }            # as many as it takes
 mutation { finishImport(id: "…") { alreadyExisted refusedTotal
     refused { place line code message }
+    notOpenTotal notOpen { account openedOn firstDate }
     import { id waiting approved skipped accounts leftOut { kind count } } } }
 ```
 
@@ -3169,8 +3170,24 @@ mutation { finishImport(id: "…") { alreadyExisted refusedTotal
   `PARSE_ERROR`, not a posting left out without a word.
 - **An account must be open by its entries' dates.** If the books opened it
   later than the file's first entry on it, those entries are
-  `ACCOUNT_NOT_OPEN`: move the opening back with `openAccountEarlier`, then
-  send the file again.
+  `ACCOUNT_NOT_OPEN`. `notOpen` then lists every such account over the
+  whole file, each once and by name (the first 500; `notOpenTotal` counts
+  them all): its `account`, the books' first opening (`openedOn`; null:
+  the books don't have it, and the file doesn't open it in time), and the
+  file's first date on it (`firstDate`). Open each by that date
+  (`openAccountEarlier` for one the books have, `openAccount` on
+  `firstDate` for one they lack), then send the file again. An account
+  opened that way keeps nothing of the file's own later `open` of it, its
+  currencies included: to keep them, move that line in the file instead.
+- **A bank feed's link is left off.** An entry in the file with a `plaid-`
+  link is imported without it, and `leftOut` counts the links left off the
+  file's entries under `plaid-link`. The entry is a plain one, edited,
+  voided, deleted and undone as any other, on a server whose banks don't
+  map its account too. Its other links stay. One case to know: a company
+  started over with its banks kept (`FETCH_AGAIN`) has its bank's history
+  in the bank inbox again, and an import of the old books' download
+  doesn't take those transactions off it, since the feed knows a booked
+  transaction by its link. Ignore them there, not book them a second time.
 - **A node's own file is refused** (`INVALID_INPUT`, with the line): it has
   every old version and reversal as entries of their own, which entered as
   plain entries would be counted twice. Send the clean download

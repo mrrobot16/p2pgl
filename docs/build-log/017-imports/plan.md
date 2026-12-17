@@ -162,6 +162,45 @@ when an import makes it; a client's stays at 100.
   of 50,000 entries, the staging's hold on the books (it takes the write
   lock to judge), and the list's file (unit 6).
 
+### Unit 2b: what the UI asked after reading unit 2 (2026-12-16)
+
+- **Which accounts aren't open, over the whole file**
+  (`ImportOutcome.notOpen`, `notOpenTotal`). A file refused for an entry
+  dated before its account opened names, each once and by name, every
+  account its entries are on before it is open as the import would have
+  it: the account, the books' first opening (`openedOn`; null: the books
+  don't have it), and the file's first date on it (`firstDate`). So the
+  app can open them all earlier in one step and send the file again:
+  `openAccountEarlier` for one the books have, `openAccount` on `firstDate`
+  for one they lack (the file's own later `open` is then passed over, with
+  its currencies and keys: to keep those, the `open` line is moved in the
+  file instead). The
+  first 500, as `openAccounts` takes; `notOpenTotal` counts them all. It
+  is worked out from the file's entries and opens and the books' accounts,
+  not from the refusals, of which only the first account of each entry is
+  named.
+- **A bank feed's link is left off** (the maintainer, 2026-12-16: drop the
+  link). An entry in a file with a `plaid-` link would be a bank-feed entry
+  in the new books, whose inbox never had its transaction: on a server
+  whose banks don't map its account it couldn't be deleted, voided, or its
+  batch undone. The import leaves the link off, so the entry is a plain one
+  on every server and every version, and counts the links left off in
+  `leftOut` under `plaid-link`. On a server new to the company the link
+  couldn't have matched the feed anyway: a bank connected again gives its
+  transactions new ids. Rejected: keeping the link and marking the entry
+  with a key of the node's (every bank rule would have to read it, and a
+  server on 0.10.0 wouldn't), and refusing the file.
+- **Where the link would have matched** (the review): a company started
+  over with `FETCH_AGAIN` keeps its bank connections, and its inbox fetches
+  the bank's history again. If the old books' clean download is then
+  imported, the inbox still offers those transactions, since the feed knows
+  a booked one by its link (`held_imports`): booked from there, each would
+  be in the books twice. The maintainer chose on a description that left
+  this case out; it is put to them with this unit. Open: keep the link when
+  a bank of this server maps the entry's bank account, or leave it to
+  unit 5, which marks a feed's row that looks like an entry in the books
+  (`possibleDuplicate`).
+
 ## Bank statements
 
 - **Pending without Plaid:** the bank inbox is opened by the ledger, not by

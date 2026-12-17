@@ -2211,7 +2211,7 @@
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"operationName\":\"FinishImport\",\"query\":\"mutation FinishImport($id: String!) { finishImport(id: $id) { alreadyExisted refusedTotal refused { place line code message } import { id waiting approved skipped accounts leftOut { kind count } } } }\",\"variables\":{\"id\":\"YOUR_IMPORT_ID_HERE\"}}"
+        "text": "{\"operationName\":\"FinishImport\",\"query\":\"mutation FinishImport($id: String!) { finishImport(id: $id) { alreadyExisted refusedTotal refused { place line code message } notOpenTotal notOpen { account openedOn firstDate } import { id waiting approved skipped accounts leftOut { kind count } } } }\",\"variables\":{\"id\":\"YOUR_IMPORT_ID_HERE\"}}"
       },
       "headers": [
         {

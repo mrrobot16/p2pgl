@@ -244,12 +244,15 @@ impl MutationRoot {
     /// and counted (`leftOut`). Every entry is judged as `appendTransaction`
     /// would judge it, with the file's own accounts open; with any refusal
     /// nothing is staged, the import is dropped, and `refused` lists the
-    /// first 100, an entry's or a line's with its line in the whole file. A
-    /// node's own file, which has corrections' records, is refused: send the
-    /// clean download. An entry the books already have is staged as
-    /// skipped. At most 50,000 entries, and 50 imports in the list. The same
-    /// import finished again, or the same file while its import still has
-    /// entries waiting, answers that import (`alreadyExisted`). A write key.
+    /// first 100, an entry's or a line's with its line in the whole file;
+    /// `notOpen` then lists every account an entry is on before it is open.
+    /// A bank feed's `plaid-` link is left off an entry, and counted in
+    /// `leftOut` as `plaid-link`. A node's own file, which has corrections'
+    /// records, is refused: send the clean download. An entry the books
+    /// already have is staged as skipped. At most 50,000 entries, and 50
+    /// imports in the list. The same import finished again, or the same
+    /// file while its import still has entries waiting, answers that import
+    /// (`alreadyExisted`). A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn finish_import(
         &self,

@@ -52,6 +52,29 @@ pub fn correction_key_of(transaction: &Transaction) -> Option<&'static str> {
         .find(|key| transaction.metadata.contains_key(*key))
 }
 
+/// Take off `transaction` what an import doesn't bring: the keys only a node
+/// writes, on it and on its lines, and each link of a bank feed
+/// ([`crate::corrections::BANK_LINK_PREFIX`]); how many links that was.
+///
+/// With its link the entry would be a bank-feed entry in books whose bank
+/// inbox never had its transaction: where no bank maps its account it could
+/// be neither deleted nor voided, nor the batch that entered it undone.
+/// Without it the entry is a plain one, on every server.
+pub fn keep_what_an_import_brings(transaction: &mut Transaction) -> usize {
+    let own = |metadata: &mut Metadata| {
+        metadata.retain(|key, _| !crate::access_record::is_node_key(key));
+    };
+    own(&mut transaction.metadata);
+    for posting in &mut transaction.postings {
+        own(&mut posting.metadata);
+    }
+    let links = transaction.links.len();
+    transaction
+        .links
+        .retain(|link| !link.starts_with(crate::corrections::BANK_LINK_PREFIX));
+    links - transaction.links.len()
+}
+
 /// `open` as an account to open, with the keys the node doesn't write.
 pub fn account_to_open(open: Open) -> AccountToOpen {
     let fields = open.metadata.into_iter();

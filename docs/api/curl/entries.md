@@ -362,7 +362,7 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
   -H "X-Api-Key: $OPENLEDGER_KEY" \
   -d @- <<JSON | jq .
 {
-  "query": "mutation(\$id: String!) { finishImport(id: \$id) { alreadyExisted refusedTotal refused { place line code message } import { id waiting approved skipped accounts leftOut { kind count } } } }",
+  "query": "mutation(\$id: String!) { finishImport(id: \$id) { alreadyExisted refusedTotal refused { place line code message } notOpenTotal notOpen { account openedOn firstDate } import { id waiting approved skipped accounts leftOut { kind count } } } }",
   "variables": { "id": "$ID" }
 }
 JSON

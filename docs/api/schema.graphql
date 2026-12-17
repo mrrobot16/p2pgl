@@ -1038,6 +1038,24 @@ type IgnoredEntry {
 }
 
 """
+An account a file's entries are on before it is open, as the import
+would have it: with the books' accounts and the file's own `open`s.
+"""
+type ImportAccountNotOpen {
+	account: String!
+	"""
+	The books' first `open` of it, later than `firstDate`; null: the
+	books don't have the account, and the file doesn't open it by
+	`firstDate`.
+	"""
+	openedOn: Date
+	"""
+	The date of the file's first entry on it.
+	"""
+	firstDate: Date!
+}
+
+"""
 What an `approveImport` did.
 """
 type ImportApproval {
@@ -1084,6 +1102,19 @@ type ImportOutcome {
 	new was staged.
 	"""
 	alreadyExisted: Boolean!
+	"""
+	With a refusal of the file's entries, `ACCOUNT_NOT_OPEN` or another:
+	every account they are on before it is open, over the whole file,
+	each once, by name; the first 500. Open each earlier
+	(`openAccountEarlier`, or `openAccount` on `firstDate` for one the
+	books lack) and send the file again. Empty when every account is
+	open in time, and with a file that couldn't be read.
+	"""
+	notOpen: [ImportAccountNotOpen!]!
+	"""
+	How many such accounts there are in all.
+	"""
+	notOpenTotal: Int!
 }
 
 """
@@ -1218,7 +1249,8 @@ How many directives of a kind an import left out.
 """
 type LeftOut {
 	"""
-	The directive's word: `balance`, `price`, `note`, `close`, `option`, …
+	The directive's word: `balance`, `price`, `note`, `close`, `option`, …;
+	or `plaid-link`: a bank feed's link left off an entry.
 	"""
 	kind: String!
 	count: Int!
@@ -1477,12 +1509,15 @@ type MutationRoot {
 	and counted (`leftOut`). Every entry is judged as `appendTransaction`
 	would judge it, with the file's own accounts open; with any refusal
 	nothing is staged, the import is dropped, and `refused` lists the
-	first 100, an entry's or a line's with its line in the whole file. A
-	node's own file, which has corrections' records, is refused: send the
-	clean download. An entry the books already have is staged as
-	skipped. At most 50,000 entries, and 50 imports in the list. The same
-	import finished again, or the same file while its import still has
-	entries waiting, answers that import (`alreadyExisted`). A write key.
+	first 100, an entry's or a line's with its line in the whole file;
+	`notOpen` then lists every account an entry is on before it is open.
+	A bank feed's `plaid-` link is left off an entry, and counted in
+	`leftOut` as `plaid-link`. A node's own file, which has corrections'
+	records, is refused: send the clean download. An entry the books
+	already have is staged as skipped. At most 50,000 entries, and 50
+	imports in the list. The same import finished again, or the same
+	file while its import still has entries waiting, answers that import
+	(`alreadyExisted`). A write key.
 	"""
 	finishImport(id: String!): ImportOutcome!
 	"""

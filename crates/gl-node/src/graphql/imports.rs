@@ -7,14 +7,15 @@
 //! read from the books each time: approved while the entry it wrote is in
 //! them, waiting again once that is deleted.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use async_graphql::{ComplexObject, Context, Enum, ErrorExtensions, Result, SimpleObject};
 use ledger::model::Directive;
 use ledger::read_model::ReadModel;
 use ledger::service::{
-    account_to_open, correction_key_of, entry_to_enter, ChangeWriter, ImportedAccounts,
-    LedgerService, ServiceError,
+    account_to_open, correction_key_of, entry_to_enter, keep_what_an_import_brings, ChangeWriter,
+    ImportedAccounts, LedgerService, ServiceError,
 };
 use security::signing::{SignableMessage, SignatureProvider};
 use sha2::{Digest, Sha256};
@@ -41,6 +42,13 @@ const MAXIMUM_APPROVED: usize = 2_000;
 
 /// The most refusals one `finishImport` lists.
 const MAXIMUM_REFUSALS: usize = 100;
+
+/// The most accounts not open one `finishImport` lists: what `openAccounts`
+/// takes.
+const MAXIMUM_NOT_OPEN: usize = 500;
+
+/// What `leftOut` calls the links of a bank feed left off a file's entries.
+const BANK_LINKS_LEFT_OUT: &str = "plaid-link";
 
 /// The kinds of file an import takes.
 const SOURCES: [&str; 1] = ["bean"];
@@ -102,7 +110,8 @@ pub struct StagedEntryPage {
 /// How many directives of a kind an import left out.
 #[derive(SimpleObject, Debug, Clone, PartialEq, Eq)]
 pub struct LeftOut {
-    /// The directive's word: `balance`, `price`, `note`, `close`, `option`, …
+    /// The directive's word: `balance`, `price`, `note`, `close`, `option`, …;
+    /// or `plaid-link`: a bank feed's link left off an entry.
     pub kind: String,
     pub count: i32,
 }
@@ -244,6 +253,29 @@ pub struct ImportOutcome {
     /// import still has entries waiting; `import` is that one, and nothing
     /// new was staged.
     pub already_existed: bool,
+    /// With a refusal of the file's entries, `ACCOUNT_NOT_OPEN` or another:
+    /// every account they are on before it is open, over the whole file,
+    /// each once, by name; the first 500. Open each earlier
+    /// (`openAccountEarlier`, or `openAccount` on `firstDate` for one the
+    /// books lack) and send the file again. Empty when every account is
+    /// open in time, and with a file that couldn't be read.
+    pub not_open: Vec<AccountNotOpen>,
+    /// How many such accounts there are in all.
+    pub not_open_total: i32,
+}
+
+/// An account a file's entries are on before it is open, as the import
+/// would have it: with the books' accounts and the file's own `open`s.
+#[derive(SimpleObject, Debug, Clone, PartialEq, Eq)]
+#[graphql(name = "ImportAccountNotOpen")]
+pub struct AccountNotOpen {
+    pub account: String,
+    /// The books' first `open` of it, later than `firstDate`; null: the
+    /// books don't have the account, and the file doesn't open it by
+    /// `firstDate`.
+    pub opened_on: Option<DateScalar>,
+    /// The date of the file's first entry on it.
+    pub first_date: DateScalar,
 }
 
 /// What an `approveImport` did.
@@ -292,6 +324,31 @@ async fn store_of(context: &Context<'_>) -> Result<ImportStore> {
 fn unreadable() -> async_graphql::Error {
     let error = std::io::Error::other("an import's entry can't be read back");
     failed(ImportError::Io(error))
+}
+
+/// Each account of `first_dates`, the file's first date on it, that isn't
+/// open by then: in the books, or failing them by `opens`, the file's own.
+fn accounts_not_open(
+    service: &LedgerService,
+    first_dates: &BTreeMap<String, chrono::NaiveDate>,
+    opens: &[ledger::model::Open],
+) -> Vec<AccountNotOpen> {
+    let accounts = service.accounts();
+    let opens: HashMap<&str, chrono::NaiveDate> = opens
+        .iter()
+        .map(|open| (open.account.as_str(), open.date))
+        .collect();
+    let not_open = first_dates.iter().filter_map(|(account, first)| {
+        let books = accounts.first_opening(account).map(|opening| opening.0);
+        let from = books.or_else(|| opens.get(account.as_str()).copied());
+        from.is_none_or(|from| from > *first)
+            .then(|| AccountNotOpen {
+                account: account.clone(),
+                opened_on: books.map(DateScalar),
+                first_date: DateScalar(*first),
+            })
+    });
+    not_open.collect()
 }
 
 /// The one transaction `text` is, as the node wrote it into an import.
@@ -419,6 +476,8 @@ pub(super) async fn finish_import(
             refused: Vec::new(),
             refused_total: 0,
             already_existed: true,
+            not_open: Vec::new(),
+            not_open_total: 0,
         });
     }
     let (begun, bytes) = store.joined(identifier).map_err(failed)?;
@@ -433,6 +492,8 @@ pub(super) async fn finish_import(
         }],
         refused_total: 1,
         already_existed: false,
+        not_open: Vec::new(),
+        not_open_total: 0,
     };
     // The same file again, while its import still has entries waiting.
     {
@@ -449,6 +510,8 @@ pub(super) async fn finish_import(
                 refused: Vec::new(),
                 refused_total: 0,
                 already_existed: true,
+                not_open: Vec::new(),
+                not_open_total: 0,
             });
         }
     }
@@ -480,6 +543,8 @@ pub(super) async fn finish_import(
             refused: refused.collect(),
             refused_total: i32::try_from(file.error_total).unwrap_or(i32::MAX),
             already_existed: false,
+            not_open: Vec::new(),
+            not_open_total: 0,
         });
     }
     // What is kept of each entry: its own, as the node writes it.
@@ -488,6 +553,10 @@ pub(super) async fn finish_import(
     let mut to_enter = Vec::with_capacity(file.entries.len());
     let mut unfit = Vec::new();
     let mut unfit_total: usize = 0;
+    // The file's first date on each account, and how many links of a bank
+    // feed were left off its entries.
+    let mut first_dates: BTreeMap<String, chrono::NaiveDate> = BTreeMap::new();
+    let mut links_left_off = 0;
     let mut refuse = |place: usize, line: usize, code: &str, message: String| {
         unfit_total += 1;
         if unfit.len() < MAXIMUM_REFUSALS {
@@ -510,14 +579,7 @@ pub(super) async fn finish_import(
             refuse(place, line, "INVALID_INPUT", message);
             continue;
         }
-        entry
-            .metadata
-            .retain(|key, _| !ledger::access_record::is_node_key(key));
-        for posting in &mut entry.postings {
-            posting
-                .metadata
-                .retain(|key, _| !ledger::access_record::is_node_key(key));
-        }
+        links_left_off += keep_what_an_import_brings(&mut entry);
         // A line written without its amount is kept with the one it comes
         // to, as the books would hold it.
         if let Ok((sums, 1)) = ledger::weights::sum_weights(&entry.postings) {
@@ -547,6 +609,12 @@ pub(super) async fn finish_import(
         });
         kept.push_str(&written);
         kept.push('\n');
+        for line in &entry.postings {
+            let first = first_dates
+                .entry(line.account.clone())
+                .or_insert(entry.date);
+            *first = entry.date.min(*first);
+        }
         to_enter.push(entry_to_enter(entry));
     }
     if unfit_total > 0 {
@@ -556,6 +624,8 @@ pub(super) async fn finish_import(
             refused: unfit,
             refused_total: i32::try_from(unfit_total).unwrap_or(i32::MAX),
             already_existed: false,
+            not_open: Vec::new(),
+            not_open_total: 0,
         });
     }
     let lines: Vec<Option<usize>> = entries.iter().map(|entry| entry.line).collect();
@@ -563,7 +633,7 @@ pub(super) async fn finish_import(
     // Judged as an approval of all of it would be, with nothing staged.
     let batch = crate::access_list::new_record_nonce();
     let by = entered_by(context);
-    let judged = {
+    let (judged, not_open) = {
         let mut service = ledger.write().await;
         let writer = ChangeWriter {
             entered_by: by.as_deref(),
@@ -577,11 +647,13 @@ pub(super) async fn finish_import(
             accounts: opens.iter().cloned().map(account_to_open).collect(),
             sign: &|_, _, _| None,
         };
-        service.import_staged(accounts, to_enter, writer, false)
+        let judged = service.import_staged(accounts, to_enter, writer, false);
+        (judged, accounts_not_open(&service, &first_dates, &opens))
     };
     let judged = judged.map_err(service_error_to_graphql)?;
     if !judged.refused.is_empty() {
         store.drop_begun(identifier);
+        let not_open_total = i32::try_from(not_open.len()).unwrap_or(i32::MAX);
         let total = judged.refused.len();
         let refused = judged.refused.into_iter().take(MAXIMUM_REFUSALS);
         let refused = refused.map(|refusal| RefusedLine {
@@ -598,7 +670,13 @@ pub(super) async fn finish_import(
             refused: refused.collect(),
             refused_total: i32::try_from(total).unwrap_or(i32::MAX),
             already_existed: false,
+            not_open: not_open.into_iter().take(MAXIMUM_NOT_OPEN).collect(),
+            not_open_total,
         });
+    }
+    let mut left_out = file.left_out;
+    if links_left_off > 0 {
+        *left_out.entry(BANK_LINKS_LEFT_OUT.to_owned()).or_default() += links_left_off;
     }
     for (place, have) in judged.have {
         entries[place].have = Some(have);
@@ -610,7 +688,7 @@ pub(super) async fn finish_import(
         by: begun.by,
         at: begun.at,
         digest,
-        left_out: file.left_out,
+        left_out,
         opens: opens
             .into_iter()
             .map(|open| StagedOpen {
@@ -635,6 +713,8 @@ pub(super) async fn finish_import(
         refused: Vec::new(),
         refused_total: 0,
         already_existed: false,
+        not_open: Vec::new(),
+        not_open_total: 0,
     })
 }
 

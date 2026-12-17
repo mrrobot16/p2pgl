@@ -112,4 +112,43 @@ to commit. The commit hash is filled in once the maintainer has committed.
   the batch its answer offered 75 fields, over the 63 a heavy field's
   weight covers, which the gate's own test caught.
 - **Before it:** 549ff9c, the UI's comments in the plan and unit 1's hash.
+- **Commit:** 27b0939 (on 549ff9c)
+
+## 2026-12-16 — Unit 2b: the accounts a refused file names, and bank links
+
+- **What changed:** two things the UI asked for after reading unit 2
+  (`plan.md`, *Unit 2b*). `finishImport` answers `notOpen` and
+  `notOpenTotal`: every account the file's entries are on before it is
+  open, over the whole file, with the books' opening and the file's first
+  date on it. And a bank feed's `plaid-` link is left off an imported
+  entry (the maintainer's choice, 2026-12-16), counted in `leftOut` as
+  `plaid-link`. Files: `crates/ledger/src/service/importing.rs`
+  (`keep_what_an_import_brings`), `crates/gl-node/src/graphql/imports.rs`,
+  `import_tests.rs`, `mutation.rs`; README, CHANGELOG, the schema, curl
+  and Insomnia.
+- **Gate:** passed, 2,026 tests. The upgrade rehearsal from 0.10.0
+  (`shipped_binary`, `an_upgrade`) passed.
+- **Revert checks:** `scripts/revert_specs/imports.json` — 46 of 46 bite;
+  the six new ones are IM-R42 to IM-R47.
+- **Review:** an independent read found no defect in the code, and four
+  things to mend, all mended:
+  - The plan said a bank's link couldn't have matched the feed anyway. Not
+    so for a company started over with `FETCH_AGAIN`, whose inbox fetches
+    the bank's history again and knows a booked transaction by its link:
+    after an import of the old books' download it still offers them. The
+    plan and the README say so now. The maintainer chose on a description
+    that left the case out, and has been told; what to do about it is
+    open (`plan.md`, *Where the link would have matched*).
+  - `notOpen` is worked out whatever the refusal, and its doc said only
+    with `ACCOUNT_NOT_OPEN`.
+  - An account opened by the listed step keeps nothing of the file's own
+    later `open`, its currencies included: now said.
+  - Nothing tested an account the books opened later than the file's own
+    `open` of it: the test has one now (IM-R47).
+- **Known and left:** an account the books closed before they opened it (a
+  peer's records out of order) is listed, and `openAccountEarlier` then
+  refuses it. A file's `open` that is itself refused leaves its account
+  off the list; the `open`'s own refusal is in `refused`.
+- **Departures from the plan:** none.
+- **Also in this commit:** unit 2's hash.
 - **Commit:**

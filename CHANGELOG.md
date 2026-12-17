@@ -46,7 +46,10 @@ commands), so `--binary` alone leaves the old command in place.
   batch, up to 2,000 a call, which `undoBatch` takes back out; and
   `discardImport` drops them. An entry the books already have is skipped.
   A node's own file, with its corrections' records, is refused: the clean
-  download is the one to send. The list is kept beside the books
+  download is the one to send. A file refused for entries dated before
+  their accounts opened lists every such account (`notOpen`), to open
+  earlier in one step. A bank feed's `plaid-` link is left off an imported
+  entry, which is a plain one. The list is kept beside the books
   (`imports/`), on the server the file was sent to, in files only the
   node's user can read; a company has at most 10 imports being sent and 50
   in its list. README, *Importing a Beancount file*.

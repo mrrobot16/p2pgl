@@ -547,5 +547,89 @@
         "an_import_is_staged_and_approved_once_and_a_nodes_own_file_refused"
       ]
     ]
+  },
+  "IM-R42-a-refused-file-doesnt-say-which-accounts-to-open": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "            not_open: not_open.into_iter().take(MAXIMUM_NOT_OPEN).collect(),",
+    "new": "            not_open: not_open.into_iter().take(MAXIMUM_NOT_OPEN).take(0).collect(),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_refused_file_names_its_accounts_and_a_bank_link_is_left_off"
+      ]
+    ]
+  },
+  "IM-R43-a-later-open-taken-for-an-account-open-in-time": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        from.is_none_or(|from| from > *first)",
+    "new": "        from.is_none_or(|from| false && from > *first)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_refused_file_names_its_accounts_and_a_bank_link_is_left_off"
+      ]
+    ]
+  },
+  "IM-R44-an-account-named-by-its-last-date-in-the-file": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "            *first = entry.date.min(*first);",
+    "new": "            *first = entry.date.max(*first);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_refused_file_names_its_accounts_and_a_bank_link_is_left_off"
+      ]
+    ]
+  },
+  "IM-R45-a-bank-feeds-link-kept-on-an-imported-entry": {
+    "file": "crates/ledger/src/service/importing.rs",
+    "old": "        .retain(|link| !link.starts_with(crate::corrections::BANK_LINK_PREFIX));",
+    "new": "        .retain(|link| true || !link.starts_with(crate::corrections::BANK_LINK_PREFIX));",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_refused_file_names_its_accounts_and_a_bank_link_is_left_off"
+      ]
+    ]
+  },
+  "IM-R46-the-links-left-off-not-counted": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    if links_left_off > 0 {",
+    "new": "    if false && links_left_off > 0 {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_refused_file_names_its_accounts_and_a_bank_link_is_left_off"
+      ]
+    ]
+  },
+  "IM-R47-the-files-open-taken-for-an-account-the-books-opened-later": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        let from = books.or_else(|| opens.get(account.as_str()).copied());",
+    "new": "        let from = opens.get(account.as_str()).copied().or(books);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_refused_file_names_its_accounts_and_a_bank_link_is_left_off"
+      ]
+    ]
   }
 }
