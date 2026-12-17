@@ -148,6 +148,10 @@ pub enum ChangeKind {
     /// The entry was voided (016, `voidTransactions`): `to` is the version at
     /// zero.
     Voided,
+    /// The entry was entered by a batch (017, `changeTransactions`' `add`):
+    /// `from` and `to` are both its first version. Only in a batch's
+    /// `changes`: an entry's history starts at its first version.
+    Added,
 }
 
 /// A change somebody made to an entry.
@@ -291,6 +295,7 @@ pub(super) fn kind_of(kind: ledger::corrections::ChangeKind) -> ChangeKind {
         ledger::corrections::ChangeKind::PostedAgain => ChangeKind::PostedAgain,
         ledger::corrections::ChangeKind::Restored => ChangeKind::Restored,
         ledger::corrections::ChangeKind::Voided => ChangeKind::Voided,
+        ledger::corrections::ChangeKind::Added => ChangeKind::Added,
     }
 }
 

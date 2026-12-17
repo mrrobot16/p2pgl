@@ -7,8 +7,9 @@
 use super::*;
 use crate::corrections::{
     is_batch_identifier, is_from_the_bank_feed, is_voided, reversal_of, ChangeKind,
-    BANK_LINK_PREFIX, BATCH, CLIENT_KEY_PREFIX, CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX,
-    FOLLOWS, MAXIMUM_SETTLED, REPLACES, RESTORES, REVERSES, UNDOES_BATCH, VOIDED,
+    BANK_LINK_PREFIX, BATCH, CLIENT_KEY_PREFIX, COPY, CORRECTED_AT, EDIT_ORDER,
+    EXCLUDED_FROM_INBOX, FOLLOWS, MAXIMUM_SETTLED, REPLACES, RESTORES, REVERSES, UNDOES_BATCH,
+    VOIDED,
 };
 use crate::read_model::ExactAmount;
 use crate::weights::{resolve_elided, sum_weights};
@@ -68,12 +69,20 @@ pub enum BatchedChange<'a> {
     /// For an undo (016 unit 4): the entry whose current version is
     /// `identifier` as it was in its version `to`.
     Revert { identifier: &'a str, to: &'a str },
+    /// A new entry (017), as [`LedgerService::append_transaction_staged_with`]
+    /// takes one. One the books already have is passed over: as many of a
+    /// batch's entries alike as the books have.
+    Add {
+        input: TransactionInput,
+        own: EntryMetadata,
+    },
 }
 
 impl BatchedChange<'_> {
-    /// The txid it names.
+    /// The txid it names; none for a new entry.
     pub fn identifier(&self) -> &str {
         match self {
+            BatchedChange::Add { .. } => "",
             BatchedChange::Edit { identifier, .. }
             | BatchedChange::Void(identifier)
             | BatchedChange::Restore(identifier)
@@ -102,6 +111,9 @@ pub struct BatchOutcome {
     /// With nothing written and nothing refused: the batch that made these
     /// very changes before, if one batch made them all (a retry).
     pub made_before: Option<String>,
+    /// The places of the changes passed over: an entry as it was sent, a
+    /// change made already, a new entry the books have.
+    pub passed_over: Vec<usize>,
 }
 
 /// What an undo did (016 unit 4).
@@ -136,6 +148,9 @@ enum Step {
     /// Nothing to write: the change was made before, from the txid sent, by
     /// this batch if any.
     MadeBefore(Option<String>),
+    /// Nothing to write: the books have this new entry already, entered by
+    /// this batch if a batch entered it.
+    EnteredBefore(Option<String>),
 }
 
 /// How a change that is worked out is written.
@@ -328,12 +343,26 @@ impl LedgerService {
         let mut outcome = BatchOutcome::default();
         let mut planned = Vec::new();
         let mut entries = HashSet::new();
+        // How many new entries alike the batch has had so far, by what each
+        // is: the books' are passed over one for one, and the rest entered.
+        let mut entered = HashMap::new();
+        // Each new entry's place, with the entries that are or were the same
+        // transaction: none of them may be changed by the same batch.
+        let mut alike: Vec<(usize, Vec<String>)> = Vec::new();
         // Of each change made already: the batch that made it, if one did.
         let mut made_before: Vec<Option<String>> = Vec::new();
+        // Of each new entry the books have: the batch that entered it.
+        let mut entered_before: Vec<Option<String>> = Vec::new();
         for (place, change) in changes.into_iter().enumerate() {
             let identifier = change.identifier().to_owned();
             let entry = self.read_model.entry_identifier(&identifier).to_owned();
-            let step = if entries.insert(entry) {
+            let step = if let BatchedChange::Add { input, own } = change {
+                let new = self.plan_new(input, own, &mut entered, &mut planned, &mut writer);
+                new.map(|(step, same)| {
+                    alike.push((place, same));
+                    step
+                })
+            } else if entries.insert(entry) {
                 self.plan(change, &mut planned, &mut writer)
             } else {
                 Err(ServiceError::InvalidInput {
@@ -341,14 +370,36 @@ impl LedgerService {
                 })
             };
             match step {
-                Ok(Step::Written | Step::AsSent) => {}
-                Ok(Step::MadeBefore(made)) => made_before.push(made),
+                Ok(Step::Written) => {}
+                Ok(Step::AsSent) => outcome.passed_over.push(place),
+                Ok(Step::MadeBefore(made)) => {
+                    outcome.passed_over.push(place);
+                    made_before.push(made);
+                }
+                Ok(Step::EnteredBefore(made)) => {
+                    outcome.passed_over.push(place);
+                    entered_before.push(made);
+                }
                 Err(error) => outcome.refused.push(BatchRefusal {
                     place: Some(place),
                     error,
                 }),
             }
         }
+        // A new entry beside a change to an entry that is the same
+        // transaction: which the books should end with can't be told.
+        for (place, same) in alike {
+            if same.iter().any(|entry| entries.contains(entry)) {
+                outcome.refused.push(BatchRefusal {
+                    place: Some(place),
+                    error: ServiceError::InvalidInput {
+                        message: "this batch also changes an entry that is this same transaction"
+                            .to_owned(),
+                    },
+                });
+            }
+        }
+        outcome.refused.sort_by_key(|refusal| refusal.place);
         if !outcome.refused.is_empty() {
             return Ok(outcome);
         }
@@ -356,16 +407,7 @@ impl LedgerService {
             return Ok(outcome);
         }
         if planned.is_empty() {
-            // A retry: every change made already was made by one batch, and
-            // they are all that batch made.
-            let changes = made_before.len();
-            let mut batches = made_before.into_iter();
-            let first = batches.next().flatten();
-            let one_batch = first.is_some() && batches.all(|made| made == first);
-            outcome.made_before = first.filter(|made| {
-                let all = self.read_model.batch(made);
-                one_batch && all.is_some_and(|all| all.changes.len() == changes)
-            });
+            outcome.made_before = self.made_before(&made_before, &entered_before);
             return Ok(outcome);
         }
         // Together: moving an amount from one entry to another passes.
@@ -466,10 +508,12 @@ impl LedgerService {
                     Undo::Restore(change.from.to_owned())
                 }
                 (ChangeKind::Voided, Some(voided)) => Undo::Restore(voided.to_owned()),
-                // A restore of a deleted entry is the version it made.
-                (ChangeKind::Restored | ChangeKind::PostedAgain, Some(made))
-                    if change.record == made =>
-                {
+                // A restore of a deleted entry is the version it made, as an
+                // entry the batch entered is: undone by a delete.
+                (
+                    ChangeKind::Restored | ChangeKind::PostedAgain | ChangeKind::Added,
+                    Some(made),
+                ) if change.record == made => {
                     let delete = self.version_to_change(made)?.metadata.get(FOLLOWS);
                     let delete = delete.and_then(|delete| self.read_model.transaction(delete));
                     let excluded = delete.is_some_and(|delete| {
@@ -523,6 +567,83 @@ impl LedgerService {
         })
     }
 
+    /// Work a new entry of a batch out into `planned` (017). One the books
+    /// have already, or the batch has already, is passed over: if a batch
+    /// entered it, as made before by that batch.
+    fn plan_new(
+        &mut self,
+        input: TransactionInput,
+        own: EntryMetadata,
+        entered: &mut HashMap<[u8; 32], usize>,
+        planned: &mut Vec<Planned>,
+        writer: &mut ChangeWriter<'_>,
+    ) -> Result<(Step, Vec<String>), ServiceError> {
+        let mut entry = Self::own_transaction(input, own, writer.entered())?;
+        writer.mark(&mut entry.metadata);
+        let alike = self.read_model.entries_alike(&entry);
+        let same: Vec<String> = alike
+            .iter()
+            .map(|(held, _)| held.transaction_identifier.clone())
+            .collect();
+        let mut in_the_books = alike.iter().filter(|(_, live)| *live);
+        // The books' entries alike are passed over one for one: a file with
+        // two payments alike, into books that have one, enters one.
+        let before = entered.entry(crate::hash::own_digest(&entry)).or_insert(0);
+        *before += 1;
+        if let Some((held, _)) = in_the_books.nth(*before - 1) {
+            let keys = &held.transaction.metadata;
+            let entered_by = keys.get(BATCH).filter(|_| !keys.contains_key(REPLACES));
+            return Ok((Step::EnteredBefore(entered_by.cloned()), same));
+        }
+        // The second of two alike that this batch enters says which it is,
+        // or the two would be one record.
+        let copy = *before - in_the_books_count(&alike);
+        if copy > 1 {
+            entry.metadata.insert(COPY.to_owned(), copy.to_string());
+        }
+        let entry = self.resolve_own_transaction(entry)?;
+        let made = Planned {
+            added: added(None, Some(&entry)),
+            records: vec![(entry, None)],
+        };
+        self.write(made, &mut Writing::Later(planned), writer)?;
+        Ok((Step::Written, same))
+    }
+
+    /// The batch a call with nothing to write is the retry of: the one batch
+    /// that made every change of it made before, and entered every new entry
+    /// of it that a batch entered, if those are all that batch made. New
+    /// entries the books had from elsewhere don't count either way.
+    fn made_before(
+        &self,
+        made_before: &[Option<String>],
+        entered_before: &[Option<String>],
+    ) -> Option<String> {
+        let names = |batch: &str| {
+            let made = made_before.iter().chain(entered_before);
+            made.filter(|made| made.as_deref() == Some(batch)).count()
+        };
+        let whole = |batch: &&String| {
+            let all = self.read_model.batch(batch);
+            all.is_some_and(|all| all.changes.len() == names(batch))
+        };
+        // Every change made before names one batch, or none was.
+        let mut changed = made_before.iter();
+        let first = changed.next();
+        if let Some(first) = first {
+            let first = first.as_ref()?;
+            let one_batch = changed.all(|made| made.as_ref() == Some(first));
+            return one_batch.then_some(first).filter(whole).cloned();
+        }
+        // Only new entries: the one batch whose entries these all are.
+        let mut batches: Vec<&String> = entered_before.iter().flatten().collect();
+        batches.sort_unstable();
+        batches.dedup();
+        let mut whole_batches = batches.into_iter().filter(whole);
+        let only = whole_batches.next()?;
+        whole_batches.next().is_none().then(|| only.clone())
+    }
+
     /// Work one change of a batch out into `planned`.
     fn plan(
         &mut self,
@@ -542,6 +663,10 @@ impl LedgerService {
             }
             BatchedChange::Restore(identifier) => {
                 self.restore_one(identifier, &mut Writing::Later(planned), writer)?
+            }
+            BatchedChange::Add { input, own } => {
+                let new = self.plan_new(input, own, &mut HashMap::new(), planned, writer);
+                return new.map(|(step, _)| step);
             }
             BatchedChange::Revert { identifier, to } => {
                 let version = self.version_to_change(identifier)?.clone();
@@ -1028,6 +1153,11 @@ impl LedgerService {
         // As peers judge it: an account closed since doesn't stop the change.
         Ok(validate_transaction_as_data(&reversal, &self.accounts)?)
     }
+}
+
+/// How many of the entries alike are in the books now.
+fn in_the_books_count(alike: &[(&crate::read_model::IndexedTransaction, bool)]) -> usize {
+    alike.iter().filter(|(_, live)| *live).count()
 }
 
 /// Where an entry stands.

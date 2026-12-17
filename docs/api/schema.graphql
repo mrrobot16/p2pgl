@@ -616,7 +616,7 @@ type BatchChange {
 	entryId: TxId!
 	kind: ChangeKind!
 	"""
-	The version it was made to.
+	The version it was made to; for `ADDED`, the entry's first version.
 	"""
 	from: TxId!
 	"""
@@ -656,6 +656,12 @@ type BatchOutcome {
 	`batch` is the undo made before.
 	"""
 	alreadyExisted: Boolean!
+	"""
+	The places in `changes` of those passed over, with nothing refused:
+	an edit to what the entry is, a change made already, a new entry the
+	books have. Empty for `undoBatch`.
+	"""
+	passedOver: [Int!]!
 }
 
 """
@@ -742,6 +748,12 @@ enum ChangeKind {
 	zero.
 	"""
 	VOIDED
+	"""
+	The entry was entered by a batch (017, `changeTransactions`' `add`):
+	`from` and `to` are both its first version. Only in a batch's
+	`changes`: an entry's history starts at its first version.
+	"""
+	ADDED
 }
 
 """
@@ -1340,8 +1352,10 @@ type MutationRoot {
 	restoreTransactions(txids: [TxId!]!): [TransactionChangeResult!]!
 	"""
 	Make several changes to entries as one batch, all or none (016 unit
-	3): at most 100 edits, voids, deletes and restores, each as its own
-	call would make it, an entry named once. Every record written says
+	3): at most 100 edits, voids, deletes, restores and new entries (`add`,
+	017), each as its own call would make it, an entry named once. A new
+	entry the books already have is passed over. An undo deletes the
+	entries the batch entered. Every record written says
 	which batch it is of (`TransactionBatch.id`, `EntryChange.batchId`).
 	If any change would be refused, nothing is written, and `refused` lists
 	every one with its place and what its own call would say. The balance
@@ -1933,8 +1947,8 @@ type RefusedChange {
 	"""
 	place: Int
 	"""
-	The txid it names; null with no place. For `undoBatch`, the entry's
-	id (`entryId`).
+	The txid it names; null with no place, and for a new entry (`add`).
+	For `undoBatch`, the entry's id (`entryId`).
 	"""
 	txid: TxId
 	"""
@@ -2250,7 +2264,7 @@ type TransactionBatchPage {
 }
 
 """
-One change of a `changeTransactions`: exactly one of the four.
+One change of a `changeTransactions`: exactly one of the five.
 """
 input TransactionChange @oneOf {
 	"""
@@ -2270,6 +2284,17 @@ input TransactionChange @oneOf {
 	versions, a voided one by its current version.
 	"""
 	restore: TxId
+	"""
+	A new entry (017), as `appendTransaction` takes one. One the books
+	already have is passed over (`passedOver`): the same date, payee,
+	narration and lines (accounts, amounts, costs and prices), whatever its
+	flag, tags, links and keys, and whoever entered it. An entry edited
+	since still counts by what it was; a deleted one doesn't. They are
+	counted: of two new entries alike, into books that have one, one is
+	entered. An entry that is the same transaction as one another change
+	of the batch names is refused (`INVALID_INPUT`).
+	"""
+	add: TransactionInput
 }
 
 """

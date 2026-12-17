@@ -2935,16 +2935,30 @@ A write key makes up to 100 changes as one, all or none, since 0.11.0:
 mutation { changeTransactions(changes: [
     { edit: { txid: "…", input: { … } } }, { void: "…" },
     { delete: { txid: "…", excludeFromInbox: false } }, { restore: "…" } ]) {
-  alreadyExisted
+  alreadyExisted passedOver
   batch { id byName at changeCount undoable undoneBy
           changes { entryId kind from to applied canUndo } }
   refused { place txid code message currentTxid
             assertionAccount assertionDate notOpen { account openedOn } } } }
 ```
 
-- **Each change is one of four:** `edit`, `void`, `delete` or `restore`, as
+- **Each change is one of five:** `edit`, `void`, `delete` or `restore`, as
   `editTransaction`, `voidTransactions`, `deleteTransactions` and
-  `restoreTransactions` take them. An entry is named once.
+  `restoreTransactions` take them, or `add`, a new entry as
+  `appendTransaction` takes one. An entry is named once.
+- **A new entry the books already have is passed over,** and its place is
+  in `passedOver`. It is the same transaction when its date, payee,
+  narration and lines agree (accounts, amounts by value, costs and prices),
+  whatever its flag, tags, links and keys, and whoever entered it.
+  - An entry edited, categorised or voided since it was entered still
+    counts, by what it was. A deleted one doesn't: it can be entered again.
+  - They are counted: a batch with two payments alike, into books that have
+    one, enters one.
+  - A new entry that is the same transaction as one another change of the
+    batch names is refused (`INVALID_INPUT`).
+  - Two servers that enter the same file before they sync both enter it.
+- **The batch lists what it entered as `ADDED`** (`from` and `to` both the
+  entry's first version), and its undo deletes them.
 - **All or none.** If any change would be refused, nothing is written, and
   `refused` lists every one: its `place` in `changes` (from 0), its `txid`,
   and what its own call would answer, with `currentTxid`, and with

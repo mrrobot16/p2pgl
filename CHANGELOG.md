@@ -38,6 +38,11 @@ commands), so `--binary` alone leaves the old command in place.
 
 ### Added
 
+- **New entries in a batch** (017 unit 1): `changeTransactions` takes `add`,
+  a new entry as `appendTransaction` takes one, beside its edits, voids,
+  deletes and restores. One the books already have is passed over. The
+  batch lists what it entered as `ADDED`, and `undoBatch` deletes them. It
+  is what an import will write, so a bad one can be taken back out.
 - **A chart of accounts opened in one call** (011 unit 27):
   `openAccounts(accounts)`, with a write key, opens up to 500 accounts, each
   with entries of its own (an opening balance), all or none. Every refusal

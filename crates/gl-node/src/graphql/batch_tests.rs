@@ -9,7 +9,7 @@ const OPEN: &str = "mutation($name: String!) { openAccount(name: $name, date: \"
 const APPEND: &str = "mutation($input: TransactionInput!) { appendTransaction(input: $input) \
     { txid } }";
 const CHANGE: &str = "mutation($changes: [TransactionChange!]!) { \
-    changeTransactions(changes: $changes) { alreadyExisted \
+    changeTransactions(changes: $changes) { alreadyExisted passedOver \
     batch { id by byName at changeCount changes { entryId kind from to applied } } \
     refused { place txid code currentTxid assertionAccount notOpen { account openedOn } } } }";
 
@@ -431,4 +431,99 @@ async fn a_bookkeeper_undoes_a_batch() {
         let fields = fields.unwrap_or_else(|| panic!("{body}"));
         assert_eq!(fields.contains(&json!("undoBatch")), allowed, "{body}");
     }
+}
+
+/// 017 unit 1: a batch enters new entries. Each is in the books entered by
+/// who sent the batch, and the batch lists it as added; one the books
+/// already have is passed over. An entry not well formed, or on an account
+/// that isn't open, refuses the batch in its place, with no txid to name.
+/// The batch's undo deletes the entries it entered.
+///
+/// Bug-catch: VR-R98 (an entered entry listed as an edit), VR-R106 (the
+/// places passed over as handed on, not as sent).
+#[tokio::test]
+async fn a_batch_enters_new_entries() {
+    let node = node(true, None);
+    for account in ["Assets:Bank", "Expenses:Food"] {
+        let body = send(&node, OPEN, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let grant = "mutation { grantAccess(name: \"Ana\", role: WRITE) { userId key } }";
+    let ana = send(&node, grant, json!({})).await["data"]["grantAccess"].clone();
+    let key = ana["key"].as_str().expect("a key");
+    appended(&node, food("Held", "5.00")).await;
+
+    let mut flagged = food("Flagged", "1.00");
+    flagged["flag"] = json!("?");
+    let wrong = json!({ "changes": [
+        { "add": food("Lunch", "12.50") },
+        { "add": flagged },
+        { "add": entry("Nowhere", "Expenses:Nowhere", "2.00") },
+    ] });
+    let body = send_as(&node, key, CHANGE, wrong).await;
+    let outcome = &body["data"]["changeTransactions"];
+    assert_eq!(outcome["batch"], Value::Null, "{body}");
+    let refused: Vec<Value> = outcome["refused"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{body}"))
+        .iter()
+        .map(|refusal| json!([refusal["place"], refusal["txid"], refusal["code"]]))
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            json!([1, null, "INVALID_FLAG"]),
+            json!([2, null, "ACCOUNT_NOT_OPEN"]),
+        ],
+        "{body}"
+    );
+    let unopened = json!([{ "account": "Expenses:Nowhere", "openedOn": null }]);
+    assert_eq!(outcome["refused"][1]["notOpen"], unopened, "{body}");
+    assert_eq!(food_balance(&node).await, "5.00");
+
+    let changes = json!({ "changes": [
+        { "add": food("Lunch", "12.50") },
+        { "add": food("Held", "5.00") },
+        { "add": food("Dinner", "20.00") },
+    ] });
+    let body = send_as(&node, key, CHANGE, changes).await;
+    let outcome = &body["data"]["changeTransactions"];
+    assert_eq!(outcome["refused"], json!([]), "{body}");
+    assert_eq!(outcome["passedOver"], json!([1]), "{body}");
+    let batch = &outcome["batch"];
+    assert_eq!(batch["changeCount"], 2, "{body}");
+    let made = batch["changes"].as_array().expect("its changes");
+    for change in made {
+        assert_eq!(change["kind"], "ADDED", "{body}");
+        assert_eq!(change["from"], change["to"], "{body}");
+        assert_eq!(change["from"], change["entryId"], "{body}");
+    }
+    assert_eq!(food_balance(&node).await, "37.50");
+    let read = "query($txids: [TxId!]!) { transactions(txids: $txids) \
+        { narration enteredBy enteredAt current } }";
+    let entered: Vec<&Value> = made.iter().map(|change| &change["to"]).collect();
+    let body = send(&node, read, json!({ "txids": entered })).await;
+    for entry in body["data"]["transactions"]
+        .as_array()
+        .expect("two entries")
+    {
+        assert_eq!(entry["enteredBy"], ana["userId"], "{body}");
+        assert!(
+            entry["enteredAt"].is_string() && entry["current"] == true,
+            "{body}"
+        );
+    }
+
+    let undone = batch["id"].as_str().expect("an id");
+    let body = send_as(&node, key, UNDO, json!({ "batch": undone })).await;
+    let undo = &body["data"]["undoBatch"];
+    assert_eq!(undo["refused"], json!([]), "{body}");
+    let kinds: Vec<&Value> = undo["batch"]["changes"]
+        .as_array()
+        .expect("its changes")
+        .iter()
+        .map(|change| &change["kind"])
+        .collect();
+    assert_eq!(kinds, ["DELETED", "DELETED"], "{body}");
+    assert_eq!(food_balance(&node).await, "5.00");
 }

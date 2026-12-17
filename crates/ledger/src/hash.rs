@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use sha2::{Digest, Sha256};
 
-use crate::model::{Directive, Transaction};
+use crate::model::{Amount, Directive, PriceSpecification, Transaction};
 use crate::serialize::economic_canonical_serialize;
 
 /// The envelope key that marks a record as Format v2: identity v2 and
@@ -84,6 +84,47 @@ pub(crate) fn untimed_digest(transaction: &Transaction) -> [u8; 32] {
     untimed.metadata.remove(crate::access_record::ENTERED_AT);
     let directive = Directive::Transaction(untimed);
     content_digest(&directive, directive.metadata())
+}
+
+/// The digest of what an entry is, for telling whether the books already have
+/// it (017): its date, payee and narration (none as empty), and its lines in
+/// order, each with its account, its amount by value (`10` as `10.00`), and
+/// its cost and price. Not its flag, tags, links or any key: the same for one
+/// transaction whoever entered it, whenever, with whatever notes. A line
+/// typed without its amount counts as the amount it comes to.
+pub(crate) fn own_digest(transaction: &Transaction) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    let mut field = |text: &str| {
+        hasher.update((text.len() as u64).to_be_bytes());
+        hasher.update(text.as_bytes());
+    };
+    let amount = |amount: Option<&Amount>| match amount {
+        Some(amount) => format!("{} {}", amount.number.normalize(), amount.currency),
+        None => String::new(),
+    };
+    let elided = match crate::weights::sum_weights(&transaction.postings) {
+        Ok((sums, 1)) => crate::weights::resolve_elided(&sums).ok(),
+        _ => None,
+    };
+    field("openledger-own-entry-1");
+    field(&transaction.date.to_string());
+    field(transaction.payee.as_deref().unwrap_or_default());
+    field(transaction.narration.as_deref().unwrap_or_default());
+    for posting in &transaction.postings {
+        field(&posting.account);
+        field(&amount(posting.amount.as_ref().or(elided.as_ref())));
+        let cost = posting.cost.as_ref();
+        field(&cost.map_or_else(String::new, |cost| {
+            let dated = cost.date.map(|date| date.to_string()).unwrap_or_default();
+            format!("{{{}}} {dated}", amount(cost.amount.as_ref()))
+        }));
+        field(&match &posting.price {
+            Some(PriceSpecification::Unit(price)) => format!("@ {}", amount(Some(price))),
+            Some(PriceSpecification::Total(price)) => format!("@@ {}", amount(Some(price))),
+            None => String::new(),
+        });
+    }
+    hasher.finalize().into()
 }
 
 pub(crate) fn hexadecimal(digest: &[u8; 32]) -> String {

@@ -29,10 +29,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::access_record::entered_at;
 use crate::corrections::{
-    is_batch_identifier, Change, Corrections, History, BATCH, CORRECTED_AT, REPLACED_BY, RESTORES,
-    UNDOES_BATCH,
+    is_batch_identifier, Change, ChangeKind, Corrections, History, BATCH, CORRECTED_AT,
+    REPLACED_BY, REPLACES, RESTORES, REVERSES, UNDOES_BATCH,
 };
-use crate::hash::{compute_content_identifier, hexadecimal, untimed_digest};
+use crate::hash::{compute_content_identifier, hexadecimal, own_digest, untimed_digest};
 use crate::model::*;
 use crate::validate::amount_within_cap;
 use crate::wide::I256;
@@ -1100,6 +1100,9 @@ pub struct ReadModel {
     /// without one: how a retry finds it (011 unit 26). Not an entry's later
     /// versions, whose correction keys no new entry carries.
     untimed_index: HashMap<[u8; 32], usize>,
+    /// The versions of entries that are the same transaction (017), by
+    /// [`own_digest`]: how an import finds an entry the books already have.
+    alike: HashMap<[u8; 32], Vec<usize>>,
     /// Each batch's records (016 unit 3), by the batch's id, in the order
     /// they were indexed, with the latest time any of them says.
     batches: HashMap<String, (Vec<String>, String)>,
@@ -1139,6 +1142,7 @@ impl ReadModel {
             transactions: Vec::new(),
             transaction_identifier_index: HashMap::new(),
             untimed_index: HashMap::new(),
+            alike: HashMap::new(),
             batches: HashMap::new(),
             undone_by: HashMap::new(),
             out_of_display_order: false,
@@ -1187,6 +1191,9 @@ impl ReadModel {
         for index in model.untimed_index.values_mut() {
             *index = places[*index];
         }
+        for index in model.alike.values_mut().flatten() {
+            *index = places[*index];
+        }
 
         model
     }
@@ -1202,6 +1209,31 @@ impl ReadModel {
             .get(&hexadecimal(&digest))
             .or_else(|| self.untimed_index.get(&digest))?;
         Some(&self.transactions[*index].transaction_identifier)
+    }
+
+    /// The entries that are, or ever were, the transaction `transaction` is
+    /// (017, [`own_digest`]): each by its first version, with whether it is in
+    /// the books now, in the journal's order. An entry edited since it was
+    /// entered still counts, by the version it was; a deleted one is listed as
+    /// not in the books, and doesn't stop the transaction being entered again.
+    pub fn entries_alike(&self, transaction: &Transaction) -> Vec<(&IndexedTransaction, bool)> {
+        let Some(versions) = self.alike.get(&own_digest(transaction)) else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::new();
+        let mut entries: Vec<&IndexedTransaction> = versions
+            .iter()
+            .map(|&index| self.entry_identifier(&self.transactions[index].transaction_identifier))
+            .filter(|entry| seen.insert(*entry))
+            .filter_map(|entry| self.transaction(entry))
+            .collect();
+        self.sort(&mut entries);
+        let entries = entries.into_iter();
+        let live = |entry: &IndexedTransaction| {
+            self.current_version(&entry.transaction_identifier)
+                .is_some()
+        };
+        entries.map(|entry| (entry, live(entry))).collect()
     }
 
     /// Whether the record is in the books as they are now (014): not an
@@ -1303,7 +1335,9 @@ impl ReadModel {
     /// each entry's changes in its history's order, the entries in the
     /// journal's. Costs the histories of the entries it changed.
     pub fn batch(&self, batch: &str) -> Option<BatchChanges<'_>> {
-        let (records, at) = self.batches.get(batch)?;
+        // Its id as the books hold it, which what is answered borrows.
+        let (batch, (records, at)) = self.batches.get_key_value(batch)?;
+        let batch = batch.as_str();
         let mut seen = HashSet::new();
         let entries = records.iter();
         let entries = entries.map(|record| self.corrections.first_version(record));
@@ -1314,8 +1348,27 @@ impl ReadModel {
             .filter_map(|entry| self.transaction(entry))
             .collect();
         self.sort(&mut entries);
+        let of_the_batch: HashSet<&str> = records.iter().map(String::as_str).collect();
         let mut changes = Vec::new();
         for entry in entries {
+            // An entry the batch entered: its first version is the batch's.
+            let keys = &entry.transaction.metadata;
+            let first = entry.transaction_identifier.as_str();
+            let is_new = !keys.contains_key(REVERSES) && !keys.contains_key(REPLACES);
+            if is_new && of_the_batch.contains(first) {
+                let entered_at = keys.get(crate::access_record::ENTERED_AT);
+                changes.push(Change {
+                    kind: ChangeKind::Added,
+                    record: first,
+                    from: first,
+                    to: Some(first),
+                    restores: None,
+                    at: entered_at.map_or("", String::as_str),
+                    applied: true,
+                    batch: Some(batch),
+                    undoes: keys.get(UNDOES_BATCH).map(String::as_str),
+                });
+            }
             let Some(history) = self.history(&entry.transaction_identifier) else {
                 continue;
             };
@@ -1536,6 +1589,10 @@ impl ReadModel {
             {
                 let digest = untimed_digest(transaction);
                 self.untimed_index.entry(digest).or_insert(index);
+            }
+            if !transaction.metadata.contains_key(REVERSES) {
+                let alike = self.alike.entry(own_digest(transaction)).or_default();
+                alike.push(index);
             }
             // A correction may move records the model already has.
             if self.correct(&transaction_identifier, transaction) || self.is_out_of_place(index) {

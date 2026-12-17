@@ -152,8 +152,10 @@ impl MutationRoot {
     }
 
     /// Make several changes to entries as one batch, all or none (016 unit
-    /// 3): at most 100 edits, voids, deletes and restores, each as its own
-    /// call would make it, an entry named once. Every record written says
+    /// 3): at most 100 edits, voids, deletes, restores and new entries (`add`,
+    /// 017), each as its own call would make it, an entry named once. A new
+    /// entry the books already have is passed over. An undo deletes the
+    /// entries the batch entered. Every record written says
     /// which batch it is of (`TransactionBatch.id`, `EntryChange.batchId`).
     /// If any change would be refused, nothing is written, and `refused` lists
     /// every one with its place and what its own call would say. The balance

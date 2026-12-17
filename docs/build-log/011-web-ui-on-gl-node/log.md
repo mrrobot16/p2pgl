@@ -2257,4 +2257,4 @@ to commit. The commit hash is filled in once the maintainer has committed.
   anchor moved.
 - **Gate:** `scripts/gate.sh` — 2013 passed, 0 failed, 0 ignored, and the upgrade rehearsal
   from 0.10.0.
-- **Commit:**
+- **Commit:** bdd1012 (on 5419f52)

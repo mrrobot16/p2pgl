@@ -6,7 +6,7 @@ use crate::corrections::{
     is_voided, reversal_of, ChangeKind, EXCLUDED_FROM_INBOX, FOLLOWS, NODE_KEYS, REPLACES,
     RESTORES, REVERSES, VOIDED,
 };
-use crate::corrections::{BATCH, UNDOES_BATCH};
+use crate::corrections::{BATCH, COPY, UNDOES_BATCH};
 use rust_decimal::Decimal;
 
 /// `transaction` as another server's record at `lamport`, a child of `parent`.
@@ -1472,13 +1472,14 @@ fn a_batch_is_made_whole_or_not_at_all() {
     let made = batch(&mut service, SECOND_BATCH, mixed);
     assert_eq!((made.written.len(), made.refused.len()), (1, 0));
     assert_eq!(cash(&service), Some(dec!(51)));
-    // Changes two batches made are no one batch's retry, though they are as
-    // many as the first one made.
+    // Every change the first batch made, and one another batch made: no one
+    // batch's retry.
     let third = "00112233445566778899aabbccddeeff";
     let of_two = vec![
         edit_to(&edited, "Edited", dec!(11)),
         BatchedChange::Void(&voided),
         remove(&deleted),
+        BatchedChange::Restore(&restored),
         remove(&alone),
     ];
     let of_two = batch(&mut service, third, of_two);
@@ -1787,5 +1788,240 @@ fn an_undo_puts_back_what_is_still_as_the_batch_left_it() {
         matches!(forged, Err(ServiceError::InvalidInput { .. })),
         "{forged:?}"
     );
+    remove_ledger_and_journal(&path);
+}
+
+// ── 017 unit 1: new entries in a batch ───────────────────────────────────────
+
+fn enter(narration: &str, number: Decimal) -> BatchedChange<'static> {
+    BatchedChange::Add {
+        input: cash_entry(make_date(2024, 1, 15), narration, number),
+        own: EntryMetadata::default(),
+    }
+}
+
+/// A batch enters new entries beside its other changes, each saying which
+/// batch it is of, and lists them as added. One the books already have,
+/// whoever entered it and with whatever notes, is passed over, copy for
+/// copy: two alike are both entered into books with none, and the second
+/// says which it is. An entry edited or voided since still counts, by what it
+/// was; a deleted one is entered again. The same batch again is that batch's
+/// retry. Its undo deletes the entries it entered, and that undo's undo
+/// brings them back. A new entry beside a change of the same transaction is
+/// refused, as is one that can't be entered, and the balance assertions are
+/// checked on what the new entries come to together.
+///
+/// Bug-catch: VR-R93 (an entry the books have entered again), VR-R94 (two
+/// alike entered as one), VR-R95 (an entered entry missing from its batch's
+/// list), VR-R96 (an undo that leaves the entries a batch entered), VR-R97
+/// (an entry's notes make it another transaction), VR-R99 (the books' entry
+/// not found after a restart), VR-R100 (an entry edited since entered
+/// again), VR-R101 (a deleted entry keeps the file's from coming back),
+/// VR-R102 (the books' copies not counted), VR-R103 (a new entry beside a
+/// change of the same transaction), VR-R104 (entries from elsewhere keep a
+/// retry from being named), VR-R105 (what was passed over not said).
+#[test]
+fn a_batch_enters_new_entries_and_its_undo_deletes_them() {
+    let (mut service, path) = setup_with_accounts();
+    let day = make_date(2024, 1, 15);
+    let edited = appended(&mut service, cash_entry(day, "Edited", dec!(1)));
+    // Entered by a person, on its own, with a note and a flag of its own:
+    // the batch below sends the same transaction without them.
+    let mut noted = cash_entry(day, "Held", dec!(5.00));
+    noted.flag = Flag::Incomplete;
+    noted.tags = vec!["trip".to_owned()];
+    let own = EntryMetadata {
+        entry: BTreeMap::from([("ui-id".to_owned(), "held-1".to_owned())]),
+        postings: vec![],
+    };
+    let entered = Entered {
+        by: Some("u_ana"),
+        at: Some("2024-02-01T09:00:00Z"),
+    };
+    let by_ana = service
+        .append_transaction_staged_with(noted, own, entered, |_, _, _| None)
+        .expect("the entry");
+    service.persist_or_reload().expect("commits");
+    let held = service.dag().length();
+    let import = || {
+        vec![
+            enter("Rent", dec!(10)),
+            enter("Phone", dec!(20)),
+            enter("Rent", dec!(10)),
+            enter("Held", dec!(5)),
+            edit_to(&edited, "Edited", dec!(2)),
+        ]
+    };
+    let made = batch(&mut service, FIRST_BATCH, import());
+    assert!(made.refused.is_empty(), "{made:?}");
+    // Three new entries, the two alike both, and the edit's two records.
+    assert_eq!(made.written.len(), 5);
+    assert_eq!(made.passed_over, [3]);
+    assert_eq!(service.dag().length(), held + 5);
+    assert_eq!(cash(&service), Some(dec!(47)));
+    let mut copies = Vec::new();
+    for record_identifier in &made.written {
+        let keys = record(&service, record_identifier).metadata;
+        assert_eq!(keys.get(BATCH).map(String::as_str), Some(FIRST_BATCH));
+        copies.extend(keys.get(COPY).cloned());
+    }
+    assert_eq!(copies, ["2"]);
+    assert!(!record(&service, &by_ana.transaction_identifier)
+        .metadata
+        .contains_key(BATCH));
+    let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).expect("reboot");
+    for service in [&service, &rebooted] {
+        let listed = [
+            ChangeKind::Edited,
+            ChangeKind::Added,
+            ChangeKind::Added,
+            ChangeKind::Added,
+        ];
+        assert_eq!(kinds_of(service, FIRST_BATCH), listed);
+        let read_model = service.read_model();
+        let batch = read_model.batch(FIRST_BATCH).expect("the batch");
+        let entered = &batch.changes[1];
+        assert_eq!(
+            (Some(entered.from), entered.record),
+            (entered.to, entered.from)
+        );
+        assert!(batch
+            .changes
+            .iter()
+            .all(|change| read_model.is_as_left_by(change)));
+        // The books' entry is found by what it is, after a restart too.
+        let found = read_model.entries_alike(&record(service, &by_ana.transaction_identifier));
+        let found: Vec<(&str, bool)> = found
+            .iter()
+            .map(|(entry, live)| (entry.transaction_identifier.as_str(), *live))
+            .collect();
+        assert_eq!(found, [(by_ana.transaction_identifier.as_str(), true)]);
+    }
+
+    // The same again: that batch's retry, and nothing written. The entry
+    // from elsewhere doesn't keep it from being named.
+    let retried = batch(&mut service, SECOND_BATCH, import());
+    assert!(
+        retried.written.is_empty() && retried.refused.is_empty(),
+        "{retried:?}"
+    );
+    assert_eq!(retried.made_before.as_deref(), Some(FIRST_BATCH));
+    assert_eq!(retried.passed_over, [0, 1, 2, 3, 4]);
+
+    // Categorised since, and voided since: still the books', by what they
+    // were. One more alike than the books have is entered.
+    let rents = service.read_model().journal(None, None, None, 100, 0);
+    let named = |name: &str| {
+        let alike = rents.iter();
+        let alike = alike.filter(|entry| entry.transaction.narration.as_deref() == Some(name));
+        alike
+            .map(|entry| entry.transaction_identifier.clone())
+            .collect::<Vec<_>>()
+    };
+    let (rent, phone) = (named("Rent"), named("Phone"));
+    assert_eq!((rent.len(), phone.len()), (2, 1));
+    let mut moved = cash_entry(day, "Rent, office", dec!(10));
+    moved.tags = vec!["office".to_owned()];
+    edit(&mut service, &rent[0], moved).expect("edited");
+    void(&mut service, &[&phone[0]]).remove(0).expect("voided");
+    let before = service.dag().length();
+    let more = vec![
+        enter("Rent", dec!(10)),
+        enter("Rent", dec!(10)),
+        enter("Phone", dec!(20)),
+        enter("Rent", dec!(10)),
+    ];
+    let third = batch(&mut service, SECOND_BATCH, more);
+    assert!(third.refused.is_empty(), "{third:?}");
+    assert_eq!(
+        (third.written.len(), third.passed_over.as_slice()),
+        (1, &[0, 1, 2][..])
+    );
+    assert_eq!(service.dag().length(), before + 1);
+    assert_eq!(cash(&service), Some(dec!(37)));
+
+    // A deleted one is not the books' any more: the file's comes in again.
+    delete(&mut service, &[&rent[1]])
+        .remove(0)
+        .expect("deleted");
+    let again = batch(
+        &mut service,
+        THIRD_BATCH,
+        (0..3).map(|_| enter("Rent", dec!(10))).collect(),
+    );
+    assert_eq!(
+        (again.written.len(), again.passed_over.as_slice()),
+        (1, &[0, 1][..])
+    );
+    assert_eq!(cash(&service), Some(dec!(37)));
+
+    // A new entry beside a change of the same transaction, or one that
+    // can't be entered, refuses the batch.
+    let fourth = "ffeeddccbbaa99887766554433221100";
+    let mut nowhere = cash_entry(day, "Nowhere", dec!(1));
+    nowhere.postings[0].account = "Assets:Nowhere".to_owned();
+    let wrong = vec![
+        enter("Water", dec!(3)),
+        BatchedChange::Add {
+            input: nowhere,
+            own: EntryMetadata::default(),
+        },
+        remove(&by_ana.transaction_identifier),
+        enter("Held", dec!(5)),
+    ];
+    let held = service.dag().length();
+    let refused = batch(&mut service, fourth, wrong);
+    assert_eq!(
+        refusals(&refused),
+        [(Some(1), "ACCOUNT_NOT_OPEN"), (Some(3), "INVALID_INPUT")]
+    );
+    assert_eq!(service.dag().length(), held);
+
+    // The first batch's undo deletes what it entered and is still as it
+    // left it, and its undo brings that back.
+    let undone = undo(&mut service, FIRST_BATCH, fourth, &|_, _| true).expect("undone");
+    assert!(undone.outcome.refused.is_empty(), "{undone:?}");
+    // The rent edited since, the phone voided since, the rent deleted since.
+    assert_eq!(undone.changed_since.len(), 3);
+    assert_eq!(kinds_of(&service, fourth), [ChangeKind::Edited]);
+
+    let fifth = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    let entered = batch(
+        &mut service,
+        fifth,
+        vec![enter("Gas", dec!(4)), enter("Tea", dec!(2))],
+    );
+    assert_eq!(entered.written.len(), 2);
+    let sixth = "00ff11ee22dd33cc44bb55aa66997788";
+    let undone = undo(&mut service, fifth, sixth, &|_, _| true).expect("undone");
+    assert!(undone.outcome.refused.is_empty() && undone.changed_since.is_empty());
+    assert_eq!(
+        kinds_of(&service, sixth),
+        [ChangeKind::Deleted, ChangeKind::Deleted]
+    );
+    let cash_without = cash(&service);
+    let seventh = "8877665544332211ffeeddccbbaa0099";
+    let redone = undo(&mut service, sixth, seventh, &|_, _| true).expect("redone");
+    assert!(redone.outcome.refused.is_empty(), "{redone:?}");
+    assert_eq!(
+        kinds_of(&service, seventh),
+        [ChangeKind::Restored, ChangeKind::Restored]
+    );
+    let with = cash_without.unwrap_or_default() + dec!(6);
+    assert_eq!(cash(&service), Some(with));
+
+    // New entries are checked together against a balance assertion.
+    append_to_file(
+        &path,
+        &format!("\n2024-02-01 balance Assets:Cash  {with} USD\n"),
+    );
+    service.reconcile_file().expect("the assertion is taken");
+    let eighth = "1234567890abcdef1234567890abcdef";
+    let breaks = batch(&mut service, eighth, vec![enter("Oil", dec!(4))]);
+    assert_eq!(refusals(&breaks), [(None, "BREAKS_BALANCE_ASSERTION")]);
+    let evens = vec![enter("Oil", dec!(4)), enter("Refund", dec!(-4))];
+    let evens = batch(&mut service, eighth, evens);
+    assert!(evens.refused.is_empty(), "{evens:?}");
+    assert_eq!(evens.written.len(), 2);
     remove_ledger_and_journal(&path);
 }

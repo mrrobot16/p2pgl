@@ -96,6 +96,11 @@ pub const BATCH: &str = "batch";
 /// the batch it undoes.
 pub const UNDOES_BATCH: &str = "undoes-batch";
 
+/// On the second and later of several new entries one batch enters that are
+/// alike in every field (017): which copy it is, from `2`. Records are known
+/// by what they say, so without it the batch could hold only one of them.
+pub const COPY: &str = "copy";
+
 /// Whether `value` is a batch's id as the node writes one.
 pub fn is_batch_identifier(value: &str) -> bool {
     crate::access_record::is_access_record_nonce(value)
@@ -110,7 +115,7 @@ pub const CLIENT_KEY_PREFIX: &str = "ui-";
 
 /// The keys of a correction. A client, or a line typed into the `.bean`, may
 /// not set them.
-pub const NODE_KEYS: [&str; 12] = [
+pub const NODE_KEYS: [&str; 13] = [
     REVERSES,
     REPLACED_BY,
     REPLACES,
@@ -123,6 +128,7 @@ pub const NODE_KEYS: [&str; 12] = [
     VOIDED,
     BATCH,
     UNDOES_BATCH,
+    COPY,
 ];
 
 /// Whether `entry` is from the bank feed: it has a link that begins with
@@ -266,6 +272,9 @@ pub enum ChangeKind {
     Restored,
     /// The entry was voided (016): every amount at zero.
     Voided,
+    /// The entry was entered by a batch (017): `from` and `to` are both its
+    /// first version. Only a batch's own list has it, not an entry's history.
+    Added,
 }
 
 /// A change somebody made to an entry.

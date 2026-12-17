@@ -29,7 +29,7 @@ pub struct EditInput {
     pub input: inputs::TransactionInput,
 }
 
-/// One change of a `changeTransactions`: exactly one of the four.
+/// One change of a `changeTransactions`: exactly one of the five.
 #[derive(OneofObject, Debug, Clone)]
 pub enum TransactionChange {
     /// As `editTransaction`.
@@ -41,6 +41,15 @@ pub enum TransactionChange {
     /// As `restoreTransactions`: a deleted entry by the txid of any of its
     /// versions, a voided one by its current version.
     Restore(TransactionIdentifier),
+    /// A new entry (017), as `appendTransaction` takes one. One the books
+    /// already have is passed over (`passedOver`): the same date, payee,
+    /// narration and lines (accounts, amounts, costs and prices), whatever its
+    /// flag, tags, links and keys, and whoever entered it. An entry edited
+    /// since still counts by what it was; a deleted one doesn't. They are
+    /// counted: of two new entries alike, into books that have one, one is
+    /// entered. An entry that is the same transaction as one another change
+    /// of the batch names is refused (`INVALID_INPUT`).
+    Add(inputs::TransactionInput),
 }
 
 /// A change that keeps a `changeTransactions` from being made.
@@ -50,8 +59,8 @@ pub struct RefusedChange {
     /// what they come to together (a balance assertion, the room left); and
     /// always null for `undoBatch`, which names the entry in `txid`.
     pub place: Option<i32>,
-    /// The txid it names; null with no place. For `undoBatch`, the entry's
-    /// id (`entryId`).
+    /// The txid it names; null with no place, and for a new entry (`add`).
+    /// For `undoBatch`, the entry's id (`entryId`).
     #[graphql(name = "txid")]
     pub transaction_identifier: Option<TransactionIdentifier>,
     /// As the call for that change alone would refuse it: `NOT_CURRENT`,
@@ -90,6 +99,10 @@ pub struct BatchOutcome {
     /// nothing was written. For `undoBatch`: nothing is left to undo, and
     /// `batch` is the undo made before.
     pub already_existed: bool,
+    /// The places in `changes` of those passed over, with nothing refused:
+    /// an edit to what the entry is, a change made already, a new entry the
+    /// books have. Empty for `undoBatch`.
+    pub passed_over: Vec<i32>,
 }
 
 /// One change a batch made to an entry.
@@ -99,7 +112,7 @@ pub struct BatchChange {
     #[graphql(name = "entryId")]
     pub entry_identifier: TransactionIdentifier,
     pub kind: ChangeKind,
-    /// The version it was made to.
+    /// The version it was made to; for `ADDED`, the entry's first version.
     pub from: TransactionIdentifier,
     /// The version it made; null for a delete.
     pub to: Option<TransactionIdentifier>,
@@ -239,6 +252,10 @@ enum Prepared {
     Void,
     Delete(DeleteInput),
     Restore,
+    Add {
+        input: ledger::service::TransactionInput,
+        own: ledger::service::EntryMetadata,
+    },
 }
 
 /// What a refusal says of an edit: its date and accounts, for `notOpen`.
@@ -277,6 +294,20 @@ pub(super) async fn change_transactions(
                 let identifier = edit.transaction_identifier;
                 match entry_from(edit.input) {
                     Ok((input, own)) => (identifier, Ok(Prepared::Edit { input, own }), entry),
+                    Err(error) => {
+                        let refused = malformed(place, &identifier, &error);
+                        (identifier, Err(refused), entry)
+                    }
+                }
+            }
+            // A new entry names no txid.
+            TransactionChange::Add(input) => {
+                let accounts = input.postings.iter();
+                let accounts = accounts.map(|line| line.account.clone()).collect();
+                let entry = Some((input.date.0, accounts));
+                let identifier = TransactionIdentifier(String::new());
+                match entry_from(input) {
+                    Ok((input, own)) => (identifier, Ok(Prepared::Add { input, own }), entry),
                     Err(error) => {
                         let refused = malformed(place, &identifier, &error);
                         (identifier, Err(refused), entry)
@@ -336,6 +367,7 @@ pub(super) async fn change_transactions(
                     input,
                     own,
                 },
+                Ok(Prepared::Add { input, own }) => BatchedChange::Add { input, own },
                 Ok(Prepared::Void) => BatchedChange::Void(identifier),
                 Ok(Prepared::Restore) => BatchedChange::Restore(identifier),
                 Ok(Prepared::Delete(item)) => BatchedChange::Delete(Deletion {
@@ -363,6 +395,7 @@ pub(super) async fn change_transactions(
                 batch: None,
                 refused,
                 already_existed: false,
+                passed_over: Vec::new(),
             };
             return Ok((outcome, Vec::new()));
         }
@@ -376,6 +409,11 @@ pub(super) async fn change_transactions(
                 None => shown(read_model, &batch),
             },
             already_existed: made.made_before.is_some(),
+            passed_over: made
+                .passed_over
+                .iter()
+                .filter_map(|&place| i32::try_from(places[place]).ok())
+                .collect(),
             refused: says(service, made.refused),
         };
         Ok((outcome, written))
@@ -497,6 +535,7 @@ pub(super) async fn undo_batch(context: &Context<'_>, undone: String) -> Result<
         let outcome = BatchOutcome {
             batch: answered,
             already_existed: before.is_some(),
+            passed_over: Vec::new(),
             refused,
         };
         Ok((outcome, written))
@@ -513,7 +552,7 @@ pub(super) async fn undo_batch(context: &Context<'_>, undone: String) -> Result<
 fn refused_at(place: usize, identifier: &str) -> RefusedChange {
     RefusedChange {
         place: i32::try_from(place).ok(),
-        transaction_identifier: Some(TransactionIdentifier(identifier.to_owned())),
+        transaction_identifier: named(identifier),
         code: String::new(),
         message: String::new(),
         current_transaction_identifier: None,
@@ -521,6 +560,11 @@ fn refused_at(place: usize, identifier: &str) -> RefusedChange {
         assertion_date: None,
         not_open: Vec::new(),
     }
+}
+
+/// The txid a change names; none for a new entry.
+fn named(identifier: &str) -> Option<TransactionIdentifier> {
+    (!identifier.is_empty()).then(|| TransactionIdentifier(identifier.to_owned()))
 }
 
 /// The refusal of an edit whose entry `entry_from` refused, with its code.
@@ -559,8 +603,7 @@ fn said(
     };
     let mut refused = RefusedChange {
         place: place.and_then(|place| i32::try_from(place).ok()),
-        transaction_identifier: place
-            .map(|place| TransactionIdentifier(identifiers[place].clone())),
+        transaction_identifier: place.and_then(|place| named(&identifiers[place])),
         code: error.error_code().to_owned(),
         message,
         current_transaction_identifier: None,

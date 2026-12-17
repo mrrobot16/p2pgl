@@ -605,8 +605,8 @@
   },
   "VR-R47-an-entry-changed-twice-in-a-batch": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "let step = if entries.insert(entry) {",
-    "new": "let step = if entries.insert(entry) || true {",
+    "old": "} else if entries.insert(entry) {",
+    "new": "} else if entries.insert(entry) || true {",
     "runs": [
       [
         "-p",
@@ -631,8 +631,8 @@
   },
   "VR-R49-a-retrys-first-batch-not-named": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "outcome.made_before = first.filter(|made| {",
-    "new": "outcome.made_before = first.filter(|_| false).filter(|made| {",
+    "old": "outcome.made_before = self.made_before(&made_before, &entered_before);",
+    "new": "outcome.made_before = self.made_before(&made_before, &entered_before).filter(|_| false);",
     "runs": [
       [
         "-p",
@@ -683,8 +683,8 @@
   },
   "VR-R53-a-clients-batch-key-taken": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "    VOIDED,\n    BATCH,\n    UNDOES_BATCH,\n];",
-    "new": "    VOIDED,\n    VOIDED,\n    UNDOES_BATCH,\n];",
+    "old": "    VOIDED,\n    BATCH,\n    UNDOES_BATCH,\n",
+    "new": "    VOIDED,\n    VOIDED,\n    UNDOES_BATCH,\n",
     "runs": [
       [
         "-p",
@@ -819,8 +819,8 @@
   },
   "VR-R63-a-malformed-entry-fails-the-request": {
     "file": "crates/gl-node/src/graphql/batches.rs",
-    "old": "                    Err(error) => {\n                        let refused = malformed(place, &identifier, &error);",
-    "new": "                    Err(error) => {\n                        if true {\n                            return Err(error);\n                        }\n                        let refused = malformed(place, &identifier, &error);",
+    "old": "Ok((input, own)) => (identifier, Ok(Prepared::Edit { input, own }), entry),\n                    Err(error) => {\n",
+    "new": "Ok((input, own)) => (identifier, Ok(Prepared::Edit { input, own }), entry),\n                    Err(error) => {\n                        if true {\n                            return Err(error);\n                        }\n",
     "runs": [
       [
         "-p",
@@ -903,8 +903,8 @@
   },
   "VR-R69-two-batches-answered-as-ones-retry": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "let one_batch = first.is_some() && batches.all(|made| made == first);",
-    "new": "let one_batch = first.is_some() && batches.all(|made| made == first || true);",
+    "old": "let one_batch = changed.all(|made| made.as_ref() == Some(first));",
+    "new": "let one_batch = changed.all(|made| made.as_ref() == Some(first) || true);",
     "runs": [
       [
         "-p",
@@ -916,8 +916,8 @@
   },
   "VR-R70-some-of-a-batch-answered-as-its-retry": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "one_batch && all.is_some_and(|all| all.changes.len() == changes)",
-    "new": "one_batch && all.is_some_and(|all| all.changes.len() >= changes)",
+    "old": "all.is_some_and(|all| all.changes.len() == names(batch))",
+    "new": "all.is_some_and(|all| all.changes.len() >= names(batch))",
     "runs": [
       [
         "-p",
@@ -929,8 +929,8 @@
   },
   "VR-R71-as-it-is-keeps-a-retry-unnamed": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "            return Ok(Step::AsSent);\n",
-    "new": "            return Ok(Step::MadeBefore(None));\n",
+    "old": "        if made.transaction_identifier == sent {\n            return Ok(Step::AsSent);\n",
+    "new": "        if made.transaction_identifier == sent {\n            return Ok(Step::MadeBefore(None));\n",
     "runs": [
       [
         "-p",
@@ -942,8 +942,8 @@
   },
   "VR-R72-a-batchs-changes-in-indexing-order": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "        self.sort(&mut entries);\n        let mut changes = Vec::new();",
-    "new": "        let mut changes = Vec::new();",
+    "old": "        self.sort(&mut entries);\n        let of_the_batch",
+    "new": "        let of_the_batch",
     "runs": [
       [
         "-p",
@@ -1206,8 +1206,8 @@
   },
   "VR-R91-a-clients-undoes-batch-key-taken": {
     "file": "crates/ledger/src/corrections.rs",
-    "old": "    BATCH,\n    UNDOES_BATCH,\n];",
-    "new": "    BATCH,\n    BATCH,\n];",
+    "old": "    BATCH,\n    UNDOES_BATCH,\n    COPY,\n];",
+    "new": "    BATCH,\n    BATCH,\n    COPY,\n];",
     "runs": [
       [
         "-p",
@@ -1228,6 +1228,190 @@
         "--bin",
         "gl-node",
         "a_bookkeeper_undoes_a_batch"
+      ]
+    ]
+  },
+  "VR-R95-an-entered-entry-missing-from-its-batchs-list": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "if is_new && of_the_batch.contains(first) {",
+    "new": "if false && is_new && of_the_batch.contains(first) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R96-an-undo-leaves-what-a-batch-entered": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "ChangeKind::Restored | ChangeKind::PostedAgain | ChangeKind::Added,",
+    "new": "ChangeKind::Restored | ChangeKind::PostedAgain,",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R98-an-entered-entry-listed-as-an-edit": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "ledger::corrections::ChangeKind::Added => ChangeKind::Added,",
+    "new": "ledger::corrections::ChangeKind::Added => ChangeKind::Edited,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_batch_enters_new_entries"
+      ]
+    ]
+  },
+  "VR-R99-the-alike-index-left-at-boot": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "for index in model.alike.values_mut().flatten() {\n            *index = places[*index];",
+    "new": "for index in model.alike.values_mut().flatten() {\n            let _ = places[*index];",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R93-an-entry-the-books-have-entered-again": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "if let Some((held, _)) = in_the_books.nth(*before - 1) {",
+    "new": "if let Some((held, _)) = in_the_books.nth(*before - 1).filter(|_| false) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R94-two-alike-entered-as-one": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if copy > 1 {\n",
+    "new": "        if false && copy > 1 {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R97-an-entrys-notes-make-it-another": {
+    "file": "crates/ledger/src/hash.rs",
+    "old": "    field(transaction.narration.as_deref().unwrap_or_default());\n",
+    "new": "    field(transaction.narration.as_deref().unwrap_or_default());\n    field(&format!(\"{:?} {:?}\", transaction.flag, transaction.tags));\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R100-an-entry-edited-since-entered-again": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        let live = |entry: &IndexedTransaction| {\n            self.current_version(&entry.transaction_identifier)\n                .is_some()\n        };",
+    "new": "        let live = |entry: &IndexedTransaction| entry.counted;",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R101-a-deleted-entry-keeps-the-files-out": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "let mut in_the_books = alike.iter().filter(|(_, live)| *live);",
+    "new": "let mut in_the_books = alike.iter().filter(|(_, live)| *live || true);",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R102-the-books-copies-not-counted": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "if let Some((held, _)) = in_the_books.nth(*before - 1) {",
+    "new": "if let Some((held, _)) = in_the_books.next() {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R103-a-new-entry-beside-a-change-of-the-same": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "if same.iter().any(|entry| entries.contains(entry)) {",
+    "new": "if false && same.iter().any(|entry| entries.contains(entry)) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R104-entries-from-elsewhere-keep-a-retry-unnamed": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            let made = made_before.iter().chain(entered_before);\n            made.filter(|made| made.as_deref() == Some(batch)).count()",
+    "new": "            let made = made_before.iter().chain(entered_before);\n            made.filter(|made| made.as_deref() == Some(batch)).count() + entered_before.iter().filter(|made| made.is_none()).count()",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R105-what-was-passed-over-not-said": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "                Ok(Step::EnteredBefore(made)) => {\n                    outcome.passed_over.push(place);\n",
+    "new": "                Ok(Step::EnteredBefore(made)) => {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ]
+    ]
+  },
+  "VR-R106-places-passed-over-not-said-by-the-api": {
+    "file": "crates/gl-node/src/graphql/batches.rs",
+    "old": "                .filter_map(|&place| i32::try_from(places[place]).ok())\n",
+    "new": "                .filter_map(|&place| i32::try_from(places[place]).ok())\n                .take(0)\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_batch_enters_new_entries"
       ]
     ]
   }

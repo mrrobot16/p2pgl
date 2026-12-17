@@ -4210,8 +4210,8 @@
   },
   "WU-R298-the-retry-index-left-at-boot": {
     "file": "crates/ledger/src/read_model.rs",
-    "old": "            *index = places[*index];",
-    "new": "            let _ = places[*index];",
+    "old": "for index in model.untimed_index.values_mut() {\n            *index = places[*index];",
+    "new": "for index in model.untimed_index.values_mut() {\n            let _ = places[*index];",
     "runs": [
       [
         "-p",
