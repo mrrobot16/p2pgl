@@ -159,3 +159,55 @@ Each unit's tests are the UI's calls, on one server and across a restart,
 with revert checks for: a file half staged, an entry the books hold staged
 again, an approval half written, an undo that leaves an import's entries, a
 statement row counted twice, Pending needing Plaid.
+
+## What the UI session said (2026-12-16)
+
+The shape suits: staging, one approval as a batch, `passedOver`. Taken, each
+in the unit named; where it differs, this replaces the API above.
+
+- **An import is sent in parts (unit 2).** A request is at most 2 MiB, about
+  5,600 entries or 11,000 lines of a `.bean`. So: `beginImport(name, source)`
+  gives an id; `addToImport(id, part, text | entries)` adds a part, the
+  parts kept in a file beside the books; `finishImport(id)` reads, checks
+  and stages it. At most 50,000 entries, or 32 MiB of text. An import begun
+  and not finished is dropped after a day.
+- **An outcome, not a list entry (unit 2):** `finishImport` answers
+  `{ import, refused, refusedTotal, alreadyExisted }`. With any refusal
+  `import` is null. A `.bean`'s refusals have their line; at most 100 are
+  listed, with how many there are.
+- **A retry (unit 2):** the same file finished again while its import still
+  waits answers that import, `alreadyExisted: true`. The same file is the
+  same bytes, or the same entries in order.
+- **`StagedImport.entries(state, limit, offset)`** with the total for the
+  state: `WAITING`, `APPROVED`, `SKIPPED`. A skipped entry has the txid of
+  the one the books have (unit 2).
+- **`approveImport` with no places** takes the first 2,000 still waiting, by
+  date and then by their place in the file, and answers how many still wait
+  (unit 2).
+- **Its batches** are listed on the import, the latest first. **After an
+  undo its entries wait again:** an entry's state is read from the books. It
+  is approved while the entry it wrote is in the books, edited or not, and
+  waits again once that is deleted, by an undo or by hand (unit 2).
+- **Pending without Plaid (unit 4):** `InboxEntry.itemId` and `accountId`
+  become nullable (a breaking change, the UI's to follow); `bankInbox`,
+  `ignoredBankTransactions` and `waitingByAccount` take and give a ledger
+  account; the manual bank accounts are listed, with each one's last upload
+  and by whom; and on a server that only takes files none of these, nor
+  `connectedBanks`, is refused `PLAID_NOT_ENABLED`: they answer empty, and a
+  field says whether Plaid is on.
+- **The Posted tab (unit 4):** `journal` and `journalPage` take
+  `fromBank: true`, the entries with a bank feed's link or a file's, in one
+  ordered page. An entry booked from a file follows the bank entry's rules:
+  `bankLine`, the date kept, `excludeFromInbox`, `bankOutcome`.
+- **Statement rows alike are counted (unit 5),** copy for copy, as `add`
+  counts entries: in one file, and against earlier uploads of the account.
+- **An upload has an id (unit 5),** and `removeStatementUpload(id)` takes its
+  rows still waiting back out.
+- **`possibleDuplicate` on the bank feed's rows too (unit 5),** worked out
+  when the inbox is read, with what it looks like: an entry's txid or
+  another row's id. A company that imports its history and then connects
+  its bank is shown the same payments, not given them twice.
+- **`StatementRow.amount`** has the inbox's sign, money out negative; a call
+  takes at most 5,000 rows (unit 5).
+- The app asks for the chart of accounts before a QuickBooks file: its
+  exports name accounts without their types.

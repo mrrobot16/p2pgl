@@ -37,4 +37,4 @@ to commit. The commit hash is filled in once the maintainer has committed.
   approval comes with unit 2.
 - **Also in this commit:** the intent and plan of 017, and the hash of 011's
   unit 27.
-- **Commit:**
+- **Commit:** a63181a (on bdd1012)
