@@ -2228,3 +2228,33 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Gate:** `scripts/gate.sh` — 1,995 passed, 0 failed, 0 ignored (expected).
 - **Commit:** d16d8de (on 7c5004d). After it, the UI's comment: the schema says
   that a time with no `enteredBy` is the operator's.
+
+## 2026-12-16 — Unit 27: a chart of accounts opened in one call
+
+- **Built:** as the plan's *Unit 27*. `openAccounts(accounts)`: up to 500
+  accounts, each with entries of its own, all or none. `ledger`:
+  `service/opening.rs` (`open_accounts_staged`), which judges every account
+  and entry on a copy of the accounts with the call's own open, and stages
+  only then; `resolve_own_transaction_on`, to judge an entry against
+  accounts other than the books'. `gl-node`: `graphql/chart.rs`.
+- **Decisions (maintainer, 2026-12-16):** the web app reads the CSV;
+  balances optional, off by default; an account the books have is skipped.
+- **Tests:** `a_chart_of_accounts_is_opened_whole_or_not_at_all` in
+  `service/tests/opening.rs`, and `a_bookkeeper_imports_a_chart_of_accounts`
+  through the API.
+- **Not done:** no test on several servers; the records are ordinary `open`s
+  and entries, written and sent as `openAccount`'s and `appendTransaction`'s.
+  The QuickBooks API import stays planned.
+- **Review (subagent):** nothing that breaks all or none. Changed after it: a
+  refused account's entries are judged too, and the entries that use it as if
+  it would open, so one bad account is one refusal; `entries` lists only what
+  was written; the limit is counted as sent; and the dry pass asks whether
+  this node may write at all (the signature verdict), which staging would
+  otherwise refuse for. Not tested: a failure while staging, and signing
+  (the test node signs nothing).
+- **Revert checks:** WU-R309 to WU-R323, 15 in all (WU-R318 to WU-R323 after the
+  review), each bites; and T98-R5, whose
+  anchor moved.
+- **Gate:** `scripts/gate.sh` — 2013 passed, 0 failed, 0 ignored, and the upgrade rehearsal
+  from 0.10.0.
+- **Commit:**

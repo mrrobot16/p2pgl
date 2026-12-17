@@ -375,6 +375,31 @@ curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
 JSON
 ```
 
+## Open many accounts in one call
+
+A chart of accounts, all or none, at most 500: each account as `openAccount`
+takes one, with entries written only if this call opens it. One the books
+already have is in `skipped`.
+
+```bash
+curl -s -X POST "$OPENLEDGER_URL$GRAPHQL_PATH" \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $OPENLEDGER_KEY" \
+  -d @- <<'JSON' | jq .
+{
+  "query": "mutation($accounts: [AccountToOpen!]!) { openAccounts(accounts: $accounts) { opened entries skipped { place name closed } refused { place name entry code message } } }",
+  "variables": { "accounts": [
+    { "name": "Assets:Bank:Checking", "date": "2026-01-01",
+      "metadata": [{ "key": "ui-type", "value": "bank" }],
+      "entries": [{ "date": "2026-01-01", "narration": "Opening balance", "postings": [
+        { "account": "Assets:Bank:Checking", "amount": { "number": "1500.00", "currency": "USD" } },
+        { "account": "Equity:Opening-Balances" } ] }] },
+    { "name": "Equity:Opening-Balances", "date": "2026-01-01" }
+  ] }
+}
+JSON
+```
+
 ## Open an account earlier
 
 For history older than the account, such as a bank feed's: the account then

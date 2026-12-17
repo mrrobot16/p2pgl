@@ -203,6 +203,27 @@ impl MutationRoot {
         super::batches::undo_batch(context, batch_identifier).await
     }
 
+    /// Open many accounts in one call, all or none (011 unit 27): a chart of
+    /// accounts brought from another system. At most 500, each as
+    /// `openAccount` takes one, with entries of its own (its opening balance)
+    /// written only if this call opens it: at most 500 entries in all. Every
+    /// account and entry is checked first, the entries against the books as
+    /// they would be with every account of the call open; with any refusal
+    /// nothing is written, and `refused` lists each with its account's place,
+    /// and the entry's place among that account's. An account the books have
+    /// already, open or closed, is skipped with its entries (`skipped`), so
+    /// the same call again writes nothing. A name twice in the call is
+    /// refused. What doesn't fit in the ledger is refused with no place. An
+    /// account can't be un-opened: its name stays taken. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn open_accounts(
+        &self,
+        context: &Context<'_>,
+        accounts: Vec<super::chart::AccountToOpen>,
+    ) -> Result<super::chart::AccountsOpened> {
+        super::chart::open_accounts(context, accounts).await
+    }
+
     /// Open an account (FR-3 AC1), with its first metadata (011 unit 3):
     /// `ui-` keys of Beancount's key form and at most 100 characters, each
     /// once, a value of at most 1,000 characters with no control character

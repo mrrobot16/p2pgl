@@ -21,8 +21,8 @@
   },
   "T98-R5-no-inert-close": {
     "file": "crates/ledger/src/service/access.rs",
-    "old": "validate_transaction_as_author(transaction, &self.accounts, &|account, interval| {\n            self.read_model.holds_posting_in(account, interval)\n        })",
-    "new": "validate_transaction_as_author(transaction, &self.accounts, &|_account, _interval| false)",
+    "old": "validate_transaction_as_author(transaction, accounts, &|account, interval| {\n            self.read_model.holds_posting_in(account, interval)\n        })",
+    "new": "validate_transaction_as_author(transaction, accounts, &|_account, _interval| false)",
     "runs": [
       [
         "-p",

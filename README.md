@@ -381,6 +381,45 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 
 ---
 
+#### Open Many Accounts in One Call
+
+A chart of accounts brought from another system, such as QuickBooks Online's
+export, is opened in one call, all or none, since 0.11.0. The web app reads
+the file and sends the accounts; the node has no CSV parser.
+
+```graphql
+mutation { openAccounts(accounts: [
+    { name: "Assets:Bank:Checking", date: "2026-01-01",
+      metadata: [{ key: "ui-type", value: "bank" }],
+      entries: [{ date: "2026-01-01", narration: "Opening balance", postings: [
+        { account: "Assets:Bank:Checking", amount: { number: "1500.00", currency: "USD" } },
+        { account: "Equity:Opening-Balances" } ] }] },
+    { name: "Equity:Opening-Balances", date: "2026-01-01" } ]) {
+  opened entries skipped { place name closed }
+  refused { place name entry code message } } }
+```
+
+- **At most 500 accounts,** each as `openAccount` takes one, with at most 500
+  `entries` in all. An account's entries are written only if this call
+  opens it: its opening balance, say.
+- **All or none.** Every account and entry is checked first, the entries
+  against the books as they would be with every account of the call open,
+  so an opening balance may use an account opened by the same call. With
+  any refusal nothing is written, and `refused` lists each with its
+  account's `place` and, for an entry, its place among that account's
+  `entries`. What doesn't fit in the ledger is refused with `place` null.
+- **An account the books already have is skipped,** open or closed
+  (`skipped`, with `closed`), and its entries are not written. So the same
+  file sent twice opens nothing and writes no balance a second time.
+- **A name twice in one call** is refused (`INVALID_INPUT`). Names that
+  differ only in case are two accounts, as everywhere in Beancount: the
+  sender's name clean-up decides.
+- **`entries`** in the answer are the entries written. One the books held
+  already is not written again, and not listed.
+- **There is no undo:** an account can't be un-opened, and its name stays
+  taken. Check what will be opened before sending; a company that imported
+  the wrong chart into empty books can start over (*Starting over*).
+
 #### Open an Account Earlier
 
 An account takes entries only from its opening date, so history older than

@@ -2126,6 +2126,31 @@
       "authentication": {},
       "settingStoreCookies": false,
       "settingSendCookies": false
+    },
+    {
+      "_id": "req_open_accounts",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Open many accounts in one call",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"operationName\":\"OpenAccounts\",\"query\":\"mutation OpenAccounts($accounts: [AccountToOpen!]!) { openAccounts(accounts: $accounts) { opened entries skipped { place name closed } refused { place name entry code message } } }\",\"variables\":{\"accounts\":[{\"name\":\"Assets:Bank:Checking\",\"date\":\"2026-01-01\",\"metadata\":[{\"key\":\"ui-type\",\"value\":\"bank\"}],\"entries\":[{\"date\":\"2026-01-01\",\"narration\":\"Opening balance\",\"postings\":[{\"account\":\"Assets:Bank:Checking\",\"amount\":{\"number\":\"1500.00\",\"currency\":\"USD\"}},{\"account\":\"Equity:Opening-Balances\"}]}]},{\"name\":\"Equity:Opening-Balances\",\"date\":\"2026-01-01\"}]}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
     }
   ]
 }

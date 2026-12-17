@@ -13,6 +13,7 @@ mod entry_metadata;
 mod label_record;
 mod lamport;
 mod lifecycle;
+mod opening;
 mod quarantine;
 mod reconcile;
 mod recovery;

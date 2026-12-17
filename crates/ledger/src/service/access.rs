@@ -17,7 +17,16 @@ impl LedgerService {
         &self,
         transaction: &Transaction,
     ) -> Result<Transaction, ValidationError> {
-        validate_transaction_as_author(transaction, &self.accounts, &|account, interval| {
+        self.validate_own_transaction_on(transaction, &self.accounts)
+    }
+
+    /// [`Self::validate_own_transaction`] against `accounts`.
+    pub(super) fn validate_own_transaction_on(
+        &self,
+        transaction: &Transaction,
+        accounts: &AccountState,
+    ) -> Result<Transaction, ValidationError> {
+        validate_transaction_as_author(transaction, accounts, &|account, interval| {
             self.read_model.holds_posting_in(account, interval)
         })
     }

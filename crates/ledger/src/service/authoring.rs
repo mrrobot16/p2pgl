@@ -278,6 +278,17 @@ impl LedgerService {
         &self,
         transaction: Transaction,
     ) -> Result<Transaction, ServiceError> {
+        self.resolve_own_transaction_on(transaction, &self.accounts)
+    }
+
+    /// [`Self::resolve_own_transaction`] against `accounts`: the books'
+    /// accounts, or those with the accounts a call is about to open (011 unit
+    /// 27).
+    pub(super) fn resolve_own_transaction_on(
+        &self,
+        transaction: Transaction,
+        accounts: &AccountState,
+    ) -> Result<Transaction, ServiceError> {
         // H-04: a date the file grammar cannot read back would brick the next
         // boot, so refuse it before anything is stamped or persisted.
         validate_ledger_date(transaction.date)?;
@@ -358,7 +369,7 @@ impl LedgerService {
         }
 
         // Validate (I1, I2, I3, I9). Returns resolved txn with elided posting filled.
-        Ok(self.validate_own_transaction(transaction)?)
+        Ok(self.validate_own_transaction_on(transaction, accounts)?)
     }
 
     /// Stamp, sign and insert an entry already held to every rule, in memory
@@ -1268,7 +1279,7 @@ impl LedgerService {
 /// `fields`, a record's own metadata (011 units 3 and 4), added to
 /// `metadata`: never a key only the node writes
 /// ([`crate::access_record::is_node_key`]).
-fn add_own_keys(metadata: &mut Metadata, fields: Metadata) -> Result<(), ServiceError> {
+pub(super) fn add_own_keys(metadata: &mut Metadata, fields: Metadata) -> Result<(), ServiceError> {
     for (key, value) in fields {
         if crate::access_record::is_node_key(&key) {
             return Err(ServiceError::InvalidInput {

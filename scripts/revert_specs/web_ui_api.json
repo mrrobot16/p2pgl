@@ -4355,5 +4355,203 @@
         "a_webhook_syncs_the_bank_on_its_own"
       ]
     ]
+  },
+  "WU-R309-half-a-chart-left-by-a-refusal": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "if !outcome.refused.is_empty() || !stages {",
+    "new": "if !stages {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R310-an-entry-judged-before-its-accounts-open": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": ".and_then(|entry| self.resolve_own_transaction_on(entry, &with_them))",
+    "new": ".and_then(|entry| self.resolve_own_transaction_on(entry, &self.accounts))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R311-a-skipped-accounts-entries-judged": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "        for &place in &judged_places {\n            for (entry, (input, own)) in",
+    "new": "        for place in 0..accounts.len() {\n            for (entry, (input, own)) in",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R312-a-name-twice-in-one-call": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "let twice = !names.insert(account.name.as_str());",
+    "new": "let twice = !names.insert(account.name.as_str()) && false;",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R313-a-closed-account-opened-again": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "if self.accounts.first_opening(&account.name).is_some() {",
+    "new": "if self.accounts.is_open(&account.name) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R314-what-doesnt-fit-staged-anyway": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "let fits = (writer.fits)(&records)\n",
+    "new": "let fits = Ok::<(), ServiceError>(())\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R315-asked-only-to-judge-and-written": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "if !outcome.refused.is_empty() || !stages {",
+    "new": "if !outcome.refused.is_empty() {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R316-the-apis-refusal-writes-the-rest": {
+    "file": "crates/gl-node/src/graphql/chart.rs",
+    "old": "let stages = refused.is_empty();",
+    "new": "let stages = refused.is_empty() || true;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_chart_of_accounts"
+      ]
+    ]
+  },
+  "WU-R317-an-entrys-place-as-handed-on": {
+    "file": "crates/gl-node/src/graphql/chart.rs",
+    "old": "let entry = entry.and_then(|(account, entry)| handed_on[account].get(entry).copied());",
+    "new": "let entry = entry.map(|(_, entry)| entry);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_chart_of_accounts"
+      ]
+    ]
+  },
+  "WU-R318-no-limit-on-the-entries-opened-with": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "|| entries > MAXIMUM_ACCOUNTS_OPENED {",
+    "new": "|| false && entries > MAXIMUM_ACCOUNTS_OPENED {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R319-a-deleted-entry-found-only-when-staged": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "Some((_, None)) => Err(ServiceError::EntryDeleted),",
+    "new": "Some((_, None)) => Ok(entry),",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R320-an-entry-held-listed-as-written": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "                if !written.already_existed {\n",
+    "new": "                if !written.already_existed || true {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R321-a-refused-accounts-entries-not-judged": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "                    judged_places.push(place);\n                    outcome.refused.push(OpeningRefusal {",
+    "new": "                    outcome.refused.push(OpeningRefusal {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R322-every-entry-naming-a-refused-account-refused": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "if named && dated && new && !twice {",
+    "new": "if false && named && dated && new && !twice {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_chart_of_accounts_is_opened_whole_or_not_at_all"
+      ]
+    ]
+  },
+  "WU-R323-the-limit-counted-after-refusals": {
+    "file": "crates/gl-node/src/graphql/chart.rs",
+    "old": "    if accounts.len() > most || entries > most {",
+    "new": "    if false && (accounts.len() > most || entries > most) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_imports_a_chart_of_accounts"
+      ]
+    ]
   }
 }

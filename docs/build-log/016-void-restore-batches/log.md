@@ -1,6 +1,6 @@
 # Log: voiding, restoring, and batches with one undo
 
-Status: done but for the last commit's hash (2026-12-16); not yet released.
+Status: done (2026-12-16, last commit 5419f52); not yet released.
 
 One entry per commit-sized unit, newest last, written when the unit is ready
 to commit. The commit hash is filled in once the maintainer has committed.
@@ -140,4 +140,4 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Departures from the plan:** no measurement with batches
   (`plan.md`, *Unit 4, as built*). The 0.11.0 release itself is not part of
   this unit: the maintainer holds it.
-- **Commit:**
+- **Commit:** 5419f52 (on 72b3779)

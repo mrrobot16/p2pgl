@@ -10,6 +10,9 @@ pub mod batches;
 pub mod broadcast;
 #[cfg(test)]
 mod cash_flow_tests;
+pub mod chart;
+#[cfg(test)]
+mod chart_tests;
 #[cfg(test)]
 mod correction_tests;
 mod corrections;

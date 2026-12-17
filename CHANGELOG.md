@@ -38,6 +38,14 @@ commands), so `--binary` alone leaves the old command in place.
 
 ### Added
 
+- **A chart of accounts opened in one call** (011 unit 27):
+  `openAccounts(accounts)`, with a write key, opens up to 500 accounts, each
+  with entries of its own (an opening balance), all or none. Every refusal
+  is listed with its place; an account the books already have is skipped
+  with its entries, so the same import twice changes nothing. It is the
+  node's part of importing a QuickBooks Online chart of accounts from its
+  CSV export, which the web app reads. README, *Open Many Accounts in One
+  Call*.
 - **Undoing a batch** (016 unit 4): `undoBatch(batchId)`, with a write key,
   at any time. Each entry still as the batch left it goes back to what it
   was; one changed since is left and listed. The undo is a batch too, so it

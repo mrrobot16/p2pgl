@@ -2192,3 +2192,72 @@ Nothing else in the schema changes: no new argument, and no error code.
   pass `bean-check`, with Beancount's balances equal to gl-node's.
 - Docs: README (*An API for web UIs*), CHANGELOG, OPERATIONS (CORS origins
   for a Vercel UI; the store and its backup, from 015).
+
+## Unit 27: a chart of accounts opened in one call
+
+The first of *Planned for 0.11.0: a QuickBooks Online chart of accounts,
+imported* (above): from QuickBooks Online's CSV export.
+
+- **Decisions (maintainer, 2026-12-16):**
+  - **The web app reads the file.** It has QuickBooks' 15 account types,
+    their detail types and the name clean-up already, for its *New account*
+    panel. It shows what the file would open, and sends the accounts. The
+    node has no CSV parser and no copy of those rules.
+  - **Balances are optional, off by default.** A company that later imports
+    its transactions would count the money twice.
+  - **An account the books already have is skipped,** and the rest are
+    opened. The same file imported twice changes nothing the second time.
+- **The node's part is one call,** all or none:
+
+```graphql
+type Mutation {
+  # A write key. At most 500 accounts, with at most 500 entries in all.
+  openAccounts(accounts: [AccountToOpen!]!): AccountsOpened!
+}
+input AccountToOpen {
+  # As openAccount's arguments.
+  name: String!
+  date: Date!
+  currencies: [String!]
+  metadata: [MetadataEntryInput!]
+  # Written only if this call opens the account: its opening balance, say.
+  entries: [TransactionInput!]
+}
+type AccountsOpened {
+  opened: [String!]!            # names, in the order sent
+  skipped: [SkippedAccount!]!   # place, name, closed
+  refused: [RefusedAccount!]!   # place, name, entry, code, message
+  entries: [TxId!]!             # the entries written, in the order sent
+}
+```
+
+- **All or none:** every account and every entry is checked first, the
+  entries against the books as they would be with every account of the call
+  open, so an opening balance may use `Equity:Opening-Balances` opened by
+  the same call. With any refusal nothing is written, and each is listed
+  with its account's place, and the entry's place among that account's.
+  What doesn't fit in the ledger is refused with no place.
+- **Skipped:** a name the books have, open or closed (a name is never used
+  twice). Its entries are not written either, so a second import adds no
+  second opening balance. `closed` says the account is closed now.
+- **A name twice in one call** is refused (`INVALID_INPUT`): the UI shows
+  two rows that clean to one name before it sends.
+- **What the UI writes** is its own business, as for *New account*: the
+  root from the QuickBooks type, the cleaned name, `ui-name`, `ui-type`,
+  `ui-detail-type`, `ui-description`, an account number in a `ui-` key, the
+  currency, income and expense accounts opened on 1970-01-01, and each
+  opening balance as an entry against `Equity:Opening-Balances`.
+- **Inactive accounts** are not in QuickBooks' export unless asked for; the
+  UI leaves them out.
+- **No undo:** an account can't be un-opened, and its name stays taken. The
+  UI's preview and the all-or-none rule are the guard; a company that
+  imported the wrong chart into empty books starts over (015).
+- **Not in this unit:** the QuickBooks API (needs an Intuit developer app).
+- **A refused account** is judged for its entries too, and the entries that
+  use it as if it would open once put right: one refusal for it, not one
+  for every entry that names it.
+- **`entries` in the answer** are those written: an entry the books held
+  already is not written again, nor listed.
+- **Proof:** the UI's call on one node and across a restart; revert checks
+  for half a chart left by a refusal, an entry checked before its account
+  is open, a skipped account's entries judged, a name taken twice.
