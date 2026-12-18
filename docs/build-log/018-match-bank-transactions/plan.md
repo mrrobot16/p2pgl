@@ -1,0 +1,110 @@
+# Plan: matching a bank row to an entry in the books (from intent.md, 2026-12-18)
+
+Status: draft (2026-12-18).
+
+## How a match is kept
+A match is an edit of the entry (014). Its new version has the row's link
+(`plaid-<id>` or `bankfile-<id>`) and, on the line it is of, keys of the
+node's own:
+
+- `bank-row`: the link. It says which line the row is.
+- `bank-date`, and `bank-description` and `bank-payee` where the row had
+  them: what the bank said, so the row can be rebuilt from the books.
+
+So the row lives in the books once matched, as a booked row does: the
+server that has the inbox keeps nothing more, and a row goes back to
+Pending from what the entry says, on a server restored from a backup too.
+An unmatch is an edit that takes the link and the line's keys off.
+
+**The bank's lines, one rule** (`ledger::corrections`): for each bank link
+of an entry, the line marked with it; a link no line is marked with is the
+one the entry was booked from, and its line is the first, as today. Every
+use of "the bank's line" reads this: the edit rule, `bankLine`, the void
+refusal, what goes back to Pending, and the possible-duplicate mark.
+
+## The API
+- `matchBankTransactions(items: [{ transactionId, txid }])`, write key, up
+  to 200, each on its own: `{ transactionId ok txid code message }`, `txid`
+  the entry's new version. Refused: `NOT_IN_INBOX`, `ACCOUNT_NOT_MAPPED`,
+  `ALREADY_BOOKED` (the row's link is on an entry), `NOT_FOUND`, `DELETED`,
+  `VOIDED`, `NOT_CURRENT`, `NO_MATCHING_LINE` (no line on the row's account
+  of its amount and currency that has no row yet).
+- `unmatchBankTransactions(items: [{ txid, transactionId }])`, write key,
+  on any server: `{ txid ok currentTxid code bankOutcome }`. `NOT_MATCHED`
+  where the row is what the entry was booked from, or isn't on it.
+- `InboxEntry.suggestedMatches`: up to three entries, nearest date first,
+  worked out with the page as `possibleDuplicate` is, only when asked for.
+- `bankMatchCandidates(transactionId, from, to, first, offset)`: every
+  entry the row could be matched to, any date, nearest first, with a total.
+- `Posting.bankRow { transactionId source date description payee matched }`
+  on a bank's line, booked or matched; `Posting.bankLine` is true for each.
+- `entryHistory` gains the kinds `MATCHED` and `UNMATCHED`.
+- `deleteTransactions` on an entry with two rows: `bankOutcome` is the one
+  that leaves most to do (`WAITING_FOR_BANK_SERVER` before `IN_INBOX`), and
+  `bankOutcomes` lists each row's.
+
+## Files that change
+- `crates/ledger/src/corrections.rs`: the line keys, `bank_lines`.
+- `crates/ledger/src/service/correcting.rs`: `match_bank_row`,
+  `unmatch_bank_row`; `keeps_the_bank_line` by the one rule (the date is
+  kept only where the entry was booked from a row); a line's keys refused
+  from a client and from a typed line.
+- `crates/ledger/src/read_model.rs`: the unmatches and the matches that
+  lost, for the server that has the row.
+- `crates/ledger/src/service/importing.rs`: an import leaves the line's
+  keys off with the link.
+- `crates/gl-node/src/graphql/bank_matching.rs` (new): the calls, the
+  candidates. `bank_inbox.rs`, `bank_returns.rs` (a row back from a matched
+  line, each link of an entry), `possible_duplicates.rs`, `corrections.rs`
+  (`bank_standing` for several rows), `register.rs`, `query.rs`, `types.rs`.
+- README, CHANGELOG, `docs/OPERATIONS.md` (*To 0.12.0*), the schema, curl
+  and Insomnia.
+
+## Order of work
+1. **The rule and a match:** the line keys, the one rule for the bank's
+   lines, `matchBankTransactions` for both inboxes, `Posting.bankRow`, the
+   history's kind. One row, one line; the entry then follows the bank's
+   rules.
+2. **A row back:** `unmatchBankTransactions`; a matched entry deleted,
+   excluded, restored; all of it from another server; a match that lost to
+   another server's change of the entry.
+3. **Transfers:** a second row on an entry, booked and matched in either
+   order, a bank feed's with a statement's; delete and restore with two
+   rows; `bankOutcomes`. The possible-duplicate mark reads the one rule.
+4. **Suggestions:** `suggestedMatches` and `bankMatchCandidates`.
+5. **Several servers, the upgrade from 0.11.0, measured:** three servers;
+   0.11.0 on books with matches; a page of Pending with suggestions on
+   books of 50,000 entries.
+
+## Risks
+- **A bank row lost.** A match takes the row out of the inbox and writes an
+  edit. If that edit loses to another server's edit of the same version,
+  no entry carries the link. The server that has the row finds such a match
+  among the changes that lost and puts the row back (unit 2). Tested with
+  two servers each changing the entry while apart.
+- **The first-line rule is everywhere.** Seven places take the first line
+  for the bank's. Each moves to the one rule in unit 1, with a revert check
+  each; an entry booked from the bank must answer exactly as before.
+- **Mixed versions.** 0.11.0 locks a matched entry's first line and date,
+  and puts a deleted one's first line back as its row. OPERATIONS: upgrade
+  every server first. The rehearsal starts 0.11.0 on books with matches.
+- **Two rows, one entry.** Delete, restore, exclude and the bank's later
+  changes each handle every row of an entry, where they took the first.
+- **A page's cost.** Suggestions widen the one read of the books by ten
+  days either side. Measured in unit 5.
+
+## Alternatives rejected
+- **The matched row kept in the inbox's file,** not in the books: a second
+  place to keep in step, lost with the file, and unknown to other servers.
+- **A match as a record of its own,** beside the entry: every list and
+  report would join the two; an edit is what the books already carry.
+- **Moving the matched line first,** to keep the first-line rule: a
+  transfer has two.
+
+## Proof
+Each unit's tests are the UI's calls, on one server and across a restart,
+with revert checks for: a match that changes an amount, a row matched
+twice, a line given two rows, a matched line edited, a matched entry
+voided, an unmatch that leaves the link, a row not put back (unmatch,
+delete, a lost match), a booked entry answering differently than in
+0.11.0, a client or a typed line setting the keys.
