@@ -442,6 +442,13 @@ binary, on one machine (`docs/RELEASE.md`).
   the entry is deleted (`bankChanges`), and notes the restores it has handled
   beside the deletes (`returned`). Nothing to do. 0.10.0 reads the file as
   it is.
+- **Upgrade every server of a company before booking from a statement.**
+  An entry booked from one carries a `bankfile-` link, which 0.11.0 holds
+  to a bank entry's rules. A server still on 0.10.0 takes it for a plain
+  entry: it can void it there, or edit its date or bank line, and its
+  delete with `excludeFromInbox` isn't marked, so the row comes back to
+  wait. The books stay in step either way; what differs is what each
+  server lets a person do.
 - **A company's folder gains `statement-inbox.json`** once someone uploads
   a bank statement: the statements' rows waiting to be booked, the ignored
   ones, and what each upload held. It is that server's alone, readable by

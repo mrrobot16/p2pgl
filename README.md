@@ -744,7 +744,7 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 | `linkPrefix` | Only the entries with a link that starts with this, with or without its `^`; `plaid-` gives the bank feed's (each entry it books carries `^plaid-<transaction id>`). An empty prefix keeps every entry with a link | `linkPrefix: \"plaid-\"` |
 | `newestFirst` | Newest first (default: oldest first). Either way the order every node shares: date, then lamport, then txid, so an entry that reaches a node late takes its place. An edited entry keeps its first version's place within a day | `newestFirst: true` |
 | `includeCorrected` | Every record: old versions, deleted entries and the reversals too, each with `current: false` (*Edited and deleted entries*) | `includeCorrected: true` |
-| `fromBank` | Only the entries from the bank: those with a bank feed's link, whichever account they are on (since 0.11.0) | `fromBank: true` |
+| `fromBank` | Only the entries from the bank: those with a bank's link, a feed's (`plaid-…`) or a statement's (`bankfile-…`), whichever account they are on (since 0.11.0) | `fromBank: true` |
 | `limit` | Max results (default: 100) | `limit: 50` |
 | `offset` | Skip N results (for pagination) | `offset: 20` |
 
@@ -2262,6 +2262,25 @@ mutation { removeStatementUpload(id: "…") }
   that upload's. A row booked or ignored since stays as it is, and still
   counts against a later upload. The upload is listed no more, and can't
   be gone on with.
+- **Booking** (017 unit 5b): `classifyBankTransactions` takes a statement's
+  row as a bank feed's, to one account or split. The entry has the row's
+  ledger account as its first line, the bank's, with the row's amount, and
+  the link `bankfile-<transactionId>`. The row then leaves the inbox, and
+  isn't booked twice (`ALREADY_BOOKED`).
+- **The entry is the bank's,** as a bank feed's is, by that link: it is
+  among `journalPage(fromBank: true)`, its first line is the `bankLine`,
+  an edit keeps its date, link and bank line (`BANK_LINE_CHANGED`), and it
+  isn't voided (`NOT_VOIDABLE`). It needs no bank connected.
+- **Deleted, its row goes back to the inbox,** to be booked again, which
+  continues the entry; with `excludeFromInbox` it goes among the ignored.
+  `bankOutcome` says which: `IN_INBOX` or `EXCLUDED` on the server that
+  has the row, `WAITING_FOR_BANK_SERVER` on another, where nothing is put
+  back. The entry restored, its row leaves the inbox again. A row that
+  goes back after its upload was taken out has no `uploadId`.
+- **`source`** on `bankInbox` and `ignoredBankTransactions` gives one
+  kind's rows alone, `FILE` or `FEED`: with `ledgerAccount`, the page and
+  `total` of an account's statements. `waitingByAccount` counts both
+  kinds whatever `source` says.
 - **On the server it was sent to:** the rows are kept beside the books
   (`statement-inbox.json`), as the bank inbox is, and the company's other
   servers don't have them.
@@ -3279,9 +3298,10 @@ mutation { finishImport(id: "…") { alreadyExisted refusedTotal
   `firstDate` for one they lack), then send the file again. An account
   opened that way keeps nothing of the file's own later `open` of it, its
   currencies included: to keep them, move that line in the file instead.
-- **A bank feed's link is left off.** An entry in the file with a `plaid-`
-  link is imported without it, and `leftOut` counts the links left off the
-  file's entries under `plaid-link`. The entry is a plain one, edited,
+- **A bank's link is left off.** An entry in the file with a bank feed's
+  link (`plaid-…`) or a bank statement's (`bankfile-…`) is imported without
+  it, and `leftOut` counts the links left off the file's entries under
+  `bank-link`. The entry is a plain one, edited,
   voided, deleted and undone as any other, on a server whose banks don't
   map its account too. Its other links stay. One case to know: a company
   started over with its banks kept (`FETCH_AGAIN`) has its bank's history

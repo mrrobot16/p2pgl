@@ -259,8 +259,9 @@ impl MutationRoot {
     /// nothing is staged, the import is dropped, and `refused` lists the
     /// first 100, an entry's or a line's with its line in the whole file;
     /// `notOpen` then lists every account an entry is on before it is open.
-    /// A bank feed's `plaid-` link is left off an entry, and counted in
-    /// `leftOut` as `plaid-link`. A node's own file, which has corrections'
+    /// A bank's link (`plaid-…`, `bankfile-…`) is left off an entry, and
+    /// counted in `leftOut` as `bank-link`. A node's own file, which has
+    /// corrections'
     /// records, is refused: send the clean download. An entry the books
     /// already have is staged as skipped. At most 50,000 entries, and 50
     /// imports in the list. The same import finished again, or the same
@@ -756,8 +757,10 @@ impl MutationRoot {
     /// Book transactions waiting in the bank inbox (008), up to 200 a call:
     /// each one entry — the bank's mapped account with its amount, `account`
     /// balancing it — flag `*`, link `^plaid-<id>`, entered by you; it then
-    /// leaves the inbox. Each is booked or refused on its own (`ok`, `code`).
-    /// A write key.
+    /// leaves the inbox. A statement's row (017 unit 5b) is booked the same
+    /// way, to the ledger account it was uploaded for, with the link
+    /// `^bankfile-<id>`. Each is booked or refused on its own (`ok`,
+    /// `code`). A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn classify_bank_transactions(
         &self,

@@ -592,8 +592,8 @@
   },
   "IM-R45-a-bank-feeds-link-kept-on-an-imported-entry": {
     "file": "crates/ledger/src/service/importing.rs",
-    "old": "        .retain(|link| !link.starts_with(crate::corrections::BANK_LINK_PREFIX));",
-    "new": "        .retain(|link| true || !link.starts_with(crate::corrections::BANK_LINK_PREFIX));",
+    "old": "        .retain(|link| !crate::corrections::is_bank_link(link));",
+    "new": "        .retain(|link| true || !crate::corrections::is_bank_link(link));",
     "runs": [
       [
         "-p",
@@ -800,8 +800,8 @@
   },
   "IM-R60-ledger-account-ignored-by-the-inbox": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "            if of_the_account && of_the_ledger_account {",
-    "new": "            if of_the_account {",
+    "old": "            if of_the_account && of_the_ledger_account && of_the_source {",
+    "new": "            if of_the_account && of_the_source {",
     "runs": [
       [
         "-p",
@@ -1024,8 +1024,8 @@
   },
   "IM-R76-a-statements-rows-not-listed": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "    if item_identifier.is_none() {\n        let statements = statements_of(context).await?;",
-    "new": "    if false && item_identifier.is_none() {\n        let statements = statements_of(context).await?;",
+    "old": "    if item_identifier.is_none() {\n        let open = open_statements(context).await?;",
+    "new": "    if false && item_identifier.is_none() {\n        let open = open_statements(context).await?;",
     "runs": [
       [
         "-p",
@@ -1052,8 +1052,8 @@
   },
   "IM-R78-a-statements-rows-listed-for-a-bank": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "    if item_identifier.is_none() {\n        let statements = statements_of(context).await?;",
-    "new": "    if true || item_identifier.is_none() {\n        let statements = statements_of(context).await?;",
+    "old": "    if item_identifier.is_none() {\n        let open = open_statements(context).await?;",
+    "new": "    if true || item_identifier.is_none() {\n        let open = open_statements(context).await?;",
     "runs": [
       [
         "-p",
@@ -1313,6 +1313,269 @@
         "--bin",
         "gl-node",
         "a_bookkeeper_uploads_a_bank_statement"
+      ]
+    ]
+  },
+  "IM-R97-a-statements-entry-not-the-banks": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "    link.starts_with(BANK_LINK_PREFIX) || link.starts_with(STATEMENT_LINK_PREFIX)",
+    "new": "    link.starts_with(BANK_LINK_PREFIX) || false && link.starts_with(STATEMENT_LINK_PREFIX)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_statements_entry_is_the_banks_as_a_feeds_is"
+      ]
+    ]
+  },
+  "IM-R98-a-statements-link-changed-by-an-edit": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "    let mut links: Vec<&str> = links.filter(|link| is_bank_link(link)).collect();",
+    "new": "    let mut links: Vec<&str> = links.filter(|link| is_bank_link(link) && link.starts_with(\"plaid-\")).collect();",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_statements_entry_is_the_banks_as_a_feeds_is"
+      ]
+    ]
+  },
+  "IM-R99-a-statements-link-kept-by-an-import": {
+    "file": "crates/ledger/src/service/importing.rs",
+    "old": "        .retain(|link| !crate::corrections::is_bank_link(link));",
+    "new": "        .retain(|link| !link.starts_with(crate::corrections::BANK_LINK_PREFIX));",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_statements_entry_is_the_banks_as_a_feeds_is"
+      ]
+    ]
+  },
+  "IM-R100-a-statements-row-cant-be-booked": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    if !bookings.iter().any(asked) {\n        return Ok(bookings);",
+    "new": "    if true || !bookings.iter().any(asked) {\n        return Ok(bookings);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R101-a-statements-row-booked-with-a-bank-feeds-link": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let prefix = ledger::corrections::STATEMENT_LINK_PREFIX;\n    let held = super::plaid::held_by_link(ledger, prefix, \"\").await;",
+    "new": "    let prefix = ledger::corrections::BANK_LINK_PREFIX;\n    let held = super::plaid::held_by_link(ledger, prefix, \"\").await;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R102-a-deleted-entrys-row-not-put-back": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "                contents.waiting.insert(identifier, deleted.transaction);\n            }\n            contents.returned.extend(deleted.deletes);\n            put_back += 1;",
+    "new": "                let _ = (identifier, deleted.transaction);\n            }\n            contents.returned.extend(deleted.deletes);\n            put_back += 1;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R103-a-row-this-server-never-had-put-in-its-inbox": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            let Some(row) = row.filter(|_| !contents.holds(&identifier)) else {\n                contents.returned.extend(deleted.deletes);\n                continue;\n            };\n            deleted.transaction.ledger_account = Some(row.ledger_account.clone());\n            deleted.transaction.upload = row.uploads.first().cloned();",
+    "new": "            let row = row.filter(|_| !contents.holds(&identifier));\n            let account = row.map(|row| row.ledger_account.clone());\n            deleted.transaction.ledger_account = Some(account.unwrap_or(deleted.account.clone()));\n            deleted.transaction.upload = row.and_then(|row| row.uploads.first().cloned());",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R104-an-excluded-statement-row-put-back-to-wait": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            if deleted.excluded {\n                if contents.ignored.len() >= MAXIMUM_IGNORED {",
+    "new": "            if false && deleted.excluded {\n                if contents.ignored.len() >= MAXIMUM_IGNORED {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R105-source-ignored-by-the-inbox": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "            let of_the_source = source != Some(InboxSource::Feed);",
+    "new": "            let of_the_source = true || source != Some(InboxSource::Feed);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R106-the-counts-narrowed-to-the-source": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    if item_identifier.is_none() {\n        let open = open_statements(context).await?;",
+    "new": "    if item_identifier.is_none() && source != Some(InboxSource::Feed) {\n        let open = open_statements(context).await?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R107-source-ignored-by-the-ignored-list": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let of_the_source = source != Some(InboxSource::Feed);\n    if item_identifier.is_none() && account_identifier.is_none() && of_the_source {",
+    "new": "    let of_the_source = true || source != Some(InboxSource::Feed);\n    if item_identifier.is_none() && account_identifier.is_none() && of_the_source {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R108-a-statements-delete-not-told-where-its-row-went": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "            (true, excluded) if row.is_some() => {",
+    "new": "            (true, excluded) if false && row.is_some() => {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R109-a-statements-entry-refused-for-want-of-a-bank": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "            && statement_row.is_none()",
+    "new": "            && (true || statement_row.is_none())",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_entry_needs_no_bank"
+      ]
+    ]
+  },
+  "IM-R110-a-bank-feeds-rows-listed-for-the-statements": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "            let of_the_source = source != Some(InboxSource::File);",
+    "new": "            let of_the_source = true || source != Some(InboxSource::File);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_wait_beside_the_feeds"
+      ]
+    ]
+  },
+  "IM-R111-a-bank-feeds-ignored-rows-listed-for-the-statements": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                    && source != Some(InboxSource::File)",
+    "new": "                    && (true || source != Some(InboxSource::File))",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_statements_rows_wait_beside_the_feeds"
+      ]
+    ]
+  },
+  "IM-R112-a-restored-entrys-row-left-in-the-inbox": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "    inbox.update(|contents| {\n        take_out(contents, restored);\n        contents.returned.extend(found.settled);",
+    "new": "    inbox.update(|contents| {\n        drop(restored);\n        contents.returned.extend(found.settled);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R113-an-upload-taken-out-before-its-deleted-entrys-row-is-back": {
+    "file": "crates/gl-node/src/graphql/statements.rs",
+    "old": "    let mut open = open_statements(context).await?;\n    let removed = open",
+    "new": "    let statements = statements_of(context).await?;\n    let mut open = statements.open().await.map_err(store_failed)?;\n    let removed = open",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R114-an-excluded-row-said-here-on-a-server-that-never-had-it": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "                    (false, _) => BankOutcome::WaitingForBankServer,\n                    (true, true) => BankOutcome::Excluded,",
+    "new": "                    (_, true) => BankOutcome::Excluded,\n                    (false, _) => BankOutcome::WaitingForBankServer,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_books_a_statements_rows"
+      ]
+    ]
+  },
+  "IM-R115-a-call-that-booked-from-the-feed-answered-as-an-error": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let mut open = match open_statements(context).await {\n        Ok(open) => open,\n        Err(error) => {\n            tracing::warn!(error = %error.message, \"the statements' rows could not be opened to book from; a bank feed's rows were booked\");\n            return Ok(bookings);\n        }\n    };",
+    "new": "    let mut open = open_statements(context).await?;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_feeds_bookings_stand_when_the_statements_cant_be_opened"
       ]
     ]
   }

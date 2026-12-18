@@ -161,8 +161,8 @@
   },
   "VR-R13-never-taken-out": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "        take_out(contents, restored);\n",
-    "new": "        drop(restored);\n",
+    "old": "    let put_back = inbox.update(|contents| {\n        take_out(contents, restored);",
+    "new": "    let put_back = inbox.update(|contents| {\n        drop(restored);",
     "runs": [
       [
         "-p",

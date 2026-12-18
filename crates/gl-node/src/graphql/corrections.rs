@@ -47,10 +47,13 @@ pub enum BankOutcome {
     /// room, if it is full.
     InInbox,
     /// Among the bank inbox's ignored (`excludeFromInbox`), on the server
-    /// that holds the company's banks.
+    /// that holds the company's banks, or for an entry booked from a
+    /// statement the one that statement was sent to.
     Excluded,
     /// This server holds no bank: the one that does puts it back in its
-    /// inbox.
+    /// inbox. For an entry booked from a statement (017 unit 5b): this
+    /// server doesn't have its row; the one the statement was sent to puts
+    /// it back, if its upload is still there.
     WaitingForBankServer,
     /// The bank withdrew it after it was booked (`Transaction.bankChange`,
     /// unit 4b): it doesn't go back to the inbox.
@@ -333,6 +336,10 @@ pub(super) struct BankStanding {
     pub withdrawn: bool,
     /// It couldn't go back to the bank inbox: `BANK_NOT_CONNECTED`.
     pub not_connected: bool,
+    /// It was booked from a statement (017 unit 5b): the row's id. Such an
+    /// entry needs no bank connected: its row goes back among the
+    /// statements' rows of the server that has them.
+    pub statement_row: Option<String>,
 }
 
 /// Where the entry `item` deletes stands with this server's banks: `banks`
@@ -366,13 +373,23 @@ pub(super) fn bank_standing(
             account.is_some_and(|account| banks.is_some_and(|banks| banks.contains_key(account)));
         banks.is_some() && !mapped
     };
+    let statement_row = entry.and_then(|entry| {
+        let prefix = ledger::corrections::STATEMENT_LINK_PREFIX;
+        let mut rows = entry
+            .links
+            .iter()
+            .filter_map(|link| link.strip_prefix(prefix));
+        rows.next().map(str::to_owned)
+    });
     BankStanding {
         from_the_bank: bank_account.is_some(),
         withdrawn,
         not_connected: current
             && !item.exclude_from_inbox
             && !withdrawn
+            && statement_row.is_none()
             && bank_account.is_some_and(not_mapped),
+        statement_row,
     }
 }
 
@@ -459,40 +476,62 @@ pub(super) async fn delete_transactions(
         }));
     }
     let (plaid, banks) = mapped_bank_accounts(context).await?;
-    let (outcomes, from_the_bank, withdrawn) = change(context, None, None, |service, writer| {
-        let read_model = service.read_model();
-        // What the bank withdrew of the books' entries (unit 4b), read as
-        // late as can be.
-        let bank_changes = plaid.map(|plaid| plaid.bank_changes());
-        let mut refused = Vec::with_capacity(items.len());
-        let mut from_the_bank = Vec::with_capacity(items.len());
-        let mut withdrawn = Vec::with_capacity(items.len());
-        for item in &items {
-            let standing = bank_standing(read_model, banks.as_ref(), bank_changes.as_deref(), item);
-            from_the_bank.push(standing.from_the_bank);
-            withdrawn.push(standing.withdrawn);
-            refused.push(standing.not_connected);
+    let (outcomes, from_the_bank, withdrawn, rows) =
+        change(context, None, None, |service, writer| {
+            let read_model = service.read_model();
+            // What the bank withdrew of the books' entries (unit 4b), read as
+            // late as can be.
+            let bank_changes = plaid.map(|plaid| plaid.bank_changes());
+            let mut refused = Vec::with_capacity(items.len());
+            let mut from_the_bank = Vec::with_capacity(items.len());
+            let mut withdrawn = Vec::with_capacity(items.len());
+            let mut rows = Vec::with_capacity(items.len());
+            for item in &items {
+                let standing =
+                    bank_standing(read_model, banks.as_ref(), bank_changes.as_deref(), item);
+                from_the_bank.push(standing.from_the_bank);
+                withdrawn.push(standing.withdrawn);
+                refused.push(standing.not_connected);
+                rows.push(standing.statement_row);
+            }
+            let deletions: Vec<Deletion<'_>> = items
+                .iter()
+                .zip(&refused)
+                .filter(|(_, refused)| !**refused)
+                .map(|(item, _)| Deletion {
+                    identifier: item.transaction_identifier.0.as_str(),
+                    excluded_from_inbox: item.exclude_from_inbox,
+                })
+                .collect();
+            let mut staged = service
+                .delete_transactions_staged(&deletions, writer)
+                .into_iter();
+            let mut outcomes: Vec<Option<Result<String, ServiceError>>> = Vec::new();
+            for refused in refused {
+                outcomes.push(if refused { None } else { staged.next() });
+            }
+            let written = outcomes.iter().flatten().flatten().cloned().collect();
+            Ok(((outcomes, from_the_bank, withdrawn, rows), written))
+        })
+        .await?;
+    // 017 unit 5b: a deleted entry booked from a statement goes back among
+    // the statements' rows of the server that has them. Which of them this
+    // server now holds, waiting or ignored.
+    let deleted = outcomes.iter().zip(&rows);
+    let deleted = deleted.filter(|(outcome, _)| matches!(outcome, Some(Ok(_))));
+    let deleted: Vec<&String> = deleted.filter_map(|(_, row)| row.as_ref()).collect();
+    let mut back_here = std::collections::HashSet::new();
+    if !deleted.is_empty() {
+        match super::statements::open_statements(context).await {
+            Ok(open) => {
+                let held = |row: &&&String| open.inbox.contents().holds(row);
+                back_here.extend(deleted.iter().filter(held).map(|row| (*row).clone()));
+            }
+            Err(error) => {
+                tracing::warn!(error = %error.message, "the statements' rows could not be read after a delete");
+            }
         }
-        let deletions: Vec<Deletion<'_>> = items
-            .iter()
-            .zip(&refused)
-            .filter(|(_, refused)| !**refused)
-            .map(|(item, _)| Deletion {
-                identifier: item.transaction_identifier.0.as_str(),
-                excluded_from_inbox: item.exclude_from_inbox,
-            })
-            .collect();
-        let mut staged = service
-            .delete_transactions_staged(&deletions, writer)
-            .into_iter();
-        let mut outcomes: Vec<Option<Result<String, ServiceError>>> = Vec::new();
-        for refused in refused {
-            outcomes.push(if refused { None } else { staged.next() });
-        }
-        let written = outcomes.iter().flatten().flatten().cloned().collect();
-        Ok(((outcomes, from_the_bank, withdrawn), written))
-    })
-    .await?;
+    }
     let deleted_from_the_bank = outcomes
         .iter()
         .zip(&from_the_bank)
@@ -501,7 +540,8 @@ pub(super) async fn delete_transactions(
         super::bank_returns::put_back_deleted_now(plaid, super::plaid::ledger(context)?).await;
     }
     let deletions = items.iter().zip(outcomes).zip(from_the_bank).zip(withdrawn);
-    let deletions = deletions.map(|(((item, outcome), from_the_bank), withdrawn)| {
+    let deletions = deletions.zip(rows);
+    let deletions = deletions.map(|((((item, outcome), from_the_bank), withdrawn), row)| {
         let Some(outcome) = outcome else {
             return TransactionDeletion {
                 transaction_identifier: item.transaction_identifier.clone(),
@@ -518,6 +558,15 @@ pub(super) async fn delete_transactions(
         let bank_outcome = match (refusal.is_none() && from_the_bank, item.exclude_from_inbox) {
             (false, _) => None,
             (true, _) if withdrawn => Some(BankOutcome::RemovedByBank),
+            // A statement's: where its row is, if this server has it.
+            (true, excluded) if row.is_some() => {
+                let here = row.is_some_and(|row| back_here.contains(&row));
+                Some(match (here, excluded) {
+                    (false, _) => BankOutcome::WaitingForBankServer,
+                    (true, true) => BankOutcome::Excluded,
+                    (true, false) => BankOutcome::InInbox,
+                })
+            }
             (true, true) => Some(BankOutcome::Excluded),
             (true, false) if banks.is_some() => Some(BankOutcome::InInbox),
             (true, false) => Some(BankOutcome::WaitingForBankServer),

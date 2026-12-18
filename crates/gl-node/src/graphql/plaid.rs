@@ -777,9 +777,19 @@ pub(super) async fn held_imports(
     ledger: &SharedLedger,
     suspense: &str,
 ) -> HashMap<String, HeldImport> {
+    held_by_link(ledger, ledger::corrections::BANK_LINK_PREFIX, suspense).await
+}
+
+/// [`held_imports`] for the links that begin with `prefix`: a bank feed's,
+/// or a statement's (017 unit 5b).
+pub(super) async fn held_by_link(
+    ledger: &SharedLedger,
+    prefix: &str,
+    suspense: &str,
+) -> HashMap<String, HeldImport> {
     let ledger = ledger.read().await;
     let read_model = ledger.read_model();
-    let records = read_model.with_link_prefix(ledger::corrections::BANK_LINK_PREFIX);
+    let records = read_model.with_link_prefix(prefix);
     let mut held: HashMap<String, HeldImport> = HashMap::new();
     // The links a record in the books carries: any other is a deleted
     // entry's. The date and the amount are a version's: an edit keeps them,
@@ -789,7 +799,7 @@ pub(super) async fn held_imports(
         let transaction = &indexed.transaction;
         let counted = read_model.counts(&indexed.transaction_identifier);
         for link in &transaction.links {
-            if !link.starts_with(ledger::corrections::BANK_LINK_PREFIX) {
+            if !link.starts_with(prefix) {
                 continue;
             }
             if counted {

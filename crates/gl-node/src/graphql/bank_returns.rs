@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use ledger::corrections::{is_from_the_bank_feed, BANK_LINK_PREFIX, EXCLUDED_FROM_INBOX};
+use ledger::corrections::{BANK_LINK_PREFIX, EXCLUDED_FROM_INBOX};
 use ledger::read_model::{DeletedEntry, ReadModel};
 
 use super::SharedLedger;
@@ -106,9 +106,9 @@ pub(super) async fn put_back_deleted(
         let found = if no_deletes {
             Found::default()
         } else {
-            find(read_model, returned)
+            find(read_model, returned, BANK_LINK_PREFIX)
         };
-        (restored(read_model, returned), found)
+        (restored(read_model, returned, BANK_LINK_PREFIX), found)
     };
     if restored.is_empty() && found.settled.is_empty() && found.deleted.is_empty() {
         return Ok(0);
@@ -129,18 +129,95 @@ pub(super) async fn put_back_deleted(
     Ok(put_back.len())
 }
 
+/// Whether `entry` is the bank's by a link of the kind `prefix` begins: a
+/// bank feed's, or a statement's (017 unit 5b), each put back by its own
+/// inbox.
+fn of_the_kind(entry: &ledger::model::Transaction, prefix: &str) -> bool {
+    entry.links.iter().any(|link| link.starts_with(prefix))
+}
+
+/// The bank statements' side of [`put_back_deleted`] (017 unit 5b), into
+/// the statements' rows, which the caller holds: a deleted entry booked
+/// from a statement goes back among them, waiting, or ignored when its
+/// delete said to exclude it; a restored one leaves. Only a row this server
+/// remembers (`statement_rows`), with the upload that still has it, if one
+/// does: a row whose statement was sent to another server is that
+/// server's. How many went back.
+pub(super) async fn put_back_statements(
+    ledger: &SharedLedger,
+    inbox: &mut BankInbox,
+) -> Result<usize, crate::bank_inbox::InboxError> {
+    let prefix = ledger::corrections::STATEMENT_LINK_PREFIX;
+    let (restored, found) = {
+        let service = ledger.read().await;
+        let (read_model, returned) = (service.read_model(), &inbox.contents().returned);
+        (
+            restored(read_model, returned, prefix),
+            find(read_model, returned, prefix),
+        )
+    };
+    if restored.is_empty() && found.settled.is_empty() && found.deleted.is_empty() {
+        return Ok(0);
+    }
+    inbox.update(|contents| {
+        take_out(contents, restored);
+        contents.returned.extend(found.settled);
+        let mut put_back = 0;
+        for mut deleted in found.deleted {
+            let identifier = deleted.transaction.transaction_identifier.clone();
+            let mut rows = contents.statement_rows.iter();
+            let row = rows.find(|row| row.identifier == identifier);
+            // One this server never had, or holds already: its delete is
+            // handled, and nothing goes back.
+            let Some(row) = row.filter(|_| !contents.holds(&identifier)) else {
+                contents.returned.extend(deleted.deletes);
+                continue;
+            };
+            deleted.transaction.ledger_account = Some(row.ledger_account.clone());
+            deleted.transaction.upload = row.uploads.first().cloned();
+            // With no room it waits for some, as a bank feed's does: the
+            // delete is left for the next call, and the others go on.
+            if deleted.excluded {
+                if contents.ignored.len() >= MAXIMUM_IGNORED {
+                    continue;
+                }
+                let ignored = IgnoredTransaction {
+                    item_identifier: String::new(),
+                    at: deleted.at,
+                    by: deleted.by.unwrap_or_else(|| "operator".to_owned()),
+                    reason: Some(EXCLUDED_REASON.to_owned()),
+                    transaction: Some(deleted.transaction),
+                };
+                contents.ignored.insert(identifier, ignored);
+            } else {
+                if contents.waiting.len() >= MAXIMUM_WAITING {
+                    continue;
+                }
+                contents.waiting.insert(identifier, deleted.transaction);
+            }
+            contents.returned.extend(deleted.deletes);
+            put_back += 1;
+        }
+        put_back
+    })
+}
+
 /// The restores of entries from the bank feed that `returned` doesn't hold
 /// (016), each with its bank transaction's id. One deleted again since is
 /// taken out too: that delete, read from the same books, puts it back.
-fn restored(read_model: &ReadModel, returned: &BTreeSet<String>) -> Vec<(String, Option<String>)> {
+fn restored(
+    read_model: &ReadModel,
+    returned: &BTreeSet<String>,
+    prefix: &str,
+) -> Vec<(String, Option<String>)> {
     let restores = read_model.restores().filter(|version| {
-        is_from_the_bank_feed(&version.transaction)
+        of_the_kind(&version.transaction, prefix)
             && !returned.contains(&version.transaction_identifier)
     });
     restores
         .map(|version| {
             let links = version.transaction.links.iter();
-            let mut bank = links.filter_map(|link| link.strip_prefix(BANK_LINK_PREFIX));
+            let mut bank = links.filter_map(|link| link.strip_prefix(prefix));
             let identifier = version.transaction_identifier.clone();
             (identifier, bank.next().map(str::to_owned))
         })
@@ -163,7 +240,7 @@ fn take_out(contents: &mut InboxContents, restored: Vec<(String, Option<String>)
 /// by the version each deletes: put back, or settled when the entry is in the
 /// books again, the delete lost to another change, or another delete of the
 /// version was handled.
-fn find(read_model: &ReadModel, returned: &BTreeSet<String>) -> Found {
+fn find(read_model: &ReadModel, returned: &BTreeSet<String>, prefix: &str) -> Found {
     let mut handled = HashSet::new();
     let mut pending: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (reversal, version) in read_model.deletes() {
@@ -177,13 +254,13 @@ fn find(read_model: &ReadModel, returned: &BTreeSet<String>) -> Found {
     let mut found = Found::default();
     for (version, deletes) in pending {
         let record = read_model.transaction(version);
-        if !record.is_some_and(|record| is_from_the_bank_feed(&record.transaction)) {
+        if !record.is_some_and(|record| of_the_kind(&record.transaction, prefix)) {
             continue;
         }
         let deletes: Vec<String> = deletes.into_iter().map(str::to_owned).collect();
         let entry = read_model.deleted_entry(version);
         let entry = entry.filter(|entry| entry.change.from == version);
-        match entry.and_then(|entry| deleted(read_model, &entry, &fetched_at)) {
+        match entry.and_then(|entry| deleted(read_model, &entry, &fetched_at, prefix)) {
             Some(deleted) if !handled.contains(version) => {
                 found.deleted.push(Deleted { deletes, ..deleted });
             }
@@ -194,16 +271,16 @@ fn find(read_model: &ReadModel, returned: &BTreeSet<String>) -> Found {
 }
 
 /// What `entry` puts back, but for the deletes it handles.
-fn deleted(read_model: &ReadModel, entry: &DeletedEntry<'_>, fetched_at: &str) -> Option<Deleted> {
+fn deleted(
+    read_model: &ReadModel,
+    entry: &DeletedEntry<'_>,
+    fetched_at: &str,
+    prefix: &str,
+) -> Option<Deleted> {
     let version = &entry.version.transaction;
     let reversal = &read_model.transaction(entry.change.record)?.transaction;
-    let link = version
-        .links
-        .iter()
-        .find(|link| link.starts_with(BANK_LINK_PREFIX))?;
-    let identifier = link
-        .strip_prefix(BANK_LINK_PREFIX)
-        .filter(|rest| !rest.is_empty())?;
+    let link = version.links.iter().find(|link| link.starts_with(prefix))?;
+    let identifier = link.strip_prefix(prefix).filter(|rest| !rest.is_empty())?;
     let line = version.postings.first()?;
     let amount = line.amount.as_ref()?;
     let metadata = &reversal.metadata;
@@ -389,11 +466,15 @@ mod tests {
     fn two_deletes_of_one_version_put_it_back_once() {
         let (version, ours, theirs) = deleted_twice();
         let read_model = books(&[&version, &ours, &theirs]);
-        let found = find(&read_model, &BTreeSet::from([identifier(&ours)]));
+        let found = find(
+            &read_model,
+            &BTreeSet::from([identifier(&ours)]),
+            BANK_LINK_PREFIX,
+        );
         assert!(found.deleted.is_empty());
         assert_eq!(found.settled, [identifier(&theirs)]);
 
-        let found = find(&read_model, &BTreeSet::new());
+        let found = find(&read_model, &BTreeSet::new(), BANK_LINK_PREFIX);
         assert!(found.settled.is_empty());
         assert_eq!(found.deleted.len(), 1);
         let mut deletes = found.deleted[0].deletes.clone();
@@ -417,7 +498,7 @@ mod tests {
     fn a_full_inbox_leaves_the_delete_waiting() {
         let (version, ours, _) = deleted_twice();
         let read_model = books(&[&version, &ours]);
-        let found = find(&read_model, &BTreeSet::new());
+        let found = find(&read_model, &BTreeSet::new(), BANK_LINK_PREFIX);
         let template = found.deleted[0].transaction.clone();
         let mut contents = InboxContents::default();
         for index in 0..MAXIMUM_WAITING {
@@ -435,7 +516,7 @@ mod tests {
         let mark = (EXCLUDED_FROM_INBOX.to_owned(), "true".to_owned());
         excluded.metadata.extend([mark]);
         let read_model = books(&[&version, &excluded]);
-        let found = find(&read_model, &BTreeSet::new());
+        let found = find(&read_model, &BTreeSet::new(), BANK_LINK_PREFIX);
         let mut contents = InboxContents::default();
         for index in 0..MAXIMUM_IGNORED {
             let ignored = IgnoredTransaction {

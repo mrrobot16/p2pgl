@@ -12,7 +12,9 @@ use super::plaid::{ledger, refused};
 use super::scalars::{DateScalar, DecimalScalar};
 use super::types::name_of;
 use crate::bank_inbox::{InboxContents, InboxError};
-use crate::statement_inbox::{Refused, StatementRow, Statements, StatementsError, Uploading};
+use crate::statement_inbox::{
+    OpenStatements, Refused, StatementRow, Statements, StatementsError, Uploading,
+};
 
 /// The most rows one `uploadBankStatement` takes.
 const MAXIMUM_ROWS: usize = 5_000;
@@ -120,9 +122,24 @@ pub(super) fn store_failed(error: impl Into<StatementsError>) -> async_graphql::
 }
 
 /// The statement rows of the request's ledger.
-pub(super) async fn statements_of(context: &Context<'_>) -> Result<Statements> {
+async fn statements_of(context: &Context<'_>) -> Result<Statements> {
     let service = ledger(context)?.read().await;
     Ok(Statements::beside(service.file_path()))
+}
+
+/// The statements' rows, held, and as the books leave them: a deleted
+/// entry's row back among them, a restored one's gone (017 unit 5b). Every
+/// read or change of them begins here, so none sees them as they were
+/// before the books changed. A failure to put back is logged: the next
+/// call tries again.
+pub(super) async fn open_statements(context: &Context<'_>) -> Result<OpenStatements> {
+    let statements = statements_of(context).await?;
+    let mut open = statements.open().await.map_err(store_failed)?;
+    let put_back = super::bank_returns::put_back_statements(ledger(context)?, &mut open.inbox);
+    if let Err(error) = put_back.await {
+        tracing::warn!(%error, "deleted entries' statement rows not put back yet");
+    }
+    Ok(open)
 }
 
 fn invalid(message: String) -> async_graphql::Error {
@@ -194,7 +211,7 @@ pub(super) async fn upload_bank_statement(
         )));
     }
     let rows = rows_from(rows)?;
-    let statements = {
+    {
         let service = ledger(context)?.read().await;
         // An account open now, as a bank account is mapped to one: a row
         // dated before it opened is told so when it is booked.
@@ -205,8 +222,7 @@ pub(super) async fn upload_bank_statement(
                 account: ledger_account,
             }));
         }
-        Statements::beside(service.file_path())
-    };
+    }
     let by = entered_by(context);
     let at = now_in_utc();
     let fresh = crate::access_list::new_record_nonce();
@@ -219,7 +235,7 @@ pub(super) async fn upload_bank_statement(
         fresh: &fresh,
         part,
     };
-    let mut open = statements.open().await.map_err(store_failed)?;
+    let mut open = open_statements(context).await?;
     let taken = open.inbox.update(|contents| {
         crate::statement_inbox::take(
             contents,
@@ -252,8 +268,7 @@ pub(super) async fn remove_statement_upload(
     context: &Context<'_>,
     identifier: &str,
 ) -> Result<i32> {
-    let statements = statements_of(context).await?;
-    let mut open = statements.open().await.map_err(store_failed)?;
+    let mut open = open_statements(context).await?;
     let removed = open
         .inbox
         .update(|contents| crate::statement_inbox::remove(contents, identifier));
@@ -268,8 +283,7 @@ pub(super) async fn statement_uploads(
     context: &Context<'_>,
     ledger_account: Option<String>,
 ) -> Result<Vec<StatementUpload>> {
-    let statements = statements_of(context).await?;
-    let open = statements.open().await.map_err(store_failed)?;
+    let open = open_statements(context).await?;
     let contents = open.inbox.contents();
     let places = (0..contents.uploads.len()).rev();
     let uploads = places.map(|place| shown(contents, place));

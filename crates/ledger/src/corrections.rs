@@ -109,6 +109,15 @@ pub fn is_batch_identifier(value: &str) -> bool {
 /// How the link of an entry from the bank feed begins.
 pub const BANK_LINK_PREFIX: &str = "plaid-";
 
+/// How the link of an entry booked from a bank statement a person uploaded
+/// begins (017 unit 5b). Not `file-`: a link a person types could begin so.
+pub const STATEMENT_LINK_PREFIX: &str = "bankfile-";
+
+/// Whether `link` is a bank's: a feed's transaction or a statement's row.
+pub fn is_bank_link(link: &str) -> bool {
+    link.starts_with(BANK_LINK_PREFIX) || link.starts_with(STATEMENT_LINK_PREFIX)
+}
+
 /// How a key a client may write begins. An edit sets these and keeps the
 /// entry's other keys.
 pub const CLIENT_KEY_PREFIX: &str = "ui-";
@@ -131,13 +140,12 @@ pub const NODE_KEYS: [&str; 13] = [
     COPY,
 ];
 
-/// Whether `entry` is from the bank feed: it has a link that begins with
-/// [`BANK_LINK_PREFIX`].
+/// Whether `entry` is from the bank: it has a bank's link ([`is_bank_link`]),
+/// a feed's or, since 017 unit 5b, a statement's. One rule for both: what
+/// the bank says of it (its date, its first line) stays, it isn't voided,
+/// and deleted it goes back to the bank inbox.
 pub fn is_from_the_bank_feed(entry: &Transaction) -> bool {
-    entry
-        .links
-        .iter()
-        .any(|link| link.starts_with(BANK_LINK_PREFIX))
+    entry.links.iter().any(|link| is_bank_link(link))
 }
 
 /// Whether `entry` is voided (016): it says so ([`VOIDED`]) and every line is

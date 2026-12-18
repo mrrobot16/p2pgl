@@ -1320,8 +1320,8 @@
   },
   "CO-R95-excluded-put-back-waiting": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "        if deleted.excluded {\n",
-    "new": "        if false && deleted.excluded {\n",
+    "old": "        if deleted.excluded {\n            if contents.ignored.len() >= MAXIMUM_IGNORED {",
+    "new": "        if false && deleted.excluded {\n            if contents.ignored.len() >= MAXIMUM_IGNORED {",
     "runs": [
       [
         "-p",
@@ -1624,8 +1624,8 @@
   },
   "CO-R117-put-back-past-the-waiting-limit": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "            if contents.waiting.len() >= MAXIMUM_WAITING {",
-    "new": "            if false {",
+    "old": "        } else {\n            if contents.waiting.len() >= MAXIMUM_WAITING {",
+    "new": "        } else {\n            if false {",
     "runs": [
       [
         "-p",
@@ -1638,8 +1638,8 @@
   },
   "CO-R118-put-back-past-the-ignored-limit": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "            if contents.ignored.len() >= MAXIMUM_IGNORED {",
-    "new": "            if false {",
+    "old": "        if deleted.excluded {\n            if contents.ignored.len() >= MAXIMUM_IGNORED {",
+    "new": "        if deleted.excluded {\n            if false {",
     "runs": [
       [
         "-p",

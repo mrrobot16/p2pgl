@@ -49,8 +49,9 @@ const MAXIMUM_REFUSALS: usize = 100;
 /// takes.
 const MAXIMUM_NOT_OPEN: usize = 500;
 
-/// What `leftOut` calls the links of a bank feed left off a file's entries.
-const BANK_LINKS_LEFT_OUT: &str = "plaid-link";
+/// What `leftOut` calls the links of a bank, a feed's or a statement's,
+/// left off a file's entries.
+const BANK_LINKS_LEFT_OUT: &str = "bank-link";
 
 /// A Beancount file, which the node reads: its parts are text.
 const BEAN: &str = "bean";
@@ -122,7 +123,8 @@ pub struct StagedEntryPage {
 #[derive(SimpleObject, Debug, Clone, PartialEq, Eq)]
 pub struct LeftOut {
     /// The directive's word: `balance`, `price`, `note`, `close`, `option`, …;
-    /// or `plaid-link`: a bank feed's link left off an entry.
+    /// or `bank-link`: a bank's link left off an entry, a feed's
+    /// (`plaid-…`) or a statement's (`bankfile-…`).
     pub kind: String,
     pub count: i32,
 }

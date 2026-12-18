@@ -103,8 +103,8 @@
   },
   "BI-R17-a-booked-transaction-left-waiting": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "            for identifier in &leaving {\n                contents.waiting.remove(identifier);\n            }",
-    "new": "            for _id in &leaving {}",
+    "old": "        if let Err(error) = open.inbox.update(|contents| {\n            for identifier in &leaving {\n                contents.waiting.remove(identifier);\n            }",
+    "new": "        if let Err(error) = open.inbox.update(|_contents| {\n            for _id in &leaving {}",
     "runs": [["-p", "gl-node", "--bin", "gl-node", "classifying_books_one_entry_and_empties_its_slot"]]
   },
   "BI-R18-a-booking-not-remembered": {

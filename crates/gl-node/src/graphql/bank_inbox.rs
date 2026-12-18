@@ -17,7 +17,7 @@ use super::plaid::{
     BankSynchronizeNote, HeldImport,
 };
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
-use super::statements::{statements_of, store_failed, InboxSource};
+use super::statements::{open_statements, store_failed, InboxSource};
 use super::types::Amount;
 use super::SharedLedger;
 use crate::account_metadata::Clearing;
@@ -457,6 +457,7 @@ pub(super) async fn bank_inbox(
     item_identifier: Option<String>,
     account_identifier: Option<String>,
     ledger_account: Option<String>,
+    source: Option<InboxSource>,
     first: usize,
     offset: usize,
 ) -> Result<BankInboxPage> {
@@ -495,7 +496,8 @@ pub(super) async fn bank_inbox(
             let of_the_ledger_account = ledger_account
                 .as_ref()
                 .is_none_or(|wanted| mapped.get(&bank_account) == Some(&wanted.as_str()));
-            if of_the_account && of_the_ledger_account {
+            let of_the_source = source != Some(InboxSource::File);
+            if of_the_account && of_the_ledger_account && of_the_source {
                 waiting.push(transaction.clone());
             }
         }
@@ -516,8 +518,7 @@ pub(super) async fn bank_inbox(
     // A statement's rows (017 unit 5a), which any server may have. Each is
     // of a ledger account, so none is of a bank or of a bank's account.
     if item_identifier.is_none() {
-        let statements = statements_of(context).await?;
-        let open = statements.open().await.map_err(store_failed)?;
+        let open = open_statements(context).await?;
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for row in open.inbox.contents().waiting.values() {
             let Some(of) = row.ledger_account.as_deref() else {
@@ -525,7 +526,8 @@ pub(super) async fn bank_inbox(
             };
             *counts.entry(of).or_default() += 1;
             let wanted = ledger_account.as_deref().is_none_or(|wanted| wanted == of);
-            if account_identifier.is_none() && wanted {
+            let of_the_source = source != Some(InboxSource::Feed);
+            if account_identifier.is_none() && wanted && of_the_source {
                 waiting.push(row.clone());
             }
         }
@@ -673,6 +675,7 @@ pub(super) async fn ignored_bank_transactions(
     item_identifier: Option<String>,
     account_identifier: Option<String>,
     ledger_account: Option<String>,
+    source: Option<InboxSource>,
     first: usize,
     offset: usize,
 ) -> Result<IgnoredBankPage> {
@@ -714,6 +717,7 @@ pub(super) async fn ignored_bank_transactions(
                     .as_ref()
                     .is_none_or(|item| &ignored.item_identifier == item)
                     && of_the_accounts(ignored)
+                    && source != Some(InboxSource::File)
             })
             .map(|(identifier, ignored)| (identifier.clone(), ignored.clone()))
             .collect()
@@ -721,9 +725,9 @@ pub(super) async fn ignored_bank_transactions(
         Vec::new()
     };
     // A statement's ignored rows (017 unit 5a), as in `bank_inbox`.
-    if item_identifier.is_none() && account_identifier.is_none() {
-        let statements = statements_of(context).await?;
-        let open = statements.open().await.map_err(store_failed)?;
+    let of_the_source = source != Some(InboxSource::Feed);
+    if item_identifier.is_none() && account_identifier.is_none() && of_the_source {
+        let open = open_statements(context).await?;
         let rows = open.inbox.contents().ignored.iter();
         let wanted = rows.filter(|(_, ignored)| {
             let of = ignored.transaction.as_ref();
@@ -805,8 +809,7 @@ async fn among_the_statements(
     if !bookings.iter().any(asked) {
         return Ok(());
     }
-    let statements = statements_of(context).await?;
-    let mut open = statements.open().await.map_err(store_failed)?;
+    let mut open = open_statements(context).await?;
     let answers = open.inbox.update(|contents| {
         let places = (0..bookings.len()).filter(|place| asked(&bookings[*place]));
         let answered = places.filter_map(|place| Some((place, change(contents, place)?)));
@@ -1056,6 +1059,59 @@ pub(super) async fn classify_bank_transactions(
     context: &Context<'_>,
     items: Vec<ClassifyInput>,
 ) -> Result<Vec<BankBooking>> {
+    let mut bookings = classify_in_the_feed(context, items.clone()).await?;
+    // One the feed's inbox doesn't hold may be a statement's row (017 unit
+    // 5b): booked to the ledger account it was uploaded for, with the link
+    // of its own kind.
+    let asked = |booking: &BankBooking| booking.code.as_deref() == Some("NOT_IN_INBOX");
+    if !bookings.iter().any(asked) {
+        return Ok(bookings);
+    }
+    let ledger = ledger(context)?;
+    // The feed's rows are booked by now: a failure here must not hide them.
+    let mut open = match open_statements(context).await {
+        Ok(open) => open,
+        Err(error) => {
+            tracing::warn!(error = %error.message, "the statements' rows could not be opened to book from; a bank feed's rows were booked");
+            return Ok(bookings);
+        }
+    };
+    let prefix = ledger::corrections::STATEMENT_LINK_PREFIX;
+    let held = super::plaid::held_by_link(ledger, prefix, "").await;
+    let nothing_mapped = HashMap::new();
+    let mut leaving = Vec::new();
+    for (place, item) in items.into_iter().enumerate() {
+        if !asked(&bookings[place]) {
+            continue;
+        }
+        let from = BookedFrom {
+            inbox: &mut open.inbox,
+            mapping: &nothing_mapped,
+            held: &held,
+            leaving: &mut leaving,
+        };
+        bookings[place] = classify_one(context, ledger, from, item, prefix).await;
+    }
+    if !leaving.is_empty() {
+        let left = open.inbox.update(|contents| {
+            for identifier in &leaving {
+                contents.waiting.remove(identifier);
+            }
+        });
+        if let Err(error) = left {
+            // Booked all the same; the next call finds them in the books and
+            // drops them.
+            tracing::warn!(%error, booked = leaving.len(), "booked statement rows stay in the bank inbox for now");
+        }
+    }
+    Ok(bookings)
+}
+
+/// [`classify_bank_transactions`] among a bank feed's rows.
+async fn classify_in_the_feed(
+    context: &Context<'_>,
+    items: Vec<ClassifyInput>,
+) -> Result<Vec<BankBooking>> {
     too_many(items.len())?;
     let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() else {
         return Ok(none_waits(
@@ -1085,19 +1141,15 @@ pub(super) async fn classify_bank_transactions(
     let held = held_imports(ledger, plaid.suspense_account()).await;
     let mut leaving = Vec::new();
     let mut bookings = Vec::with_capacity(items.len());
+    let prefix = ledger::corrections::BANK_LINK_PREFIX;
     for item in items {
-        bookings.push(
-            classify_one(
-                context,
-                ledger,
-                &mut open.inbox,
-                &mapping,
-                &held,
-                &mut leaving,
-                item,
-            )
-            .await,
-        );
+        let from = BookedFrom {
+            inbox: &mut open.inbox,
+            mapping: &mapping,
+            held: &held,
+            leaving: &mut leaving,
+        };
+        bookings.push(classify_one(context, ledger, from, item, prefix).await);
     }
     if !leaving.is_empty() {
         if let Err(error) = open.inbox.update(|contents| {
@@ -1120,16 +1172,35 @@ pub(super) async fn classify_bank_transactions(
     Ok(bookings)
 }
 
+/// The inbox a row is booked from, and what goes with it: the ledger
+/// account each bank account is mapped to, what the books have of its kind
+/// of link, and the rows booked so far, which leave it.
+struct BookedFrom<'a> {
+    inbox: &'a mut crate::bank_inbox::BankInbox,
+    mapping: &'a HashMap<(String, String), String>,
+    held: &'a HashMap<String, HeldImport>,
+    leaving: &'a mut Vec<String>,
+}
+
+/// Book `item` from `inbox`: a bank feed's, whose rows' bank accounts
+/// `mapping` maps, or the statements' (017 unit 5b), whose rows say their
+/// ledger account. `held` is what the books have of its kind of link, which
+/// begins with `prefix`; a row booked is added to `leaving`.
 async fn classify_one(
     context: &Context<'_>,
     ledger: &SharedLedger,
-    inbox: &mut crate::bank_inbox::BankInbox,
-    mapping: &HashMap<(String, String), String>,
-    held: &HashMap<String, HeldImport>,
-    leaving: &mut Vec<String>,
+    from: BookedFrom<'_>,
     item: ClassifyInput,
+    prefix: &str,
 ) -> BankBooking {
+    let BookedFrom {
+        inbox,
+        mapping,
+        held,
+        leaving,
+    } = from;
     let identifier = item.transaction_identifier.as_str();
+    let link = format!("{prefix}{identifier}");
     let mut leave = |identifier: &str| {
         if !leaving.iter().any(|left| left == identifier) {
             leaving.push(identifier.to_owned());
@@ -1137,7 +1208,7 @@ async fn classify_one(
     };
     // Booked before this call read the books, or by it since; deleted since
     // (014 unit 4a), it is booked again.
-    let held_entry = held.get(&import_link(identifier));
+    let held_entry = held.get(&link);
     let deleted = held_entry.filter(|held| held.deleted);
     let in_books = (held_entry.is_some() && deleted.is_none()) || inbox.booked_lately(identifier);
     let Some(waiting) = inbox.contents().waiting.get(identifier).cloned() else {
@@ -1172,10 +1243,13 @@ async fn classify_one(
             "this transaction is booked already",
         );
     }
-    let Some(bank_account) = mapping.get(&(
+    // A statement's row is of the ledger account it was uploaded for; a
+    // bank feed's, of the one its bank account is mapped to now.
+    let mapped = mapping.get(&(
         waiting.item_identifier.clone(),
         waiting.account_identifier.clone(),
-    )) else {
+    ));
+    let Some(bank_account) = waiting.ledger_account.as_ref().or(mapped) else {
         return BankBooking::refused(
             identifier,
             "ACCOUNT_NOT_MAPPED",
@@ -1226,7 +1300,7 @@ async fn classify_one(
         payee: given(item.payee, waiting.payee),
         narration: given(item.narration, waiting.description),
         tags: Vec::new(),
-        links: vec![import_link(identifier)],
+        links: vec![link],
         postings,
     };
     // One account writes no metadata, as before; a split writes each line's.
@@ -3154,7 +3228,9 @@ mod tests {
     /// each, and one puts both back.
     ///
     /// Bug-catch: IM-R91 (a statement's rows not sorted among the feed's),
-    /// IM-R80 (a statement's row can't be ignored), IM-R81 (nor put back).
+    /// IM-R80 (a statement's row can't be ignored), IM-R81 (nor put back),
+    /// IM-R110 (a bank feed's rows listed for the statements), IM-R111 (a
+    /// bank feed's ignored rows listed for the statements).
     #[tokio::test]
     async fn a_statements_rows_wait_beside_the_feeds() {
         const CHECKING: &str = "Assets:Bank:Checking";
@@ -3204,6 +3280,15 @@ mod tests {
         assert_eq!(of_the_account["total"], 3);
         let of_the_bank = inbox(r#"(itemId: "item-1")"#).await;
         assert_eq!(of_the_bank["total"], 0);
+        // By source, with every count beside either.
+        for (source, rows) in [("(source: FEED)", 2), ("(source: FILE)", 1)] {
+            let page = inbox(source).await;
+            assert_eq!(
+                json!([page["total"], page["waitingByAccount"]]),
+                json!([rows, counts]),
+                "{source}"
+            );
+        }
         let item = format!(
             r#"{{ bankInbox(itemId: "{ITEM_IDENTIFIER}") {{ total waitingByAccount {{ waiting }} }} }}"#
         );
@@ -3232,6 +3317,12 @@ mod tests {
             body["data"]["ignoredBankTransactions"]["total"], 2,
             "{body}"
         );
+        let of_the_statements = "{ ignoredBankTransactions(source: FILE) { total } }";
+        let body = run(&fixture.schema, Role::Write, of_the_statements).await;
+        assert_eq!(
+            body["data"]["ignoredBankTransactions"]["total"], 1,
+            "{body}"
+        );
         let restore = format!(
             r#"mutation {{ restoreBankTransactions(transactionIds: ["t1", "{file_row}"]) {{ ok }} }}"#
         );
@@ -3239,6 +3330,67 @@ mod tests {
         let restored = json!([{ "ok": true }, { "ok": true }]);
         assert_eq!(body["data"]["restoreBankTransactions"], restored, "{body}");
         assert_eq!(inbox("").await["total"], 3);
+    }
+
+    /// 017 unit 5b, on a server with a bank connected: a statement's entry
+    /// needs no bank. Booked for an account no bank is mapped to, it is
+    /// deleted as any entry, and its row is back among the statements'
+    /// rows; a bank feed's entry on such an account is still refused.
+    ///
+    /// Bug-catch: IM-R109 (a statement's entry refused for want of a bank).
+    #[tokio::test]
+    async fn a_statements_entry_needs_no_bank() {
+        let fixture = waiting().await;
+        let upload = "mutation { uploadBankStatement(ledgerAccount: \"Expenses:Office\", \
+            name: \"cash.csv\", rows: [{ date: \"2026-11-02\", amount: \"-3.00\", \
+            currency: \"USD\", description: \"FEE\" }]) { id } }";
+        let body = run(&fixture.schema, Role::Write, upload).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let inbox = "{ bankInbox(source: FILE) { total transactions { transactionId } } }";
+        let body = run(&fixture.schema, Role::Write, inbox).await;
+        let row = body["data"]["bankInbox"]["transactions"][0]["transactionId"].clone();
+        let row = row.as_str().unwrap_or_else(|| panic!("{body}"));
+        let item = format!(r#"{{ transactionId: "{row}", account: "Assets:Bank:Checking" }}"#);
+        let body = run(&fixture.schema, Role::Write, &classify(&item)).await;
+        let booked = &body["data"]["classifyBankTransactions"][0];
+        assert_eq!(booked["ok"], true, "{body}");
+        let entry = booked["txid"].as_str().expect("a txid");
+        let delete = format!(
+            r#"mutation {{ deleteTransactions(items: [{{ txid: "{entry}" }}]) {{ ok code bankOutcome }} }}"#
+        );
+        let body = run(&fixture.schema, Role::Write, &delete).await;
+        let back = json!({ "ok": true, "code": null, "bankOutcome": "IN_INBOX" });
+        assert_eq!(body["data"]["deleteTransactions"][0], back, "{body}");
+        let body = run(&fixture.schema, Role::Write, inbox).await;
+        assert_eq!(body["data"]["bankInbox"]["total"], 1, "{body}");
+    }
+
+    /// 017 unit 5b: a bank feed's rows booked by a call stay answered as
+    /// booked when the statements' rows can't be opened for the rest of it
+    /// (here: the ledger is stopping). The rest is answered as the feed
+    /// answered it.
+    ///
+    /// Bug-catch: IM-R115 (a call that booked from the feed answered as an
+    /// error).
+    #[tokio::test]
+    async fn a_feeds_bookings_stand_when_the_statements_cant_be_opened() {
+        let fixture = waiting().await;
+        let statements = {
+            let service = fixture.ledger.read().await;
+            crate::statement_inbox::Statements::beside(service.file_path())
+        };
+        statements.close().await;
+        let items = r#"{ transactionId: "t1", account: "Expenses:Office" },
+            { transactionId: "nothing", account: "Expenses:Office" }"#;
+        let body = run(&fixture.schema, Role::Write, &classify(items)).await;
+        statements.reopen().await;
+        assert!(body["errors"].is_null(), "{body}");
+        let bookings = &body["data"]["classifyBankTransactions"];
+        assert_eq!(
+            json!([bookings[0]["ok"], bookings[1]["code"]]),
+            json!([true, "NOT_IN_INBOX"]),
+            "{body}"
+        );
     }
 
     // ── Splitting a bank transaction (011 unit 4b) ────────────────────────

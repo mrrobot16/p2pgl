@@ -56,6 +56,14 @@ commands), so `--binary` alone leaves the old command in place.
 
 ### Added
 
+- **Booking a bank statement's rows** (017 unit 5b):
+  `classifyBankTransactions` books a statement's row to its ledger
+  account, with the link `bankfile-<id>`; the entry is the bank's as a
+  feed's is (not voided, its bank line kept, among `fromBank`), and
+  deleted its row goes back to the inbox. `bankInbox` and
+  `ignoredBankTransactions` take `source` (`FEED`, `FILE`). An import
+  leaves a `bankfile-` link off as it does a `plaid-` one, counted in
+  `leftOut` as `bank-link`. README, *Bank statements*.
 - **Bank statements in the bank inbox** (017 unit 5a):
   `uploadBankStatement(ledgerAccount, name, rows, uploadId, part)` puts the rows
   the app read from a statement in the inbox, on a server with Plaid or

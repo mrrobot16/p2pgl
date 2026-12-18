@@ -569,7 +569,7 @@ async fn a_refused_file_names_its_accounts_and_a_bank_link_is_left_off() {
     let import = &staged["import"];
     assert_eq!(import["waiting"], 5, "{staged}");
     assert_eq!(import["accounts"], json!(["Expenses:Rent"]), "{staged}");
-    let links = json!([{ "kind": "plaid-link", "count": 1 }]);
+    let links = json!([{ "kind": "bank-link", "count": 1 }]);
     assert_eq!(import["leftOut"], links, "{staged}");
 
     // The bank's entry is shown and written without the bank's link.
@@ -702,7 +702,7 @@ async fn a_bookkeeper_imports_entries_the_web_application_read() {
     assert_eq!(import["source"], "quickbooks-journal", "{body}");
     let counts = |import: &Value| json!([import["waiting"], import["approved"], import["skipped"]]);
     assert_eq!(counts(import), json!([2, 0, 1]), "{body}");
-    let links = json!([{ "kind": "plaid-link", "count": 1 }]);
+    let links = json!([{ "kind": "bank-link", "count": 1 }]);
     assert_eq!(import["leftOut"], links, "{body}");
 
     let listed = "query($id: String!) { stagedImport(id: $id) { entries(state: WAITING) \

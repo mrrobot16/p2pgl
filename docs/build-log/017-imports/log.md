@@ -308,4 +308,72 @@ to commit. The commit hash is filled in once the maintainer has committed.
   - A call with no `part` sent twice is twice as many rows, where its rows
     have no bank id: nothing tells a retry from more payments alike.
 - **Also in this commit:** the hash of unit 4.
+- **Commit:** 3a22c57 (on 71b7fac)
+
+## 2026-12-17 — Unit 5b: booking a statement's rows
+
+- **What changed:** `classifyBankTransactions` books a statement's row to
+  the ledger account it was uploaded for, with the link
+  `bankfile-<row id>`. The books' one rule for an entry from the bank
+  takes either link (`corrections::is_bank_link`), so such an entry isn't
+  voided and keeps its date, link and bank line. Deleted, its row goes
+  back among the statements' rows of the server that has it; restored, it
+  leaves. `bankInbox` and `ignoredBankTransactions` take `source` (asked
+  by the UI). An import leaves either bank's link off, counted as
+  `bank-link` (it was `plaid-link`). Files:
+  `crates/ledger/src/corrections.rs`, `service/correcting.rs`,
+  `service/importing.rs`; `crates/gl-node/src/graphql/bank_inbox.rs`
+  (`classify_one` for either inbox), `bank_returns.rs`
+  (`put_back_statements`), `corrections.rs` (`bank_standing`), `plaid.rs`
+  (`held_by_link`), `query.rs`, `imports.rs`; README, CHANGELOG, the
+  schema.
+- **As built:**
+  - One booking function for both inboxes: the feed's rows find their
+    ledger account by the bank account's mapping, a statement's row says
+    its own; the link's beginning says which kind.
+  - A statement's entry needs no bank: the refusal `BANK_NOT_CONNECTED` is
+    for a bank feed's entry alone.
+  - Putting back is by the row's id, which the link holds: a row this
+    server remembers goes back, with its upload if one still has it; one
+    it never had is another server's, and its delete answers
+    `WAITING_FOR_BANK_SERVER`.
+  - Put back before every read or change of the statements' rows, as the
+    feed's are.
+- **Gate:** passed, 2,041 tests. The upgrade rehearsal from 0.10.0
+  (`shipped_binary`, `an_upgrade`) passed. One test was sharpened after
+  it (below): it, the 12 checks that run it, fmt and gl-node's clippy were
+  run again.
+- **Revert checks:** `imports.json`, IM-R97 to IM-R115, the 19 of this
+  unit, and IM-R45, IM-R60, IM-R76 and IM-R78, moved by it: 23 of 23 bite.
+  IM-R113 didn't at first: the test deleted its entry with
+  `deleteTransactions`, which puts the row back itself; it deletes in a
+  batch now, which leaves that to the next call. Moved too, and biting:
+  BI-R17 (`bank_inbox.json`), CO-R95, CO-R117 and CO-R118
+  (`corrections.json`), VR-R13 (`void_restore_batches.json`).
+- **Review:** an independent read found the rule right at each of its uses
+  (nothing that expects a Plaid id takes a statement's link, the two
+  put-backs keep apart, no deadlock, nothing booked twice), and these,
+  mended:
+  - A call that booked a bank feed's rows answered an error when the
+    statements' rows couldn't then be opened. It answers the feed's
+    bookings now (IM-R115).
+  - Rows were put back before the inbox's own calls only: an upload taken
+    out just after a delete missed the row about to come back. Every call
+    on the statements' rows puts back first (IM-R113).
+  - At the inbox's limits the whole put-back was refused. A row with no
+    room now waits for the next call, and the others go on.
+  - A delete with `excludeFromInbox` answered `EXCLUDED` on a server that
+    never had the row (IM-R114).
+  - No check undid the taking out of a restored entry's row (IM-R112).
+- **Known and left:**
+  - A company's server still on 0.10.0 takes a statement's entry for a
+    plain one: it can void it, or edit its bank line, and its delete with
+    `excludeFromInbox` isn't marked. The books stay in step. OPERATIONS
+    says to upgrade every server first.
+  - Nothing tests a put-back at the inbox's limits.
+  - Unit 4's log said this unit would open the old bank inbox of a server
+    that had Plaid and has it off. It doesn't: the statements' rows have a
+    file of their own, and that server's `bank-inbox.json` stays unread,
+    its rows not to be booked without the bank.
+- **Also in this commit:** the hash of unit 5a.
 - **Commit:**

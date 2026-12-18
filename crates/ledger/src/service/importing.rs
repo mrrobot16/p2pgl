@@ -53,13 +53,14 @@ pub fn correction_key_of(transaction: &Transaction) -> Option<&'static str> {
 }
 
 /// Take off `transaction` what an import doesn't bring: the keys only a node
-/// writes, on it and on its lines, and each link of a bank feed
-/// ([`crate::corrections::BANK_LINK_PREFIX`]); how many links that was.
+/// writes, on it and on its lines, and each link of a bank
+/// ([`crate::corrections::is_bank_link`]: a feed's or a statement's); how
+/// many links that was.
 ///
-/// With its link the entry would be a bank-feed entry in books whose bank
-/// inbox never had its transaction: where no bank maps its account it could
-/// be neither deleted nor voided, nor the batch that entered it undone.
-/// Without it the entry is a plain one, on every server.
+/// With its link the entry would be a bank's entry in books whose bank
+/// inbox never had its transaction: it couldn't be voided, and where no
+/// bank maps its account neither deleted, nor the batch that entered it
+/// undone. Without it the entry is a plain one, on every server.
 pub fn keep_what_an_import_brings(transaction: &mut Transaction) -> usize {
     let own = |metadata: &mut Metadata| {
         metadata.retain(|key, _| !crate::access_record::is_node_key(key));
@@ -71,7 +72,7 @@ pub fn keep_what_an_import_brings(transaction: &mut Transaction) -> usize {
     let links = transaction.links.len();
     transaction
         .links
-        .retain(|link| !link.starts_with(crate::corrections::BANK_LINK_PREFIX));
+        .retain(|link| !crate::corrections::is_bank_link(link));
     links - transaction.links.len()
 }
 

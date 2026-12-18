@@ -185,7 +185,8 @@ when an import makes it; a client's stays at 100.
   whose banks don't map its account it couldn't be deleted, voided, or its
   batch undone. The import leaves the link off, so the entry is a plain one
   on every server and every version, and counts the links left off in
-  `leftOut` under `plaid-link`. On a server new to the company the link
+  `leftOut` under `plaid-link` (`bank-link` since unit 5b, which leaves a
+  statement's link off too). On a server new to the company the link
   couldn't have matched the feed anyway: a bank connected again gives its
   transactions new ids. Rejected: keeping the link and marking the entry
   with a key of the node's (every bank rule would have to read it, and a
@@ -361,8 +362,11 @@ The sketch above stands but for what follows. Each part is a commit.
   (`corrections::is_from_the_bank_feed`) takes either link: not voidable,
   the bank line and the date kept on an edit, `bankLine`, `fromBank`,
   `excludeFromInbox`, `bankOutcome`. A deleted one goes back to Pending on
-  a server that has an upload for its account. An import leaves a
-  `bankfile-` link off as it does a `plaid-` one.
+  a server that has an upload for its account (as built: on the server
+  that remembers the row, whether an upload still has it or not). An
+  import leaves a `bankfile-` link off as it does a `plaid-` one.
+  `source` is an argument of `bankInbox` and `ignoredBankTransactions`
+  (asked by the UI).
 - **5c, the possible duplicate.** `possibleDuplicate` on a row of either
   source, worked out when the inbox is read: the same ledger account, date
   and amount as an entry in the books or another row waiting, with which.

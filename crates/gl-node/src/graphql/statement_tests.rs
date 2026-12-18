@@ -307,3 +307,241 @@ async fn a_bookkeeper_uploads_a_bank_statement() {
         }
     }
 }
+
+/// 017 unit 5b: a bookkeeper books a statement's rows. Each is booked to the
+/// ledger account the statement was uploaded for, the bank's line first,
+/// with the link of its own kind, to one account or split; booked, it
+/// leaves Pending, and isn't booked twice. The entry is the bank's: among
+/// the entries from the bank, not voided, its date kept. Deleted, its row
+/// is back in Pending, and booked again continues the entry; deleted with
+/// `excludeFromInbox` it is among the ignored; restored, it leaves them. An
+/// entry whose row this server doesn't have waits for the server that has
+/// it. `source` gives the statements' rows alone, or the feed's, with every
+/// account's count beside them.
+///
+/// Bug-catch: IM-R100 (a statement's row can't be booked), IM-R101 (booked
+/// with a bank feed's link), IM-R102 (a deleted entry's row not put back),
+/// IM-R103 (a row this server never had put in its inbox), IM-R104 (an
+/// excluded one put back to wait), IM-R105 (`source` ignored by the inbox),
+/// IM-R106 (the counts narrowed to the source), IM-R107 (`source` ignored
+/// by the ignored list), IM-R108 (a statement's delete not told where its
+/// row went), IM-R112 (a restored entry's row left in the inbox), IM-R113
+/// (an upload taken out before its deleted entry's row is back), IM-R114
+/// (an excluded row said to be here on a server that never had it).
+#[tokio::test]
+async fn a_bookkeeper_books_a_statements_rows() {
+    const BANK: &str = "Assets:Bank";
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in [BANK, "Expenses:Food", "Expenses:Fees"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let rows = json!([
+        row("2026-03-01", "-900.00", "RENT", None),
+        row("2026-03-03", "-4.50", "COFFEE", None),
+        row("2026-03-05", "-10.00", "FEE", None),
+    ]);
+    let body = send_as(
+        &node,
+        OPERATOR,
+        UPLOAD,
+        json!({ "account": BANK, "rows": rows }),
+    )
+    .await;
+    let march = body["data"]["uploadBankStatement"]["id"].clone();
+    assert!(march.is_string(), "{body}");
+    let inbox = async |variables: Value| {
+        let body = send_as(&node, OPERATOR, INBOX, variables).await;
+        assert!(body["errors"].is_null(), "{body}");
+        body["data"]["bankInbox"].clone()
+    };
+    let page = inbox(json!({})).await;
+    let waiting = |page: &Value, place: usize| {
+        let identifier = page["transactions"][place]["transactionId"].as_str();
+        identifier.expect("an id").to_owned()
+    };
+    let (rent, fee) = (waiting(&page, 0), waiting(&page, 2));
+
+    // To one account, to two, and one that isn't there.
+    let classify = "mutation($items: [ClassifyInput!]!) { classifyBankTransactions(items: $items) \
+        { transactionId ok txid code } }";
+    let split = json!([
+        { "account": "Expenses:Fees", "amount": "-6.00" },
+        { "account": "Expenses:Food", "amount": "-4.00" },
+    ]);
+    let items = json!({ "items": [
+        { "transactionId": rent, "account": "Expenses:Food" },
+        { "transactionId": fee, "lines": split },
+        { "transactionId": "nothing", "account": "Expenses:Food" },
+    ] });
+    let body = send_as(&node, OPERATOR, classify, items).await;
+    let booked = &body["data"]["classifyBankTransactions"];
+    let done: Vec<Value> = booked
+        .as_array()
+        .unwrap_or_else(|| panic!("{body}"))
+        .clone();
+    assert_eq!(
+        json!([done[0]["ok"], done[1]["ok"], done[2]["code"]]),
+        json!([true, true, "NOT_IN_INBOX"]),
+        "{body}"
+    );
+    let rent_entry = done[0]["txid"].clone();
+    assert_eq!(inbox(json!({})).await["total"], 1);
+    let entry = "query($txid: TxId!) { transaction(txid: $txid) { date flag narration links \
+        postings { account amount { number } bankLine } } }";
+    let body = send_as(&node, OPERATOR, entry, json!({ "txid": rent_entry })).await;
+    let as_booked = json!({ "date": "2026-03-01", "flag": "*", "narration": "RENT",
+        "links": [format!("bankfile-{rent}")], "postings": [
+            { "account": BANK, "amount": { "number": "-900.00" }, "bankLine": true },
+            { "account": "Expenses:Food", "amount": { "number": "900.00" }, "bankLine": false },
+        ] });
+    assert_eq!(body["data"]["transaction"], as_booked, "{body}");
+    let posted = "{ journalPage(fromBank: true) { total } }";
+    let body = send_as(&node, OPERATOR, posted, json!({})).await;
+    assert_eq!(body["data"]["journalPage"]["total"], 2, "{body}");
+
+    // Not twice; and the bank's, so not voided.
+    let again = json!({ "items": [{ "transactionId": rent, "account": "Expenses:Food" }] });
+    let body = send_as(&node, OPERATOR, classify, again.clone()).await;
+    let twice = &body["data"]["classifyBankTransactions"][0]["code"];
+    assert_eq!(twice, "ALREADY_BOOKED", "{body}");
+    let void = "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) { ok code } }";
+    let body = send_as(&node, OPERATOR, void, json!({ "txids": [rent_entry] })).await;
+    let refused = json!({ "ok": false, "code": "NOT_VOIDABLE" });
+    assert_eq!(body["data"]["voidTransactions"][0], refused, "{body}");
+
+    // Deleted: its row is back in Pending, as it was uploaded.
+    let delete = "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items) \
+        { ok code bankOutcome } }";
+    let deleted = async |identifier: &Value, exclude: bool| {
+        let items = json!({ "items": [{ "txid": identifier, "excludeFromInbox": exclude }] });
+        let body = send_as(&node, OPERATOR, delete, items).await;
+        body["data"]["deleteTransactions"][0].clone()
+    };
+    let back = json!({ "ok": true, "code": null, "bankOutcome": "IN_INBOX" });
+    assert_eq!(deleted(&rent_entry, false).await, back);
+    let page = inbox(json!({})).await;
+    assert_eq!(page["total"], 2, "{page}");
+    let returned = &page["transactions"][0];
+    assert_eq!(
+        json!([
+            returned["transactionId"],
+            returned["source"],
+            returned["uploadId"],
+            returned["ledgerAccount"],
+            returned["amount"]["number"]
+        ]),
+        json!([rent, "FILE", march, BANK, "-900.00"]),
+        "{page}"
+    );
+    // Booked again, then deleted and kept out of Pending.
+    let body = send_as(&node, OPERATOR, classify, again).await;
+    let rebooked = body["data"]["classifyBankTransactions"][0].clone();
+    assert_eq!(rebooked["ok"], true, "{body}");
+    let rent_entry = rebooked["txid"].clone();
+    let excluded = json!({ "ok": true, "code": null, "bankOutcome": "EXCLUDED" });
+    assert_eq!(deleted(&rent_entry, true).await, excluded);
+    let ignored = "{ ignoredBankTransactions { total transactions { transactionId \
+        transaction { source } } } }";
+    let body = send_as(&node, OPERATOR, ignored, json!({})).await;
+    let kept_out = json!({ "total": 1, "transactions": [{ "transactionId": rent,
+        "transaction": { "source": "FILE" } }] });
+    assert_eq!(body["data"]["ignoredBankTransactions"], kept_out, "{body}");
+    assert_eq!(inbox(json!({})).await["total"], 1);
+    // The entry restored: its row leaves the ignored.
+    let restore = "mutation($txids: [TxId!]!) { restoreTransactions(txids: $txids) { ok } }";
+    let body = send_as(&node, OPERATOR, restore, json!({ "txids": [rent_entry] })).await;
+    assert_eq!(body["data"]["restoreTransactions"][0]["ok"], true, "{body}");
+    let body = send_as(&node, OPERATOR, ignored, json!({})).await;
+    assert_eq!(
+        body["data"]["ignoredBankTransactions"]["total"], 0,
+        "{body}"
+    );
+    assert_eq!(inbox(json!({})).await["total"], 1);
+
+    // An entry with a statement's link whose row this server never had.
+    let append =
+        "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }";
+    let elsewhere = json!({ "input": { "date": "2026-03-07", "narration": "Elsewhere",
+        "links": ["bankfile-0123456789abcdef0123456789abcdef"], "postings": [
+            { "account": BANK, "amount": { "number": "-1.00", "currency": "USD" } },
+            { "account": "Expenses:Food" } ] } });
+    let body = send_as(&node, OPERATOR, append, elsewhere.clone()).await;
+    let other = body["data"]["appendTransaction"]["txid"].clone();
+    assert!(other.is_string(), "{body}");
+    let waits = json!({ "ok": true, "code": null, "bankOutcome": "WAITING_FOR_BANK_SERVER" });
+    assert_eq!(deleted(&other, false).await, waits);
+    assert_eq!(inbox(json!({})).await["total"], 1);
+    // Excluded or not, it is that server's to keep out: nothing is here.
+    let mut again = elsewhere.clone();
+    again["input"]["narration"] = json!("Elsewhere too");
+    again["input"]["links"] = json!(["bankfile-fedcba9876543210fedcba9876543210"]);
+    let body = send_as(&node, OPERATOR, append, again).await;
+    let other = body["data"]["appendTransaction"]["txid"].clone();
+    assert_eq!(deleted(&other, true).await, waits);
+
+    // A deleted entry's row is back before anything else is done with the
+    // statements' rows: an upload taken out right after takes it too.
+    let tea = json!([row("2026-03-09", "-2.00", "TEA", None)]);
+    let body = send_as(
+        &node,
+        OPERATOR,
+        UPLOAD,
+        json!({ "account": BANK, "rows": tea }),
+    )
+    .await;
+    let april = body["data"]["uploadBankStatement"]["id"].clone();
+    let page = inbox(json!({ "ledgerAccount": BANK })).await;
+    let tea_row = page["transactions"].as_array().expect("rows").iter();
+    let tea_row = tea_row.clone().find(|row| row["uploadId"] == april);
+    let tea_row = tea_row.expect("the tea")["transactionId"].clone();
+    let items = json!({ "items": [{ "transactionId": tea_row, "account": "Expenses:Food" }] });
+    let body = send_as(&node, OPERATOR, classify, items).await;
+    let tea_entry = body["data"]["classifyBankTransactions"][0]["txid"].clone();
+    assert!(tea_entry.is_string(), "{body}");
+    // Deleted in a batch, which leaves the row to the next call that
+    // opens the statements' rows.
+    let batch = "mutation($changes: [TransactionChange!]!) \
+        { changeTransactions(changes: $changes) { batch { id } refused { code } } }";
+    let changes = json!({ "changes": [{ "delete": { "txid": tea_entry } }] });
+    let body = send_as(&node, OPERATOR, batch, changes).await;
+    let made = &body["data"]["changeTransactions"];
+    assert!(made["batch"]["id"].is_string(), "{body}");
+    let remove = "mutation($id: String!) { removeStatementUpload(id: $id) }";
+    let body = send_as(&node, OPERATOR, remove, json!({ "id": april })).await;
+    assert_eq!(body["data"]["removeStatementUpload"], 1, "{body}");
+    assert_eq!(inbox(json!({})).await["total"], 1);
+
+    // By source: the statements' rows, or the feed's, with every count.
+    let counts = json!([{ "itemId": null, "accountId": null, "ledgerAccount": BANK,
+        "waiting": 1 }]);
+    let by_source = "query($source: InboxSource) { bankInbox(source: $source) \
+        { total waitingByAccount { itemId accountId ledgerAccount waiting } } \
+        ignoredBankTransactions(source: $source) { total } }";
+    for (source, rows, ignored) in [("FILE", 1, 0), ("FEED", 0, 0)] {
+        let body = send_as(&node, OPERATOR, by_source, json!({ "source": source })).await;
+        let page = &body["data"]["bankInbox"];
+        assert_eq!(
+            json!([page["total"], page["waitingByAccount"]]),
+            json!([rows, counts]),
+            "{source}: {body}"
+        );
+        let total = &body["data"]["ignoredBankTransactions"]["total"];
+        assert_eq!(*total, ignored, "{source}: {body}");
+    }
+    // The row that waits ignored: among the statements' ignored alone.
+    let coffee = waiting(&inbox(json!({})).await, 0);
+    let ignore = "mutation($id: String!) { ignoreBankTransactions(items: \
+        [{ transactionId: $id }]) { ok } }";
+    let body = send_as(&node, OPERATOR, ignore, json!({ "id": coffee })).await;
+    assert_eq!(
+        body["data"]["ignoreBankTransactions"][0]["ok"], true,
+        "{body}"
+    );
+    for (source, ignored) in [("FILE", 1), ("FEED", 0)] {
+        let body = send_as(&node, OPERATOR, by_source, json!({ "source": source })).await;
+        let total = &body["data"]["ignoredBankTransactions"]["total"];
+        assert_eq!(*total, ignored, "{source}: {body}");
+    }
+}

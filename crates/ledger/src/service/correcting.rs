@@ -6,10 +6,9 @@
 
 use super::*;
 use crate::corrections::{
-    is_batch_identifier, is_from_the_bank_feed, is_voided, reversal_of, ChangeKind,
-    BANK_LINK_PREFIX, BATCH, CLIENT_KEY_PREFIX, COPY, CORRECTED_AT, EDIT_ORDER,
-    EXCLUDED_FROM_INBOX, FOLLOWS, MAXIMUM_SETTLED, REPLACES, RESTORES, REVERSES, UNDOES_BATCH,
-    VOIDED,
+    is_bank_link, is_batch_identifier, is_from_the_bank_feed, is_voided, reversal_of, ChangeKind,
+    BATCH, CLIENT_KEY_PREFIX, COPY, CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS,
+    MAXIMUM_SETTLED, REPLACES, RESTORES, REVERSES, UNDOES_BATCH, VOIDED,
 };
 use crate::read_model::ExactAmount;
 use crate::weights::{resolve_elided, sum_weights};
@@ -1323,12 +1322,10 @@ fn is_same_entry(first: &Transaction, second: &Transaction) -> bool {
         && own_keys(&first.metadata).eq(own_keys(&second.metadata))
 }
 
-/// An entry's links from the bank feed, sorted.
+/// An entry's links from the bank, a feed's or a statement's, sorted.
 fn bank_links(entry: &Transaction) -> Vec<&str> {
     let links = entry.links.iter().map(String::as_str);
-    let mut links: Vec<&str> = links
-        .filter(|link| link.starts_with(BANK_LINK_PREFIX))
-        .collect();
+    let mut links: Vec<&str> = links.filter(|link| is_bank_link(link)).collect();
     links.sort_unstable();
     links
 }

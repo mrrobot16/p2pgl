@@ -441,9 +441,10 @@ impl QueryRoot {
     /// `bankChanged` (014 unit 4c), only the entries the bank changed or
     /// withdrew since they were booked, as `bankChange` says: none on a server
     /// without the company's banks. With `fromBank` (017 unit 4), only the
-    /// entries from the bank, on any server: those with a bank feed's link
-    /// (`plaid-…`), which the feed wrote, a person booked from the bank
-    /// inbox, or someone typed; the Posted list in one ordered page.
+    /// entries from the bank, on any server: those with a bank's link, a
+    /// feed's (`plaid-…`) or a statement's (`bankfile-…`, 017 unit 5b),
+    /// which the feed wrote, a person booked from the bank inbox, or
+    /// someone typed; the Posted list in one ordered page.
     ///
     /// Weighted by the page it returns, not as one flat scan (M-45); see
     /// [`journal_complexity`].
@@ -833,16 +834,21 @@ impl QueryRoot {
     /// bank account `accountId` when given (011 unit 2d), and of the bank
     /// accounts mapped to `ledgerAccount` now when given (017 unit 4);
     /// oldest first, `first` of them (at most 1000) from `offset`; with how
-    /// many wait in each account (`waitingByAccount`), whatever `accountId`
-    /// and `ledgerAccount`. Empty on a server that doesn't hold the
-    /// company's bank connections (`me.bankFeed`). A write key.
+    /// many wait in each account (`waitingByAccount`), whatever `accountId`,
+    /// `ledgerAccount` and `source`. With `source` (017 unit 5b), only a
+    /// bank feed's rows (`FEED`) or only the statements' (`FILE`): with
+    /// `ledgerAccount`, the page of an account's statements alone. No bank
+    /// feed's row on a server that doesn't hold the company's bank
+    /// connections (`me.bankFeed`). A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    #[allow(clippy::too_many_arguments)]
     async fn bank_inbox(
         &self,
         context: &Context<'_>,
         #[graphql(name = "itemId")] item_identifier: Option<String>,
         #[graphql(name = "accountId")] account_identifier: Option<String>,
         ledger_account: Option<String>,
+        source: Option<super::statements::InboxSource>,
         #[graphql(default = 200)] first: u32,
         #[graphql(default = 0)] offset: u32,
     ) -> async_graphql::Result<super::bank_inbox::BankInboxPage> {
@@ -851,6 +857,7 @@ impl QueryRoot {
             item_identifier,
             account_identifier,
             ledger_account,
+            source,
             first as usize,
             offset as usize,
         )
@@ -876,16 +883,19 @@ impl QueryRoot {
     /// account, and is listed only without it), and of the bank accounts
     /// mapped to `ledgerAccount` now when given (017 unit 4); the latest
     /// ignored first, `first` of them (at most 1000) from `offset`, each
-    /// with who ignored it, when and why, and the transaction as it waited.
-    /// Empty on a server that doesn't hold the company's bank connections.
-    /// A write key.
+    /// with who ignored it, when and why, and the transaction as it waited;
+    /// with `source` (017 unit 5b), only a bank feed's or only the
+    /// statements'. No bank feed's row on a server that doesn't hold the
+    /// company's bank connections. A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    #[allow(clippy::too_many_arguments)]
     async fn ignored_bank_transactions(
         &self,
         context: &Context<'_>,
         #[graphql(name = "itemId")] item_identifier: Option<String>,
         #[graphql(name = "accountId")] account_identifier: Option<String>,
         ledger_account: Option<String>,
+        source: Option<super::statements::InboxSource>,
         #[graphql(default = 200)] first: u32,
         #[graphql(default = 0)] offset: u32,
     ) -> async_graphql::Result<super::bank_inbox::IgnoredBankPage> {
@@ -894,6 +904,7 @@ impl QueryRoot {
             item_identifier,
             account_identifier,
             ledger_account,
+            source,
             first as usize,
             offset as usize,
         )

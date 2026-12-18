@@ -533,12 +533,15 @@ enum BankOutcome {
 	IN_INBOX
 	"""
 	Among the bank inbox's ignored (`excludeFromInbox`), on the server
-	that holds the company's banks.
+	that holds the company's banks, or for an entry booked from a
+	statement the one that statement was sent to.
 	"""
 	EXCLUDED
 	"""
 	This server holds no bank: the one that does puts it back in its
-	inbox.
+	inbox. For an entry booked from a statement (017 unit 5b): this
+	server doesn't have its row; the one the statement was sent to puts
+	it back, if its upload is still there.
 	"""
 	WAITING_FOR_BANK_SERVER
 	"""
@@ -1289,7 +1292,8 @@ How many directives of a kind an import left out.
 type LeftOut {
 	"""
 	The directive's word: `balance`, `price`, `note`, `close`, `option`, …;
-	or `plaid-link`: a bank feed's link left off an entry.
+	or `bank-link`: a bank's link left off an entry, a feed's
+	(`plaid-…`) or a statement's (`bankfile-…`).
 	"""
 	kind: String!
 	count: Int!
@@ -1571,8 +1575,9 @@ type MutationRoot {
 	nothing is staged, the import is dropped, and `refused` lists the
 	first 100, an entry's or a line's with its line in the whole file;
 	`notOpen` then lists every account an entry is on before it is open.
-	A bank feed's `plaid-` link is left off an entry, and counted in
-	`leftOut` as `plaid-link`. A node's own file, which has corrections'
+	A bank's link (`plaid-…`, `bankfile-…`) is left off an entry, and
+	counted in `leftOut` as `bank-link`. A node's own file, which has
+	corrections'
 	records, is refused: send the clean download. An entry the books
 	already have is staged as skipped. At most 50,000 entries, and 50
 	imports in the list. The same import finished again, or the same
@@ -1763,8 +1768,10 @@ type MutationRoot {
 	Book transactions waiting in the bank inbox (008), up to 200 a call:
 	each one entry — the bank's mapped account with its amount, `account`
 	balancing it — flag `*`, link `^plaid-<id>`, entered by you; it then
-	leaves the inbox. Each is booked or refused on its own (`ok`, `code`).
-	A write key.
+	leaves the inbox. A statement's row (017 unit 5b) is booked the same
+	way, to the ledger account it was uploaded for, with the link
+	`^bankfile-<id>`. Each is booked or refused on its own (`ok`,
+	`code`). A write key.
 	"""
 	classifyBankTransactions(items: [ClassifyInput!]!): [BankBooking!]!
 	"""
@@ -1984,9 +1991,10 @@ type QueryRoot {
 	`bankChanged` (014 unit 4c), only the entries the bank changed or
 	withdrew since they were booked, as `bankChange` says: none on a server
 	without the company's banks. With `fromBank` (017 unit 4), only the
-	entries from the bank, on any server: those with a bank feed's link
-	(`plaid-…`), which the feed wrote, a person booked from the bank
-	inbox, or someone typed; the Posted list in one ordered page.
+	entries from the bank, on any server: those with a bank's link, a
+	feed's (`plaid-…`) or a statement's (`bankfile-…`, 017 unit 5b),
+	which the feed wrote, a person booked from the bank inbox, or
+	someone typed; the Posted list in one ordered page.
 	
 	Weighted by the page it returns, not as one flat scan (M-45); see
 	[`journal_complexity`].
@@ -2116,11 +2124,14 @@ type QueryRoot {
 	bank account `accountId` when given (011 unit 2d), and of the bank
 	accounts mapped to `ledgerAccount` now when given (017 unit 4);
 	oldest first, `first` of them (at most 1000) from `offset`; with how
-	many wait in each account (`waitingByAccount`), whatever `accountId`
-	and `ledgerAccount`. Empty on a server that doesn't hold the
-	company's bank connections (`me.bankFeed`). A write key.
+	many wait in each account (`waitingByAccount`), whatever `accountId`,
+	`ledgerAccount` and `source`. With `source` (017 unit 5b), only a
+	bank feed's rows (`FEED`) or only the statements' (`FILE`): with
+	`ledgerAccount`, the page of an account's statements alone. No bank
+	feed's row on a server that doesn't hold the company's bank
+	connections (`me.bankFeed`). A write key.
 	"""
-	bankInbox(itemId: String, accountId: String, ledgerAccount: String, first: Int! = 200, offset: Int! = 0): BankInboxPage!
+	bankInbox(itemId: String, accountId: String, ledgerAccount: String, source: InboxSource, first: Int! = 200, offset: Int! = 0): BankInboxPage!
 	"""
 	The bank statements uploaded on this server (017 unit 5a), of
 	`ledgerAccount` or of every account, the latest first, each with who
@@ -2135,11 +2146,12 @@ type QueryRoot {
 	account, and is listed only without it), and of the bank accounts
 	mapped to `ledgerAccount` now when given (017 unit 4); the latest
 	ignored first, `first` of them (at most 1000) from `offset`, each
-	with who ignored it, when and why, and the transaction as it waited.
-	Empty on a server that doesn't hold the company's bank connections.
-	A write key.
+	with who ignored it, when and why, and the transaction as it waited;
+	with `source` (017 unit 5b), only a bank feed's or only the
+	statements'. No bank feed's row on a server that doesn't hold the
+	company's bank connections. A write key.
 	"""
-	ignoredBankTransactions(itemId: String, accountId: String, ledgerAccount: String, first: Int! = 200, offset: Int! = 0): IgnoredBankPage!
+	ignoredBankTransactions(itemId: String, accountId: String, ledgerAccount: String, source: InboxSource, first: Int! = 200, offset: Int! = 0): IgnoredBankPage!
 	"""
 	Verify DAG integrity and balance assertions (FR-5 AC1, §3.6).
 	

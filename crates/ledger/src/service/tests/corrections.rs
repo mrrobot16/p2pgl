@@ -2200,3 +2200,74 @@ fn an_entry_the_web_application_read_is_kept_only_if_it_reads_back_as_itself() {
     refused(&|input| input.links = vec!["invoice #paid".to_owned()]);
     refused(&|input| input.postings[0].account = "Assets:Cash ;x".to_owned());
 }
+
+/// 017 unit 5b: an entry booked from a bank statement is the bank's as one
+/// from the bank feed is, by its link. It isn't voided; an edit keeps its
+/// date, its link and its first line; a delete that excludes it from the
+/// inbox says so; deleted, it is posted again with its own link and no
+/// other. An import leaves either bank's link off, and keeps the entry's
+/// other links.
+///
+/// Bug-catch: IM-R97 (a statement's entry not the bank's), IM-R98 (a
+/// statement's link changed by an edit), IM-R99 (a statement's link kept
+/// by an import).
+#[test]
+fn a_statements_entry_is_the_banks_as_a_feeds_is() {
+    use crate::corrections::{is_bank_link, is_from_the_bank_feed, STATEMENT_LINK_PREFIX};
+    let (mut service, path) = setup_with_accounts();
+    let link = format!("{STATEMENT_LINK_PREFIX}0123456789abcdef0123456789abcdef");
+    let other = format!("{STATEMENT_LINK_PREFIX}fedcba9876543210fedcba9876543210");
+    let booked = appended(&mut service, bank_entry("Fee", &link));
+    assert!(is_from_the_bank_feed(&record(&service, &booked)));
+
+    let refused = void(&mut service, &[&booked]).remove(0);
+    assert!(
+        matches!(refused, Err(ServiceError::NotVoidable)),
+        "{refused:?}"
+    );
+    // An edit of the narration alone passes; of the link, it doesn't.
+    let renamed = edit(&mut service, &booked, bank_entry("Bank fee", &link));
+    let booked = renamed
+        .expect("an edit of its words")
+        .transaction_identifier;
+    let refused = edit(&mut service, &booked, bank_entry("Bank fee", &other));
+    assert!(
+        matches!(refused, Err(ServiceError::BankLineChanged)),
+        "{refused:?}"
+    );
+
+    let fits = &mut |_: &[Directive]| Ok(());
+    let deletion = Deletion {
+        identifier: &booked,
+        excluded_from_inbox: true,
+    };
+    let deleted = service.delete_transactions_staged(&[deletion], writer(fits));
+    let delete = deleted[0].as_ref().expect("deleted").clone();
+    service.persist_or_reload().expect("commits");
+    let excluded = record(&service, &delete).metadata;
+    assert_eq!(
+        excluded.get(EXCLUDED_FROM_INBOX).map(String::as_str),
+        Some("true")
+    );
+    let refused = post_again(&mut service, &booked, bank_entry("Again", &other));
+    assert!(
+        matches!(refused, Err(ServiceError::BankLineChanged)),
+        "{refused:?}"
+    );
+    post_again(&mut service, &booked, bank_entry("Again", &link)).expect("posted again");
+
+    // An import brings neither bank's link.
+    let mut from_a_file = record(&service, &booked);
+    from_a_file.links = vec![link.clone(), "invoice-7".to_owned(), "plaid-t1".to_owned()];
+    assert!(
+        from_a_file
+            .links
+            .iter()
+            .filter(|link| is_bank_link(link))
+            .count()
+            == 2
+    );
+    assert_eq!(keep_what_an_import_brings(&mut from_a_file), 2);
+    assert_eq!(from_a_file.links, ["invoice-7"]);
+    remove_ledger_and_journal(&path);
+}
