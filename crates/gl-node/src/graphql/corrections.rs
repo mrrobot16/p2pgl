@@ -53,7 +53,7 @@ pub enum BankOutcome {
     /// This server holds no bank: the one that does puts it back in its
     /// inbox. For an entry booked from a statement (017 unit 5b): this
     /// server doesn't have its row; the one the statement was sent to puts
-    /// it back, if its upload is still there.
+    /// it back, whether an upload still has it or not.
     WaitingForBankServer,
     /// The bank withdrew it after it was booked (`Transaction.bankChange`,
     /// unit 4b): it doesn't go back to the inbox.

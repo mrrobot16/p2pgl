@@ -1348,8 +1348,8 @@
   },
   "CO-R97-not-put-back-before-a-read": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "        let mut open = plaid.open_inbox().await.map_err(failed)?;\n        super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;\n        let mut counts",
-    "new": "        let mut open = plaid.open_inbox().await.map_err(failed)?;\n        let mut counts",
+    "old": "        let mut open = plaid.open_inbox().await.map_err(failed)?;\n        super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;\n        if with_duplicates {",
+    "new": "        let mut open = plaid.open_inbox().await.map_err(failed)?;\n        if with_duplicates {",
     "runs": [
       [
         "-p",

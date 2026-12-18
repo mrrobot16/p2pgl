@@ -28,6 +28,7 @@ pub mod inputs;
 pub mod me;
 pub mod mutation;
 pub mod plaid;
+mod possible_duplicates;
 #[cfg(test)]
 mod published_schema;
 pub mod query;

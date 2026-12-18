@@ -2281,6 +2281,22 @@ mutation { removeStatementUpload(id: "…") }
   kind's rows alone, `FILE` or `FEED`: with `ledgerAccount`, the page and
   `total` of an account's statements. `waitingByAccount` counts both
   kinds whatever `source` says.
+- **`possibleDuplicate`** (017 unit 5c) marks a waiting row, a bank feed's
+  or a statement's, that looks like something the company already has:
+  the same ledger account, date and amount. `txid` is an entry in the
+  books (entered by hand, brought by an import, or booked from the other
+  kind of row), `transactionId` another row waiting, of the other kind.
+  Null: nothing. Nothing is done to the row: a person looks, and books or
+  ignores it. Not marked: a row alike the bank's line of an entry booked
+  from its own kind, or alike another row of its own kind, which are as
+  many payments on that account (the bank feed gives each transaction
+  once, and a statement's sure duplicates were skipped when it was
+  uploaded). A transfer is marked: booked from one account's row to the
+  other account, it is the payment that account's own row is. Worked out
+  when `bankInbox` is read, in one pass over the books for the page asked
+  for, and only when asked. So a company that imports
+  its history and then connects its bank, or starts over keeping its
+  banks, is shown the payments it has, not given them twice.
 - **On the server it was sent to:** the rows are kept beside the books
   (`statement-inbox.json`), as the bank inbox is, and the company's other
   servers don't have them.
@@ -3307,7 +3323,9 @@ mutation { finishImport(id: "…") { alreadyExisted refusedTotal
   started over with its banks kept (`FETCH_AGAIN`) has its bank's history
   in the bank inbox again, and an import of the old books' download
   doesn't take those transactions off it, since the feed knows a booked
-  transaction by its link. Ignore them there, not book them a second time.
+  transaction by its link. Each such row is marked (`possibleDuplicate`,
+  *Bank statements*) with the imported entry it looks like: ignore it
+  there, not book it a second time.
 - **A node's own file is refused** (`INVALID_INPUT`, with the line): it has
   every old version and reversal as entries of their own, which entered as
   plain entries would be counted twice. Send the clean download

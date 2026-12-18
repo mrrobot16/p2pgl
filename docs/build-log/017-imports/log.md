@@ -376,4 +376,64 @@ to commit. The commit hash is filled in once the maintainer has committed.
     file of their own, and that server's `bank-inbox.json` stays unread,
     its rows not to be booked without the bank.
 - **Also in this commit:** the hash of unit 5a.
+- **Commit:** b7199e4 (on 3a22c57)
+
+## 2026-12-17 — Unit 5c: the possible duplicate
+
+- **What changed:** `InboxEntry.possibleDuplicate` marks a waiting row
+  that looks like an entry in the books, or like a row of the other kind
+  waiting: the same ledger account, date and amount (`plan.md`, *Unit 5,
+  in three*). Worked out when `bankInbox` is read, for the page asked for,
+  and only for a request that selects it. Files:
+  `crates/gl-node/src/graphql/possible_duplicates.rs` (new: the rule),
+  `bank_inbox.rs`; README, CHANGELOG, the schema.
+- **As built:**
+  - A row isn't marked for the bank's line (the first) of an entry booked
+    from a row of its own kind, nor for another row of its own kind: the
+    bank feed gives each transaction once, and a statement's rows alike
+    are as many payments (unit 5a). So two real payments alike on an
+    account aren't marked for each other. The other side of such an entry
+    does mark: a transfer booked from one account's row is the payment
+    the other account's row is.
+  - The books are read once for the page, over the days its rows span. A
+    deleted entry doesn't count; a voided one is at zero and matches
+    nothing, nor does a row at zero.
+  - Every row waiting counts for the other-kind rule, whatever the request
+    filters by.
+  - No count of them on an upload's answer, which the plan's sketch had:
+    the mark is on the rows, where a person meets it.
+- **Gate:** passed, 2,044 tests. The upgrade rehearsal from 0.10.0
+  (`shipped_binary`, `an_upgrade`) passed. While the unit was written, the
+  tests that connect a bank to the mock of Plaid failed in bursts, every
+  one of a run at its `connectBank` (`PLAID_UNREACHABLE`, a connection to
+  loopback not made in time), old tests with the new; run again they
+  passed, as they did in the gate. Not looked into.
+- **Revert checks:** `imports.json`, IM-R116 to IM-R129, the 11 of this
+  unit (no R118, R120 or R123), and IM-R56, IM-R76, IM-R78 and IM-R106,
+  moved by it: 15 of 15 bite. CO-R97 (`corrections.json`), moved too,
+  bites.
+- **Review:** an independent read found the rule's keys, dates and filters
+  right and the start-over case covered (a company started over with its
+  banks kept, its old books then imported: each fetched row is marked
+  with the imported entry), and these, mended:
+  - A transfer between two bank accounts wasn't marked: an entry with a
+    link of the row's own kind was passed over whole, the other account's
+    line with it. Only the entry's bank line is passed over now (IM-R125).
+  - The books were read once for each account on a page, twice over each
+    time, at the weight of one read. Once for the page now.
+  - A bank's page failed when the statements' rows couldn't be opened only
+    to compare with (IM-R129).
+  - Parts of the rule no test would have missed: an entry of the other
+    kind marking a row, a row at zero, one bank transaction alike another
+    (IM-R126 to IM-R128).
+- **Known and left:**
+  - "Only when asked" is not tested: nothing shows a caller whether the
+    books were read. `@skip` on the field doesn't spare the read.
+  - Two real payments alike, one booked by hand and one waiting, are
+    marked: the mark is for a person to judge.
+  - No test of another currency on its own check, nor of a bank account
+    mapped to nothing but through the page as a whole.
+- **Also in this commit:** the hash of unit 5b, and the schema's words on
+  `WAITING_FOR_BANK_SERVER`, which said a row goes back only if its upload
+  is still there (the UI session).
 - **Commit:**

@@ -744,8 +744,8 @@
   },
   "IM-R56-the-inbox-refused-without-plaid": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "    let plaid = context.data_opt::<Arc<crate::plaid::PlaidService>>();\n    let connections = match plaid {\n        Some(plaid) => plaid.connections().await.map_err(failed)?,\n        None => Vec::new(),\n    };\n    let mapped = mapped_accounts(&connections);\n    let feed = if let Some(plaid) = plaid {",
-    "new": "    let plaid = Some(service(context)?);\n    let connections = match plaid {\n        Some(plaid) => plaid.connections().await.map_err(failed)?,\n        None => Vec::new(),\n    };\n    let mapped = mapped_accounts(&connections);\n    let feed = if let Some(plaid) = plaid {",
+    "old": "    let plaid = context.data_opt::<Arc<crate::plaid::PlaidService>>();\n    let connections = match plaid {\n        Some(plaid) => plaid.connections().await.map_err(failed)?,\n        None => Vec::new(),\n    };\n    let mapped = mapped_accounts(&connections);\n    // 017 unit 5c:",
+    "new": "    let plaid = Some(service(context)?);\n    let connections = match plaid {\n        Some(plaid) => plaid.connections().await.map_err(failed)?,\n        None => Vec::new(),\n    };\n    let mapped = mapped_accounts(&connections);\n    // 017 unit 5c:",
     "runs": [
       [
         "-p",
@@ -1024,8 +1024,8 @@
   },
   "IM-R76-a-statements-rows-not-listed": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "    if item_identifier.is_none() {\n        let open = open_statements(context).await?;",
-    "new": "    if false && item_identifier.is_none() {\n        let open = open_statements(context).await?;",
+    "old": "    let listed = item_identifier.is_none();",
+    "new": "    let listed = false && item_identifier.is_none();",
     "runs": [
       [
         "-p",
@@ -1052,8 +1052,8 @@
   },
   "IM-R78-a-statements-rows-listed-for-a-bank": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "    if item_identifier.is_none() {\n        let open = open_statements(context).await?;",
-    "new": "    if true || item_identifier.is_none() {\n        let open = open_statements(context).await?;",
+    "old": "    let listed = item_identifier.is_none();",
+    "new": "    let listed = true || item_identifier.is_none();",
     "runs": [
       [
         "-p",
@@ -1441,8 +1441,8 @@
   },
   "IM-R106-the-counts-narrowed-to-the-source": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "    if item_identifier.is_none() {\n        let open = open_statements(context).await?;",
-    "new": "    if item_identifier.is_none() && source != Some(InboxSource::Feed) {\n        let open = open_statements(context).await?;",
+    "old": "    let listed = item_identifier.is_none();",
+    "new": "    let listed = item_identifier.is_none() && source != Some(InboxSource::Feed);",
     "runs": [
       [
         "-p",
@@ -1576,6 +1576,160 @@
         "--bin",
         "gl-node",
         "a_feeds_bookings_stand_when_the_statements_cant_be_opened"
+      ]
+    ]
+  },
+  "IM-R116-a-row-alike-an-entry-not-marked": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "        if entry.is_some() || other.is_some() {",
+    "new": "        if false && (entry.is_some() || other.is_some()) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_row_that_looks_like_an_entry_is_marked"
+      ]
+    ]
+  },
+  "IM-R117-a-row-marked-for-an-entry-booked-from-its-own-kind": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "                    if row.statement {\n                        !statement\n                    } else {\n                        !feed\n                    }",
+    "new": "                    let _ = (feed, statement);\n                    true",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_row_that_looks_like_an_entry_is_marked"
+      ]
+    ]
+  },
+  "IM-R119-a-deleted-entry-still-counted": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "            to: Some(to),\n            ..JournalFilter::default()",
+    "new": "            to: Some(to),\n            include_corrected: true,\n            ..JournalFilter::default()",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_row_that_looks_like_an_entry_is_marked"
+      ]
+    ]
+  },
+  "IM-R121-rows-of-the-two-kinds-alike-not-marked": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "            let other = others.find(|other| other.statement != row.statement);",
+    "new": "            let other = others.find(|other| false && other.statement != row.statement);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_same_payment_by_the_feed_and_by_a_statement_is_marked"
+      ]
+    ]
+  },
+  "IM-R122-two-rows-of-one-kind-marked-for-each-other": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "            let other = others.find(|other| other.statement != row.statement);",
+    "new": "            let other = others.find(|other| other.identifier != row.identifier);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_row_that_looks_like_an_entry_is_marked"
+      ]
+    ]
+  },
+  "IM-R124-a-banks-rows-not-compared-with-the-statements": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "    let statements = if listed || with_duplicates {",
+    "new": "    let statements = if listed {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_same_payment_by_the_feed_and_by_a_statement_is_marked"
+      ]
+    ]
+  },
+  "IM-R125-a-transfers-other-side-not-marked": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "                let bank_line = place == 0;",
+    "new": "                let bank_line = place == 0 || true;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transfers_other_side_is_marked_and_what_differs_is_not"
+      ]
+    ]
+  },
+  "IM-R126-a-row-at-zero-marked": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "    let page = page.iter().filter(|row| !row.amount.is_zero());",
+    "new": "    let page = page.iter().filter(|row| true || !row.amount.is_zero());",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transfers_other_side_is_marked_and_what_differs_is_not"
+      ]
+    ]
+  },
+  "IM-R127-an-entry-of-the-other-kind-not-counted": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "                    if row.statement {\n                        !statement\n                    } else {\n                        !feed\n                    }",
+    "new": "                    let _ = row.statement;\n                    !statement && !feed",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transfers_other_side_is_marked_and_what_differs_is_not"
+      ]
+    ]
+  },
+  "IM-R128-a-banks-transaction-marked-for-another-of-the-banks": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "                    if row.statement {\n                        !statement\n                    } else {\n                        !feed\n                    }",
+    "new": "                    let _ = (row.statement, feed, statement);\n                    true",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_same_payment_by_the_feed_and_by_a_statement_is_marked"
+      ]
+    ]
+  },
+  "IM-R129-a-banks-page-refused-when-the-statements-cant-be-opened": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "            Err(error) if listed => return Err(error),",
+    "new": "            Err(error) if true || listed => return Err(error),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_same_payment_by_the_feed_and_by_a_statement_is_marked"
       ]
     ]
   }

@@ -16,6 +16,7 @@ use super::plaid::{
     client_user_identifier, failed, held_imports, import_link, ledger, refused, service,
     BankSynchronizeNote, HeldImport,
 };
+use super::possible_duplicates::Waiting;
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 use super::statements::{open_statements, store_failed, InboxSource};
 use super::types::Amount;
@@ -67,6 +68,11 @@ pub struct InboxEntry {
     /// `FILE`: the upload it came with, `statementUploads { id }`.
     #[graphql(name = "uploadId")]
     pub upload_identifier: Option<String>,
+    /// What it looks like that the company already has (017 unit 5c), for a
+    /// row waiting in `bankInbox`; null: nothing, and for a row among the
+    /// ignored. Worked out when the inbox is read, only for a request that
+    /// asks.
+    pub possible_duplicate: Option<PossibleDuplicate>,
     /// The bank it is from: `connectedBanks { itemId }`. Null for a row
     /// that came from no bank connection (017 unit 4).
     #[graphql(name = "itemId")]
@@ -93,6 +99,26 @@ pub struct InboxEntry {
     pub category: Option<String>,
     /// When it was fetched (RFC 3339, UTC).
     pub fetched_at: String,
+}
+
+/// What a row waiting in the bank inbox looks like (017 unit 5c): the same
+/// ledger account, date and amount. It may be the same payment; a person
+/// decides, and nothing is done to the row. A sure duplicate never reaches
+/// the inbox.
+#[derive(SimpleObject, Debug, Clone, PartialEq, Eq)]
+pub struct PossibleDuplicate {
+    /// An entry in the books with a line on the row's ledger account, of
+    /// its amount, on its date: entered by hand, brought by an import,
+    /// booked from the other kind of row (a bank feed's for a statement's
+    /// row, a statement's for a bank feed's), or a transfer booked from
+    /// the other account's row. Not where that line is the bank's line of
+    /// an entry booked from a row of its own kind: those are as many
+    /// payments on the account.
+    #[graphql(name = "txid")]
+    pub entry_identifier: Option<TransactionIdentifier>,
+    /// Another row waiting, of the other kind, alike: its `transactionId`.
+    #[graphql(name = "transactionId")]
+    pub transaction_identifier: Option<String>,
 }
 
 /// A page of the inbox.
@@ -469,9 +495,28 @@ pub(super) async fn bank_inbox(
         None => Vec::new(),
     };
     let mapped = mapped_accounts(&connections);
+    // 017 unit 5c: what each row looks like is worked out only for a
+    // request that asks, from every row waiting, whatever was asked for.
+    let selected = context.look_ahead();
+    let with_duplicates = selected
+        .field("transactions")
+        .field("possibleDuplicate")
+        .exists();
+    let mut known: Vec<Waiting> = Vec::new();
     let feed = if let Some(plaid) = plaid {
         let mut open = plaid.open_inbox().await.map_err(failed)?;
         super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;
+        if with_duplicates {
+            for row in open.inbox.contents().waiting.values() {
+                let bank_account = (
+                    row.item_identifier.as_str(),
+                    row.account_identifier.as_str(),
+                );
+                if let Some(of) = mapped.get(&bank_account) {
+                    known.push(waiting_row(row, of, false));
+                }
+            }
+        }
         let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
         let mut waiting: Vec<InboxTransaction> = Vec::new();
         for transaction in open
@@ -517,13 +562,33 @@ pub(super) async fn bank_inbox(
     let (mut waiting, mut waiting_by_account) = feed;
     // A statement's rows (017 unit 5a), which any server may have. Each is
     // of a ledger account, so none is of a bank or of a bank's account.
-    if item_identifier.is_none() {
-        let open = open_statements(context).await?;
+    let listed = item_identifier.is_none();
+    // Asked for one bank's rows, the statements' are only looked at for
+    // what they are alike: if they can't be opened, the bank's page stands.
+    let statements = if listed || with_duplicates {
+        match open_statements(context).await {
+            Ok(open) => Some(open),
+            Err(error) if listed => return Err(error),
+            Err(error) => {
+                tracing::warn!(error = %error.message, "the statements' rows could not be opened to compare a bank's rows with");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(open) = statements {
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for row in open.inbox.contents().waiting.values() {
             let Some(of) = row.ledger_account.as_deref() else {
                 continue;
             };
+            if with_duplicates {
+                known.push(waiting_row(row, of, true));
+            }
+            if !listed {
+                continue;
+            }
             *counts.entry(of).or_default() += 1;
             let wanted = ledger_account.as_deref().is_none_or(|wanted| wanted == of);
             let of_the_source = source != Some(InboxSource::Feed);
@@ -562,18 +627,49 @@ pub(super) async fn bank_inbox(
         0
     };
     let total = waiting.len();
-    let transactions = waiting
-        .into_iter()
-        .skip(offset)
-        .take(first.min(MAXIMUM_PAGE))
-        .map(|transaction| inbox_entry(&connections, transaction))
-        .collect();
+    let page = waiting.into_iter().skip(offset);
+    let page: Vec<InboxTransaction> = page.take(first.min(MAXIMUM_PAGE)).collect();
+    let mut looks = if with_duplicates {
+        let on_page: std::collections::HashSet<&str> = page
+            .iter()
+            .map(|row| row.transaction_identifier.as_str())
+            .collect();
+        let rows = known.iter();
+        let rows = rows.filter(|row| on_page.contains(row.identifier.as_str()));
+        let rows: Vec<Waiting> = rows.cloned().collect();
+        let service = ledger(context)?.read().await;
+        super::possible_duplicates::looks_like(service.read_model(), &rows, &known)
+    } else {
+        HashMap::new()
+    };
+    let transactions = page.into_iter().map(|transaction| {
+        let mut entry = inbox_entry(&connections, transaction);
+        let looks = looks.remove(&entry.transaction_identifier);
+        entry.possible_duplicate = looks.map(|looks| PossibleDuplicate {
+            entry_identifier: looks.entry.map(TransactionIdentifier),
+            transaction_identifier: looks.row,
+        });
+        entry
+    });
+    let transactions = transactions.collect();
     Ok(BankInboxPage {
         total,
         transactions,
         waiting_by_account,
         bank_changed,
     })
+}
+
+/// `row`, of `ledger_account`, as the duplicate rule takes one (017 unit 5c).
+fn waiting_row(row: &InboxTransaction, ledger_account: &str, statement: bool) -> Waiting {
+    Waiting {
+        identifier: row.transaction_identifier.clone(),
+        statement,
+        ledger_account: ledger_account.to_owned(),
+        date: row.date,
+        amount: row.amount,
+        currency: row.currency.clone(),
+    }
 }
 
 /// `transaction` as the inbox shows it, with its bank's and account's names
@@ -586,6 +682,7 @@ fn inbox_entry(
     // bank.
     if transaction.ledger_account.is_some() {
         return InboxEntry {
+            possible_duplicate: None,
             source: InboxSource::File,
             upload_identifier: transaction.upload,
             institution_name: None,
@@ -615,6 +712,7 @@ fn inbox_entry(
             .find(|account| account.account_identifier == transaction.account_identifier)
     });
     InboxEntry {
+        possible_duplicate: None,
         source: InboxSource::Feed,
         upload_identifier: None,
         institution_name: bank.and_then(|bank| bank.institution_name.clone()),
@@ -3391,6 +3489,129 @@ mod tests {
             json!([true, "NOT_IN_INBOX"]),
             "{body}"
         );
+    }
+
+    /// 017 unit 5c, on a server with a bank connected: the same payment
+    /// come by the bank feed and by a statement waits twice, and each row is
+    /// marked with the other; asked for one bank's rows too. Once one is
+    /// booked, the other is marked with that entry.
+    ///
+    /// A bank's transaction alike another booked is another payment. A bank
+    /// account mapped to nothing has its rows compared with nothing. A
+    /// bank's page stands when the statements' rows can't be opened.
+    ///
+    /// Bug-catch: IM-R121 (rows of the two kinds alike not marked), IM-R124
+    /// (a bank's rows not compared with the statements'), IM-R128 (a bank's
+    /// transaction marked for another of the bank's), IM-R129 (a bank's
+    /// page refused when the statements' rows can't be opened).
+    #[tokio::test]
+    async fn the_same_payment_by_the_feed_and_by_a_statement_is_marked() {
+        const CHECKING: &str = "Assets:Bank:Checking";
+        let fixture = waiting().await;
+        // t1 is 12.34 out of the checking account on 2026-11-01.
+        let upload = format!(
+            "mutation {{ uploadBankStatement(ledgerAccount: \"{CHECKING}\", name: \"nov.csv\", \
+             rows: [{{ date: \"2026-11-01\", amount: \"-12.34\", currency: \"USD\", \
+             description: \"SHOP\" }}]) {{ added }} }}"
+        );
+        let body = run(&fixture.schema, Role::Write, &upload).await;
+        assert_eq!(body["data"]["uploadBankStatement"]["added"], 1, "{body}");
+        let inbox = |arguments: String| {
+            let schema = &fixture.schema;
+            async move {
+                let query = format!(
+                    "{{ bankInbox{arguments} {{ transactions {{ transactionId source \
+                     possibleDuplicate {{ txid transactionId }} }} }} }}"
+                );
+                let body = run(schema, Role::Write, &query).await;
+                assert!(body["errors"].is_null(), "{body}");
+                body["data"]["bankInbox"]["transactions"].clone()
+            }
+        };
+        let rows = inbox(String::new()).await;
+        let of = |source: &str| {
+            let rows = rows.as_array().expect("rows").iter();
+            let mut of_it = rows.filter(|row| row["source"] == source);
+            of_it.next().expect("a row").clone()
+        };
+        let (from_the_feed, from_the_file) = (of("FEED"), of("FILE"));
+        let file_row = from_the_file["transactionId"].as_str().expect("an id");
+        assert_eq!(from_the_feed["transactionId"], "t1", "{rows}");
+        let the_file = json!({ "txid": null, "transactionId": file_row });
+        assert_eq!(from_the_feed["possibleDuplicate"], the_file, "{rows}");
+        let the_feed = json!({ "txid": null, "transactionId": "t1" });
+        assert_eq!(from_the_file["possibleDuplicate"], the_feed, "{rows}");
+        // t4, 200.00 in, looks like nothing.
+        assert_eq!(rows[2]["possibleDuplicate"], Value::Null, "{rows}");
+        // One bank's rows: the statement's row isn't listed, and still
+        // counts.
+        let of_the_bank = inbox(format!(r#"(itemId: "{ITEM_IDENTIFIER}")"#)).await;
+        assert_eq!(
+            of_the_bank[0]["possibleDuplicate"], the_file,
+            "{of_the_bank}"
+        );
+
+        // A second transaction of the bank's alike t4, booked: t4 is
+        // another payment, and looks like nothing. Nor does a row of a bank
+        // account mapped to nothing.
+        let alike = format!(
+            "mutation {{ appendTransaction(input: {{ date: \"2026-11-03\", narration: \"In\", \
+             links: [\"plaid-another\"], postings: [\
+             {{ account: \"{CHECKING}\", amount: {{ number: \"200.00\", currency: \"USD\" }} }}, \
+             {{ account: \"Expenses:Office\" }}] }}) {{ txid }} }}"
+        );
+        let body = run(&fixture.schema, Role::Write, &alike).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let plaid = fixture.plaid.clone().expect("Plaid on");
+        let unmapped = |contents: &mut crate::bank_inbox::InboxContents| {
+            let row = InboxTransaction {
+                transaction_identifier: "t3".to_owned(),
+                account_identifier: "acc2".to_owned(),
+                ..contents.waiting["t1"].clone()
+            };
+            contents.waiting.insert("t3".to_owned(), row);
+        };
+        let mut open = plaid.open_inbox().await.expect("open");
+        open.inbox.update(unmapped).expect("written");
+        drop(open);
+        let rows = inbox(String::new()).await;
+        // By id: two rows of one day are in the order of their ids, and a
+        // statement's is the node's own making.
+        let looks: std::collections::BTreeMap<String, bool> = rows
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| {
+                let identifier = row["transactionId"].as_str().expect("an id");
+                (identifier.to_owned(), row["possibleDuplicate"].is_null())
+            })
+            .collect();
+        let neither = [("t1", false), ("t3", true), (file_row, false), ("t4", true)];
+        let neither = neither.map(|(identifier, nothing)| (identifier.to_owned(), nothing));
+        assert_eq!(looks, std::collections::BTreeMap::from(neither), "{rows}");
+        // The statements' rows can't be opened: a bank's page stands, its
+        // rows compared with the books alone.
+        let statements = {
+            let service = fixture.ledger.read().await;
+            crate::statement_inbox::Statements::beside(service.file_path())
+        };
+        statements.close().await;
+        let of_the_bank = inbox(format!(r#"(itemId: "{ITEM_IDENTIFIER}")"#)).await;
+        statements.reopen().await;
+        assert_eq!(
+            of_the_bank[0]["possibleDuplicate"],
+            Value::Null,
+            "{of_the_bank}"
+        );
+
+        // The statement's row booked: the feed's looks like that entry.
+        let item = format!(r#"{{ transactionId: "{file_row}", account: "Expenses:Office" }}"#);
+        let body = run(&fixture.schema, Role::Write, &classify(&item)).await;
+        let entry = body["data"]["classifyBankTransactions"][0]["txid"].clone();
+        assert!(entry.is_string(), "{body}");
+        let rows = inbox(String::new()).await;
+        let the_entry = json!({ "txid": entry, "transactionId": null });
+        assert_eq!(rows[0]["possibleDuplicate"], the_entry, "{rows}");
     }
 
     // ── Splitting a bank transaction (011 unit 4b) ────────────────────────

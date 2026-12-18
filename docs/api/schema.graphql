@@ -541,7 +541,7 @@ enum BankOutcome {
 	This server holds no bank: the one that does puts it back in its
 	inbox. For an entry booked from a statement (017 unit 5b): this
 	server doesn't have its row; the one the statement was sent to puts
-	it back, if its upload is still there.
+	it back, whether an upload still has it or not.
 	"""
 	WAITING_FOR_BANK_SERVER
 	"""
@@ -1166,6 +1166,13 @@ type InboxEntry {
 	`FILE`: the upload it came with, `statementUploads { id }`.
 	"""
 	uploadId: String
+	"""
+	What it looks like that the company already has (017 unit 5c), for a
+	row waiting in `bankInbox`; null: nothing, and for a row among the
+	ignored. Worked out when the inbox is read, only for a request that
+	asks.
+	"""
+	possibleDuplicate: PossibleDuplicate
 	"""
 	The bank it is from: `connectedBanks { itemId }`. Null for a row
 	that came from no bank connection (017 unit 4).
@@ -1882,6 +1889,29 @@ type PlaidLinkToken {
 	When Plaid stops accepting it (RFC 3339, from Plaid).
 	"""
 	expiration: String!
+}
+
+"""
+What a row waiting in the bank inbox looks like (017 unit 5c): the same
+ledger account, date and amount. It may be the same payment; a person
+decides, and nothing is done to the row. A sure duplicate never reaches
+the inbox.
+"""
+type PossibleDuplicate {
+	"""
+	An entry in the books with a line on the row's ledger account, of
+	its amount, on its date: entered by hand, brought by an import,
+	booked from the other kind of row (a bank feed's for a statement's
+	row, a statement's for a bank feed's), or a transfer booked from
+	the other account's row. Not where that line is the bank's line of
+	an entry booked from a row of its own kind: those are as many
+	payments on the account.
+	"""
+	txid: TxId
+	"""
+	Another row waiting, of the other kind, alike: its `transactionId`.
+	"""
+	transactionId: String
 }
 
 """

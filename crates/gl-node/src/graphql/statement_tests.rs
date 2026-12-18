@@ -545,3 +545,225 @@ async fn a_bookkeeper_books_a_statements_rows() {
         assert_eq!(*total, ignored, "{source}: {body}");
     }
 }
+
+/// 017 unit 5c: a row waiting that looks like an entry in the books is
+/// marked with it: the same ledger account, date and amount, however the
+/// amount is written. Not for another amount, date or account; not once the
+/// entry is deleted; and not for an entry booked from a row of its own
+/// kind, nor for another such row waiting: those are as many payments. A
+/// row among the ignored is marked with nothing.
+///
+/// Bug-catch: IM-R116 (a row alike an entry not marked), IM-R117 (a row
+/// marked for an entry booked from its own kind), IM-R119 (a deleted entry
+/// still counted), IM-R122 (two rows of one kind marked for each other).
+#[tokio::test]
+async fn a_row_that_looks_like_an_entry_is_marked() {
+    const BANK: &str = "Assets:Bank";
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in [BANK, "Assets:Savings", "Expenses:Food"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let append =
+        "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }";
+    let entered = async |date: &str, number: &str| {
+        let input = json!({ "date": date, "narration": "By hand", "postings": [
+            { "account": BANK, "amount": { "number": number, "currency": "USD" } },
+            { "account": "Expenses:Food" } ] });
+        let body = send_as(&node, OPERATOR, append, json!({ "input": input })).await;
+        let identifier = body["data"]["appendTransaction"]["txid"].clone();
+        assert!(identifier.is_string(), "{body}");
+        identifier
+    };
+    let rent_entry = entered("2026-03-01", "-900.00").await;
+    let fee_entry = entered("2026-03-05", "-10.0").await;
+    // Not alike: another amount, and another day.
+    entered("2026-03-03", "-4.00").await;
+    entered("2026-03-04", "-4.50").await;
+
+    let rows = json!([
+        row("2026-03-01", "-900.00", "RENT", None),
+        row("2026-03-03", "-4.50", "COFFEE", None),
+        row("2026-03-03", "-4.50", "COFFEE", None),
+        row("2026-03-05", "-10.00", "FEE", None),
+    ]);
+    let body = send_as(
+        &node,
+        OPERATOR,
+        UPLOAD,
+        json!({ "account": BANK, "rows": rows }),
+    )
+    .await;
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 4, "{body}");
+    // The same row for another account, which has no such entry.
+    let other = json!([row("2026-03-01", "-900.00", "RENT", None)]);
+    let sent = json!({ "account": "Assets:Savings", "rows": other });
+    let body = send_as(&node, OPERATOR, UPLOAD, sent).await;
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 1, "{body}");
+
+    let marked = "query($ledgerAccount: String) { bankInbox(ledgerAccount: $ledgerAccount) \
+        { transactions { transactionId description \
+        possibleDuplicate { txid transactionId } } } }";
+    let looks = async |ledger_account: &str| {
+        let sent = json!({ "ledgerAccount": ledger_account });
+        let body = send_as(&node, OPERATOR, marked, sent).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let rows = body["data"]["bankInbox"]["transactions"]
+            .as_array()
+            .cloned();
+        let rows = rows.unwrap_or_else(|| panic!("{body}")).into_iter();
+        let looks = rows.map(|row| json!([row["description"], row["possibleDuplicate"]]));
+        looks.collect::<Vec<Value>>()
+    };
+    let like = |entry: &Value| json!({ "txid": entry, "transactionId": null });
+    let of_the_bank = json!([
+        ["RENT", like(&rent_entry)],
+        ["COFFEE", null],
+        ["COFFEE", null],
+        ["FEE", like(&fee_entry)],
+    ]);
+    assert_eq!(json!(looks(BANK).await), of_the_bank);
+    assert_eq!(
+        json!(looks("Assets:Savings").await),
+        json!([["RENT", null]])
+    );
+
+    // One coffee booked from the statement: the other is a second payment,
+    // not that entry again.
+    let body = send_as(&node, OPERATOR, INBOX, json!({ "ledgerAccount": BANK })).await;
+    let coffee = body["data"]["bankInbox"]["transactions"][1]["transactionId"].clone();
+    let classify = "mutation($items: [ClassifyInput!]!) { classifyBankTransactions(items: $items) \
+        { ok } }";
+    let items = json!({ "items": [{ "transactionId": coffee, "account": "Expenses:Food" }] });
+    let body = send_as(&node, OPERATOR, classify, items).await;
+    assert_eq!(
+        body["data"]["classifyBankTransactions"][0]["ok"], true,
+        "{body}"
+    );
+    // The entry by hand deleted: the rent looks like nothing.
+    let delete = "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items) { ok } }";
+    let items = json!({ "items": [{ "txid": rent_entry }] });
+    let body = send_as(&node, OPERATOR, delete, items).await;
+    assert_eq!(body["data"]["deleteTransactions"][0]["ok"], true, "{body}");
+    let now = json!([["RENT", null], ["COFFEE", null], ["FEE", like(&fee_entry)]]);
+    assert_eq!(json!(looks(BANK).await), now);
+
+    // Ignored, a row is marked with nothing.
+    let body = send_as(&node, OPERATOR, INBOX, json!({ "ledgerAccount": BANK })).await;
+    let fee = body["data"]["bankInbox"]["transactions"][2]["transactionId"].clone();
+    let ignore = "mutation($id: String!) { ignoreBankTransactions(items: \
+        [{ transactionId: $id }]) { ok } }";
+    let body = send_as(&node, OPERATOR, ignore, json!({ "id": fee })).await;
+    assert_eq!(
+        body["data"]["ignoreBankTransactions"][0]["ok"], true,
+        "{body}"
+    );
+    let ignored = "{ ignoredBankTransactions { transactions { transaction \
+        { description possibleDuplicate { txid } } } } }";
+    let body = send_as(&node, OPERATOR, ignored, json!({})).await;
+    let kept = &body["data"]["ignoredBankTransactions"]["transactions"][0]["transaction"];
+    assert_eq!(
+        *kept,
+        json!({ "description": "FEE", "possibleDuplicate": null }),
+        "{body}"
+    );
+}
+
+/// 017 unit 5c: what else looks alike, and what doesn't. A transfer booked
+/// from one account's row is the payment the other account's row is: that
+/// row is marked with the entry. An entry from the bank feed marks a
+/// statement's row alike. A row at zero looks like nothing, a voided entry
+/// on its day too; nor does an entry of the amount in another currency.
+///
+/// Bug-catch: IM-R125 (a transfer's other side not marked), IM-R126 (a row
+/// at zero marked), IM-R127 (an entry of the other kind not counted).
+#[tokio::test]
+async fn a_transfers_other_side_is_marked_and_what_differs_is_not() {
+    const BANK: &str = "Assets:Bank";
+    const SAVINGS: &str = "Assets:Savings";
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in [BANK, SAVINGS, "Expenses:Food"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let append =
+        "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }";
+    let entered = async |date: &str, number: &str, links: Value| {
+        let input = json!({ "date": date, "narration": "By hand", "links": links,
+            "postings": [
+                { "account": BANK, "amount": { "number": number, "currency": "USD" } },
+                { "account": "Expenses:Food" } ] });
+        let body = send_as(&node, OPERATOR, append, json!({ "input": input })).await;
+        let identifier = body["data"]["appendTransaction"]["txid"].clone();
+        assert!(identifier.is_string(), "{body}");
+        identifier
+    };
+    let from_the_feed = entered("2026-03-11", "-70.00", json!(["plaid-x1"])).await;
+    let to_void = entered("2026-03-12", "-5.00", json!([])).await;
+    entered("2026-03-13", "-30.00", json!([])).await;
+    let void = "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) { ok } }";
+    let body = send_as(&node, OPERATOR, void, json!({ "txids": [to_void] })).await;
+    assert_eq!(body["data"]["voidTransactions"][0]["ok"], true, "{body}");
+
+    let mut in_euros = row("2026-03-13", "-30.00", "EUROS", None);
+    in_euros["currency"] = json!("EUR");
+    let rows = json!([
+        row("2026-03-10", "-500.00", "TO SAVINGS", None),
+        row("2026-03-11", "-70.00", "SHOP", None),
+        row("2026-03-12", "0.00", "NOTHING", None),
+        in_euros,
+    ]);
+    let body = send_as(
+        &node,
+        OPERATOR,
+        UPLOAD,
+        json!({ "account": BANK, "rows": rows }),
+    )
+    .await;
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 4, "{body}");
+    let other_side = json!([row("2026-03-10", "500.00", "FROM CHECKING", None)]);
+    let sent = json!({ "account": SAVINGS, "rows": other_side });
+    let body = send_as(&node, OPERATOR, UPLOAD, sent).await;
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 1, "{body}");
+
+    let marked = "query($ledgerAccount: String) { bankInbox(ledgerAccount: $ledgerAccount) \
+        { transactions { transactionId description possibleDuplicate { txid } } } }";
+    let looks = async |ledger_account: &str| {
+        let sent = json!({ "ledgerAccount": ledger_account });
+        let body = send_as(&node, OPERATOR, marked, sent).await;
+        assert!(body["errors"].is_null(), "{body}");
+        body["data"]["bankInbox"]["transactions"].clone()
+    };
+    let of_the_bank = looks(BANK).await;
+    let said: Vec<Value> = of_the_bank
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| json!([row["description"], row["possibleDuplicate"]]))
+        .collect();
+    let like = |entry: &Value| json!({ "txid": entry });
+    let expected = json!([
+        ["TO SAVINGS", null],
+        ["SHOP", like(&from_the_feed)],
+        ["NOTHING", null],
+        ["EUROS", null],
+    ]);
+    assert_eq!(json!(said), expected);
+
+    // The transfer booked from the bank's row: the savings' row is it.
+    let transfer = of_the_bank[0]["transactionId"].clone();
+    let classify = "mutation($items: [ClassifyInput!]!) { classifyBankTransactions(items: $items) \
+        { ok txid } }";
+    let items = json!({ "items": [{ "transactionId": transfer, "account": SAVINGS }] });
+    let body = send_as(&node, OPERATOR, classify, items).await;
+    let booked = body["data"]["classifyBankTransactions"][0].clone();
+    assert_eq!(booked["ok"], true, "{body}");
+    let of_savings = looks(SAVINGS).await;
+    assert_eq!(
+        of_savings[0]["possibleDuplicate"],
+        like(&booked["txid"]),
+        "{of_savings}"
+    );
+}
