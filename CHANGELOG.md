@@ -7,21 +7,45 @@ break compatibility.
 
 ## [Unreleased]
 
-## [0.11.0] — 2026-12-15
+## [0.11.0] — 2026-12-17
 
-A company's books can be started over. The books in use go into an archive,
-and the company starts again on empty ones, with the same people and keys. It
-can keep its accounts, and its bank connections with their history fetched
-again. Any archive can be put back, downloaded or deleted later. All of it
-works from the node endpoint and from the command line. Each entry now says
-when it was entered.
+This release adds three things to a company's books: starting them over,
+undoing what was done to them, and bringing entries in from files.
 
-**Status: pilot,** as 0.10.0. Everything is additive for clients.
+- **Starting over.** The books in use go into an archive and the company
+  starts again on empty ones, with the same people and keys. It can keep its
+  accounts, and its bank connections with their history fetched again. Any
+  archive can be put back, downloaded or deleted later, from the node
+  endpoint and from the command line.
+- **Restore, void, batches and undo.** A deleted entry can be restored. An
+  entry can be voided: it stays in the journal, at zero. Several changes can
+  be made as one batch, all or none, and a batch can be undone.
+- **Importing.** A Beancount file, or the entries an app read from a
+  QuickBooks Online export, are sent in parts and wait in a review list.
+  Nothing is in the books until a person approves them, and each approval
+  is a batch that can be undone. A chart of accounts can be opened in one
+  call.
+- **Bank statements without a bank connection.** The rows of a statement
+  are uploaded for a ledger account, on any server, and wait in the bank
+  inbox beside the bank feed's. They are booked, ignored and put back the
+  same way. A waiting row that looks like something the company already
+  has (same account, date and amount) is marked, not skipped.
+- **Also:** each entry says when it was entered, and a register row shows
+  its other lines.
+
+**Status: pilot,** as 0.10.0. Two changes are under *Breaking*, both in the
+bank inbox: five ids are now nullable, and a server without the company's
+bank connections answers an empty inbox where it refused. Everything else
+is additive for clients.
 
 **Upgrading:** from 0.10.0, `docs/OPERATIONS.md`, *To 0.11.0*. No config key
-changes, and a mesh can be upgraded one server at a time. Use `openledger
-upgrade --version 0.11.0`: the installer changes (the `openledger company`
-commands), so `--binary` alone leaves the old command in place.
+changes. Use `openledger upgrade --version 0.11.0`: the installer changes
+(the `openledger company` commands), so `--binary` alone leaves the old
+command in place. **Upgrade every server of a company before anyone
+restores or voids an entry, changes several as a batch, undoes a batch, or
+books a row from a statement:** 0.10.0 keeps the balances right, but shows a
+restore and a void as other things, lists no batch, and takes a statement's
+entry for a plain one.
 
 **Known limits.**
 
@@ -32,9 +56,24 @@ commands), so `--binary` alone leaves the old command in place.
   A restore brings back what their accounts were mapped to only for banks
   still connected.
 - **Archives stay on the server's disk,** and in its backups, until deleted.
+- **The review list and a statement's rows are on the server they were sent
+  to.** The company's other servers have the entries once they are approved
+  or booked, not the list or the rows. The same statement uploaded on two
+  servers waits on both; once one books a row, the other's is marked.
+- **An import does not remember what was deleted.** A file imported again
+  brings back entries deleted since. Undoing an approval, approving again
+  and then undoing that undo leaves the entry twice.
 - **An entry sent again to a server just restored from a backup,** before its
   peers have caught it up, is a second entry. Until 0.10.0 the same content
   from the same person there was one.
+- **Not yet:** matching a bank row to an entry already in the books,
+  reconciling an account, and closed periods.
+- **Measured** on one machine (10 cores): an import of 50,000 entries is
+  read and staged in about a second, and approved 2,000 entries at a time
+  in about 0.1 s each. Booking 200 statement rows in one call takes about
+  0.9 s. The books' 64 MiB held about 160,000 entries booked from
+  statements; 50,000 imported entries take 15 to 32 MiB of it and 0.5 to
+  0.7 GiB of memory.
 
 ### Breaking
 

@@ -582,4 +582,4 @@ to commit. The commit hash is filled in once the maintainer has committed.
   100,000 and 300,000 remembered rows. The books' 64 MiB ended the run at
   some 160,000 booked rows, so that is where the figures stop.
 - **Also in this commit:** the hash of unit 5c.
-- **Commit:**
+- **Commit:** 76edb17 (on 189f729), released as v0.11.0
