@@ -1905,7 +1905,10 @@ type PossibleDuplicate {
 	row, a statement's for a bank feed's), or a transfer booked from
 	the other account's row. Not where that line is the bank's line of
 	an entry booked from a row of its own kind: those are as many
-	payments on the account.
+	payments on the account. An entry booked from a statement's row
+	this server's statements don't have is named (017 unit 6): another
+	server of the company booked it, perhaps from the statement
+	uploaded here too, or this server no longer has the row.
 	"""
 	txid: TxId
 	"""

@@ -56,7 +56,11 @@ fn alike(row: &Waiting) -> Alike<'_> {
 /// (unit 5a), so two alike of one kind on one account are two payments. The
 /// other side of such an entry is another matter: a transfer booked from
 /// one account's row is the payment the other account's row is. One booked
-/// from the other kind is the same payment come twice. And a row of the
+/// from the other kind is the same payment come twice, and so is one booked
+/// from a statement's row that isn't among `remembered`, the rows this
+/// server's statements have (unit 6): another server of the company booked
+/// it, from a statement that may be the one uploaded here, or this server
+/// no longer has the row. And a row of the
 /// other kind among `waiting`, alike. A row at zero looks like nothing.
 ///
 /// The books are read once, whatever the page holds.
@@ -64,6 +68,7 @@ pub(super) fn looks_like(
     read_model: &ReadModel,
     page: &[Waiting],
     waiting: &[Waiting],
+    remembered: &HashSet<String>,
 ) -> HashMap<String, LooksLike> {
     let mut found: HashMap<String, LooksLike> = HashMap::new();
     let page = page.iter().filter(|row| !row.amount.is_zero());
@@ -94,7 +99,13 @@ pub(super) fn looks_like(
                     .iter()
                     .any(|link| link.starts_with(prefix))
             };
-            let kinds = (of(BANK_LINK_PREFIX), of(STATEMENT_LINK_PREFIX));
+            // An entry booked from a statement's row this server doesn't
+            // have is no row of its own: the payment a row here may be.
+            let of_a_row_here = transaction.links.iter().any(|link| {
+                let row = link.strip_prefix(STATEMENT_LINK_PREFIX);
+                row.is_some_and(|row| remembered.contains(row))
+            });
+            let kinds = (of(BANK_LINK_PREFIX), of_a_row_here);
             for (place, line) in transaction.postings.iter().enumerate() {
                 let Some(account) = accounts.get(line.account.as_str()) else {
                     continue;

@@ -454,7 +454,10 @@ binary, on one machine (`docs/RELEASE.md`).
   ones, and what each upload held. It is that server's alone, readable by
   the node's user only, and is in every backup of the data folder. Lost,
   the statements are uploaded again; a row booked before is then offered
-  again, so check it against the books. 0.10.0 leaves the file alone, and
+  again, marked as looking like its entry (`possibleDuplicate`): ignore
+  it. Restore it with the books, from the same backup: put beside older
+  books, a row booked since is neither in them nor waiting. 0.10.0 leaves
+  the file alone, and
   the rows are there again after the next upgrade. Starting a company over
   moves it into the archive with the books, as `bank-inbox.json`.
 - **A company's folder gains `imports/`** once someone sends a file to
@@ -1058,6 +1061,26 @@ with `scripts/measure_ledgers.sh`. One ledger of 120,000 entries boots in
 after 1,000 corrections. An edit or a delete takes about 33 ms there. A journal page, a register and a year's income
 statement each answer in 0.2 s or less (014 unit 5, `--edits 1000`).
 
+- **An import** (017, `cargo xtask measure-imports`, one build on one
+  machine, 10 cores): 50,000 entries are read and staged in 0.6 s (1 s for
+  a 29 MiB file), and the company's other requests wait that long at the
+  most (0.3 to 0.5 s measured). While it is read the node holds about
+  210 MiB more for a 4 MiB file and 350 MiB for a 29 MiB one. Approving
+  takes 0.1 s for each 2,000 entries, on books of 50,000 entries too, and
+  undoing 2,000 as much. Approved, the entries are the books' like any
+  others, and heavier in memory than typed ones, about 11 to 14 MiB per
+  1,000: 50,000 add 0.5 to 0.7 GiB while the node runs. They count toward
+  the books' 64 MiB too: 50,000 short entries are 15 MiB of it, 50,000 long
+  ones (600 characters each) half.
+- **Bank statements** (017): booking 200 rows in one call takes about 0.9 s
+  (each entry is written to disk on its own), 1 s once the books hold
+  150,000 such entries. The statements' file grows by about 200 bytes for
+  every row ever uploaded, 28 MiB at 150,000 rows, and with it an upload of
+  5,000 rows (0.1 s at first, 0.2 s then), a page of Pending and the list
+  of uploads (under 0.1 s each). The books fill first: at 64 MiB they held
+  some 160,000 entries booked from statements, in 1.8 GiB of memory, and
+  the next booking was refused (`RESOURCE_LIMIT_EXCEEDED`), its row left
+  waiting. The statements' own 64 MiB would be some 330,000 rows.
 - **Open files:** allow at least 4,096 (`ulimit -n`; systemd `LimitNOFILE`).
   A ledger with P2P uses about 5, and every HTTP connection one more.
 - **Boot:** the config file's ledger starts first, then the others in

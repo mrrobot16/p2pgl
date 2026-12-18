@@ -674,10 +674,14 @@ async fn a_row_that_looks_like_an_entry_is_marked() {
 /// from one account's row is the payment the other account's row is: that
 /// row is marked with the entry. An entry from the bank feed marks a
 /// statement's row alike. A row at zero looks like nothing, a voided entry
-/// on its day too; nor does an entry of the amount in another currency.
+/// on its day too; nor does an entry of the amount in another currency. An
+/// entry booked from a statement's row this server never had, on another
+/// server of the company, marks a row here (unit 6).
 ///
 /// Bug-catch: IM-R125 (a transfer's other side not marked), IM-R126 (a row
-/// at zero marked), IM-R127 (an entry of the other kind not counted).
+/// at zero marked), IM-R127 (an entry of the other kind not counted),
+/// IM-R130 (a statement's entry booked on another server not what a row
+/// here looks like).
 #[tokio::test]
 async fn a_transfers_other_side_is_marked_and_what_differs_is_not() {
     const BANK: &str = "Assets:Bank";
@@ -703,6 +707,7 @@ async fn a_transfers_other_side_is_marked_and_what_differs_is_not() {
     let from_the_feed = entered("2026-03-11", "-70.00", json!(["plaid-x1"])).await;
     let to_void = entered("2026-03-12", "-5.00", json!([])).await;
     entered("2026-03-13", "-30.00", json!([])).await;
+    let elsewhere = entered("2026-03-14", "-45.00", json!(["bankfile-elsewhere"])).await;
     let void = "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) { ok } }";
     let body = send_as(&node, OPERATOR, void, json!({ "txids": [to_void] })).await;
     assert_eq!(body["data"]["voidTransactions"][0]["ok"], true, "{body}");
@@ -714,6 +719,7 @@ async fn a_transfers_other_side_is_marked_and_what_differs_is_not() {
         row("2026-03-11", "-70.00", "SHOP", None),
         row("2026-03-12", "0.00", "NOTHING", None),
         in_euros,
+        row("2026-03-14", "-45.00", "ELSEWHERE", None),
     ]);
     let body = send_as(
         &node,
@@ -722,7 +728,7 @@ async fn a_transfers_other_side_is_marked_and_what_differs_is_not() {
         json!({ "account": BANK, "rows": rows }),
     )
     .await;
-    assert_eq!(body["data"]["uploadBankStatement"]["added"], 4, "{body}");
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 5, "{body}");
     let other_side = json!([row("2026-03-10", "500.00", "FROM CHECKING", None)]);
     let sent = json!({ "account": SAVINGS, "rows": other_side });
     let body = send_as(&node, OPERATOR, UPLOAD, sent).await;
@@ -749,6 +755,7 @@ async fn a_transfers_other_side_is_marked_and_what_differs_is_not() {
         ["SHOP", like(&from_the_feed)],
         ["NOTHING", null],
         ["EUROS", null],
+        ["ELSEWHERE", like(&elsewhere)],
     ]);
     assert_eq!(json!(said), expected);
 

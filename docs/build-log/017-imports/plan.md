@@ -372,6 +372,39 @@ The sketch above stands but for what follows. Each part is a commit.
   and amount as an entry in the books or another row waiting, with which.
   This is the part to ship with unit 2 (*To ship together*).
 
+### Unit 6: several servers, the upgrade, large files (2026-12-17)
+
+No new API. What units 1 to 5 built, shown where their own tests didn't go,
+and mended where it doesn't hold.
+
+- **Three servers of one company** (`shipped_binary`, the built binary over
+  loopback): a chart opened in one call on A is on B and C; a `.bean` file
+  imported and approved on B is in every server's books, its batch listed
+  alike, the review list on B alone; the same file sent to C stages with
+  every entry skipped; C undoes B's batch, the entries leave every server's
+  books and wait again on B. A statement uploaded on A and a row booked
+  there: the entry is on every server, held to a bank entry's rules on each
+  (no void on B); deleted on C, C says the row waits for its server, and A
+  has it back in Pending. The same statement uploaded on B: its row is
+  marked as looking like A's entry.
+- **The upgrade rehearsal** gains an import approved and a statement's row
+  booked on this release: 0.10.0 on those files keeps the books and leaves
+  `imports/` and `statement-inbox.json` alone; this release, back on them,
+  still has the list and the rows.
+- **Measured** (`cargo xtask measure-imports`, the release binary): an
+  import of 50,000 entries sent, finished and approved 2,000 at a time, and
+  one batch undone, with the node's memory at its peak; how long a small
+  read and a small write wait while `finishImport` and `approveImport` run;
+  the same on books that already hold 50,000 entries; a statement inbox
+  grown to 100,000 and to 300,000 remembered rows, an upload and
+  `statementUploads` timed at each. The numbers go in the log, and what
+  they say about the limits (the 2,000 an approval takes, the 50,000 an
+  import holds) in the README where it differs from what is written.
+- **Tests owed** by earlier units where they are cheap: the cut at 100
+  refusals, the 50,000 limit through the API.
+- **Not here:** `scripts/rehearse_join.sh` (two virtual machines, the
+  installer, the network): the maintainer's to run before the release.
+
 ## Order of work
 1. **New entries in a batch,** and their undo.
 2. **The review list, with `.bean` files:** staging, the list, approving,

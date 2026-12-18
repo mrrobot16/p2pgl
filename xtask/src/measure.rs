@@ -147,7 +147,7 @@ pub fn main(arguments: &[String]) -> ExitCode {
 // ── Small helpers ───────────────────────────────────────────────────────────
 
 /// `bytes` random bytes from the OS, hex.
-fn random_hexadecimal(bytes: usize) -> String {
+pub(crate) fn random_hexadecimal(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
     fs::File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut buffer))
@@ -167,7 +167,7 @@ fn work_directory(prefix: &str) -> Result<PathBuf, String> {
     Ok(directory)
 }
 
-fn free_stream_port() -> Result<u16, String> {
+pub(crate) fn free_stream_port() -> Result<u16, String> {
     TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .map(|address| address.port())
@@ -218,12 +218,12 @@ fn choose_ports_from(
     ports
 }
 
-fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+pub(crate) fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     fs::write(path, value.to_string()).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// One HTTP/1.1 exchange on loopback: `(status, body)`.
-fn http(
+pub(crate) fn http(
     port: u16,
     method: &str,
     path: &str,
@@ -326,7 +326,7 @@ fn answers(port: u16, path: &str, key: &str) -> bool {
     )
 }
 
-fn resident_kibibytes(process_identifier: u32) -> u64 {
+pub(crate) fn resident_kibibytes(process_identifier: u32) -> u64 {
     Command::new("ps")
         .args(["-o", "rss=", "-p", &process_identifier.to_string()])
         .output()
@@ -349,17 +349,22 @@ fn open_files(process_identifier: u32) -> usize {
 }
 
 /// A started gl-node: killed when dropped unless it already exited.
-struct Node {
-    child: Child,
+pub(crate) struct Node {
+    pub(crate) child: Child,
 }
 
 impl Node {
-    fn start(binary: &Path, home: &Path, key: &str) -> Result<Node, String> {
+    pub(crate) fn start(binary: &Path, home: &Path, key: &str) -> Result<Node, String> {
         Node::start_logging(binary, home, key, "node.log")
     }
 
     /// Started with its output in `log`, in `home`.
-    fn start_logging(binary: &Path, home: &Path, key: &str, log: &str) -> Result<Node, String> {
+    pub(crate) fn start_logging(
+        binary: &Path,
+        home: &Path,
+        key: &str,
+        log: &str,
+    ) -> Result<Node, String> {
         let log = fs::File::create(home.join(log)).map_err(|error| error.to_string())?;
         let child = Command::new(binary)
             .current_dir(home)
@@ -378,7 +383,7 @@ impl Node {
     }
 
     /// SIGTERM, then wait up to `limit`: the exit code.
-    fn stop(&mut self, limit: Duration) -> Result<i32, String> {
+    pub(crate) fn stop(&mut self, limit: Duration) -> Result<i32, String> {
         Command::new("kill")
             .args(["-TERM", &self.child.id().to_string()])
             .status()
@@ -420,7 +425,7 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 
 /// Wait until every path answers 200 (with `key`), the node still running.
 /// A failure names the node's `log`.
-fn wait_for(
+pub(crate) fn wait_for(
     node: &mut Node,
     port: u16,
     paths: &[String],
@@ -451,7 +456,7 @@ fn wait_for(
 
 /// Run `body` in a fresh work directory: removed on success, kept (and named)
 /// on failure.
-fn in_work_directory(
+pub(crate) fn in_work_directory(
     prefix: &str,
     body: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -469,7 +474,7 @@ fn in_work_directory(
 /// One simulated client per request (`X-Forwarded-For`, trusted from
 /// loopback): the GraphQL rate limit is per client, so one client writing to
 /// 100 ledgers would measure the limit, not the node.
-fn client(index: usize) -> String {
+pub(crate) fn client(index: usize) -> String {
     format!(
         "10.{}.{}.{}",
         index / 62_500,
@@ -502,7 +507,7 @@ fn path_of(name: &str, what: &str) -> String {
     }
 }
 
-fn book(entries: usize) -> String {
+pub(crate) fn book(entries: usize) -> String {
     let mut lines = vec![
         "2025-01-01 open Assets:Bank USD".to_owned(),
         "2025-01-01 open Expenses:Supplies USD".to_owned(),
@@ -708,7 +713,7 @@ const CORRECTION_CLIENTS: usize = 2_000_000;
 /// The reads a person makes most, on the config file's ledger, in seconds:
 /// a journal page, a register (newest first) and a year's income statement.
 /// Each simulated client from `first_client` on reads once.
-fn time_reads(port: u16, key: &str, first_client: usize) -> Result<[f64; 3], String> {
+pub(crate) fn time_reads(port: u16, key: &str, first_client: usize) -> Result<[f64; 3], String> {
     let queries = [
         "{ journalPage(limit: 100) { total entries { txid } } }",
         r#"{ register(account: "Assets:Bank", limit: 100) { account } }"#,
@@ -723,7 +728,7 @@ fn time_reads(port: u16, key: &str, first_client: usize) -> Result<[f64; 3], Str
     Ok(seconds)
 }
 
-fn read_fields(prefix: &str, seconds: [f64; 3]) -> Vec<(&'static str, Value)> {
+pub(crate) fn read_fields(prefix: &str, seconds: [f64; 3]) -> Vec<(&'static str, Value)> {
     let names: [&'static str; 3] = if prefix.is_empty() {
         ["journal_page_seconds", "register_seconds", "report_seconds"]
     } else {
@@ -794,20 +799,20 @@ fn correct(port: u16, key: &str, count: usize) -> Result<(usize, usize), String>
 }
 
 #[cfg(unix)]
-fn set_private(path: &Path) -> Result<(), String> {
+pub(crate) fn set_private(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())
 }
 
 #[cfg(not(unix))]
-fn set_private(_: &Path) -> Result<(), String> {
+pub(crate) fn set_private(_: &Path) -> Result<(), String> {
     Ok(())
 }
 
 /// A JSON object the way Python's `json.dumps` writes one — fields in the
 /// order given, `", "` and `": "` between them — so a result line reads as it
 /// did before 004.
-fn python_json(fields: &[(&str, Value)]) -> String {
+pub(crate) fn python_json(fields: &[(&str, Value)]) -> String {
     let parts: Vec<(String, Value)> = fields
         .iter()
         .map(|(key, value)| ((*key).to_owned(), value.clone()))
@@ -848,11 +853,11 @@ fn python_value(value: &Value) -> String {
     }
 }
 
-fn round(duration: Duration) -> f64 {
+pub(crate) fn round(duration: Duration) -> f64 {
     (duration.as_secs_f64() * 100.0).round() / 100.0
 }
 
-fn mebibytes(kibibytes: u64) -> f64 {
+pub(crate) fn mebibytes(kibibytes: u64) -> f64 {
     (kibibytes as f64 / 1024.0 * 10.0).round() / 10.0
 }
 

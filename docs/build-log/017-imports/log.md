@@ -436,4 +436,150 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Also in this commit:** the hash of unit 5b, and the schema's words on
   `WAITING_FOR_BANK_SERVER`, which said a row goes back only if its upload
   is still there (the UI session).
+- **Commit:** 189f729 (on b7199e4)
+
+## 2026-12-17 — Unit 6: several servers, the upgrade, large files
+
+- **What changed:** no new API. What units 1 to 5 built is shown on three
+  servers of one company, through an upgrade from 0.10.0 and back, and at
+  its limits, measured (`plan.md`, *Unit 6*); one rule is mended, which the
+  three servers showed. Files: `crates/gl-node/tests/shipped_binary.rs`
+  (the three servers, the upgrade), `xtask/src/measure_imports.rs` (new:
+  `cargo xtask measure-imports`), `xtask/src/measure.rs` and `main.rs`
+  (helpers shared, the tool named),
+  `crates/gl-node/src/graphql/possible_duplicates.rs` and `bank_inbox.rs`
+  (the rule), `import_tests.rs`, `statement_tests.rs`, `plaid.rs` (the
+  tests' mock of Plaid); README, CHANGELOG, `docs/OPERATIONS.md`, the
+  schema, `CLAUDE.md`.
+- **Mended: a statement's row booked on another server.** Each server
+  knows only the statements uploaded to it, so the same statement
+  uploaded on two servers waits on both. Unit 5c passed over the bank's
+  line of any entry booked from a statement, taking it for a row of this
+  server's own; so when one server booked the row, the other's row looked
+  like nothing. An entry's bank line is now passed over only where its
+  link names a row this server's statements had. Found by the three
+  servers' test, which waits for the mark (IM-R130).
+- **Three servers** (`imports_and_statements_are_one_companys_on_every_server`,
+  the built binary over loopback): a chart opened in one call on A is on B
+  and C; a file imported and approved on B is in every server's books, its
+  batch listed alike, the review list on B alone; the same file sent to C
+  stages with both entries skipped; C undoes B's batch, the entries leave
+  every server's books and wait again on B. A statement uploaded on A and
+  a row booked there: the entry is on every server with its bank line, B
+  may not void it, and B has none of the rows; C deletes it and answers
+  `WAITING_FOR_BANK_SERVER`, and A has the row back in Pending. The
+  statement uploaded on B too, and the row booked again on A: B's row
+  names A's entry, its other row nothing, and A's own row nothing.
+- **The upgrade rehearsal** from 0.10.0 gains an import approved and a
+  statement's row booked on this release. 0.10.0 on those files shows
+  both entries and keeps the balance; this release, started again, has
+  the review list, the upload and the waiting row as it left them. On the
+  ledger's backup restored, which doesn't hold them, the import's entry
+  waits again and the row that waited still does. Passed.
+- **Measured** (`cargo xtask measure-imports`, the release build, 10 cores,
+  P2P and signing off, one run each). An import of 50,000 entries, sent in
+  parts of 1 MiB, with a small read and a small write made over and over
+  beside each step:
+
+  | | 4 MiB file, empty books | 4 MiB file, books of 50,000 | 29 MiB file, empty books |
+  |---|---|---|---|
+  | sending the parts | 0.20 s (5) | 0.20 s (5) | 1.05 s (30) |
+  | `finishImport` | 0.56 s | 0.56 s | 0.97 s |
+  | longest read, write beside it | 0.29, 0.32 s | 0.30, 0.32 s | 0.51, 0.52 s |
+  | memory at its peak meanwhile | 228 MiB (16 booted) | 560 MiB (469 booted) | 365 MiB (16 booted) |
+  | `approveImport`, 25 calls of 2,000: median, longest, all | 0.09, 0.20, 2.46 s | 0.09, 0.36, 2.78 s | 0.12, 0.31, 3.32 s |
+  | longest read, write beside them | 0.10, 0.13 s | 0.22, 0.16 s | 0.16, 0.21 s |
+  | memory once approved | 589 MiB | 1,032 MiB | 707 MiB |
+  | `undoBatch` of 2,000 | 0.08 s | 0.09 s | 0.08 s |
+  | `imports/`, the books' file | 16, 15 MiB | 16, 35 MiB | 41, 32 MiB |
+  | restarted: boot, memory | 1.9 s, 610 MiB | 3.3 s, 1,264 MiB | 2.5 s, 1,033 MiB |
+
+  So the limits stand as written: 50,000 entries an import and 2,000 an
+  approval hold the company's other requests half a second at the most.
+  What an import costs is memory, as every entry does (OPERATIONS,
+  *Sizing*), and room in the books' 64 MiB.
+  The statements, uploaded 5,000 rows at a time and each upload booked 200
+  rows a call before the next, on empty books:
+
+  | rows uploaded | upload of 5,000 | booking 200 | a page of Pending, marked | the uploads listed | the statements' file |
+  |---|---|---|---|---|---|
+  | 25,000 | 0.11 s | 0.88 s | 0.02 s | 0.01 s | 4.7 MiB |
+  | 50,000 | 0.13 s | 0.90 s | 0.03 s | 0.02 s | 9.5 MiB |
+  | 100,000 | 0.16 s | 0.97 s | 0.04 s | 0.03 s | 19.0 MiB |
+  | 150,000 | 0.21 s | 1.03 s | 0.06 s | 0.04 s | 28.5 MiB |
+
+  At 160,156 rows booked the next booking was refused,
+  `RESOURCE_LIMIT_EXCEEDED`: the books were at their 64 MiB (the file and
+  its journal together), the statements' file at 33 MiB of its own 64.
+  The rows not booked stayed waiting; the node stopped cleanly and
+  started again in 3.9 s. Its memory was 1.8 GiB at its peak and 1.6 GiB
+  restarted, about 11 KiB an entry. So the statements' file, which forgets
+  no row (unit 5a's worry), costs little as it grows and is not what
+  fills first. A booking call's 0.9 s is 200 entries each written to disk
+  on its own, as the bank feed's are.
+
+  The memory figures are the node's whole resident memory at its highest
+  during a step, what earlier steps left included, not what the step
+  alone needs. A first run to 320,000 rows ended at the same refusal with
+  the tool reporting it as a failure; its node's log gave the same times.
+  The tool now ends there and reports.
+
+- **The tests' mock of Plaid** (unit 5c's note, looked into): the failures
+  came back here, ten of a run's 37 tests, the same ten twice, each at the
+  node's 10 s to connect to the mock on loopback; one such test alone took
+  11 s and failed, then 9.4 s and passed. Minutes later the same binary
+  connected at once, with and without any change, and the failures could
+  not be brought back. So: for minutes at a time, something on this
+  machine holds a test run's first connections to loopback for about ten
+  seconds (an outbound firewall runs on it; what holds them was not
+  found). The mock now waits for a first connection of its own before a
+  test uses it, with no deadline. Whether that would have spared those
+  runs is not shown: the hold was gone before it could be tried against it.
+- **Tests owed, now written:** an import of 50,001 entries refused whole
+  through the API (IM-R131), and the cut at 100 refusals with their count,
+  for entries that can't be entered and for lines that can't be read
+  (IM-R132, IM-R133).
+- **Gate:** passed, 2,048 tests. The upgrade rehearsal from 0.10.0
+  (`shipped_binary`, `an_upgrade`) passed.
+- **Revert checks:** `imports.json`, IM-R130 to IM-R133, the four of this
+  unit, and the 15 whose code it moved (IM-R56, R76, R78, R106, R116,
+  R117, R119, R121, R122, R124 to R129): 19 of 19 bite. CO-R97
+  (`corrections.json`), moved too, bites.
+- **Review:** an independent read found no defect: the rule right for a
+  row booked here and then deleted or restored, an upload taken out, a
+  start-over, a lost statements' file, a bank feed's row, and the
+  statements unopened; no race in the three servers' test; each of the
+  four new reverts failing its test. Mended after it:
+  - The three servers' check that A's own row looks like nothing proved
+    nothing: A's only row left was unlike any entry. A's statement now has
+    two rows alike, one booked, and the other is checked.
+  - The docs gave the rule's cause for the rule. It is: an entry booked
+    from a statement's row this server's statements don't have. Another
+    server's, or one this server lost.
+  - The remembered rows' ids were copied for every read that asked for the
+    mark; now only where a statement's row can be on the page.
+  - In the tool: a page of Pending never timed was reported as 0 s at a
+    stop, and an undo refused went unseen.
+
+- **Known and left:**
+  - A bank feed's entry from another connection of the same bank account
+    (two servers each connected to it) is still passed over for a bank
+    feed's row: the feed keeps no list of the transactions it ever gave.
+  - A row whose own entry is in the books while it still waits (the
+    statements' file restored from an older backup than the books) is not
+    marked. OPERATIONS says to restore the two together.
+  - The statements' file never forgets a row (unit 5a). Measured, it is
+    not what fills first: the books are.
+  - Not measured: an import or a statement on a company with several
+    servers under load, signing on, or a slow disk. One run each, on one
+    machine.
+  - `scripts/rehearse_join.sh` (two virtual machines, the installer) was
+    not run: it leaves loopback, and is the maintainer's to run before the
+    release.
+  - Still untested: a node stopped between an approval's commit and its
+    note on the import; a put-back at the inbox's limits.
+- **Departures from the plan:** the statements were to be measured at
+  100,000 and 300,000 remembered rows. The books' 64 MiB ended the run at
+  some 160,000 booked rows, so that is where the figures stop.
+- **Also in this commit:** the hash of unit 5c.
 - **Commit:**

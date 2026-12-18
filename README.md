@@ -2292,7 +2292,13 @@ mutation { removeStatementUpload(id: "…") }
   many payments on that account (the bank feed gives each transaction
   once, and a statement's sure duplicates were skipped when it was
   uploaded). A transfer is marked: booked from one account's row to the
-  other account, it is the payment that account's own row is. Worked out
+  other account, it is the payment that account's own row is. So is a row
+  alike an entry booked from a statement's row this server's statements
+  don't have (017 unit 6). Each server knows only the statements uploaded
+  to it, so the same statement uploaded on two servers waits on both, and
+  once a row is booked on one, the other's row names that entry; and a
+  server that lost its statements' file is shown what it booked before.
+  Worked out
   when `bankInbox` is read, in one pass over the books for the page asked
   for, and only when asked. So a company that imports
   its history and then connects its bank, or starts over keeping its

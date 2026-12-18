@@ -1,0 +1,718 @@
+//! Measure a large import and a large bank statement inbox on a gl-node
+//! (`docs/build-log/017-imports`, unit 6).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::measure::{
+    book, client, free_stream_port, http, in_work_directory, mebibytes, python_json,
+    random_hexadecimal, read_fields, resident_kibibytes, round, set_private, time_reads, wait_for,
+    write_json, Node,
+};
+
+const USAGE: &str = "Measure a large import and a large bank statement inbox on a gl-node.
+
+Starts the built binary in a fresh directory, with P2P and signing off, and
+reports one JSON line:
+
+  import     N entries of a .bean file sent in parts, read and staged
+             (finishImport), approved 2,000 at a time (approveImport), and the
+             last batch undone (undoBatch): the seconds of each, the node's
+             memory at its peak, and the longest a small read and a small
+             write waited while each ran
+  statement  N rows uploaded 5,000 at a time and booked 200 at a time, so the
+             statements' file grows as a company's does: at every 25,000 rows
+             the seconds of an upload, of a booking call, of a page of
+             Pending with its possible duplicates, and of the list of
+             uploads, and the file's size
+
+Usage:
+  cargo xtask measure-imports [--entries N] [--padding N] [--existing N] [--statement-rows N] [--binary PATH]
+
+--entries N (default 50000; 0 for none) is the import's size, and --padding N
+lengthens each entry's narration by N characters (520 brings 50,000 entries
+near the 32 MiB an import may be). --existing N
+types N entries into the books before the node starts. --statement-rows N
+(default 0: none) is how many statement rows are uploaded and booked. The
+default binary is target/release/gl-node (build it with
+`cargo build --release -p gl-node`). Everything stays on loopback. On a
+failure the work directory and its node.log are kept, and their path printed.";
+
+struct Options {
+    entries: usize,
+    existing: usize,
+    statement_rows: usize,
+    padding: usize,
+    binary: PathBuf,
+}
+
+fn parse(arguments: &[String]) -> Result<Options, String> {
+    let mut options = Options {
+        entries: 50_000,
+        existing: 0,
+        statement_rows: 0,
+        padding: 0,
+        binary: crate::repository_root().join("target/release/gl-node"),
+    };
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        let mut value = |name: &str| {
+            rest.next()
+                .ok_or_else(|| format!("{name} needs a value\n\n{USAGE}"))
+        };
+        let count = |name: &str, text: &String| {
+            text.parse::<usize>()
+                .map_err(|_| format!("{name} takes a number, not {text}"))
+        };
+        match argument.as_str() {
+            "--entries" => options.entries = count("--entries", value("--entries")?)?,
+            "--existing" => options.existing = count("--existing", value("--existing")?)?,
+            "--statement-rows" => {
+                options.statement_rows = count("--statement-rows", value("--statement-rows")?)?;
+            }
+            "--padding" => options.padding = count("--padding", value("--padding")?)?,
+            "--binary" => options.binary = PathBuf::from(value("--binary")?),
+            _ => return Err(USAGE.to_owned()),
+        }
+    }
+    Ok(options)
+}
+
+pub fn main(arguments: &[String]) -> ExitCode {
+    let options = match parse(arguments) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(2);
+        }
+    };
+    if !options.binary.exists() {
+        eprintln!(
+            "{} not found; build it with: cargo build --release -p gl-node",
+            options.binary.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    match run(&options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The node's API, each request as another client: the rate limit is per
+/// client, and this measures the node.
+struct Server {
+    port: u16,
+    key: String,
+    requests: AtomicUsize,
+}
+
+impl Server {
+    /// A GraphQL request that must succeed: its `data`.
+    fn ask(&self, query: &str, variables: Value) -> Result<Value, String> {
+        let body = json!({ "query": query, "variables": variables }).to_string();
+        let index = self.requests.fetch_add(1, Ordering::Relaxed);
+        let (status, text) = http(
+            self.port,
+            "POST",
+            "/graphql",
+            &self.key,
+            Some(&client(index + 1)),
+            Some(&body),
+            Duration::from_secs(900),
+        )?;
+        let shown = || text.chars().take(2_000).collect::<String>();
+        let answer: Value =
+            serde_json::from_str(&text).map_err(|_| format!("HTTP {status}: {}", shown()))?;
+        if status != 200 || answer.get("errors").is_some_and(|errors| !errors.is_null()) {
+            return Err(format!("HTTP {status}: {}", shown()));
+        }
+        Ok(answer["data"].clone())
+    }
+
+    /// [`Server::ask`], and how long the answer took.
+    fn timed(&self, query: &str, variables: Value) -> Result<(Value, Duration), String> {
+        let started = Instant::now();
+        let data = self.ask(query, variables)?;
+        Ok((data, started.elapsed()))
+    }
+}
+
+const APPEND: &str =
+    "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }";
+
+/// A small read, or a small write, made over and over until `done`: how many
+/// were made and the longest one took. One begun before `done` is waited for,
+/// so a request held for the whole of the work counts in full.
+fn probe(server: &Server, done: &AtomicBool, writes: bool) -> Result<(usize, Duration), String> {
+    let mut made = 0;
+    let mut longest = Duration::ZERO;
+    while !done.load(Ordering::Relaxed) {
+        let started = Instant::now();
+        if writes {
+            let narration = format!("Probe {}", random_hexadecimal(8));
+            let input = json!({ "date": "2027-01-01", "narration": narration, "postings": [
+                { "account": "Expenses:Supplies", "amount": { "number": "1", "currency": "USD" } },
+                { "account": "Assets:Bank" } ] });
+            server.ask(APPEND, json!({ "input": input }))?;
+        } else {
+            let read = r#"{ account(name: "Assets:Bank") { balances { number } } }"#;
+            server.ask(read, json!({}))?;
+        }
+        longest = longest.max(started.elapsed());
+        made += 1;
+        std::thread::sleep(Duration::from_millis(if writes { 200 } else { 50 }));
+    }
+    Ok((made, longest))
+}
+
+/// What a small read and a small write waited while some work ran.
+struct Waits {
+    reads: usize,
+    longest_read: Duration,
+    writes: usize,
+    longest_write: Duration,
+}
+
+impl Waits {
+    fn fields(&self, prefix: &str) -> Vec<(String, Value)> {
+        vec![
+            (format!("{prefix}_reads_beside"), json!(self.reads)),
+            (
+                format!("{prefix}_longest_read_seconds"),
+                json!(round(self.longest_read)),
+            ),
+            (format!("{prefix}_writes_beside"), json!(self.writes)),
+            (
+                format!("{prefix}_longest_write_seconds"),
+                json!(round(self.longest_write)),
+            ),
+        ]
+    }
+}
+
+/// Run `work` with a small read and a small write made over and over beside
+/// it: its result, and what they waited.
+fn beside<Done>(
+    server: &Server,
+    work: impl FnOnce() -> Result<Done, String>,
+) -> Result<(Done, Waits), String> {
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| probe(server, &done, false));
+        let writer = scope.spawn(|| probe(server, &done, true));
+        let result = work();
+        done.store(true, Ordering::Relaxed);
+        let joined =
+            |probe: std::thread::ScopedJoinHandle<'_, Result<(usize, Duration), String>>| {
+                probe
+                    .join()
+                    .map_err(|_| "a probe panicked".to_owned())
+                    .and_then(|made| made)
+            };
+        let (reads, longest_read) = joined(reader)?;
+        let (writes, longest_write) = joined(writer)?;
+        let waits = Waits {
+            reads,
+            longest_read,
+            writes,
+            longest_write,
+        };
+        Ok((result?, waits))
+    })
+}
+
+/// `entries` entries as a `.bean` file's text, none of them one that
+/// [`book`] types.
+fn import_text(entries: usize, padding: usize) -> String {
+    let padding = "x".repeat(padding);
+    let mut text = String::new();
+    for index in 0..entries {
+        text.push_str(&format!(
+            "2026-{:02}-{:02} * \"Vendor {}\" \"Imported {index}{padding}\"\n  Expenses:Supplies  {}.{:02} USD\n  Assets:Bank\n\n",
+            index % 12 + 1,
+            index % 28 + 1,
+            index % 97,
+            index % 500 + 1,
+            index % 100
+        ));
+    }
+    text
+}
+
+/// The bytes of every file under `folder`.
+fn bytes_under(folder: &Path) -> u64 {
+    let Ok(listed) = fs::read_dir(folder) else {
+        return 0;
+    };
+    listed
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                bytes_under(&path)
+            } else {
+                entry.metadata().map(|metadata| metadata.len()).unwrap_or(0)
+            }
+        })
+        .sum()
+}
+
+fn mebibytes_of(bytes: u64) -> f64 {
+    (bytes as f64 / (1024.0 * 1024.0) * 10.0).round() / 10.0
+}
+
+/// The middle of `durations`, in seconds.
+fn median(durations: &[Duration]) -> f64 {
+    let mut sorted = durations.to_vec();
+    sorted.sort();
+    sorted.get(sorted.len() / 2).copied().map_or(0.0, round)
+}
+
+/// The import: sent, finished, approved to the last entry, and its last
+/// batch undone.
+fn measure_import(
+    server: &Server,
+    work: &Path,
+    entries: usize,
+    padding: usize,
+    peak: &AtomicU64,
+) -> Result<Vec<(String, Value)>, String> {
+    let text = import_text(entries, padding);
+    let started = Instant::now();
+    let begun = server.ask(
+        r#"mutation { beginImport(name: "measured.bean", source: "bean") }"#,
+        json!({}),
+    )?;
+    let import = begun["beginImport"]
+        .as_str()
+        .ok_or("no import begun")?
+        .to_owned();
+    let parts: Vec<&[u8]> = text.as_bytes().chunks(1024 * 1024).collect();
+    for (index, part) in parts.iter().enumerate() {
+        server.ask(
+            "mutation($id: String!, $part: Int!, $text: String!) { addToImport(id: $id, part: $part, text: $text) }",
+            json!({ "id": import, "part": index + 1, "text": String::from_utf8_lossy(part) }),
+        )?;
+    }
+    let sent = started.elapsed();
+    peak.store(0, Ordering::Relaxed);
+    let finish = || {
+        server.timed(
+            "mutation($id: String!) { finishImport(id: $id) { refusedTotal alreadyExisted import { waiting skipped } } }",
+            json!({ "id": import }),
+        )
+    };
+    let ((finished, finish_took), finish_waits) = beside(server, finish)?;
+    let staged = &finished["finishImport"];
+    if staged["import"]["waiting"] != json!(entries) {
+        return Err(format!("the import did not stage whole: {staged}"));
+    }
+    let finish_peak = peak.swap(0, Ordering::Relaxed);
+
+    let mut approvals: Vec<Duration> = Vec::new();
+    let mut batches: Vec<String> = Vec::new();
+    let approve = || -> Result<(), String> {
+        loop {
+            let (approved, took) = server.timed(
+                "mutation($id: String!) { approveImport(id: $id) { batchId entered import { waiting } } }",
+                json!({ "id": import }),
+            )?;
+            let approved = &approved["approveImport"];
+            approvals.push(took);
+            if let Some(batch) = approved["batchId"].as_str() {
+                batches.push(batch.to_owned());
+            }
+            if approved["import"]["waiting"] == json!(0) {
+                return Ok(());
+            }
+            if approved["entered"] == json!(0) {
+                return Err(format!("an approval entered nothing: {approved}"));
+            }
+        }
+    };
+    let ((), approve_waits) = beside(server, approve)?;
+    let approve_peak = peak.swap(0, Ordering::Relaxed);
+    let approve_total: Duration = approvals.iter().sum();
+
+    let (_, listed) = server.timed(
+        "query($id: String!) { stagedImport(id: $id) { waiting approved skipped batches entries(state: APPROVED, limit: 100) { total entries { place txid } } } }",
+        json!({ "id": import }),
+    )?;
+    let reads = time_reads(server.port, &server.key, 3_000_000)?;
+    let last = batches.last().ok_or("no batch was made")?.clone();
+    let undo = || {
+        server.timed(
+            "mutation($batch: String!) { undoBatch(batchId: $batch) { batch { changeCount } refused { code } } }",
+            json!({ "batch": last }),
+        )
+    };
+    let ((undone, undo_took), undo_waits) = beside(server, undo)?;
+    let undone_changes = undone["undoBatch"]["batch"]["changeCount"].clone();
+    if undone_changes.is_null() {
+        return Err(format!("the batch was not undone: {undone}"));
+    }
+
+    let longest = approvals.iter().max().copied().unwrap_or_default();
+    let mut fields = vec![
+        ("import_entries".to_owned(), json!(entries)),
+        (
+            "import_mib".to_owned(),
+            json!(mebibytes_of(text.len() as u64)),
+        ),
+        ("import_parts".to_owned(), json!(parts.len())),
+        ("send_seconds".to_owned(), json!(round(sent))),
+        ("finish_seconds".to_owned(), json!(round(finish_took))),
+        (
+            "finish_rss_mib_peak".to_owned(),
+            json!(mebibytes(finish_peak)),
+        ),
+    ];
+    fields.extend(finish_waits.fields("finish"));
+    fields.extend([
+        ("approvals".to_owned(), json!(approvals.len())),
+        (
+            "approve_seconds_total".to_owned(),
+            json!(round(approve_total)),
+        ),
+        (
+            "approve_seconds_first".to_owned(),
+            json!(approvals.first().copied().map_or(0.0, round)),
+        ),
+        (
+            "approve_seconds_median".to_owned(),
+            json!(median(&approvals)),
+        ),
+        ("approve_seconds_longest".to_owned(), json!(round(longest))),
+        (
+            "approve_rss_mib_peak".to_owned(),
+            json!(mebibytes(approve_peak)),
+        ),
+    ]);
+    fields.extend(approve_waits.fields("approve"));
+    fields.push(("list_seconds".to_owned(), json!(round(listed))));
+    let read = read_fields("", reads);
+    fields.extend(
+        read.into_iter()
+            .map(|(name, value)| (name.to_owned(), value)),
+    );
+    fields.extend([
+        ("undo_changes".to_owned(), undone_changes),
+        ("undo_seconds".to_owned(), json!(round(undo_took))),
+    ]);
+    fields.extend(undo_waits.fields("undo"));
+    fields.push((
+        "imports_folder_mib".to_owned(),
+        json!(mebibytes_of(bytes_under(&work.join("imports")))),
+    ));
+    Ok(fields)
+}
+
+/// Statement row `index`: 300 a day, each unlike every other.
+fn statement_row(index: usize) -> Value {
+    json!({
+        "date": format!(
+            "{}-{:02}-{:02}",
+            2026 + index / 100_800,
+            index / 8_400 % 12 + 1,
+            index / 300 % 28 + 1
+        ),
+        "amount": format!("-{}.{:02}", index % 5_000 + 1, index % 100),
+        "currency": "USD",
+        "description": format!("ROW {index}"),
+    })
+}
+
+/// The statements: `rows` uploaded 5,000 at a time, each upload's rows
+/// booked 200 at a time before the next, with what a call takes noted at
+/// every 25,000 rows.
+fn measure_statements(
+    server: &Server,
+    work: &Path,
+    rows: usize,
+) -> Result<Vec<(String, Value)>, String> {
+    const UPLOAD: &str = "mutation($rows: [StatementRow!]!, $name: String!) { uploadBankStatement(ledgerAccount: \"Assets:Bank\", name: $name, rows: $rows) { added } }";
+    const PAGE: &str =
+        "{ bankInbox(source: FILE, first: 1000) { total transactions { transactionId } } }";
+    const MARKED: &str = "{ bankInbox(ledgerAccount: \"Assets:Bank\", first: 200) { total transactions { transactionId possibleDuplicate { txid transactionId } } } }";
+    const CLASSIFY: &str = "mutation($items: [ClassifyInput!]!) { classifyBankTransactions(items: $items) { ok code } }";
+    const UPLOADS: &str = "{ statementUploads { id waiting } }";
+    let file = work.join("statement-inbox.json");
+    let started = Instant::now();
+    let mut marks: Vec<Value> = Vec::new();
+    let mut stopped = Value::Null;
+    let mut sent = 0;
+    let mut booked_rows = 0;
+    while sent < rows {
+        let count = 5_000.min(rows - sent);
+        let batch: Vec<Value> = (sent..sent + count).map(statement_row).collect();
+        let name = format!("statement-{}.csv", sent / 5_000 + 1);
+        let upload = server.timed(UPLOAD, json!({ "rows": batch, "name": name }));
+        let (_, upload_took) = match upload {
+            Ok(uploaded) => uploaded,
+            Err(refusal) => {
+                stopped = json!(format!("after {sent} rows: {refusal}"));
+                break;
+            }
+        };
+        sent += count;
+        let noted = sent % 25_000 == 0 || sent == rows;
+        let marked = if noted {
+            Some(server.timed(MARKED, json!({}))?.1)
+        } else {
+            None
+        };
+        let mut bookings: Vec<Duration> = Vec::new();
+        loop {
+            let page = server.ask(PAGE, json!({}))?;
+            let waiting = page["bankInbox"]["transactions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if waiting.is_empty() {
+                break;
+            }
+            for lot in waiting.chunks(200) {
+                let items: Vec<Value> = lot
+                    .iter()
+                    .map(|row| {
+                        json!({ "transactionId": row["transactionId"],
+                            "account": "Expenses:Supplies" })
+                    })
+                    .collect();
+                let (booked, took) = server.timed(CLASSIFY, json!({ "items": items }))?;
+                let all = booked["classifyBankTransactions"].as_array();
+                let all = all.ok_or_else(|| format!("no bookings: {booked}"))?;
+                bookings.push(took);
+                // A refusal (the books full, say) ends the measurement
+                // where it stands, with what it measured.
+                booked_rows += all.iter().filter(|one| one["ok"] == json!(true)).count();
+                if let Some(refused) = all.iter().find(|one| one["ok"] != json!(true)) {
+                    stopped = json!(format!(
+                        "after {booked_rows} rows booked, a booking was refused: {}",
+                        refused["code"]
+                    ));
+                    break;
+                }
+            }
+            if !stopped.is_null() {
+                break;
+            }
+        }
+        // A stop is noted too, with no page timed.
+        if noted || !stopped.is_null() {
+            let (_, uploads) = server.timed(UPLOADS, json!({}))?;
+            let bytes = fs::metadata(&file)
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+            marks.push(json!({
+                "rows": sent,
+                "upload_seconds": round(upload_took),
+                "booking_call_seconds": median(&bookings),
+                "pending_page_seconds": marked.map(round),
+                "uploads_list_seconds": round(uploads),
+                "file_mib": mebibytes_of(bytes),
+            }));
+        }
+        if !stopped.is_null() {
+            break;
+        }
+    }
+    Ok(vec![
+        ("statement_rows".to_owned(), json!(sent)),
+        ("statement_rows_booked".to_owned(), json!(booked_rows)),
+        (
+            "statement_seconds_total".to_owned(),
+            json!(round(started.elapsed())),
+        ),
+        ("statement_stopped".to_owned(), stopped),
+        ("statement_at".to_owned(), json!(marks)),
+    ])
+}
+
+fn run(options: &Options) -> Result<(), String> {
+    in_work_directory("gl-node-measure-imports-", |work| {
+        let port = free_stream_port()?;
+        let key = random_hexadecimal(32);
+        let configuration = json!({
+            "ledgerPath": "ledger.bean",
+            "port": port,
+            "auth": { "enabled": true, "apiKey": "" },
+            "trustedProxies": ["127.0.0.1"],
+            "allowedHosts": ["127.0.0.1"],
+            // The operator key makes every request: its limit at the most.
+            "http": { "rateLimit": { "perKey": 6000 } },
+        });
+        write_json(&work.join("gl-node.config.json"), &configuration)?;
+        let books = work.join("ledger.bean");
+        fs::write(&books, book(options.existing)).map_err(|error| error.to_string())?;
+        set_private(&books)?;
+
+        let started = Instant::now();
+        let mut node = Node::start(&options.binary, work, &key)?;
+        let health = ["/health".to_owned()];
+        let log = work.join("node.log");
+        wait_for(
+            &mut node,
+            port,
+            &health,
+            &key,
+            &log,
+            Duration::from_secs(600),
+        )?;
+        let boot = started.elapsed();
+        let process_identifier = node.child.id();
+        let server = Server {
+            port,
+            key: key.clone(),
+            requests: AtomicUsize::new(0),
+        };
+        let mut fields: Vec<(String, Value)> = vec![
+            ("existing_entries".to_owned(), json!(options.existing)),
+            ("boot_seconds".to_owned(), json!(round(boot))),
+            (
+                "rss_mib_booted".to_owned(),
+                json!(mebibytes(resident_kibibytes(process_identifier))),
+            ),
+        ];
+
+        // The node's memory, sampled ten times a second, at its highest
+        // since a phase last cleared it.
+        let peak = AtomicU64::new(0);
+        let over = AtomicBool::new(false);
+        let measured = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    peak.fetch_max(resident_kibibytes(process_identifier), Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+            let measured = (|| -> Result<Vec<(String, Value)>, String> {
+                let mut fields = Vec::new();
+                if options.entries > 0 {
+                    fields.extend(measure_import(
+                        &server,
+                        work,
+                        options.entries,
+                        options.padding,
+                        &peak,
+                    )?);
+                }
+                if options.statement_rows > 0 {
+                    peak.store(0, Ordering::Relaxed);
+                    fields.extend(measure_statements(&server, work, options.statement_rows)?);
+                    let highest = peak.load(Ordering::Relaxed);
+                    fields.push((
+                        "statement_rss_mib_peak".to_owned(),
+                        json!(mebibytes(highest)),
+                    ));
+                }
+                Ok(fields)
+            })();
+            over.store(true, Ordering::Relaxed);
+            measured
+        });
+        fields.extend(measured?);
+        let books_bytes = fs::metadata(&books)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        fields.push(("books_mib".to_owned(), json!(mebibytes_of(books_bytes))));
+
+        let stop_started = Instant::now();
+        let code = node.stop(Duration::from_secs(600))?;
+        fields.push((
+            "stop_seconds".to_owned(),
+            json!(round(stop_started.elapsed())),
+        ));
+        fields.push(("exit_code".to_owned(), json!(code)));
+        if code == 0 {
+            let restarted = Instant::now();
+            let mut node = Node::start_logging(&options.binary, work, &key, "node-restarted.log")?;
+            let log = work.join("node-restarted.log");
+            wait_for(
+                &mut node,
+                port,
+                &health,
+                &key,
+                &log,
+                Duration::from_secs(600),
+            )?;
+            fields.push((
+                "restart_boot_seconds".to_owned(),
+                json!(round(restarted.elapsed())),
+            ));
+            fields.push((
+                "rss_mib_restarted".to_owned(),
+                json!(mebibytes(resident_kibibytes(node.child.id()))),
+            ));
+            let (lists, took) = server.timed(
+                "{ stagedImports { waiting approved } statementUploads { id } }",
+                json!({}),
+            )?;
+            let imports = lists["stagedImports"].as_array().map_or(0, Vec::len);
+            fields.push(("restarted_imports_listed".to_owned(), json!(imports)));
+            fields.push(("restarted_lists_seconds".to_owned(), json!(round(took))));
+            let code = node.stop(Duration::from_secs(600))?;
+            fields.push(("restarted_exit_code".to_owned(), json!(code)));
+        }
+        let shown: Vec<(&str, Value)> = fields
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.clone()))
+            .collect();
+        println!("{}", python_json(&shown));
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "gl-node exited {code}; see {}/node.log",
+                work.display()
+            ))
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bug-catch: an option read as another, or a default changed unsaid.
+    #[test]
+    fn options_parse_as_the_usage_says() {
+        let given: Vec<String> = ["--entries", "7", "--existing", "3", "--statement-rows", "9"]
+            .iter()
+            .map(|text| (*text).to_owned())
+            .collect();
+        let options = parse(&given).expect("options");
+        assert_eq!(
+            (options.entries, options.existing, options.statement_rows),
+            (7, 3, 9)
+        );
+        let defaults = parse(&[]).expect("defaults");
+        assert_eq!(
+            (defaults.entries, defaults.existing, defaults.statement_rows),
+            (50_000, 0, 0)
+        );
+        assert!(parse(&["--entries".to_owned()]).is_err());
+        assert!(parse(&["--nothing".to_owned()]).is_err());
+    }
+
+    /// Bug-catch: an import's text with fewer entries than asked for, or two
+    /// statement rows alike, which the node would take for one.
+    #[test]
+    fn the_import_and_the_rows_are_as_many_as_asked_for() {
+        let text = import_text(250, 4);
+        assert_eq!(text.matches(" * \"Vendor").count(), 250);
+        let rows: std::collections::HashSet<String> = (0..20_000)
+            .map(|index| statement_row(index).to_string())
+            .collect();
+        assert_eq!(rows.len(), 20_000);
+    }
+}

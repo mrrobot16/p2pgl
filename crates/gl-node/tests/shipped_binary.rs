@@ -1878,15 +1878,271 @@ fn servers_settle_corrections_alike() {
     }
 }
 
+/// [`acme`] with `variables`: the answer's `data`, which must come with no
+/// error.
+fn acme_data(node: &Node, query: &str, variables: Value) -> Value {
+    let body = json!({ "query": query, "variables": variables }).to_string();
+    let (status, text) = http(
+        node.port,
+        "/ledgers/acme/graphql",
+        Some(&node.api_key),
+        Some(&body),
+    )
+    .expect("http");
+    assert_eq!(status, 200, "{text}");
+    let answer = serde_json::from_str::<Value>(&text).expect("JSON");
+    assert!(answer.get("errors").is_none(), "{query}: {answer}");
+    answer["data"].clone()
+}
+
+/// 017 unit 6: what a person imports or uploads on one server of a company
+/// is the company's on every server, on the shipped binary. A chart opened
+/// in one call on A is on B and C. A `.bean` file imported and approved on B
+/// is in every server's books, its batch listed alike; the review list is
+/// B's alone. The same file sent to C stages with every entry skipped. C
+/// undoes B's batch: the entries leave every server's books and wait again
+/// on B. A statement with two rows alike is uploaded on A and one of them
+/// booked there: the entry is on every server and held to a bank entry's
+/// rules (B may not void it), while its rows are A's alone. C deletes it and
+/// says the row waits for its server; A has it back in Pending. The same
+/// statement uploaded on B: once A has booked a row again, B's rows alike
+/// are marked as looking like that entry and its other row as nothing,
+/// while A's own row alike, another payment of its statement, is not.
+///
+/// Bug-catch: IM-R130 (a statement's entry booked on another server not what
+/// a row here looks like).
+#[test]
+fn imports_and_statements_are_one_companys_on_every_server() {
+    let directories = three_directories();
+    let mut nodes = three_servers_in_acme(&directories);
+    let alike = |query: &str, holds: &dyn Fn(&Value) -> bool| {
+        let answers: Vec<Value> = nodes
+            .iter()
+            .map(|node| once(node, query, holds)["data"].clone())
+            .collect();
+        assert_eq!(answers[0], answers[1], "A and B: {query}");
+        assert_eq!(answers[0], answers[2], "A and C: {query}");
+        answers[0].clone()
+    };
+
+    // A chart of accounts opened on A in one call.
+    let chart: Vec<Value> = ["Assets:Bank", "Expenses:Food", "Expenses:Rent"]
+        .iter()
+        .map(|name| json!({ "name": name, "date": "2026-01-01" }))
+        .collect();
+    let opened = acme_data(
+        &nodes[0],
+        "mutation($accounts: [AccountToOpen!]!) { openAccounts(accounts: $accounts) { opened } }",
+        json!({ "accounts": chart }),
+    );
+    let opened = opened["openAccounts"]["opened"].as_array().map(Vec::len);
+    assert_eq!(opened, Some(3));
+    let accounts = |count: usize| {
+        move |answer: &Value| answer["data"]["accounts"].as_array().map(Vec::len) == Some(count)
+    };
+    alike("{ accounts { name } }", &accounts(3));
+
+    // A file imported and approved on B.
+    const FILE: &str = "2026-01-01 open Expenses:Travel\n\n\
+        2026-02-01 * \"Corner Shop\" \"Lunch\"\n  Expenses:Food  12.50 USD\n  Assets:Bank\n\n\
+        2026-02-02 * \"Taxi\"\n  Expenses:Travel  30 USD\n  Assets:Bank\n";
+    let stage = |node: &Node| {
+        let begun = acme_data(
+            node,
+            r#"mutation { beginImport(name: "old.bean", source: "bean") }"#,
+            json!({}),
+        );
+        let import = begun["beginImport"].as_str().expect("an import").to_owned();
+        acme_data(
+            node,
+            "mutation($id: String!, $text: String!) { addToImport(id: $id, part: 1, text: $text) }",
+            json!({ "id": import, "text": FILE }),
+        );
+        let finished = acme_data(
+            node,
+            "mutation($id: String!) { finishImport(id: $id) { refusedTotal
+                import { waiting approved skipped } } }",
+            json!({ "id": import }),
+        );
+        (import, finished["finishImport"].clone())
+    };
+    let (import, staged) = stage(&nodes[1]);
+    let waits = json!({ "refusedTotal": 0,
+        "import": { "waiting": 2, "approved": 0, "skipped": 0 } });
+    assert_eq!(staged, waits);
+    let approved = acme_data(
+        &nodes[1],
+        "mutation($id: String!) { approveImport(id: $id) { batchId entered } }",
+        json!({ "id": import }),
+    );
+    let approved = &approved["approveImport"];
+    assert_eq!(approved["entered"], 2, "{approved}");
+    let batch = approved["batchId"].as_str().expect("a batch").to_owned();
+    let books = format!(
+        r#"{{ journal {{ date payee narration }}
+        transactionBatch(id: "{batch}") {{ at changeCount undoable undoneBy
+            changes {{ entryId kind applied canUndo }} }}
+        account(name: "Assets:Bank") {{ balances {{ number }} }}
+        deletedEntries {{ total }} verify {{ ok quarantined }} }}"#
+    );
+    let journal_of = |count: usize| {
+        move |answer: &Value| answer["data"]["journal"].as_array().map(Vec::len) == Some(count)
+    };
+    let imported = alike(&books, &journal_of(2));
+    assert_eq!(imported["transactionBatch"]["changeCount"], 2, "{imported}");
+    alike("{ accounts { name } }", &accounts(4));
+    assert_eq!(imported["verify"], json!({ "ok": true, "quarantined": [] }));
+    // The review list is B's alone.
+    let list = "{ stagedImports { waiting approved } }";
+    let lists: Vec<Value> = nodes
+        .iter()
+        .map(|node| acme(node, list)["data"]["stagedImports"].clone())
+        .collect();
+    let on_b = json!([{ "waiting": 0, "approved": 2 }]);
+    assert_eq!(lists, [json!([]), on_b, json!([])]);
+
+    // The same file sent to C: the books have every entry of it.
+    let (_, again) = stage(&nodes[2]);
+    let skipped = json!({ "refusedTotal": 0,
+        "import": { "waiting": 0, "approved": 0, "skipped": 2 } });
+    assert_eq!(again, skipped);
+
+    // C undoes B's batch: the entries leave every server's books, and wait
+    // again on B.
+    let undone = acme_data(
+        &nodes[2],
+        "mutation($batch: String!) { undoBatch(batchId: $batch) { batch { undoes }
+            refused { code } } }",
+        json!({ "batch": batch }),
+    );
+    let undo = json!({ "batch": { "undoes": batch }, "refused": [] });
+    assert_eq!(undone["undoBatch"], undo);
+    let after_undo = alike(&books, &journal_of(0));
+    assert_eq!(after_undo["deletedEntries"]["total"], 2, "{after_undo}");
+    assert_eq!(after_undo["transactionBatch"]["undoable"], 0);
+    let on_b = format!(r#"{{ stagedImport(id: "{import}") {{ waiting approved }} }}"#);
+    let waits_again = acme(&nodes[1], &on_b);
+    let both = json!({ "waiting": 2, "approved": 0 });
+    assert_eq!(waits_again["data"]["stagedImport"], both, "{waits_again}");
+
+    // A statement uploaded on A, with two rows alike, and one of them
+    // booked there.
+    let statement = json!([
+        { "date": "2026-03-01", "amount": "-900.00", "currency": "USD", "description": "RENT" },
+        { "date": "2026-03-01", "amount": "-900.00", "currency": "USD", "description": "RENT" },
+        { "date": "2026-03-03", "amount": "-4.50", "currency": "USD", "description": "COFFEE" },
+    ]);
+    let upload = |node: &Node| {
+        let uploaded = acme_data(
+            node,
+            r#"mutation($rows: [StatementRow!]!) { uploadBankStatement(
+                ledgerAccount: "Assets:Bank", name: "march.csv", rows: $rows) { added } }"#,
+            json!({ "rows": statement }),
+        );
+        assert_eq!(uploaded["uploadBankStatement"]["added"], 3, "{uploaded}");
+    };
+    let inbox = "{ bankInbox { total transactions { transactionId description
+        possibleDuplicate { txid transactionId } } } }";
+    let pending = |node: &Node| acme(node, inbox)["data"]["bankInbox"].clone();
+    let book_rent = |node: &Node| {
+        let page = pending(node);
+        let rent = page["transactions"][0].clone();
+        assert_eq!(rent["description"], "RENT", "{page}");
+        let booked = acme_data(
+            node,
+            "mutation($items: [ClassifyInput!]!) { classifyBankTransactions(items: $items)
+                { ok txid } }",
+            json!({ "items": [{ "transactionId": rent["transactionId"],
+                "account": "Expenses:Rent" }] }),
+        );
+        let booked = &booked["classifyBankTransactions"][0];
+        assert_eq!(booked["ok"], true, "{booked}");
+        booked["txid"].as_str().expect("a txid").to_owned()
+    };
+    upload(&nodes[0]);
+    let rent = book_rent(&nodes[0]);
+    let from_the_bank = "{ journalPage(fromBank: true) { total
+        entries { narration links postings { account bankLine } } } }";
+    let one_from_the_bank = |answer: &Value| answer["data"]["journalPage"]["total"] == 1;
+    let posted = alike(from_the_bank, &one_from_the_bank);
+    let lines = json!([
+        { "account": "Assets:Bank", "bankLine": true },
+        { "account": "Expenses:Rent", "bankLine": false },
+    ]);
+    assert_eq!(posted["journalPage"]["entries"][0]["postings"], lines);
+    // Its rows are A's alone, and B holds the entry to a bank entry's rules.
+    assert_eq!(pending(&nodes[0])["total"], 2);
+    assert_eq!(pending(&nodes[1])["total"], 0);
+    assert_eq!(pending(&nodes[2])["total"], 0);
+    let void = "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) { ok code } }";
+    let voided = acme_data(&nodes[1], void, json!({ "txids": [rent] }));
+    let refused = json!({ "ok": false, "code": "NOT_VOIDABLE" });
+    assert_eq!(voided["voidTransactions"][0], refused);
+
+    // C deletes it: the row waits for its server, and A has it back.
+    let deleted = acme_data(
+        &nodes[2],
+        "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items)
+            { ok bankOutcome } }",
+        json!({ "items": [{ "txid": rent }] }),
+    );
+    let elsewhere = json!({ "ok": true, "bankOutcome": "WAITING_FOR_BANK_SERVER" });
+    assert_eq!(deleted["deleteTransactions"][0], elsewhere);
+    let all_wait = |answer: &Value| answer["data"]["bankInbox"]["total"] == 3;
+    once(&nodes[0], inbox, all_wait);
+
+    // The same statement uploaded on B. A books a row again; each of B's
+    // rows alike looks like that entry, and its other row like nothing.
+    upload(&nodes[1]);
+    let rent = book_rent(&nodes[0]);
+    let marked = |answer: &Value| {
+        let rows = &answer["data"]["bankInbox"]["transactions"];
+        rows[0]["possibleDuplicate"]["txid"] == rent.as_str()
+    };
+    let on_b = once(&nodes[1], inbox, marked);
+    let rows = &on_b["data"]["bankInbox"]["transactions"];
+    let looks = json!([
+        ["RENT", { "txid": rent, "transactionId": null }],
+        ["RENT", { "txid": rent, "transactionId": null }],
+        ["COFFEE", null],
+    ]);
+    let shown = json!([
+        [rows[0]["description"], rows[0]["possibleDuplicate"]],
+        [rows[1]["description"], rows[1]["possibleDuplicate"]],
+        [rows[2]["description"], rows[2]["possibleDuplicate"]],
+    ]);
+    assert_eq!(shown, looks, "{on_b}");
+    // On A the entry is of a row of its own statement: the row alike that
+    // still waits there is another payment, and looks like nothing.
+    let on_a = pending(&nodes[0]);
+    assert_eq!(on_a["total"], 2, "{on_a}");
+    assert_eq!(on_a["transactions"][0]["description"], "RENT", "{on_a}");
+    assert_eq!(
+        on_a["transactions"][0]["possibleDuplicate"],
+        Value::Null,
+        "{on_a}"
+    );
+    for node in &nodes {
+        let body = acme(node, "{ verify { ok quarantined } }");
+        let verified = json!({ "ok": true, "quarantined": [] });
+        assert_eq!(body["data"]["verify"], verified, "{body}");
+    }
+    for node in nodes.iter_mut() {
+        assert_eq!(node.stop().code(), Some(0));
+    }
+}
+
 /// The upgrade and rollback procedure of docs/OPERATIONS.md, from the previous
 /// release's binary (`GL_NODE_PREVIOUS_BINARY`) to this one: the previous
 /// version writes a ledger and a backup is taken; this version starts on those
 /// files with the balance unchanged, writes, edits the entry made before the
 /// upgrade and deletes the one made after (014), restores that one, voids it
-/// by a batch, and undoes the batch and then that undo (016), and starts a
+/// by a batch, and undoes the batch and then that undo (016), imports a file
+/// and books a row of a bank statement (017), and starts a
 /// company over (015); the previous version, started on those files as they are, keeps the
 /// balance, shows the corrections as this one does, and serves the company on
-/// its new books; the previous version starts on the restored backup with the
+/// its new books, and this version then finds its review list and its
+/// statements' rows as it left them; the previous version starts on the restored backup with the
 /// pre-upgrade balance; and this version upgrades from there again. Skipped
 /// when the variable is unset — `release.sh --previous` sets it.
 ///
@@ -2014,6 +2270,56 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     undo(&undone);
     assert_eq!(node.cash(), usd("900"), "the undo undone");
     node.assert_verified("after the void, the batch and its undos");
+    // 017: a file imported and approved, a statement uploaded and a row of
+    // it booked.
+    node.mutate(
+        r#"mutation { a1: openAccount(name: "Assets:Bank", date: "2024-01-01")
+            a2: openAccount(name: "Expenses:Rent", date: "2024-01-01") }"#,
+    );
+    let import = node.mutate(r#"mutation { beginImport(name: "old.bean", source: "bean") }"#);
+    let import = import["data"]["beginImport"]
+        .as_str()
+        .expect("an import")
+        .to_owned();
+    node.mutate(&format!(
+        r#"mutation {{ addToImport(id: "{import}", part: 1,
+            text: "2024-04-01 * \"Imported\"\n  Expenses:Rent  40 USD\n  Assets:Bank\n") }}"#
+    ));
+    let approved = node.mutate(&format!(
+        r#"mutation {{ finishImport(id: "{import}") {{ refusedTotal }}
+            approveImport(id: "{import}") {{ entered }} }}"#
+    ));
+    let entered = json!({ "finishImport": { "refusedTotal": 0 },
+        "approveImport": { "entered": 1 } });
+    assert_eq!(approved["data"], entered, "the import after the upgrade");
+    let uploaded = node.mutate(
+        r#"mutation { uploadBankStatement(ledgerAccount: "Assets:Bank", name: "april.csv", rows: [
+            { date: "2024-04-02", amount: "-900.00", currency: "USD", description: "RENT" },
+            { date: "2024-04-03", amount: "-4.50", currency: "USD", description: "COFFEE" }])
+            { added } }"#,
+    );
+    assert_eq!(uploaded["data"]["uploadBankStatement"]["added"], 2);
+    let waiting = node.graphql("{ bankInbox { transactions { transactionId } } }");
+    let rent = waiting["data"]["bankInbox"]["transactions"][0]["transactionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the statement's rows: {waiting}"))
+        .to_owned();
+    let booked = node.mutate(&format!(
+        r#"mutation {{ classifyBankTransactions(items: [{{ transactionId: "{rent}",
+            account: "Expenses:Rent" }}]) {{ ok }} }}"#
+    ));
+    assert_eq!(
+        booked["data"]["classifyBankTransactions"][0]["ok"], true,
+        "{booked}"
+    );
+    let beside_the_books = "{ stagedImports { waiting approved } bankInbox { total }
+        statementUploads { name } journalPage(fromBank: true) { total } }";
+    let as_left = node.graphql(beside_the_books)["data"].clone();
+    let both = json!({ "stagedImports": [{ "waiting": 0, "approved": 1 }],
+        "bankInbox": { "total": 1 }, "statementUploads": [{ "name": "april.csv" }],
+        "journalPage": { "total": 1 } });
+    assert_eq!(as_left, both, "the import and the statement");
+    node.assert_verified("after the import and the statement");
     // A company added and started over (015), with an entry in each books.
     let run = |node: &Node, arguments: &[&str]| run_gl_node(node, arguments, None);
     let in_acme = |node: &Node, narration: &str| {
@@ -2085,8 +2391,20 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     let journal = node.graphql("{ journal { narration } }");
     assert_eq!(
         journal["data"]["journal"].as_array().map(Vec::len),
-        Some(2),
-        "one entry, edited; the other voided, at zero: {journal}"
+        Some(4),
+        "one entry, edited; another voided, at zero; the imported one and the statement's: {journal}"
+    );
+    assert_eq!(node.stop().code(), Some(0));
+    // 2c. And forward again (017): the previous release left the review list
+    //     and the statements' rows alone, and this one has them as it left
+    //     them.
+    node.binary = current.clone();
+    node.start("this-release-again")
+        .unwrap_or_else(|log| panic!("this release again: {log}"));
+    assert_eq!(
+        node.graphql(beside_the_books)["data"],
+        as_left,
+        "the review list and the statements' rows after the previous release ran"
     );
     assert_eq!(node.stop().code(), Some(0));
     let archives: Vec<_> = std::fs::read_dir(directory.join("data/ledgers/acme/archives"))
@@ -2118,6 +2436,13 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     node.start("upgraded-again")
         .unwrap_or_else(|log| panic!("second upgrade boot: {log}"));
     assert_eq!(node.cash(), usd("1000"));
+    // 017: the review list and the statements' rows aren't the ledger's
+    // files, and stayed. On the restored books the import's entry waits
+    // again, and the row that still waited does.
+    let stayed = node.graphql("{ stagedImports { waiting approved } bankInbox { total } }");
+    let waits = json!({ "stagedImports": [{ "waiting": 1, "approved": 0 }],
+        "bankInbox": { "total": 1 } });
+    assert_eq!(stayed["data"], waits, "{stayed}");
     assert_eq!(node.stop().code(), Some(0));
 }
 

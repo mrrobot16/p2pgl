@@ -60,7 +60,8 @@ commands), so `--binary` alone leaves the old command in place.
   `InboxEntry.possibleDuplicate { txid transactionId }`, on a bank feed's
   row or a statement's: the same ledger account, date and amount as an
   entry in the books, or as a row of the other kind waiting. Marked, not
-  skipped. README, *Bank statements*.
+  skipped. An entry booked from a statement's row this server doesn't
+  have, another server's say, counts (unit 6). README, *Bank statements*.
 - **Booking a bank statement's rows** (017 unit 5b):
   `classifyBankTransactions` books a statement's row to its ledger
   account, with the link `bankfile-<id>`; the entry is the bank's as a

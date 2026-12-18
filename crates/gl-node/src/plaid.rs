@@ -2857,6 +2857,17 @@ pub(crate) mod tests {
             tokio::spawn(async move {
                 axum::serve(listener, application).await.unwrap();
             });
+            // Seen on the machine these are written on (017 unit 6), in
+            // spells of some minutes: the connections a test run made to
+            // loopback in its first ten seconds were held until about then,
+            // so every test that reached for the bank at once failed at the
+            // node's 10 s to connect, and those starting later passed. What
+            // held them wasn't found (an outbound firewall runs there). A
+            // first connection is waited out here, where only the system's
+            // own time limit applies; it helps if the hold is of a run's
+            // first seconds, as it looked, not of each connection.
+            let held = tokio::net::TcpStream::connect(address).await;
+            drop(held.expect("the mock of Plaid takes a connection"));
             format!("http://{address}")
         }
     }

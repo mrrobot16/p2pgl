@@ -807,3 +807,53 @@ async fn the_posted_list_is_the_entries_from_the_bank() {
         "journal": [{ "narration": "Fee" }] });
     assert_eq!(body["data"], posted, "{body}");
 }
+
+/// 017 unit 6, an import at its limits, through the API. A file of one
+/// entry more than an import holds is refused whole, `INVALID_INPUT`, and
+/// leaves nothing in the list. A file with more lines that can't be read
+/// than a refusal lists, and one with more entries that can't be entered,
+/// each lists a hundred and says how many there are.
+///
+/// Bug-catch: IM-R131 (an import past its entries staged), IM-R132 (every
+/// entry that can't be entered listed), IM-R133 (every line that can't be
+/// read listed).
+#[tokio::test]
+async fn an_import_past_its_limits_is_refused_and_its_refusals_cut() {
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in ["Assets:Bank", "Expenses:Food"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let entries = |count: usize, line: &str| {
+        let mut text = String::new();
+        for index in 0..count {
+            text.push_str(&format!(
+                "2026-02-01 * \"Entry {index}\"\n{line}\n  Assets:Bank\n"
+            ));
+        }
+        text
+    };
+    let one_too_many = entries(50_001, "  Expenses:Food  1 USD");
+    let refused = imported(&node, OPERATOR, &one_too_many).await;
+    assert_eq!(refused["import"], Value::Null, "{}", refused["refused"]);
+    assert_eq!(refused["refused"][0]["code"], "INVALID_INPUT");
+    assert_eq!(refused["refusedTotal"], 1);
+    let body = send_as(&node, OPERATOR, "{ stagedImports { id } }", json!({})).await;
+    assert_eq!(body["data"]["stagedImports"], json!([]), "{body}");
+
+    let cut = |refused: &Value, code: &str| {
+        let listed = refused["refused"].as_array().expect("refusals");
+        assert_eq!(listed.len(), 100, "{code}");
+        assert!(listed.iter().all(|refusal| refusal["code"] == code));
+        assert_eq!(refused["refusedTotal"], 130, "{code}");
+        assert_eq!(refused["import"], Value::Null, "{code}");
+    };
+    let unreadable = entries(130, "  Expenses:Food  twelve USD");
+    cut(&imported(&node, OPERATOR, &unreadable).await, "PARSE_ERROR");
+    let nowhere = entries(130, "  Expenses:Nowhere  1 USD");
+    cut(
+        &imported(&node, OPERATOR, &nowhere).await,
+        "ACCOUNT_NOT_OPEN",
+    );
+}

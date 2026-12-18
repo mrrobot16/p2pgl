@@ -1732,5 +1732,68 @@
         "the_same_payment_by_the_feed_and_by_a_statement_is_marked"
       ]
     ]
+  },
+  "IM-R130-a-statements-entry-booked-elsewhere-not-what-a-row-looks-like": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "            let kinds = (of(BANK_LINK_PREFIX), of_a_row_here);",
+    "new": "            let _ = of_a_row_here;\n            let kinds = (of(BANK_LINK_PREFIX), of(STATEMENT_LINK_PREFIX));",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transfers_other_side_is_marked_and_what_differs_is_not"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--test",
+        "shipped_binary",
+        "imports_and_statements_are_one_companys_on_every_server"
+      ]
+    ]
+  },
+  "IM-R131-an-import-past-its-entries-staged": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    if file.too_many {\n        store.drop_begun(identifier);",
+    "new": "    if false && file.too_many {\n        store.drop_begun(identifier);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_past_its_limits_is_refused_and_its_refusals_cut"
+      ]
+    ]
+  },
+  "IM-R132-every-entry-that-cant-be-entered-listed": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        let refused = judged.refused.into_iter().take(MAXIMUM_REFUSALS);",
+    "new": "        let refused = judged.refused.into_iter().take(usize::MAX);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_past_its_limits_is_refused_and_its_refusals_cut"
+      ]
+    ]
+  },
+  "IM-R133-every-line-that-cant-be-read-listed": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    let file = ledger::import::read_bean(&text, MAXIMUM_REFUSALS, MAXIMUM_ENTRIES);",
+    "new": "    let file = ledger::import::read_bean(&text, usize::MAX, MAXIMUM_ENTRIES);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_past_its_limits_is_refused_and_its_refusals_cut"
+      ]
+    ]
   }
 }

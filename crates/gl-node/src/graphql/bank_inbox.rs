@@ -113,7 +113,10 @@ pub struct PossibleDuplicate {
     /// row, a statement's for a bank feed's), or a transfer booked from
     /// the other account's row. Not where that line is the bank's line of
     /// an entry booked from a row of its own kind: those are as many
-    /// payments on the account.
+    /// payments on the account. An entry booked from a statement's row
+    /// this server's statements don't have is named (017 unit 6): another
+    /// server of the company booked it, perhaps from the statement
+    /// uploaded here too, or this server no longer has the row.
     #[graphql(name = "txid")]
     pub entry_identifier: Option<TransactionIdentifier>,
     /// Another row waiting, of the other kind, alike: its `transactionId`.
@@ -503,6 +506,7 @@ pub(super) async fn bank_inbox(
         .field("possibleDuplicate")
         .exists();
     let mut known: Vec<Waiting> = Vec::new();
+    let mut remembered: std::collections::HashSet<String> = std::collections::HashSet::new();
     let feed = if let Some(plaid) = plaid {
         let mut open = plaid.open_inbox().await.map_err(failed)?;
         super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;
@@ -578,6 +582,13 @@ pub(super) async fn bank_inbox(
         None
     };
     if let Some(open) = statements {
+        // Only a statement's row is compared with these, and the page
+        // holds one only where the statements' rows are listed.
+        let on_the_page = listed && account_identifier.is_none();
+        if with_duplicates && on_the_page && source != Some(InboxSource::Feed) {
+            let rows = open.inbox.contents().statement_rows.iter();
+            remembered = rows.map(|row| row.identifier.clone()).collect();
+        }
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for row in open.inbox.contents().waiting.values() {
             let Some(of) = row.ledger_account.as_deref() else {
@@ -638,7 +649,7 @@ pub(super) async fn bank_inbox(
         let rows = rows.filter(|row| on_page.contains(row.identifier.as_str()));
         let rows: Vec<Waiting> = rows.cloned().collect();
         let service = ledger(context)?.read().await;
-        super::possible_duplicates::looks_like(service.read_model(), &rows, &known)
+        super::possible_duplicates::looks_like(service.read_model(), &rows, &known, &remembered)
     } else {
         HashMap::new()
     };

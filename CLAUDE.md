@@ -17,6 +17,8 @@ HTTP, iroh P2P, config), `security` (signing). Design and audit history live in
   file's anchors without building, `--check-all` every file's (the gate runs it).
 - `scripts/measure_ledgers.sh` — boot, memory and mesh measurements of a node
   with many ledgers (`cargo xtask measure-ledgers --help`).
+  `cargo xtask measure-imports` measures a large import and a large bank
+  statement inbox (017 unit 6).
 - The project's tools are Rust (`xtask/`) and shell — no Python. The git guard
   is `.claude/hooks/guard_git.sh`; its cases are `guard_git_cases.jsonl`, run by
   `test_guard_git.sh` in the gate. In a command, write text that mentions
