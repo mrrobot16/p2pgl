@@ -7,6 +7,21 @@ break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- **Matching a bank row to an entry the books have** (018 unit 1):
+  `matchBankTransactions(items: [{ transactionId, txid }])`, with a write
+  key, up to 200 a call. A row of the bank inbox, a bank feed's or a
+  statement's, is matched to an entry with a line on its account of its
+  amount, of any date: the entry's new version has the row's link, its
+  matched line says which row it is and what the bank said (`bank-row`,
+  `bank-date`, `bank-description`, `bank-payee` in `Posting.metadata`,
+  with `bankLine` true), and the row leaves the inbox. The entry then
+  follows a bank entry's rules; deleted, its row goes back as the bank
+  sent it. `entryHistory` has the kinds `MATCHED` and `UNMATCHED`: a client
+  generated from the schema must take the new values. README, *Matching a
+  bank row to an entry*.
+
 ## [0.11.0] — 2026-12-17
 
 This release adds three things to a company's books: starting them over,

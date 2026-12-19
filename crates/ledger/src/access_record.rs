@@ -59,11 +59,13 @@ pub fn is_time(value: &str) -> bool {
 }
 
 /// Whether the metadata key `key` is the node's to write, which no client may
-/// set: who and when, a correction's keys (014), and the envelope.
+/// set: who and when, a correction's keys (014), a matched line's (018), and
+/// the envelope.
 pub fn is_node_key(key: &str) -> bool {
     key == ENTERED_BY
         || key == ENTERED_AT
         || crate::corrections::NODE_KEYS.contains(&key)
+        || crate::corrections::BANK_LINE_KEYS.contains(&key)
         || key.starts_with("openledger-")
 }
 

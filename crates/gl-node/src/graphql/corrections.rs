@@ -155,6 +155,13 @@ pub enum ChangeKind {
     /// `from` and `to` are both its first version. Only in a batch's
     /// `changes`: an entry's history starts at its first version.
     Added,
+    /// A bank row was matched to the entry (018, `matchBankTransactions`):
+    /// `to` is the version with the row's link, and a line that says which
+    /// row it is (its `bank-row` key).
+    Matched,
+    /// A match was taken off the entry (018): `to` is the version without
+    /// the row's link.
+    Unmatched,
 }
 
 /// A change somebody made to an entry.
@@ -299,6 +306,8 @@ pub(super) fn kind_of(kind: ledger::corrections::ChangeKind) -> ChangeKind {
         ledger::corrections::ChangeKind::Restored => ChangeKind::Restored,
         ledger::corrections::ChangeKind::Voided => ChangeKind::Voided,
         ledger::corrections::ChangeKind::Added => ChangeKind::Added,
+        ledger::corrections::ChangeKind::Matched => ChangeKind::Matched,
+        ledger::corrections::ChangeKind::Unmatched => ChangeKind::Unmatched,
     }
 }
 
@@ -356,9 +365,17 @@ pub(super) fn bank_standing(
     let entry = read_model
         .transaction(identifier)
         .map(|indexed| &indexed.transaction);
+    // The bank's line by the books' one rule (018): its account is what a
+    // bank must map for the row to go back.
     let bank_account = entry
         .filter(|entry| is_from_the_bank_feed(entry))
-        .map(|entry| entry.postings.first().map(|line| line.account.as_str()));
+        .map(|entry| {
+            let lines = ledger::corrections::bank_lines(entry);
+            let line = lines
+                .first()
+                .and_then(|line| entry.postings.get(line.place));
+            line.map(|line| line.account.as_str())
+        });
     let withdrawn = entry.is_some_and(|entry| {
         bank_changes.is_some_and(|changes| {
             entry.links.iter().any(|link| {

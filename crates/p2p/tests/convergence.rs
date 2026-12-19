@@ -325,7 +325,8 @@ fn stage_refusal_is_permanent(error: &ServiceError) -> bool {
         | ServiceError::NotVoidable
         | ServiceError::NoSuchBatch { .. }
         | ServiceError::BankNotConnected
-        | ServiceError::BankLineChanged => false,
+        | ServiceError::BankLineChanged
+        | ServiceError::NoMatchingLine => false,
     }
 }
 

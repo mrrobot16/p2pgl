@@ -1,6 +1,9 @@
 pub mod access;
 pub mod account;
 pub mod bank_inbox;
+mod bank_matching;
+#[cfg(test)]
+mod bank_matching_tests;
 #[cfg(test)]
 mod bank_return_tests;
 mod bank_returns;

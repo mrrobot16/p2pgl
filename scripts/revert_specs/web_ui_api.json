@@ -4598,8 +4598,8 @@
   },
   "WU-R327-the-rows-own-accounts-lines-among-them": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "    let others = lines.filter(|(_, other)| other.account != account);",
-    "new": "    let others = lines.filter(|(_, other)| true || other.account != account);",
+    "old": "    let others = lines.filter(|(other, _)| other.account != account);",
+    "new": "    let others = lines.filter(|(other, _)| true || other.account != account);",
     "runs": [
       [
         "-p",
@@ -4612,8 +4612,8 @@
   },
   "WU-R328-the-banks-line-not-marked": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "        shown.bank_line = from_the_bank && place == 0;",
-    "new": "        shown.bank_line = false && from_the_bank && place == 0;",
+    "old": "    let shown = super::query::postings_to_graphql(transaction);",
+    "new": "    let shown = transaction.postings.iter();\n    let shown = shown.map(super::query::posting_to_graphql);",
     "runs": [
       [
         "-p",
@@ -4626,8 +4626,8 @@
   },
   "WU-R329-the-other-lines-sorted": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "    shown.collect()",
-    "new": "    let mut sorted: Vec<Posting> = shown.collect();\n    sorted.sort_by(|first, second| first.account.cmp(&second.account));\n    sorted",
+    "old": "    others.map(|(_, shown)| shown).collect()",
+    "new": "    let mut sorted: Vec<Posting> = others.map(|(_, shown)| shown).collect();\n    sorted.sort_by(|first, second| first.account.cmp(&second.account));\n    sorted",
     "runs": [
       [
         "-p",

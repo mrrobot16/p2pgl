@@ -6,8 +6,9 @@
 
 use super::*;
 use crate::corrections::{
-    is_bank_link, is_batch_identifier, is_from_the_bank_feed, is_voided, reversal_of, ChangeKind,
-    BATCH, CLIENT_KEY_PREFIX, COPY, CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS,
+    bank_lines, is_bank_link, is_batch_identifier, is_from_the_bank_feed, is_voided, reversal_of,
+    ChangeKind, BANK_DATE, BANK_DESCRIPTION, BANK_LINE_KEYS, BANK_PAYEE, BANK_ROW, BATCH,
+    CLIENT_KEY_PREFIX, COPY, CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS,
     MAXIMUM_SETTLED, REPLACES, RESTORES, REVERSES, UNDOES_BATCH, VOIDED,
 };
 use crate::read_model::ExactAmount;
@@ -186,6 +187,21 @@ enum Writing<'m> {
     /// With the rest of its batch, once every change of it is worked out:
     /// nothing in memory changes until then.
     Later(&'m mut Vec<Planned>),
+}
+
+/// A bank row to match to an entry (018): what the bank said of it.
+#[derive(Debug, Clone, Copy)]
+pub struct MatchedRow<'a> {
+    /// The row's link: a bank feed's (`plaid-…`) or a statement's
+    /// (`bankfile-…`).
+    pub link: &'a str,
+    /// The ledger account the row is of.
+    pub account: &'a str,
+    pub amount: &'a Amount,
+    /// The bank's date for it.
+    pub date: NaiveDate,
+    pub description: Option<&'a str>,
+    pub payee: Option<&'a str>,
 }
 
 /// An entry to delete.
@@ -928,6 +944,86 @@ impl LedgerService {
         self.replace(identifier, &version, voided, writing, writer)
     }
 
+    /// Match bank rows to entries the books have (018), each on its own: an
+    /// edit whose new version has the row's link, and on the line the row
+    /// is, what says so and what the bank said of it ([`BANK_LINE_KEYS`]).
+    /// Nothing else of the entry changes: its date, its amounts, its words.
+    /// In memory only, like [`Self::void_transactions_staged`].
+    ///
+    /// The line is the first on the row's account, of its amount and
+    /// currency, that isn't a bank row's already; with none, refused. A
+    /// match made already from that version writes nothing.
+    pub fn match_bank_rows_staged(
+        &mut self,
+        matches: &[(&str, MatchedRow<'_>)],
+        mut writer: ChangeWriter<'_>,
+    ) -> Vec<Result<EditOutcome, ServiceError>> {
+        let versions = matches
+            .iter()
+            .filter_map(|(identifier, _)| self.version_to_change(identifier).ok());
+        let accounts = accounts_of(versions);
+        let mut assertions = Assertions::on(self, &accounts);
+        let mut writing = Writing::Now(&mut assertions);
+        matches
+            .iter()
+            .map(|(identifier, row)| self.match_one(identifier, row, &mut writing, &mut writer))
+            .collect()
+    }
+
+    fn match_one(
+        &mut self,
+        identifier: &str,
+        row: &MatchedRow<'_>,
+        writing: &mut Writing<'_>,
+        writer: &mut ChangeWriter<'_>,
+    ) -> Result<EditOutcome, ServiceError> {
+        let version = self.version_to_change(identifier)?.clone();
+        let is_matched = |entry: &Transaction| {
+            let mut lines = bank_lines(entry).into_iter();
+            lines.any(|line| line.matched && line.link == row.link)
+        };
+        let current = self.read_model.current_version(identifier);
+        if let Some(indexed) = current.and_then(|current| self.read_model.transaction(current)) {
+            let now = &indexed.transaction;
+            let made_from = now.metadata.get(REPLACES).map(String::as_str);
+            // A retry: the match is the last change, or the entry has it.
+            let of_this = current == Some(identifier) || made_from == Some(identifier);
+            if of_this && is_matched(now) {
+                return Ok(EditOutcome {
+                    transaction_identifier: indexed.transaction_identifier.clone(),
+                    written: Vec::new(),
+                });
+            }
+        }
+        self.require_current(identifier)?;
+        if is_voided(&version) {
+            return Err(ServiceError::Voided);
+        }
+        let taken: HashSet<usize> = bank_lines(&version).iter().map(|line| line.place).collect();
+        let fits = |(place, line): (usize, &Posting)| {
+            let same = line.amount.as_ref().is_some_and(|amount| {
+                amount.number == row.amount.number && amount.currency == row.amount.currency
+            });
+            (same && line.account == row.account && !taken.contains(&place)).then_some(place)
+        };
+        let mut lines = version.postings.iter().enumerate();
+        let place = lines.find_map(fits).ok_or(ServiceError::NoMatchingLine)?;
+
+        let mut matched = self.as_now(&version, writer)?;
+        matched.links.push(row.link.to_owned());
+        let keys = &mut matched.postings[place].metadata;
+        keys.retain(|key, _| !BANK_LINE_KEYS.contains(&key.as_str()));
+        keys.insert(BANK_ROW.to_owned(), row.link.to_owned());
+        keys.insert(BANK_DATE.to_owned(), row.date.to_string());
+        let words = [(BANK_DESCRIPTION, row.description), (BANK_PAYEE, row.payee)];
+        for (key, value) in words {
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
+                keys.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        self.replace(identifier, &version, matched, writing, writer)
+    }
+
     /// `version` as this change enters it again: its lines and its own keys,
     /// by who makes the change and when.
     fn as_now(
@@ -1331,9 +1427,12 @@ fn bank_links(entry: &Transaction) -> Vec<&str> {
 }
 
 /// Refuse an edit of an entry from the bank feed that changes what the bank
-/// says (unit 4a): its date, its bank links, or its first line, the bank's,
-/// which stays first with its account and amount. Nor may an edit make an
-/// entry one from the bank feed.
+/// says (unit 4a): its bank links, or a line that is a bank row's
+/// ([`bank_lines`], 018), which keeps its account, its amount and what says
+/// which row it is. The line an entry was booked from stays first, and such
+/// an entry keeps its date, the bank's; a line a row was matched to may
+/// move, and an entry with only those has a date of its own. Nor may an
+/// edit make an entry one from the bank feed.
 fn keeps_the_bank_line(
     version: &Transaction,
     replacement: &Transaction,
@@ -1341,13 +1440,33 @@ fn keeps_the_bank_line(
     if !is_from_the_bank_feed(version) && !is_from_the_bank_feed(replacement) {
         return Ok(());
     }
-    let bank_line = |entry: &Transaction| {
-        let line = entry.postings.first();
-        line.map(|line| (line.account.clone(), line.amount.clone()))
+    let lines = |entry: &Transaction| {
+        let lines = bank_lines(entry).into_iter().map(|line| {
+            let posting = &entry.postings[line.place];
+            let keys = posting.metadata.iter();
+            let keys = keys.filter(|(key, _)| BANK_LINE_KEYS.contains(&key.as_str()));
+            let keys: Vec<(String, String)> = keys
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            // Where the row was matched to the line, the line may move.
+            let place = (!line.matched).then_some(line.place);
+            let account = posting.account.clone();
+            (
+                line.link.to_owned(),
+                place,
+                account,
+                posting.amount.clone(),
+                keys,
+            )
+        });
+        let mut lines: Vec<_> = lines.collect();
+        lines.sort_by(|first, second| first.0.cmp(&second.0));
+        lines
     };
-    if version.date != replacement.date
+    let booked = bank_lines(version).iter().any(|line| !line.matched);
+    if (booked && version.date != replacement.date)
         || bank_links(version) != bank_links(replacement)
-        || bank_line(version) != bank_line(replacement)
+        || lines(version) != lines(replacement)
     {
         return Err(ServiceError::BankLineChanged);
     }
@@ -1459,6 +1578,10 @@ fn same_client_keys(old: &Posting, line: &Posting) -> bool {
 fn keep_keys(old: &Metadata, new: &mut Metadata) {
     let kept = own_keys(old).filter(|entry| !is_client_key(entry));
     new.extend(kept.map(|(key, value)| (key.clone(), value.clone())));
+    // 018: and what says a line is a bank row's, which is the node's.
+    let bank = old.iter();
+    let bank = bank.filter(|(key, _)| BANK_LINE_KEYS.contains(&key.as_str()));
+    new.extend(bank.map(|(key, value)| (key.clone(), value.clone())));
 }
 
 /// A line's cost and price as the API shows them.

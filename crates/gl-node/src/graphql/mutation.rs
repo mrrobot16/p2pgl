@@ -770,6 +770,34 @@ impl MutationRoot {
         super::bank_inbox::classify_bank_transactions(context, items).await
     }
 
+    /// Match rows waiting in the bank inbox to entries the books already
+    /// have (018), up to 200 a call: a payment entered before the bank
+    /// showed it, which booking would enter twice. The entry must have a
+    /// line on the row's ledger account, of the row's amount and currency,
+    /// that is no bank row's yet (`NO_MATCHING_LINE`); its date may be any.
+    /// Nothing of the entry changes but this: its new version (`txid`) has
+    /// the row's link, and that line says which row it is and what the
+    /// bank said of it, in keys only the node writes (`Posting.metadata`:
+    /// `bank-row`, `bank-date`, `bank-description`, `bank-payee`), with
+    /// `Posting.bankLine` true. The row leaves the inbox. The
+    /// entry then follows a bank entry's rules: the matched line keeps its
+    /// account and amount, and the entry can't be voided; deleted, the row
+    /// goes back to the inbox. An entry between two bank accounts takes a
+    /// row for each. A bank feed's row or a statement's, on the server that
+    /// has it. Each is matched or refused on its own (`ok`, `code`):
+    /// `NOT_IN_INBOX`, `BANK_TRANSACTION_IGNORED`, `ALREADY_BOOKED`,
+    /// `ACCOUNT_NOT_MAPPED`, or what the entry answers (`NOT_FOUND`,
+    /// `NOT_CURRENT`, `VOIDED`). A match sent again answers the entry as it
+    /// is. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn match_bank_transactions(
+        &self,
+        context: &Context<'_>,
+        items: Vec<super::bank_matching::MatchInput>,
+    ) -> Result<Vec<super::bank_inbox::BankBooking>> {
+        super::bank_matching::match_bank_transactions(context, items).await
+    }
+
     /// Ignore transactions waiting in the bank inbox (008), up to 200 a call
     /// — a transfer already entered by hand, a duplicate: each leaves the
     /// inbox with the reason, is never booked and never fetched again. A

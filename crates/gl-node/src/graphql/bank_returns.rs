@@ -279,10 +279,15 @@ fn deleted(
 ) -> Option<Deleted> {
     let version = &entry.version.transaction;
     let reversal = &read_model.transaction(entry.change.record)?.transaction;
-    let link = version.links.iter().find(|link| link.starts_with(prefix))?;
-    let identifier = link.strip_prefix(prefix).filter(|rest| !rest.is_empty())?;
-    let line = version.postings.first()?;
-    let amount = line.amount.as_ref()?;
+    // The row's line by the books' one rule (018): the first of an entry
+    // booked from the row, the line a row was matched to, with what the
+    // bank said of it there.
+    let lines = ledger::corrections::bank_lines(version);
+    let line = lines.iter().find(|line| line.link.starts_with(prefix))?;
+    let identifier = line.link.strip_prefix(prefix);
+    let identifier = identifier.filter(|rest| !rest.is_empty())?;
+    let row = ledger::corrections::bank_row(version, line)?;
+    let amount = row.amount?;
     let metadata = &reversal.metadata;
     Some(Deleted {
         deletes: Vec::new(),
@@ -291,16 +296,16 @@ fn deleted(
             .is_some_and(|value| value == "true"),
         at: entry.change.at.to_owned(),
         by: metadata.get(ledger::access_record::ENTERED_BY).cloned(),
-        account: line.account.clone(),
+        account: row.account.to_owned(),
         transaction: InboxTransaction {
             transaction_identifier: identifier.to_owned(),
             item_identifier: String::new(),
             account_identifier: String::new(),
-            date: version.date,
+            date: row.date,
             amount: amount.number,
             currency: amount.currency.clone(),
-            payee: version.payee.clone(),
-            description: version.narration.clone(),
+            payee: row.payee.map(str::to_owned),
+            description: row.description.map(str::to_owned),
             category: None,
             fetched_at: fetched_at.to_owned(),
             ledger_account: None,

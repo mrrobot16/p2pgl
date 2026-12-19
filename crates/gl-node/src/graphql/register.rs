@@ -9,7 +9,7 @@ use ledger::read_model::RegisterLine;
 
 use super::query::{
     amounts_to_graphql, clamp_journal_limit, clamp_journal_offset, out_of_range_error,
-    posting_to_graphql, shown_metadata,
+    shown_metadata,
 };
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 use super::types::{Amount, MetadataMatch, Posting, RegisterPage, RegisterRow};
@@ -49,16 +49,11 @@ fn carries(line: &RegisterLine<'_>, matches: &[MetadataMatch]) -> bool {
 /// The lines of `transaction` on accounts other than `account`, in the
 /// entry's order, each as `Transaction.postings` shows it.
 fn other_lines(account: &str, transaction: &ledger::model::Transaction) -> Vec<Posting> {
-    let from_the_bank = ledger::corrections::is_from_the_bank_feed(transaction);
-    let lines = transaction.postings.iter().enumerate();
-    let others = lines.filter(|(_, other)| other.account != account);
-    let shown = others.map(|(place, other)| {
-        let mut shown = posting_to_graphql(other);
-        // The bank's line is a bank feed's entry's first.
-        shown.bank_line = from_the_bank && place == 0;
-        shown
-    });
-    shown.collect()
+    // Each line that is a bank's is marked, as `Transaction.postings` has it.
+    let shown = super::query::postings_to_graphql(transaction);
+    let lines = transaction.postings.iter().zip(shown);
+    let others = lines.filter(|(other, _)| other.account != account);
+    others.map(|(_, shown)| shown).collect()
 }
 
 /// `line` as the API shows a register row; its entry's other lines too with

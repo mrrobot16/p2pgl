@@ -612,6 +612,26 @@ impl LedgerService {
             );
             return FileAdoption::Refused;
         }
+        // 018: nor a matched line's keys, which say a line is a bank's row.
+        // A typed one would lock the entry as the bank's with no row behind
+        // it.
+        let typed_bank_line = match &directive {
+            Directive::Transaction(transaction) if stamp.needs_stamp => {
+                let mut lines = transaction.postings.iter();
+                lines.any(|line| crate::corrections::has_bank_line_key(&line.metadata))
+            }
+            _ => false,
+        };
+        if typed_bank_line {
+            tally.refuse(
+                content_identifier,
+                format!(
+                    "an entry typed into the ledger file may not carry a matched line's keys ({}): the node writes them when a bank row is matched to an entry. Remove them; the entry is then an ordinary one",
+                    crate::corrections::BANK_LINE_KEYS.join(", ")
+                ),
+            );
+            return FileAdoption::Refused;
+        }
 
         // Validate transactions (I1–I3, I9).
         //

@@ -1,6 +1,6 @@
 # Intent: matching a bank row to an entry in the books
 
-Status: draft (2026-12-18).
+Status: approved (2026-12-18).
 
 ## Problem
 A payment is often in the books before the bank shows it: a cheque written
@@ -43,7 +43,7 @@ Decided (maintainer, 2026-12-18):
    category, payee and memo can be changed. Deleted, its row goes back to
    Pending, or among the ignored when the delete says to exclude it.
 
-Proposed, for the maintainer to confirm with this intent:
+Approved with this intent (maintainer, 2026-12-18):
 
 6. **Who and where:** every write and admin key, on the server that has the
    row, as for booking. Unmatching and deleting work on any server; the row
@@ -89,7 +89,6 @@ same, a delete on one puts the row back on the server that has it, and all
 of it holds after a restart.
 
 ## Open questions
-- What the Pending tab shows for a suggestion, and whether it filters by
-  "has a suggested match": the UI session says.
-- What a delete of an entry with two rows answers for `bankOutcome`, which
-  holds one today.
+None. The two asked of the UI session (what Pending shows for a
+suggestion, and a delete's answer for an entry with two rows) are answered
+in `plan.md`, *What the UI session said*.

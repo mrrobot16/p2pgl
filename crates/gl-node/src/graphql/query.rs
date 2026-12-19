@@ -1206,13 +1206,7 @@ pub fn transaction_to_graphql(
         tags: transaction.tags.clone(),
         links: transaction.links.clone(),
         postings: if with_postings {
-            let from_the_bank = ledger::corrections::is_from_the_bank_feed(transaction);
-            let postings = transaction.postings.iter().map(posting_to_graphql);
-            let mut postings: Vec<Posting> = postings.collect();
-            if let Some(first) = postings.first_mut().filter(|_| from_the_bank) {
-                first.bank_line = true;
-            }
-            postings
+            postings_to_graphql(transaction)
         } else {
             Vec::new()
         },
@@ -1270,6 +1264,20 @@ pub(super) fn shown_metadata(metadata: &ledger::model::Metadata) -> Vec<Metadata
             value: value.clone(),
         })
         .collect()
+}
+
+/// The lines of `transaction` as the API shows them, each one that is a
+/// bank's marked (014 unit 4a, 018): by the books' one rule,
+/// [`ledger::corrections::bank_lines`].
+pub(super) fn postings_to_graphql(transaction: &ledger::model::Transaction) -> Vec<Posting> {
+    let postings = transaction.postings.iter().map(posting_to_graphql);
+    let mut postings: Vec<Posting> = postings.collect();
+    for line in ledger::corrections::bank_lines(transaction) {
+        if let Some(shown) = postings.get_mut(line.place) {
+            shown.bank_line = true;
+        }
+    }
+    postings
 }
 
 /// Convert one domain posting to its GraphQL shape.

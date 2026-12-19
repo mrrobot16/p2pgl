@@ -22,9 +22,17 @@ pub struct Posting {
     pub total_price: bool,
     /// Every key of the line, sorted by key (011 unit 4).
     pub metadata: Vec<MetadataEntry>,
-    /// Whether it is the bank's line of an entry from the bank feed (014
-    /// unit 4a): its first line, which an edit keeps first with its account
-    /// and amount, as it keeps the entry's date and bank link.
+    /// Whether it is a bank's line (014 unit 4a): the first line of an entry
+    /// booked from a bank row, which an edit keeps first with its account
+    /// and amount, as it keeps the entry's date and bank link; or, since
+    /// 018, a line a bank row was matched to (`matchBankTransactions`),
+    /// which keeps its account and amount wherever it is. A matched line
+    /// says so in its `metadata`, keys only the node writes: `bank-row`,
+    /// the row's link (`plaid-<id>` for a bank feed's, `bankfile-<id>` for a
+    /// statement's, the id as `bankInbox` gave it); `bank-date`, the bank's
+    /// own date for it; and `bank-description` and `bank-payee`, where the
+    /// bank gave them. The line an entry was booked from has none: the
+    /// entry's date, narration and payee are the bank's.
     pub bank_line: bool,
 }
 

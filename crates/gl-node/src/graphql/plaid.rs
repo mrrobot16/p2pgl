@@ -805,9 +805,17 @@ pub(super) async fn held_by_link(
             if counted {
                 in_the_books.insert(link);
             }
-            let amount = bank_amount(transaction, suspense);
+            // A row matched to the entry (018) is the bank's by its own
+            // line, with the bank's date for it, not the entry's.
+            let lines = ledger::corrections::bank_lines(transaction);
+            let line = lines.iter().find(|line| line.matched && line.link == link);
+            let row = line.and_then(|line| ledger::corrections::bank_row(transaction, line));
+            let (date, amount) = match row {
+                Some(row) => (row.date, row.amount.map(|amount| amount.number)),
+                None => (transaction.date, bank_amount(transaction, suspense)),
+            };
             let this = HeldImport {
-                date: transaction.date,
+                date,
                 amount,
                 version: indexed.transaction_identifier.clone(),
                 deleted: true,

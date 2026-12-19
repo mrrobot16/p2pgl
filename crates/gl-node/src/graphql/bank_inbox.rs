@@ -162,7 +162,9 @@ pub struct InboxAccountCount {
 
 /// The ledger account each bank account of `connections` is mapped to now,
 /// by bank and bank account.
-fn mapped_accounts(connections: &[crate::plaid::BankConnection]) -> HashMap<(&str, &str), &str> {
+pub(super) fn mapped_accounts(
+    connections: &[crate::plaid::BankConnection],
+) -> HashMap<(&str, &str), &str> {
     let mut mapped = HashMap::new();
     for bank in connections {
         for account in &bank.accounts {
@@ -1095,7 +1097,10 @@ const MAXIMUM_BOOKINGS: usize = 200;
 const MAXIMUM_REASON_CHARS: usize = 500;
 
 impl BankBooking {
-    fn done(transaction_identifier: &str, entry_identifier: Option<TransactionIdentifier>) -> Self {
+    pub(super) fn done(
+        transaction_identifier: &str,
+        entry_identifier: Option<TransactionIdentifier>,
+    ) -> Self {
         Self {
             transaction_identifier: transaction_identifier.to_owned(),
             ok: true,
@@ -1106,7 +1111,11 @@ impl BankBooking {
         }
     }
 
-    fn refused(transaction_identifier: &str, code: &str, message: impl Into<String>) -> Self {
+    pub(super) fn refused(
+        transaction_identifier: &str,
+        code: &str,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             transaction_identifier: transaction_identifier.to_owned(),
             ok: false,
@@ -1117,7 +1126,7 @@ impl BankBooking {
         }
     }
 
-    fn failed(transaction_identifier: &str, error: &async_graphql::Error) -> Self {
+    pub(super) fn failed(transaction_identifier: &str, error: &async_graphql::Error) -> Self {
         let code = error
             .extensions
             .as_ref()
@@ -1134,14 +1143,14 @@ impl BankBooking {
 /// Each of `identifiers` refused as a transaction the inbox doesn't hold:
 /// what a server without the company's bank connections answers (017 unit
 /// 4), its inbox holding nothing a person can act on.
-fn none_waits<'a>(identifiers: impl Iterator<Item = &'a String>) -> Vec<BankBooking> {
+pub(super) fn none_waits<'a>(identifiers: impl Iterator<Item = &'a String>) -> Vec<BankBooking> {
     let message = "no such transaction waits in the bank inbox";
     let refused =
         identifiers.map(|identifier| BankBooking::refused(identifier, "NOT_IN_INBOX", message));
     refused.collect()
 }
 
-fn too_many(count: usize) -> Result<()> {
+pub(super) fn too_many(count: usize) -> Result<()> {
     if count > MAXIMUM_BOOKINGS {
         return Err(refused(
             "INVALID_INPUT",

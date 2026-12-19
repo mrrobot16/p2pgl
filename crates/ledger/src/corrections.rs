@@ -148,6 +148,107 @@ pub fn is_from_the_bank_feed(entry: &Transaction) -> bool {
     entry.links.iter().any(|link| is_bank_link(link))
 }
 
+/// On a line (018): the bank's link of the row it was matched to. The entry
+/// has that link too. A line with it is the bank's line for that row.
+pub const BANK_ROW: &str = "bank-row";
+
+/// On a matched line (018): the bank's own date for the row. The entry
+/// keeps its own.
+pub const BANK_DATE: &str = "bank-date";
+
+/// On a matched line (018): the bank's description of the row, if it had
+/// one.
+pub const BANK_DESCRIPTION: &str = "bank-description";
+
+/// On a matched line (018): the payee the bank named for the row, if any.
+pub const BANK_PAYEE: &str = "bank-payee";
+
+/// The keys of a matched line. A client, or a line typed into the `.bean`,
+/// may not set them; an edit keeps them where the line's account and amount
+/// stay.
+pub const BANK_LINE_KEYS: [&str; 4] = [BANK_ROW, BANK_DATE, BANK_DESCRIPTION, BANK_PAYEE];
+
+/// Whether `metadata`, a line's, holds one of [`BANK_LINE_KEYS`].
+pub fn has_bank_line_key(metadata: &Metadata) -> bool {
+    BANK_LINE_KEYS.iter().any(|key| metadata.contains_key(*key))
+}
+
+/// One of an entry's lines that is the bank's (018).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BankLine<'a> {
+    /// The bank's link of the row: a feed's or a statement's.
+    pub link: &'a str,
+    /// Which of the entry's lines.
+    pub place: usize,
+    /// The row was matched to an entry the books had. Not so: the entry was
+    /// booked from the row.
+    pub matched: bool,
+}
+
+/// The lines of `entry` that are the bank's, one for each of its bank links
+/// (018), in the order of its links. The line marked with the link
+/// ([`BANK_ROW`]) is that row's: the row was matched to it. A link no line
+/// is marked with is the one the entry was booked from, and its line is the
+/// first. A mark for a link the entry doesn't have counts for nothing.
+///
+/// The one rule for "the bank's line": what an edit must keep, what the API
+/// marks, and what goes back to the bank inbox all read it.
+pub fn bank_lines(entry: &Transaction) -> Vec<BankLine<'_>> {
+    let links = entry.links.iter().filter(|link| is_bank_link(link));
+    links
+        .filter_map(|link| {
+            let marked = |posting: &Posting| posting.metadata.get(BANK_ROW) == Some(link);
+            let place = entry.postings.iter().position(marked);
+            let matched = place.is_some();
+            let place = place.or((!entry.postings.is_empty()).then_some(0))?;
+            Some(BankLine {
+                link,
+                place,
+                matched,
+            })
+        })
+        .collect()
+}
+
+/// What the bank said of a row, as the books keep it (018).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BankRow<'a> {
+    pub date: chrono::NaiveDate,
+    pub account: &'a str,
+    pub amount: Option<&'a Amount>,
+    pub payee: Option<&'a str>,
+    pub description: Option<&'a str>,
+}
+
+/// The row `line` of `entry` is: for a matched line, what its keys say the
+/// bank said; for the line an entry was booked from, the entry's own date,
+/// payee and narration, which booking took from the bank.
+pub fn bank_row<'a>(entry: &'a Transaction, line: &BankLine<'_>) -> Option<BankRow<'a>> {
+    let posting = entry.postings.get(line.place)?;
+    let key = |key: &str| posting.metadata.get(key).map(String::as_str);
+    let said = key(BANK_DATE).and_then(|date| date.parse().ok());
+    let (date, payee, description) = if line.matched {
+        (
+            said.unwrap_or(entry.date),
+            key(BANK_PAYEE),
+            key(BANK_DESCRIPTION),
+        )
+    } else {
+        (
+            entry.date,
+            entry.payee.as_deref(),
+            entry.narration.as_deref(),
+        )
+    };
+    Some(BankRow {
+        date,
+        account: &posting.account,
+        amount: posting.amount.as_ref(),
+        payee,
+        description,
+    })
+}
+
 /// Whether `entry` is voided (016): it says so ([`VOIDED`]) and every line is
 /// at zero.
 pub fn is_voided(entry: &Transaction) -> bool {
@@ -280,6 +381,12 @@ pub enum ChangeKind {
     Restored,
     /// The entry was voided (016): every amount at zero.
     Voided,
+    /// A bank row was matched to the entry (018): `to` has a bank link that
+    /// `from` hasn't.
+    Matched,
+    /// A match was taken off the entry (018): `from` has a bank link that
+    /// `to` hasn't.
+    Unmatched,
     /// The entry was entered by a batch (017): `from` and `to` are both its
     /// first version. Only a batch's own list has it, not an entry's history.
     Added,
@@ -610,10 +717,22 @@ impl Corrections {
                 let made = to.and_then(held);
                 let restores = made.and_then(|made| made.metadata.get(RESTORES));
                 let voids = made.is_some_and(is_voided) && !held(version).is_some_and(is_voided);
+                // An edit keeps an entry's bank links: only a match adds
+                // one, and only an unmatch takes one off.
+                let bank_links = |entry: Option<&'a Transaction>| -> BTreeSet<&'a str> {
+                    let links = entry.into_iter().flat_map(|entry| &entry.links);
+                    let links = links.filter(|link| is_bank_link(link));
+                    links.map(String::as_str).collect()
+                };
+                let (before, after) = (bank_links(held(version)), bank_links(made));
+                let matches = after.difference(&before).next().is_some();
+                let unmatches = before.difference(&after).next().is_some();
                 let change = Change {
                     kind: match to {
                         Some(_) if restores.is_some() => ChangeKind::Restored,
                         Some(_) if voids => ChangeKind::Voided,
+                        Some(_) if matches => ChangeKind::Matched,
+                        Some(_) if unmatches => ChangeKind::Unmatched,
                         Some(_) => ChangeKind::Edited,
                         None => ChangeKind::Deleted,
                     },

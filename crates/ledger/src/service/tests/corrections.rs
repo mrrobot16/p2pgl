@@ -2271,3 +2271,215 @@ fn a_statements_entry_is_the_banks_as_a_feeds_is() {
     assert_eq!(from_a_file.links, ["invoice-7"]);
     remove_ledger_and_journal(&path);
 }
+
+// ── 018: a bank row matched to an entry ──────────────────────────────────────
+
+fn matched(
+    service: &mut LedgerService,
+    identifier: &str,
+    row: MatchedRow<'_>,
+) -> Result<EditOutcome, ServiceError> {
+    let fits = &mut |_: &[Directive]| Ok(());
+    let mut outcomes = service.match_bank_rows_staged(&[(identifier, row)], writer(fits));
+    service.persist_or_reload().expect("commits");
+    outcomes.remove(0)
+}
+
+/// 018 unit 1: a bank row is matched to an entry the books have. The new
+/// version has the row's link and, on the line the row is, which row and
+/// what the bank said; its date, amounts and words are the entry's own, and
+/// the balances don't move. The history says matched. A match sent again
+/// writes nothing. The line must be on the row's account, of its amount,
+/// and no row's already; an entry's other line takes the row of its own
+/// account, as a transfer's does. A matched entry isn't voided; an edit
+/// keeps its links and its matched lines, with their keys, and may change
+/// its words and its date. An import leaves the keys off with the links,
+/// and only the node writes them: not a client, nor a typed line.
+///
+/// Bug-catch: MB-R1 (a match on a line of another amount), MB-R2 (a line
+/// given two rows), MB-R3 (a retry written again), MB-R4 (what the bank
+/// said not kept), MB-R5 (the history says a match was an edit), MB-R6 (a
+/// matched line's amount edited), MB-R7 (a matched line's keys lost to an
+/// edit), MB-R8 (a matched entry's date locked), MB-R9 (a matched line's
+/// keys kept by an import), MB-R10 (a typed line's keys taken), MB-R11 (the
+/// first line taken for a matched row's).
+#[test]
+fn a_bank_row_is_matched_to_a_line_of_an_entry() {
+    use crate::corrections::{
+        bank_lines, bank_row, has_bank_line_key, BankLine, BANK_DATE, BANK_DESCRIPTION, BANK_ROW,
+    };
+    let (mut service, path) = setup_with_accounts();
+    let cheque = cash_entry(make_date(2024, 1, 15), "Cheque 101", dec!(25));
+    let entered = appended(&mut service, cheque);
+    let amount = Amount {
+        number: dec!(-25.00),
+        currency: "USD".to_owned(),
+    };
+    let row = MatchedRow {
+        link: "plaid-t1",
+        account: "Equity:Opening",
+        amount: &amount,
+        date: make_date(2024, 1, 18),
+        description: Some("CHECK 101"),
+        payee: None,
+    };
+    let less = Amount {
+        number: dec!(-24),
+        ..amount.clone()
+    };
+    let wrong = [
+        MatchedRow {
+            amount: &less,
+            ..row
+        },
+        MatchedRow {
+            account: "Expenses:Food",
+            ..row
+        },
+    ];
+    for wrong in wrong {
+        let refused = matched(&mut service, &entered, wrong);
+        assert!(
+            matches!(refused, Err(ServiceError::NoMatchingLine)),
+            "{refused:?}"
+        );
+    }
+
+    let outcome = matched(&mut service, &entered, row).expect("matched");
+    let now = outcome.transaction_identifier.clone();
+    assert_eq!(outcome.written.len(), 2, "the version and the reversal");
+    let entry = record(&service, &now);
+    assert_eq!(entry.links, ["plaid-t1"]);
+    let own = (entry.date, entry.narration.as_deref());
+    assert_eq!(own, (make_date(2024, 1, 15), Some("Cheque 101")));
+    let lines = bank_lines(&entry);
+    let second = BankLine {
+        link: "plaid-t1",
+        place: 1,
+        matched: true,
+    };
+    assert_eq!(lines, [second]);
+    let said = bank_row(&entry, &lines[0]).expect("the row");
+    assert_eq!(
+        (said.date, said.account, said.description, said.payee),
+        (
+            make_date(2024, 1, 18),
+            "Equity:Opening",
+            Some("CHECK 101"),
+            None
+        )
+    );
+    assert!(!has_bank_line_key(&entry.postings[0].metadata));
+    assert_eq!(cash(&service), Some(dec!(25)));
+    assert_eq!(kinds(&service, &now), [ChangeKind::Matched]);
+    for from in [&entered, &now] {
+        let again = matched(&mut service, from, row).expect("a retry");
+        assert_eq!(
+            (again.transaction_identifier, again.written),
+            (now.clone(), vec![])
+        );
+    }
+    // The line holds its row: another row alike finds no line.
+    let another = MatchedRow {
+        link: "plaid-t2",
+        ..row
+    };
+    let refused = matched(&mut service, &now, another);
+    assert!(
+        matches!(refused, Err(ServiceError::NoMatchingLine)),
+        "{refused:?}"
+    );
+    // The other line takes the row of its own account, a statement's.
+    let received = Amount {
+        number: dec!(25),
+        ..amount.clone()
+    };
+    let other_side = MatchedRow {
+        link: "bankfile-0123456789abcdef0123456789abcdef",
+        account: "Assets:Cash",
+        amount: &received,
+        date: make_date(2024, 1, 16),
+        description: None,
+        payee: Some("Savings"),
+    };
+    let both = matched(&mut service, &now, other_side).expect("the other side");
+    let both = both.transaction_identifier;
+    let places = |entry: &Transaction| {
+        let lines = bank_lines(entry).into_iter();
+        let mut places: Vec<(usize, bool)> = lines.map(|line| (line.place, line.matched)).collect();
+        places.sort_unstable();
+        places
+    };
+    assert_eq!(places(&record(&service, &both)), [(0, true), (1, true)]);
+
+    // The bank's rules: not voided; its words and its date change, and the
+    // matched lines stay as they are, keys and all.
+    let refused = void(&mut service, &[&both]).remove(0);
+    assert!(
+        matches!(refused, Err(ServiceError::NotVoidable)),
+        "{refused:?}"
+    );
+    let mut reworded = as_the_api_shows(&record(&service, &both));
+    reworded.narration = Some("Cheque 101, rent".to_owned());
+    reworded.date = make_date(2024, 1, 14);
+    let edited = edit(&mut service, &both, reworded).expect("an edit of its words and date");
+    let edited = edited.transaction_identifier;
+    let entry = record(&service, &edited);
+    assert_eq!(entry.date, make_date(2024, 1, 14));
+    assert_eq!(places(&entry), [(0, true), (1, true)]);
+    let key = |key: &str| entry.postings[1].metadata.get(key).map(String::as_str);
+    assert_eq!(
+        (key(BANK_ROW), key(BANK_DATE), key(BANK_DESCRIPTION)),
+        (Some("plaid-t1"), Some("2024-01-18"), Some("CHECK 101"))
+    );
+    let mut another_amount = as_the_api_shows(&entry);
+    for (posting, number) in another_amount
+        .postings
+        .iter_mut()
+        .zip([dec!(24), dec!(-24)])
+    {
+        posting.amount.as_mut().expect("an amount").number = number;
+    }
+    let mut without_links = as_the_api_shows(&entry);
+    without_links.links.clear();
+    for input in [another_amount, without_links] {
+        let refused = edit(&mut service, &edited, input);
+        assert!(
+            matches!(refused, Err(ServiceError::BankLineChanged)),
+            "{refused:?}"
+        );
+    }
+
+    let rebooted = LedgerService::boot(path.clone(), "test-peer".to_owned()).expect("reboot");
+    assert_eq!(places(&record(&rebooted, &edited)), [(0, true), (1, true)]);
+    assert_eq!(cash(&rebooted), Some(dec!(25)));
+
+    // An import brings neither the links nor what says a line is a row's.
+    let mut from_a_file = entry.clone();
+    assert_eq!(keep_what_an_import_brings(&mut from_a_file), 2);
+    let mut lines = from_a_file.postings.iter();
+    assert!(lines.all(|line| !has_bank_line_key(&line.metadata)));
+    // Nor does a client, or a typed line.
+    let own = EntryMetadata {
+        entry: BTreeMap::new(),
+        postings: vec![
+            BTreeMap::from([(BANK_ROW.to_owned(), "plaid-t9".to_owned())]),
+            BTreeMap::new(),
+        ],
+    };
+    let refused = service.append_transaction_staged_with(
+        balanced_input(),
+        own,
+        Entered::default(),
+        |_, _, _| None,
+    );
+    assert!(
+        matches!(refused, Err(ServiceError::InvalidInput { .. })),
+        "{refused:?}"
+    );
+    let typed = "\n2024-01-15 * \"Typed\"\n  Assets:Cash  -100 USD\n    bank-row: \"plaid-t9\"\n  Equity:Opening  100 USD\n";
+    append_to_file(&path, typed);
+    let result = service.reconcile_file().expect("reconciles");
+    assert_eq!(result.new_directives, 0, "{result:?}");
+    remove_ledger_and_journal(&path);
+}

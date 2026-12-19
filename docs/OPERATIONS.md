@@ -410,6 +410,17 @@ Roll back every node of the mesh, as you upgraded every node.
 Every release rehearses this upgrade and rollback from the previous release's
 binary, on one machine (`docs/RELEASE.md`).
 
+### To 0.12.0, the release with matching (from 0.11.0)
+
+- **Upgrade every server of a company before anyone matches a bank row**
+  (`matchBankTransactions`). The books agree on 0.11.0 too, but it takes a
+  matched entry for one booked from the bank: it marks and locks the
+  entry's first line and its date, not the matched line; and a bank
+  server on 0.11.0 puts a deleted one's row back from the first line, with
+  the entry's date and words, not as the bank sent it.
+- **No file is added.** What a match says is in the books: the row's link
+  on the entry, and the bank's date and words on the matched line.
+
 ### To 0.11.0, the release with starting over (from 0.10.0)
 
 - **An installed server:** `openledger upgrade --version 0.11.0`. The

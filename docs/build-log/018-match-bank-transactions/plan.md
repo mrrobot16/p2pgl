@@ -1,6 +1,6 @@
 # Plan: matching a bank row to an entry in the books (from intent.md, 2026-12-18)
 
-Status: draft (2026-12-18).
+Status: approved (2026-12-18).
 
 ## How a match is kept
 A match is an edit of the entry (014). Its new version has the row's link
@@ -32,16 +32,26 @@ refusal, what goes back to Pending, and the possible-duplicate mark.
 - `unmatchBankTransactions(items: [{ txid, transactionId }])`, write key,
   on any server: `{ txid ok currentTxid code bankOutcome }`. `NOT_MATCHED`
   where the row is what the entry was booked from, or isn't on it.
-- `InboxEntry.suggestedMatches`: up to three entries, nearest date first,
-  worked out with the page as `possibleDuplicate` is, only when asked for.
-- `bankMatchCandidates(transactionId, from, to, first, offset)`: every
-  entry the row could be matched to, any date, nearest first, with a total.
-- `Posting.bankRow { transactionId source date description payee matched }`
-  on a bank's line, booked or matched; `Posting.bankLine` is true for each.
+- `InboxEntry.suggestedMatches`: up to three entries, each a `Transaction`,
+  nearest date first, worked out with the page as `possibleDuplicate` is,
+  only when asked for. Only entries the row can be matched to: never one
+  whose line already holds a row, which stays `possibleDuplicate`'s case.
+  `bankInbox(suggested: true)` gives the rows that have one, with their
+  total.
+- `bankMatchCandidates(transactionId, from, to, search, first, offset)`:
+  every entry the row could be matched to, any date, nearest first, with a
+  total; `search` narrows by payee or narration.
+- `Posting.bankLine` is true for each of a bank's lines, booked or matched.
+  A matched line says which row it is in its `metadata`, which the API
+  already gives: `bank-row`, `bank-date`, `bank-description`, `bank-payee`.
+  No `Posting.bankRow`: with its fields `finishImport` would offer 66
+  fields and `entryHistory` 64, over the 63 a heavy field's weight covers.
 - `entryHistory` gains the kinds `MATCHED` and `UNMATCHED`.
-- `deleteTransactions` on an entry with two rows: `bankOutcome` is the one
-  that leaves most to do (`WAITING_FOR_BANK_SERVER` before `IN_INBOX`), and
-  `bankOutcomes` lists each row's.
+- A delete of an entry with two rows: `bankOutcome` is the one that leaves
+  most to do (`WAITING_FOR_BANK_SERVER` before `IN_INBOX`), and
+  `bankOutcomes`, `[{ transactionId outcome }]`, lists each row's, wherever
+  `bankOutcome` is (`deleteTransactions`, `changeTransactions`' and
+  `undoBatch`'s deletes). One `excludeFromInbox` is for both rows.
 
 ## Files that change
 - `crates/ledger/src/corrections.rs`: the line keys, `bank_lines`.
@@ -108,3 +118,18 @@ twice, a line given two rows, a matched line edited, a matched entry
 voided, an unmatch that leaves the link, a row not put back (unmatch,
 delete, a lost match), a booked entry answering differently than in
 0.11.0, a client or a typed line setting the keys.
+
+## What the UI session said (2026-12-18)
+The shape suits. Taken, each in the unit named:
+
+- **A suggestion is the entry itself** (unit 4): `suggestedMatches` gives
+  `Transaction`s, so Pending can name the nearest (date, payee, type and
+  number) or say "3 matches found", and list the three with *Find other
+  match*. Only entries the row can be matched to.
+- **A filter** (unit 4): `bankInbox(suggested: true)` with its total, for
+  QuickBooks' *Suggested matches* and its count. The UI loads an account's
+  whole inbox and pages it in the browser.
+- **`bankOutcomes`** (unit 3), one for each row, wherever `bankOutcome` is.
+- **`search`** on `bankMatchCandidates` (unit 4): with any date allowed, a
+  common amount can have hundreds of entries.
+- One row to several entries, which QuickBooks has, is fine to leave.

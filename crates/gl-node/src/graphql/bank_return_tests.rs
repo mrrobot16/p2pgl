@@ -1075,3 +1075,90 @@ async fn an_undo_follows_the_bank_as_single_changes_do() {
     made(&body, "undoBatch");
     assert_eq!(waiting_on_disk(&fixture), ["t4"]);
 }
+
+/// 018 unit 1: a bank feed's row is matched to an entry the books had. It
+/// leaves the inbox, and the entry's line on the mapped account names it,
+/// with the bank's date beside the entry's own. Booking the row then is
+/// refused: the books have it. What the bank sends again is compared with
+/// what the bank said, not with the entry's date, so the same transaction
+/// sent again is no change. Deleted, the row is back in the inbox as the
+/// bank sent it, on its bank account.
+///
+/// Bug-catch: MB-R17 (a bank feed's row matched without its account's
+/// mapping), MB-R18 (a matched transaction compared by the entry's date),
+/// MB-R19 (a matched row put back by the first line's account), MB-R20 (a
+/// matched entry's bank judged by its first line).
+#[tokio::test]
+async fn a_feeds_row_is_matched_to_an_entry_and_goes_back_as_the_bank_sent_it() {
+    let fixture = waiting().await;
+    let append = r#"mutation { appendTransaction(input: { date: "2026-10-28",
+        narration: "Stationery", postings: [
+        { account: "Expenses:Office", amount: { number: "12.34", currency: "USD" } },
+        { account: "Assets:Bank:Checking", amount: { number: "-12.34", currency: "USD" } }] })
+        { txid } }"#;
+    let body = operator(&fixture.schema, append).await;
+    let entered = body["data"]["appendTransaction"]["txid"].as_str();
+    let entered = entered.unwrap_or_else(|| panic!("{body}")).to_owned();
+
+    let matching = format!(
+        r#"mutation {{ matchBankTransactions(items: [{{ transactionId: "t1",
+        txid: "{entered}" }}]) {{ ok txid code }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &matching).await;
+    let made = &body["data"]["matchBankTransactions"][0];
+    assert_eq!(made["ok"], true, "{body}");
+    let current = made["txid"].as_str().expect("a txid").to_owned();
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    assert_eq!(waiting_on_disk(&fixture), ["t4"]);
+
+    let shown = format!(
+        r#"{{ transaction(txid: "{current}") {{ date links bankChange {{ kind }}
+        postings {{ account bankLine metadata {{ key value }} }} }} }}"#
+    );
+    let as_matched = json!({ "date": "2026-10-28", "links": ["plaid-t1"], "bankChange": null,
+        "postings": [
+            { "account": "Expenses:Office", "bankLine": false, "metadata": [] },
+            { "account": "Assets:Bank:Checking", "bankLine": true, "metadata": [
+                { "key": "bank-date", "value": "2026-11-01" },
+                { "key": "bank-description", "value": "Payment t1" },
+                { "key": "bank-payee", "value": "Corner Shop" },
+                { "key": "bank-row", "value": "plaid-t1" },
+            ] },
+        ] });
+    let body = operator(&fixture.schema, &shown).await;
+    assert_eq!(body["data"]["transaction"], as_matched, "{body}");
+
+    let classify = r#"mutation { classifyBankTransactions(items: [{ transactionId: "t1",
+        account: "Expenses:Office" }]) { ok code } }"#;
+    let body = run(&fixture.schema, Role::Write, classify).await;
+    let refused = json!({ "ok": false, "code": "ALREADY_BOOKED" });
+    assert_eq!(
+        body["data"]["classifyBankTransactions"][0], refused,
+        "{body}"
+    );
+
+    // The bank sends it again as it was: no change, though the entry's own
+    // date is another.
+    let again = mock::synchronize_transaction("t1", "acc1", 12.34, "2026-11-01", false);
+    fixture
+        .mock
+        .synchronize_page(page(vec![], vec![again], vec![]));
+    let body = operator(&fixture.schema, &fetch()).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let body = operator(&fixture.schema, &shown).await;
+    assert_eq!(body["data"]["transaction"], as_matched, "{body}");
+    // After a restart the books alone say what was booked: the bank's date
+    // and amount for the row, not the entry's.
+    let held = crate::graphql::plaid::held_by_link(&fixture.ledger, "plaid-", "").await;
+    let of_the_row = held.get("plaid-t1").map(|held| (held.date, held.amount));
+    let said = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).zip("-12.34".parse().ok());
+    assert_eq!(of_the_row, said.map(|(date, amount)| (date, Some(amount))));
+
+    let deleted = delete(&fixture, &current, false).await;
+    assert_eq!(deleted, json!([true, null, "IN_INBOX"]));
+    let body = run(&fixture.schema, Role::Write, INBOX).await;
+    let back = json!({ "transactionId": "t1", "accountId": "acc1",
+        "ledgerAccount": "Assets:Bank:Checking", "date": "2026-11-01",
+        "amount": { "number": "-12.34", "currency": "USD" }, "payee": "Corner Shop" });
+    assert_eq!(body["data"]["bankInbox"]["transactions"][0], back, "{body}");
+}

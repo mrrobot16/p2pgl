@@ -2366,6 +2366,58 @@ for removed. Either way: remove the banks in the Plaid Dashboard (they stay
 live, and billed, until then), stop the ledger, move `secrets.json` out of its
 folder, start it again, and connect the banks anew through Link.
 
+#### Matching a bank row to an entry
+
+A payment is often in the books before the bank shows it: a cheque written
+days ago, a card payment entered from its receipt, a history brought by an
+import. Booking its row would enter it twice, and ignoring it leaves the
+books with no word that the bank has it. Since 0.12.0 (build-log 018) the
+row is **matched** to the entry:
+
+```graphql
+mutation {
+  matchBankTransactions(items: [{ transactionId: "…", txid: "…" }]) {
+    transactionId ok txid code message
+  }
+}
+```
+
+- **What may be matched:** a row waiting in `bankInbox`, a bank feed's or
+  a statement's, to an entry with a line on the row's ledger account, of
+  the row's amount and currency, that is no bank row's yet
+  (`NO_MATCHING_LINE` otherwise). The entry's date may be any: a cheque is
+  entered days before it clears. The amounts must be equal: where the bank
+  took a fee, edit the entry first. One row, one entry.
+- **What it writes:** an edit of the entry (`entryHistory` says `MATCHED`).
+  The new version, `txid`, has the row's link (`plaid-<id>` or
+  `bankfile-<id>`), and the matched line has keys only the node writes:
+  `bank-row`, the link; `bank-date`, the bank's own date; `bank-description`
+  and `bank-payee`, where the bank gave them. The entry's date, amounts and
+  words are as they were, and no balance moves. `Posting.bankLine` is true
+  on the line, and `Posting.metadata` shows the keys.
+- **The row leaves the inbox,** and the entry is among those from the bank
+  (`fromBank`). Booking the row then answers `ALREADY_BOOKED`. A match sent
+  again answers the entry as it is.
+- **The entry follows a bank entry's rules** (*Entries from the bank feed*):
+  the matched line keeps its account and amount (`BANK_LINE_CHANGED`), and
+  the entry isn't voided (`NOT_VOIDABLE`). Its date is its own and may be
+  edited, as may its other lines, payee and narration.
+- **A transfer takes a row from each account:** the entry's other line can
+  be matched to the row its own account's bank shows.
+- **Deleted, the row goes back to the inbox as the bank sent it,** from
+  what the line's keys say, on the server that has the inbox.
+- **Each is matched or refused on its own,** up to 200 a call:
+  `NOT_IN_INBOX`, `BANK_TRANSACTION_IGNORED`, `ALREADY_BOOKED`,
+  `ACCOUNT_NOT_MAPPED`, `NO_MATCHING_LINE`, or what the entry answers
+  (`NOT_FOUND`, `NOT_CURRENT`, `VOIDED`). A write key, on the server that
+  has the row.
+- **Only the node writes the keys:** a client's entry with one is refused,
+  as is one typed into the `.bean`, and an import leaves them off with the
+  link.
+- **Every server of the company on 0.12.0 first:** 0.11.0 takes a matched
+  entry for one booked from the bank, and its first line for the bank's.
+- Taking a match off again, without deleting the entry, is to come.
+
 #### Importing transactions
 
 An admin maps each bank account to an account the ledger has opened, then
@@ -3220,6 +3272,13 @@ link) is edited and deleted as any other, with three rules:
   version booked names the version deleted (`replaces-txid`) and the delete
   it follows (`follows-txid`); a delete that excludes says so in its reversal
   (`excluded-from-inbox: "true"`).
+
+An entry a bank row was **matched** to (018, *Matching a bank row to an
+entry*) follows the same rules by its matched line, wherever that line is:
+an edit keeps the line's account, amount and keys, and the entry's bank
+links; its date is the entry's own, and may change. A delete puts the row
+back as the bank sent it: the bank's date, description and payee, which
+the line's keys hold.
 
 Only the server with the company's banks has the inbox. A delete made on
 another reaches it as any change does, and the bank transaction goes back

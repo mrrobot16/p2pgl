@@ -1,0 +1,278 @@
+{
+  "MB-R1-a-match-on-a-line-of-another-amount": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            (same && line.account == row.account && !taken.contains(&place)).then_some(place)",
+    "new": "            let _ = same;\n            (line.account == row.account && !taken.contains(&place)).then_some(place)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_bank_row_is_matched_to_a_line_of_an_entry"
+      ]
+    ]
+  },
+  "MB-R2-a-line-given-two-rows": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            (same && line.account == row.account && !taken.contains(&place)).then_some(place)",
+    "new": "            let _ = &taken;\n            (same && line.account == row.account).then_some(place)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_bank_row_is_matched_to_a_line_of_an_entry"
+      ]
+    ]
+  },
+  "MB-R3-a-match-sent-again-written-again": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            if of_this && is_matched(now) {",
+    "new": "            if false && of_this && is_matched(now) {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_bank_row_is_matched_to_a_line_of_an_entry"
+      ]
+    ]
+  },
+  "MB-R4-what-the-bank-said-not-kept": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        keys.insert(BANK_DATE.to_owned(), row.date.to_string());",
+    "new": "        let _ = BANK_DATE;",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_bank_row_is_matched_to_a_line_of_an_entry"
+      ]
+    ]
+  },
+  "MB-R5-a-match-shown-as-an-edit": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "                        Some(_) if matches => ChangeKind::Matched,",
+    "new": "                        Some(_) if matches => ChangeKind::Edited,",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_bank_row_is_matched_to_a_line_of_an_entry"
+      ]
+    ]
+  },
+  "MB-R6-a-matched-lines-amount-edited": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        || lines(version) != lines(replacement)",
+    "new": "        || (false && lines(version) != lines(replacement))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_bank_row_is_matched_to_a_line_of_an_entry"
+      ]
+    ]
+  },
+  "MB-R7-a-matched-lines-keys-lost-to-an-edit": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "    let bank = bank.filter(|(key, _)| BANK_LINE_KEYS.contains(&key.as_str()));",
+    "new": "    let bank = bank.filter(|(key, _)| false && BANK_LINE_KEYS.contains(&key.as_str()));",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_bank_row_is_matched_to_a_line_of_an_entry"
+      ]
+    ]
+  },
+  "MB-R8-a-matched-entrys-date-locked": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "    if (booked && version.date != replacement.date)",
+    "new": "    if ((booked || true) && version.date != replacement.date)",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_bank_row_is_matched_to_a_line_of_an_entry"
+      ]
+    ]
+  },
+  "MB-R9-a-matched-lines-keys-not-the-nodes": {
+    "file": "crates/ledger/src/access_record.rs",
+    "old": "        || crate::corrections::BANK_LINE_KEYS.contains(&key)",
+    "new": "        || (false && crate::corrections::BANK_LINE_KEYS.contains(&key))",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_bank_row_is_matched_to_a_line_of_an_entry"
+      ]
+    ]
+  },
+  "MB-R10-a-typed-lines-keys-taken": {
+    "file": "crates/ledger/src/service/reconcile.rs",
+    "old": "        if typed_bank_line {",
+    "new": "        if false && typed_bank_line {",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_bank_row_is_matched_to_a_line_of_an_entry"
+      ]
+    ]
+  },
+  "MB-R11-the-first-line-taken-for-a-matched-rows": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "            let place = place.or((!entry.postings.is_empty()).then_some(0))?;",
+    "new": "            let place = place.and((!entry.postings.is_empty()).then_some(0))?;",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_bank_row_is_matched_to_a_line_of_an_entry"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_matches_a_statements_row_to_an_entry"
+      ]
+    ]
+  },
+  "MB-R12-a-matched-row-left-in-pending": {
+    "file": "crates/gl-node/src/graphql/bank_matching.rs",
+    "old": "            inbox.note_booked(identifier, (waiting.date, Some(waiting.amount)));\n            leave(identifier);",
+    "new": "            inbox.note_booked(identifier, (waiting.date, Some(waiting.amount)));",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_matches_a_statements_row_to_an_entry"
+      ]
+    ]
+  },
+  "MB-R13-a-banks-line-not-marked": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "            shown.bank_line = true;",
+    "new": "            shown.bank_line = false;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_matches_a_statements_row_to_an_entry"
+      ]
+    ]
+  },
+  "MB-R14-a-match-sent-again-refused": {
+    "file": "crates/gl-node/src/graphql/bank_matching.rs",
+    "old": "        .then(|| current.to_owned())",
+    "new": "        .then(|| current.to_owned())\n        .filter(|_| false)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_matches_a_statements_row_to_an_entry"
+      ]
+    ]
+  },
+  "MB-R15-a-matched-row-put-back-as-the-entry-reads": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            date: row.date,",
+    "new": "            date: version.date,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_matches_a_statements_row_to_an_entry"
+      ]
+    ]
+  },
+  "MB-R16-a-statements-row-not-matched": {
+    "file": "crates/gl-node/src/graphql/bank_matching.rs",
+    "old": "    if !matches.iter().any(asked) {",
+    "new": "    if true || !matches.iter().any(asked) {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_bookkeeper_matches_a_statements_row_to_an_entry"
+      ]
+    ]
+  },
+  "MB-R17-a-feeds-row-matched-without-its-accounts-mapping": {
+    "file": "crates/gl-node/src/graphql/bank_matching.rs",
+    "old": "        let mapped = mapped_accounts(&connections);",
+    "new": "        let mapped = HashMap::new();",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_feeds_row_is_matched_to_an_entry_and_goes_back_as_the_bank_sent_it"
+      ]
+    ]
+  },
+  "MB-R18-a-matched-transaction-compared-by-the-entrys-date": {
+    "file": "crates/gl-node/src/graphql/plaid.rs",
+    "old": "                Some(row) => (row.date, row.amount.map(|amount| amount.number)),",
+    "new": "                Some(row) => (transaction.date, row.amount.map(|amount| amount.number)),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_feeds_row_is_matched_to_an_entry_and_goes_back_as_the_bank_sent_it"
+      ]
+    ]
+  },
+  "MB-R19-a-matched-row-put-back-by-the-first-lines-account": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        account: row.account.to_owned(),",
+    "new": "        account: version.postings.first().map_or_else(String::new, |line| line.account.clone()),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_feeds_row_is_matched_to_an_entry_and_goes_back_as_the_bank_sent_it"
+      ]
+    ]
+  },
+  "MB-R20-a-matched-entrys-bank-judged-by-its-first-line": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "                .and_then(|line| entry.postings.get(line.place));",
+    "new": "                .and_then(|_| entry.postings.first());",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_feeds_row_is_matched_to_an_entry_and_goes_back_as_the_bank_sent_it"
+      ]
+    ]
+  }
+}

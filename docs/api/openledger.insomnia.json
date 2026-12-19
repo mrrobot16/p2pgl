@@ -2076,6 +2076,32 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_inbox_match",
+      "_type": "request",
+      "parentId": "fld_inbox",
+      "name": "6b. Match a row to an entry in the books",
+      "description": "Up to 200 a call, each matched or refused on its own (018): the row is an entry the books already have. The entry needs a line on the row's ledger account of its amount (NO_MATCHING_LINE); any date. The row leaves the inbox, and the entry's line says which row it is (bank-row, bank-date in its metadata). txid: the entry's current version, typed here.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation MatchBankTransactions($items: [MatchInput!]!) { matchBankTransactions(items: $items) { transactionId ok txid code message } }\",\"variables\":{\"items\":[{\"transactionId\":\"{{ _.transaction_id }}\",\"txid\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]},\"operationName\":\"MatchBankTransactions\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_inbox_split",
       "_type": "request",
       "parentId": "fld_inbox",

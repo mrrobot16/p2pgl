@@ -1362,8 +1362,8 @@
   },
   "CO-R98-the-bank-line-not-checked": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        || bank_line(version) != bank_line(replacement)\n",
-    "new": "",
+    "old": "        || lines(version) != lines(replacement)",
+    "new": "        || (false && lines(version) != lines(replacement))",
     "runs": [
       [
         "-p",
@@ -1376,8 +1376,8 @@
   },
   "CO-R99-the-bank-date-not-checked": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "    if version.date != replacement.date\n",
-    "new": "    if false\n",
+    "old": "    if (booked && version.date != replacement.date)",
+    "new": "    if (false && booked && version.date != replacement.date)",
     "runs": [
       [
         "-p",
@@ -1418,8 +1418,8 @@
   },
   "CO-R102-the-bank-line-not-marked": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "                first.bank_line = true;",
-    "new": "                first.bank_line = false;",
+    "old": "            shown.bank_line = true;",
+    "new": "            shown.bank_line = false;",
     "runs": [
       [
         "-p",
