@@ -2290,3 +2290,33 @@ to commit. The commit hash is filled in once the maintainer has committed.
 - **Also in this commit:** the hash of 017's unit 2b, and in 017's plan
   what the UI asked to ship together.
 - **Commit:** 9d958ec (on 5d46614)
+
+## 2026-12-22 — Unit 29: the voided entries, listed
+
+- **Built:** as the plan's *Unit 29*. `journalPage(voided: true)` and
+  `journal(voided: true)` give the voided entries only, beside the other
+  filters, `journalPage` with their total. `ledger`: `read_model.rs`
+  (`JournalFilter::voided`); `gl-node`: `graphql/query.rs`. README,
+  CHANGELOG, the schema.
+- **Decision (maintainer, 2026-12-21):** in 0.12.0, asked by the UI
+  session for the Transactions list's *Show* filter.
+- **Tests:** `the_voided_list_is_the_entries_voided`, through the API: two
+  of three entries voided, on both fields, with an account's filter; one
+  restored leaves the list, and its old voided version is listed with
+  `includeCorrected`.
+- **Review (subagent):** no defect found: the list and `Transaction.voided`
+  read the same rule, every other maker of the filter leaves it off, and
+  the four reverts each fail the test. After it the test names the old
+  voided version it lists, and filters by an account that has entries;
+  and the words say that a voided entry deleted since is listed with
+  `includeCorrected` too.
+- **Revert checks:** WU-R331 and WU-R332, and WU-R123 and WU-R141, whose
+  anchors moved: 4 of 4 bite.
+- **Gate:** `scripts/gate.sh` — 2060 passed, 0 failed, 0 ignored, and the
+  upgrade rehearsal from 0.10.0. The test was sharpened and the words
+  mended after it: the test, the schema's own, fmt and clippy were run
+  again.
+
+- **Also in this commit:** in 018's log and the index, the commit of its
+  units 1b and 2, which the maintainer made one (5e72a15).
+- **Commit:**

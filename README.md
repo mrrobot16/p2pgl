@@ -744,6 +744,7 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 | `linkPrefix` | Only the entries with a link that starts with this, with or without its `^`; `plaid-` gives the bank feed's (each entry it books carries `^plaid-<transaction id>`). An empty prefix keeps every entry with a link | `linkPrefix: \"plaid-\"` |
 | `newestFirst` | Newest first (default: oldest first). Either way the order every node shares: date, then lamport, then txid, so an entry that reaches a node late takes its place. An edited entry keeps its first version's place within a day | `newestFirst: true` |
 | `includeCorrected` | Every record: old versions, deleted entries and the reversals too, each with `current: false` (*Edited and deleted entries*) | `includeCorrected: true` |
+| `voided` | Only the voided entries (since 0.12.0): those in the journal at zero (`voidTransactions`). With `includeCorrected`, an entry's old voided versions too, and a voided entry deleted since. `journalPage`'s `total` counts them | `voided: true` |
 | `fromBank` | Only the entries from the bank: those with a bank's link, a feed's (`plaid-…`) or a statement's (`bankfile-…`), whichever account they are on (since 0.11.0) | `fromBank: true` |
 | `limit` | Max results (default: 100) | `limit: 50` |
 | `offset` | Skip N results (for pagination) | `offset: 20` |

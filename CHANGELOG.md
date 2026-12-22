@@ -18,6 +18,9 @@ break compatibility.
 
 ### Added
 
+- **The voided entries, listed** (011 unit 29): `journalPage(voided:
+  true)`, with its total, and `journal(voided: true)`, beside the other
+  filters. README, *Journal (Transaction Log)*.
 - **Taking a match off** (018 unit 2): `unmatchBankTransactions(items:
   [{ txid, transactionId }])`, with a write key, on any server. The entry
   is as it was before the match, and the row waits in the bank inbox again

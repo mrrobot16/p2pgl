@@ -2294,3 +2294,19 @@ can't show it without a second request for every page.
   four lines, two of them on the row's account; a bank feed's entry seen
   from its other account; a voided entry. A row built unasked has none.
   Revert checks for each.
+
+## Unit 29: the voided entries, listed (the UI's request, 2026-12-21)
+
+The Transactions list's *Show* filter has a *Voided* choice. An entry
+says whether it is voided (`Transaction.voided`, 016), but nothing lists
+the voided ones: the UI would load every entry to find them.
+
+- **`journalPage(voided: true)` and `journal(voided: true)`** (the
+  maintainer, 2026-12-21: in 0.12.0): only the voided entries, in the
+  journal's order, with the filter's total on `journalPage`, beside the
+  other filters, as `fromBank` is. With `includeCorrected`, an entry's
+  old voided versions too, and a voided entry deleted since.
+- **Weight:** as any journal page; no field is added.
+- **Proof:** through the API: two of three entries voided, the list and
+  its total, with an account's filter, on both fields; one restored
+  leaves the list, and is there again with `includeCorrected`.

@@ -444,7 +444,10 @@ impl QueryRoot {
     /// entries from the bank, on any server: those with a bank's link, a
     /// feed's (`plaid-…`) or a statement's (`bankfile-…`, 017 unit 5b),
     /// which the feed wrote, a person booked from the bank inbox, or
-    /// someone typed; the Posted list in one ordered page.
+    /// someone typed; the Posted list in one ordered page. With `voided`
+    /// (011 unit 29), only the voided entries (016), those in the journal
+    /// at zero: with `includeCorrected`, an entry's old voided versions too,
+    /// and a voided entry deleted since.
     ///
     /// Weighted by the page it returns, not as one flat scan (M-45); see
     /// [`journal_complexity`].
@@ -462,6 +465,7 @@ impl QueryRoot {
         #[graphql(default)] include_corrected: bool,
         #[graphql(default)] bank_changed: bool,
         #[graphql(default)] from_bank: bool,
+        #[graphql(default)] voided: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> Vec<Transaction> {
@@ -474,6 +478,7 @@ impl QueryRoot {
             include_corrected,
             bank_changed,
             from_bank,
+            voided,
         };
         // M-45: postings are the bulk of a row (up to 1,000 each), so they
         // are materialized only when the query selects them. The weight
@@ -488,7 +493,7 @@ impl QueryRoot {
     /// `limit` and `offset` (011 unit 13), from one read of the books, so the
     /// total always matches the page. Weighed like `journal`. Any key.
     /// `bankChanged`'s total is what `bankInbox { bankChanged }` counts;
-    /// `fromBank` as on `journal`.
+    /// `fromBank` and `voided` as on `journal`.
     #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
     #[allow(clippy::too_many_arguments)]
     async fn journal_page(
@@ -503,6 +508,7 @@ impl QueryRoot {
         #[graphql(default)] include_corrected: bool,
         #[graphql(default)] bank_changed: bool,
         #[graphql(default)] from_bank: bool,
+        #[graphql(default)] voided: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> super::types::JournalPage {
@@ -515,6 +521,7 @@ impl QueryRoot {
             include_corrected,
             bank_changed,
             from_bank,
+            voided,
         };
         // M-45, as `journal`: postings only when selected.
         let with_postings = context
@@ -1363,6 +1370,7 @@ struct JournalArguments {
     include_corrected: bool,
     bank_changed: bool,
     from_bank: bool,
+    voided: bool,
 }
 
 /// The `plaid-` links of the entries the bank changed or withdrew since they
@@ -1413,6 +1421,7 @@ async fn journal_page(
             include_corrected: filter.include_corrected,
             any_link: bank_changed.as_ref(),
             from_the_bank: filter.from_bank,
+            voided: filter.voided,
         },
         newest_first,
         clamp_journal_limit(limit),

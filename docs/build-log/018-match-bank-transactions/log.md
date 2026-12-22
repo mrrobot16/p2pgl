@@ -113,7 +113,8 @@
 - **Departures from the plan:** an entry takes one row until unit 3, where
   the plan had a second row possible from unit 1.
 - **Also in this commit:** this log, with unit 1's entry and its commit.
-- **Commit:** c07fb63 (on 0366088)
+- **Commit:** 5e72a15 (on 0366088), with unit 2: the two were made one
+  commit (unit 1b was c07fb63 before that).
 
 ## 2026-12-21 — Unit 2: a row back
 
@@ -191,5 +192,5 @@
   - An entry takes one bank row (unit 1b): a second, and all that knows
     two, is unit 3.
 - **Departures from the plan:** none.
-- **Also in this commit:** the hash of unit 1b.
-- **Commit:**
+- **Also in this commit:** unit 1b, made one commit with this unit.
+- **Commit:** 5e72a15 (on 0366088)

@@ -915,3 +915,62 @@ async fn a_bookkeeper_voids_an_entry() {
     let code = &body["errors"][0]["extensions"]["code"];
     assert_eq!(code, "INVALID_INPUT", "{body}");
 }
+
+/// 011 unit 29: `journalPage(voided: true)` and `journal` with it give the
+/// voided entries only, in the journal's order and with the filter's total,
+/// beside the other filters: here, those of one account. A voided entry
+/// restored leaves the list. With `includeCorrected` an entry's old voided
+/// versions are listed too.
+///
+/// Bug-catch: WU-R331 (`voided` ignored), WU-R332 (every entry kept by it).
+#[tokio::test]
+async fn the_voided_list_is_the_entries_voided() {
+    let node = with_accounts().await;
+    let lunch = appended(&node, entry("Lunch", "12.50", &[])).await;
+    let dinner = appended(&node, entry("Dinner", "30.00", &[])).await;
+    appended(&node, entry("Coffee", "4.00", &[])).await;
+    let body = send(&node, VOID, json!({ "txids": [lunch, dinner] })).await;
+    let voided = body["data"]["voidTransactions"].as_array();
+    let voided = voided.unwrap_or_else(|| panic!("{body}")).clone();
+    assert!(voided.iter().all(|result| result["ok"] == true), "{body}");
+
+    let listed = "query($account: String, $old: Boolean!) { all: journalPage { total } \
+        voided: journalPage(voided: true, account: $account, includeCorrected: $old) \
+            { total entries { narration voided current } } \
+        journal(voided: true) { narration } }";
+    let page = async |variables: Value| {
+        let body = send(&node, listed, variables).await;
+        assert!(body["errors"].is_null(), "{body}");
+        body["data"].clone()
+    };
+    let none = json!({ "account": null, "old": false });
+    let data = page(none.clone()).await;
+    let at_zero = |narration: &str| {
+        json!({ "narration": narration, "voided": true,
+        "current": true })
+    };
+    let both = json!({ "total": 2, "entries": [at_zero("Lunch"), at_zero("Dinner")] });
+    assert_eq!(data["all"]["total"], 3, "{data}");
+    assert_eq!(data["voided"], both, "{data}");
+    let narrations = json!([{ "narration": "Lunch" }, { "narration": "Dinner" }]);
+    assert_eq!(data["journal"], narrations, "{data}");
+    // Beside an account's filter: every entry here has a line on the bank,
+    // and none on an account that has no entry.
+    let of_the_bank = page(json!({ "account": "Assets:Bank", "old": false })).await;
+    assert_eq!(of_the_bank["voided"], both, "{of_the_bank}");
+    let elsewhere = page(json!({ "account": "Income:Sales", "old": false })).await;
+    assert_eq!(elsewhere["voided"]["total"], 0, "{elsewhere}");
+
+    // Restored, Lunch leaves the list; its voided version is an old one.
+    let restore = "mutation($txids: [TxId!]!) { restoreTransactions(txids: $txids) { ok } }";
+    let sent = json!({ "txids": [voided[0]["currentTxid"]] });
+    let body = send(&node, restore, sent).await;
+    assert_eq!(body["data"]["restoreTransactions"][0]["ok"], true, "{body}");
+    let data = page(none).await;
+    let one = json!({ "total": 1, "entries": [at_zero("Dinner")] });
+    assert_eq!(data["voided"], one, "{data}");
+    let with_old = page(json!({ "account": null, "old": true })).await;
+    let old = json!({ "narration": "Lunch", "voided": true, "current": false });
+    let and_the_old = json!({ "total": 2, "entries": [old, at_zero("Dinner")] });
+    assert_eq!(with_old["voided"], and_the_old, "{with_old}");
+}

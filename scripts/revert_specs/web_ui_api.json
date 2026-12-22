@@ -1775,8 +1775,8 @@
   },
   "WU-R123-journal-page-unweighed": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "    /// `fromBank` as on `journal`.\n    #[graphql(complexity = \"journal_complexity(limit, child_complexity)\")]\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
-    "new": "    /// `fromBank` as on `journal`.\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
+    "old": "    /// `fromBank` and `voided` as on `journal`.\n    #[graphql(complexity = \"journal_complexity(limit, child_complexity)\")]\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
+    "new": "    /// `fromBank` and `voided` as on `journal`.\n    #[allow(clippy::too_many_arguments)]\n    async fn journal_page(",
     "runs": [
       [
         "-p",
@@ -2025,8 +2025,8 @@
   },
   "WU-R141-journal-drops-link-prefix": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "            link_prefix,\n            include_corrected,\n            bank_changed,\n            from_bank,\n        };\n        // M-45: postings are the bulk",
-    "new": "            link_prefix: link_prefix.filter(|_| false),\n            include_corrected,\n            bank_changed,\n            from_bank,\n        };\n        // M-45: postings are the bulk",
+    "old": "            link_prefix,\n            include_corrected,\n            bank_changed,\n            from_bank,\n            voided,\n        };\n        // M-45: postings are the bulk",
+    "new": "            link_prefix: link_prefix.filter(|_| false),\n            include_corrected,\n            bank_changed,\n            from_bank,\n            voided,\n        };\n        // M-45: postings are the bulk",
     "runs": [
       [
         "-p",
@@ -4649,6 +4649,34 @@
         "--bin",
         "gl-node",
         "a_page_with_too_many_other_lines_is_refused"
+      ]
+    ]
+  },
+  "WU-R331-voided-ignored": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "            voided: filter.voided,",
+    "new": "            voided: false,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_voided_list_is_the_entries_voided"
+      ]
+    ]
+  },
+  "WU-R332-every-entry-kept-by-the-voided-filter": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "            && (!self.voided || indexed.voided)",
+    "new": "            && (!self.voided || indexed.voided || indexed.counted)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "the_voided_list_is_the_entries_voided"
       ]
     ]
   }
