@@ -1106,6 +1106,11 @@ pub struct ReadModel {
     /// Each batch's records (016 unit 3), by the batch's id, in the order
     /// they were indexed, with the latest time any of them says.
     batches: HashMap<String, (Vec<String>, String)>,
+    /// The versions with a line a bank row was matched to (018), in the
+    /// order they were indexed: what the server that has the rows goes
+    /// through to find a match taken off, or one that lost to another
+    /// change.
+    matched: Vec<String>,
     /// The batches that undo each batch (016 unit 4), by the id of the batch
     /// undone.
     undone_by: HashMap<String, BTreeSet<String>>,
@@ -1144,6 +1149,7 @@ impl ReadModel {
             untimed_index: HashMap::new(),
             alike: HashMap::new(),
             batches: HashMap::new(),
+            matched: Vec::new(),
             undone_by: HashMap::new(),
             out_of_display_order: false,
             account_postings: HashMap::new(),
@@ -1435,6 +1441,23 @@ impl ReadModel {
             .filter(|version| version.transaction.metadata.contains_key(RESTORES))
     }
 
+    /// Every version with a line a bank row was matched to (018), old
+    /// versions included, in the order they were indexed. Builds no history.
+    pub fn matched_versions(&self) -> impl Iterator<Item = &IndexedTransaction> {
+        let matched = self.matched.iter();
+        matched.filter_map(|version| self.transaction(version))
+    }
+
+    /// Whether an entry in the books as they are now has `link` (018): a
+    /// bank row's link says which entry the row is.
+    pub fn has_link(&self, link: &str) -> bool {
+        let filter = JournalFilter {
+            link: Some(link),
+            ..JournalFilter::default()
+        };
+        self.journal_page(&filter, false, 0, 0).total > 0
+    }
+
     /// Every record with a link that begins with `prefix`, old versions
     /// included, in no order (014 unit 4a): one pass, no sort.
     pub fn with_link_prefix<'a>(
@@ -1525,6 +1548,10 @@ impl ReadModel {
             // Update running balances — exactly, so arrival order cannot
             // matter (H-17, T76; see `ExactSum`). Not a voided entry's (016).
             let voided = crate::corrections::is_voided(transaction);
+            let lines = crate::corrections::bank_lines(transaction);
+            if lines.iter().any(|line| line.matched) {
+                self.matched.push(transaction_identifier.clone());
+            }
             let batch = transaction.metadata.get(BATCH);
             if let Some(batch) = batch.filter(|batch| is_batch_identifier(batch)) {
                 let (records, at) = self.batches.entry(batch.clone()).or_default();

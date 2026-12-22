@@ -686,6 +686,7 @@ pub(super) async fn synchronize_bank(
                     amount: Some(-transaction.amount),
                     version: String::new(),
                     deleted: false,
+                    matched: false,
                 },
             );
         }
@@ -769,6 +770,10 @@ pub(super) struct HeldImport {
     /// Whether the entry is deleted (014): its transaction goes back to the
     /// bank inbox, and booked from there, continues it (unit 4a).
     pub(super) deleted: bool,
+    /// Whether the row was matched to this version (018), not booked as
+    /// it. Booked from the inbox again, such a row is a new entry: the one
+    /// a person typed and the bank's row were two things.
+    pub(super) matched: bool,
 }
 
 /// Every entry in the books carrying an import link, by link, deleted ones
@@ -819,13 +824,17 @@ pub(super) async fn held_by_link(
                 amount,
                 version: indexed.transaction_identifier.clone(),
                 deleted: true,
+                matched: line.is_some(),
             };
             match held.entry(link.clone()) {
                 std::collections::hash_map::Entry::Vacant(vacant) => {
                     vacant.insert(this);
                 }
                 std::collections::hash_map::Entry::Occupied(mut occupied) => {
-                    if counted {
+                    // The one in the books; else one booked from the row
+                    // before one the row was matched to, which booking
+                    // again continues.
+                    if counted || (occupied.get().matched && !this.matched) {
                         occupied.insert(this);
                     }
                 }

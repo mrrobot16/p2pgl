@@ -26,9 +26,11 @@ refusal, what goes back to Pending, and the possible-duplicate mark.
 - `matchBankTransactions(items: [{ transactionId, txid }])`, write key, up
   to 200, each on its own: `{ transactionId ok txid code message }`, `txid`
   the entry's new version. Refused: `NOT_IN_INBOX`, `ACCOUNT_NOT_MAPPED`,
-  `ALREADY_BOOKED` (the row's link is on an entry), `NOT_FOUND`, `DELETED`,
-  `VOIDED`, `NOT_CURRENT`, `NO_MATCHING_LINE` (no line on the row's account
-  of its amount and currency that has no row yet).
+  `ALREADY_BOOKED` (the row's link is on an entry), `NO_SUCH_TRANSACTION`,
+  `NOT_CURRENT` (changed since, or deleted), `VOIDED`, `NOT_EDITABLE` (a
+  reversal's txid), `NO_MATCHING_LINE` (no line on the row's account of its
+  amount and currency that has no row yet), and until unit 3
+  `ALREADY_HAS_A_BANK_ROW` (the entry has one, booked or matched).
 - `unmatchBankTransactions(items: [{ txid, transactionId }])`, write key,
   on any server: `{ txid ok currentTxid code bankOutcome }`. `NOT_MATCHED`
   where the row is what the entry was booked from, or isn't on it.
@@ -55,8 +57,8 @@ refusal, what goes back to Pending, and the possible-duplicate mark.
 
 ## Files that change
 - `crates/ledger/src/corrections.rs`: the line keys, `bank_lines`.
-- `crates/ledger/src/service/correcting.rs`: `match_bank_row`,
-  `unmatch_bank_row`; `keeps_the_bank_line` by the one rule (the date is
+- `crates/ledger/src/service/correcting.rs`: `match_bank_rows_staged`, and
+  its unmatch; `keeps_the_bank_line` by the one rule (the date is
   kept only where the entry was booked from a row); a line's keys refused
   from a client and from a typed line.
 - `crates/ledger/src/read_model.rs`: the unmatches and the matches that
@@ -67,14 +69,15 @@ refusal, what goes back to Pending, and the possible-duplicate mark.
   candidates. `bank_inbox.rs`, `bank_returns.rs` (a row back from a matched
   line, each link of an entry), `possible_duplicates.rs`, `corrections.rs`
   (`bank_standing` for several rows), `register.rs`, `query.rs`, `types.rs`.
-- README, CHANGELOG, `docs/OPERATIONS.md` (*To 0.12.0*), the schema, curl
-  and Insomnia.
+- README, CHANGELOG, `docs/OPERATIONS.md` (*To 0.12.0*), the schema and
+  Insomnia (the curl pages don't have the bank inbox).
 
 ## Order of work
 1. **The rule and a match:** the line keys, the one rule for the bank's
-   lines, `matchBankTransactions` for both inboxes, `Posting.bankRow`, the
-   history's kind. One row, one line; the entry then follows the bank's
-   rules.
+   lines, `matchBankTransactions` for both inboxes, the history's kind. One
+   row, one line; the entry then follows the bank's rules. Until unit 3 an
+   entry takes one row (unit 1b): what puts a deleted entry's row back, and
+   books it again, knows one.
 2. **A row back:** `unmatchBankTransactions`; a matched entry deleted,
    excluded, restored; all of it from another server; a match that lost to
    another server's change of the entry.
@@ -118,6 +121,34 @@ twice, a line given two rows, a matched line edited, a matched entry
 voided, an unmatch that leaves the link, a row not put back (unmatch,
 delete, a lost match), a booked entry answering differently than in
 0.11.0, a client or a typed line setting the keys.
+
+## Unit 2, as built (2026-12-21)
+- **An unmatch is an edit that takes the link and the line's keys off,**
+  and nothing else says it: no key of its own. The server with the row
+  finds it from the books.
+- **One rule finds every row that is off its entry.** The read model lists
+  the versions a row was matched to. For each that isn't current: if the
+  entry's current version has the row, the match lives on; if the entry
+  is deleted with the row on it, the delete puts the row back, as before;
+  otherwise the row is off the entry (the match was taken off, or lost to
+  another server's edit of the version it was made from), and it goes
+  back as the bank sent it, unless another entry has it by now. Each
+  version is noted in the inbox's file, beside the deletes, once nothing
+  is left to do for it; one whose row waits for its account or for room,
+  and one whose entry's delete isn't handled yet, is looked at again.
+- **A refused unmatch says the entry's version now** (`currentTxid` with
+  `NOT_CURRENT`), as a delete does.
+- **`unmatchBankTransactions` answers `{ txid ok code message currentTxid
+  bankOutcome }`,** `txid` the one sent, as a delete answers.
+
+## Decided for unit 2 (maintainer, 2026-12-21)
+- **A deleted matched entry's row, booked from Pending, is a new entry.**
+  It doesn't continue the deleted one, as a row booked again continues the
+  entry that was booked from it: the entry a person typed and the bank's
+  row were two things, and stay two.
+- **A deleted entry restored while another entry has its bank row comes
+  back without the row:** as the person typed it, with no bank link. The
+  books then show both, and the person deletes the one that is too many.
 
 ## What the UI session said (2026-12-18)
 The shape suits. Taken, each in the unit named:

@@ -419,7 +419,12 @@ binary, on one machine (`docs/RELEASE.md`).
   server on 0.11.0 puts a deleted one's row back from the first line, with
   the entry's date and words, not as the bank sent it.
 - **No file is added.** What a match says is in the books: the row's link
-  on the entry, and the bank's date and words on the matched line.
+  on the entry, and the bank's date and words on the matched line. The
+  bank inbox's file notes, beside the deletes it has handled, the matches
+  whose rows it has put back (`returned`); 0.11.0 reads the file as it is.
+- **A bank server still on 0.11.0 doesn't put back a row whose match was
+  taken off** on another server, or lost to another server's edit: it
+  knows only deletes. The row is back once that server is upgraded.
 
 ### To 0.11.0, the release with starting over (from 0.10.0)
 

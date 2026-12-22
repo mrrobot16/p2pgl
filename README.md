@@ -2400,23 +2400,50 @@ mutation {
   again answers the entry as it is.
 - **The entry follows a bank entry's rules** (*Entries from the bank feed*):
   the matched line keeps its account and amount (`BANK_LINE_CHANGED`), and
-  the entry isn't voided (`NOT_VOIDABLE`). Its date is its own and may be
-  edited, as may its other lines, payee and narration.
-- **A transfer takes a row from each account:** the entry's other line can
-  be matched to the row its own account's bank shows.
+  the entry isn't voided (`NOT_VOIDABLE`). Its date is its own, the bank's
+  being in `bank-date`, and may be edited, as may its other lines, payee
+  and narration.
+- **An entry takes one bank row for now.** One booked from a row, or
+  matched to one, answers `ALREADY_HAS_A_BANK_ROW`. A transfer's second
+  row, the one its other account's bank shows, is to come.
 - **Deleted, the row goes back to the inbox as the bank sent it,** from
   what the line's keys say, on the server that has the inbox.
 - **Each is matched or refused on its own,** up to 200 a call:
   `NOT_IN_INBOX`, `BANK_TRANSACTION_IGNORED`, `ALREADY_BOOKED`,
-  `ACCOUNT_NOT_MAPPED`, `NO_MATCHING_LINE`, or what the entry answers
-  (`NOT_FOUND`, `NOT_CURRENT`, `VOIDED`). A write key, on the server that
-  has the row.
+  `ACCOUNT_NOT_MAPPED`, `NO_MATCHING_LINE`, `ALREADY_HAS_A_BANK_ROW`, or
+  what the entry answers: `NO_SUCH_TRANSACTION`, `NOT_CURRENT` (it was
+  changed since, or deleted), `VOIDED`, `NOT_EDITABLE` (the txid of a
+  reversal). A write key, on the server that has the row.
 - **Only the node writes the keys:** a client's entry with one is refused,
-  as is one typed into the `.bean`, and an import leaves them off with the
-  link.
+  as is one typed on a line in the `.bean`, and an import leaves them off
+  with the link. Books that used one of the four names for a key of their
+  own before 0.12.0 keep it through an edit, and lose it where the node
+  writes the entry again (a void, a restore, an undo, a match).
 - **Every server of the company on 0.12.0 first:** 0.11.0 takes a matched
   entry for one booked from the bank, and its first line for the bank's.
-- Taking a match off again, without deleting the entry, is to come.
+- **A match is taken off** with `unmatchBankTransactions(items: [{ txid,
+  transactionId }])`, on any server of the company, up to 200 a call: the
+  entry's new version (`currentTxid`) has neither the link nor the line's
+  keys and is otherwise the entry (`entryHistory` says `UNMATCHED`), and
+  the row waits in the inbox again as the bank sent it. `bankOutcome` says
+  where: `IN_INBOX` on the server that has the row, where it goes back at
+  once, or as soon as the inbox has room;
+  `WAITING_FOR_BANK_SERVER` from another, whose row goes back before that
+  server's inbox is next used; `REMOVED_BY_BANK` when the bank withdrew
+  the row since. Only a match comes off (`NOT_MATCHED`): an entry booked
+  from a row is deleted to send the row back. A bank feed's row whose
+  account no bank of the server maps now answers `BANK_NOT_CONNECTED`.
+- **A row is never lost to a match.** Where two servers changed one entry
+  before they synced and the match lost to the other's edit, the entry in
+  the books has no row, and the server with the inbox puts the row back.
+- **Booked from the inbox after that, the row is a new entry.** A row that
+  was matched to an entry, and is back in the inbox because the entry was
+  deleted or the match taken off, doesn't continue that entry when it is
+  booked, as a row booked again continues the entry booked from it: the
+  entry a person typed and the bank's row stay two.
+- **A deleted entry restored while another entry has its row** comes back
+  without it: with no bank link, as an entry of its own. The books then
+  show both, and the one too many is deleted.
 
 #### Importing transactions
 

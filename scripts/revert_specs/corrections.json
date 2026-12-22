@@ -1292,7 +1292,7 @@
   },
   "CO-R93-booking-again-refused-as-booked": {
     "file": "crates/gl-node/src/graphql/bank_inbox.rs",
-    "old": "(held_entry.is_some() && deleted.is_none())",
+    "old": "(held_entry.is_some() && off_the_books.is_none())",
     "new": "held_entry.is_some()",
     "runs": [
       [
@@ -1771,7 +1771,7 @@
   },
   "CO-R127-the-first-records-date-compared": {
     "file": "crates/gl-node/src/graphql/plaid.rs",
-    "old": "                    if counted {\n                        occupied.insert(this);",
+    "old": "                    if counted || (occupied.get().matched && !this.matched) {\n                        occupied.insert(this);",
     "new": "                    if false {\n                        occupied.insert(this);",
     "runs": [
       [

@@ -1138,7 +1138,8 @@ async fn a_feeds_row_is_matched_to_an_entry_and_goes_back_as_the_bank_sent_it() 
     );
 
     // The bank sends it again as it was: no change, though the entry's own
-    // date is another.
+    // date is another. (Since this node started it remembers what it
+    // matched; the books' own answer is checked below.)
     let again = mock::synchronize_transaction("t1", "acc1", 12.34, "2026-11-01", false);
     fixture
         .mock
@@ -1147,8 +1148,8 @@ async fn a_feeds_row_is_matched_to_an_entry_and_goes_back_as_the_bank_sent_it() 
     assert!(body["errors"].is_null(), "{body}");
     let body = operator(&fixture.schema, &shown).await;
     assert_eq!(body["data"]["transaction"], as_matched, "{body}");
-    // After a restart the books alone say what was booked: the bank's date
-    // and amount for the row, not the entry's.
+    // What the books alone say was booked, which is all a node has after a
+    // restart: the bank's date and amount for the row, not the entry's.
     let held = crate::graphql::plaid::held_by_link(&fixture.ledger, "plaid-", "").await;
     let of_the_row = held.get("plaid-t1").map(|held| (held.date, held.amount));
     let said = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).zip("-12.34".parse().ok());
@@ -1161,4 +1162,393 @@ async fn a_feeds_row_is_matched_to_an_entry_and_goes_back_as_the_bank_sent_it() 
         "ledgerAccount": "Assets:Bank:Checking", "date": "2026-11-01",
         "amount": { "number": "-12.34", "currency": "USD" }, "payee": "Corner Shop" });
     assert_eq!(body["data"]["bankInbox"]["transactions"][0], back, "{body}");
+}
+
+/// An entry typed a few days before the bank showed it, and t1 matched to
+/// it: the entry's current version.
+async fn matched_to_an_entry(fixture: &Fixture) -> String {
+    let append = r#"mutation { appendTransaction(input: { date: "2026-10-28",
+        narration: "Stationery", postings: [
+        { account: "Expenses:Office", amount: { number: "12.34", currency: "USD" } },
+        { account: "Assets:Bank:Checking", amount: { number: "-12.34", currency: "USD" } }] })
+        { txid } }"#;
+    let body = operator(&fixture.schema, append).await;
+    let entered = body["data"]["appendTransaction"]["txid"].as_str();
+    let entered = entered.unwrap_or_else(|| panic!("{body}")).to_owned();
+    let matching = format!(
+        r#"mutation {{ matchBankTransactions(items: [{{ transactionId: "t1",
+        txid: "{entered}" }}]) {{ ok txid code }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &matching).await;
+    let made = &body["data"]["matchBankTransactions"][0];
+    assert_eq!(made["ok"], true, "{body}");
+    made["txid"].as_str().expect("a txid").to_owned()
+}
+
+/// 018 unit 2: what the bank does to a matched row shows on its entry as on
+/// one booked from the row. Sent again as it was, nothing, after a restart
+/// too, though the entry's own date is another; sent with another date and
+/// amount, the entry and its register row say changed, and the books keep
+/// what they had. Deleted with `excludeFromInbox`, the row is among the
+/// ignored as the bank has it now, and not waiting; restored from there, it
+/// waits.
+///
+/// Bug-catch: MB-R18 (a matched transaction compared by the entry's date),
+/// MB-R22 (a deleted matched entry's row not put back, nor excluded).
+#[tokio::test]
+async fn a_matched_entry_shows_what_the_bank_did_and_is_excluded_as_a_booked_one() {
+    let fixture = waiting().await;
+    let entry = matched_to_an_entry(&fixture).await;
+    assert_eq!(bank_change(&fixture, &entry).await, Value::Null);
+    restart_forgets_t1(&fixture).await;
+    bank_sends(&fixture, 12.34, "2026-11-01").await;
+    assert_eq!(bank_change(&fixture, &entry).await, Value::Null);
+
+    bank_sends(&fixture, 15.5, "2026-11-02").await;
+    let now = json!({ "number": "-15.5", "currency": "USD" });
+    let changed = json!(["CHANGED", "2026-11-02", now]);
+    assert_eq!(change_said(&bank_change(&fixture, &entry).await), changed);
+    let register = r#"{ register(account: "Assets:Bank:Checking")
+        { txid date amount { number } bankChange { kind } } }"#;
+    let body = run(&fixture.schema, Role::Write, register).await;
+    let rows = body["data"]["register"].as_array();
+    let rows = rows.unwrap_or_else(|| panic!("{body}"));
+    let row = rows.iter().find(|row| row["txid"] == entry.as_str());
+    let as_entered = json!({ "txid": entry, "date": "2026-10-28",
+        "amount": { "number": "-12.34" }, "bankChange": { "kind": "CHANGED" } });
+    assert_eq!(row, Some(&as_entered), "{body}");
+
+    let deleted = delete(&fixture, &entry, true).await;
+    assert_eq!(deleted, json!([true, null, "EXCLUDED"]));
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    let body = run(&fixture.schema, Role::Write, IGNORED).await;
+    let ignored = &body["data"]["ignoredBankTransactions"];
+    assert_eq!(ignored["total"], 1, "{body}");
+    let excluded = &ignored["transactions"][0];
+    assert_eq!(excluded["transactionId"], "t1", "{body}");
+    let reason = excluded["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("excluded"), "{body}");
+
+    let restore = r#"mutation { restoreBankTransactions(transactionIds: ["t1"]) { ok code } }"#;
+    let body = run(&fixture.schema, Role::Write, restore).await;
+    let restored = &body["data"]["restoreBankTransactions"][0];
+    assert_eq!(restored["ok"], true, "{body}");
+    let body = run(&fixture.schema, Role::Write, INBOX).await;
+    let back = &body["data"]["bankInbox"]["transactions"][0];
+    assert_eq!(back["transactionId"], "t1", "{body}");
+    assert_eq!(
+        json!([back["date"], back["amount"]]),
+        json!(["2026-11-02", now])
+    );
+}
+
+/// 018 unit 2: the bank withdraws a matched row. The entry stays and says
+/// removed; its delete says `REMOVED_BY_BANK`, and nothing goes back to the
+/// inbox.
+///
+/// Bug-catch: MB-R23 (a matched row's removal not noted).
+#[tokio::test]
+async fn a_matched_row_the_bank_withdrew_does_not_go_back() {
+    let fixture = waiting().await;
+    let entry = matched_to_an_entry(&fixture).await;
+    bank_removes(&fixture).await;
+    let removed = json!(["REMOVED", null, null]);
+    assert_eq!(change_said(&bank_change(&fixture, &entry).await), removed);
+    let deleted = delete(&fixture, &entry, false).await;
+    assert_eq!(deleted, json!([true, null, "REMOVED_BY_BANK"]));
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    assert_eq!(waiting_on_disk(&fixture), ["t4"]);
+}
+
+/// Match t1 to the entry whose current version is `entry`: its new version.
+async fn match_t1(fixture: &Fixture, entry: &str) -> String {
+    let matching = format!(
+        r#"mutation {{ matchBankTransactions(items: [{{ transactionId: "t1",
+        txid: "{entry}" }}]) {{ ok txid code }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &matching).await;
+    let made = &body["data"]["matchBankTransactions"][0];
+    assert_eq!(made["ok"], true, "{body}");
+    made["txid"].as_str().expect("a txid").to_owned()
+}
+
+/// Take t1's match off `identifier` as an unmatch made on another server
+/// arrives: in the books, with no word to the bank inbox. The new version.
+async fn unmatch_elsewhere(fixture: &Fixture, identifier: &str) -> String {
+    let mut service = fixture.ledger.write().await;
+    let writer = ledger::service::ChangeWriter {
+        entered_by: None,
+        corrected_at: "2026-12-01T10:00:00Z",
+        fits: &mut |_| Ok(()),
+        sign: &|_, _, _| None,
+        batch: None,
+        undoes: None,
+    };
+    let mut unmatched = service.unmatch_bank_rows_staged(&[(identifier, "plaid-t1")], writer);
+    let outcome = unmatched.remove(0).expect("unmatched");
+    service.persist_or_reload().expect("commits");
+    outcome.transaction_identifier
+}
+
+/// Another server's edit of `version`, made without knowing of any other
+/// change to it and later than any: the version it made.
+async fn edited_elsewhere(fixture: &Fixture, version: &str) -> String {
+    use ledger::corrections::{reversal_of, EDIT_ORDER, REPLACES};
+    use ledger::model::{Directive, Transaction};
+    let mut service = fixture.ledger.write().await;
+    let Some(Directive::Transaction(old)) = service.get_directive(version).cloned() else {
+        panic!("{version} is no entry");
+    };
+    let from_a_peer = |mut record: Transaction, lamport: u64, parent: &str| {
+        let envelope = [
+            ("openledger-author", "peer-remote".to_owned()),
+            ("openledger-lamport", lamport.to_string()),
+            ("openledger-parents", parent.to_owned()),
+        ];
+        for (key, value) in envelope {
+            record.metadata.insert(key.to_owned(), value);
+        }
+        Directive::Transaction(record)
+    };
+    let mut edit = old.clone();
+    edit.narration = Some("Edited on another server".to_owned());
+    edit.metadata = std::collections::BTreeMap::from([
+        (REPLACES.to_owned(), version.to_owned()),
+        (EDIT_ORDER.to_owned(), "1000000".to_owned()),
+    ]);
+    let edited = service
+        .insert_remote_directive(from_a_peer(edit, 1_000_000, version))
+        .expect("the edit")
+        .expect("new");
+    let reversal = reversal_of(&old, version, Some(&edited), &[], "2026-12-01T10:00:00Z");
+    service
+        .insert_remote_directive(from_a_peer(reversal, 1_000_001, &edited))
+        .expect("the reversal");
+    edited
+}
+
+/// 018 unit 2: a bank feed's row whose match is off its entry waits in the
+/// inbox again, as the bank sent it. Taken off on this server, at once;
+/// taken off on another, before the inbox is next read; and where the match
+/// lost to another server's later edit of the version it was made from, so
+/// that the entry in the books never had the row. Each goes back once.
+///
+/// Bug-catch: MB-R29 (a matched version not listed), MB-R30 (a row whose
+/// match is off not put back), MB-R32 (a live match noted as handled, so
+/// that its row never comes back), MB-R33 (a row put back twice).
+#[tokio::test]
+async fn a_match_taken_off_or_lost_puts_the_row_back() {
+    let fixture = waiting().await;
+    let entry = matched_to_an_entry(&fixture).await;
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    let unmatch = format!(
+        r#"mutation {{ unmatchBankTransactions(items: [{{ txid: "{entry}",
+        transactionId: "t1" }}]) {{ ok currentTxid bankOutcome }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &unmatch).await;
+    let off = &body["data"]["unmatchBankTransactions"][0];
+    assert_eq!(
+        json!([off["ok"], off["bankOutcome"]]),
+        json!([true, "IN_INBOX"]),
+        "{body}"
+    );
+    let free = off["currentTxid"].as_str().expect("a txid").to_owned();
+    assert_eq!(waiting_on_disk(&fixture), ["t1", "t4"]);
+    let body = run(&fixture.schema, Role::Write, INBOX).await;
+    let back = json!({ "transactionId": "t1", "accountId": "acc1",
+        "ledgerAccount": "Assets:Bank:Checking", "date": "2026-11-01",
+        "amount": { "number": "-12.34", "currency": "USD" }, "payee": "Corner Shop" });
+    assert_eq!(body["data"]["bankInbox"]["transactions"][0], back, "{body}");
+
+    // Matched again, and taken off on another server.
+    let again = match_t1(&fixture, &free).await;
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    let free = unmatch_elsewhere(&fixture, &again).await;
+    assert_eq!(waiting_on_disk(&fixture), ["t4"]);
+    assert_eq!(waiting_identifiers(&fixture).await, ["t1", "t4"]);
+
+    // Matched again; another server's later edit of the version it was
+    // matched to wins, and the entry in the books has no row.
+    let lost = match_t1(&fixture, &free).await;
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    let edited = edited_elsewhere(&fixture, &free).await;
+    let shown = format!(
+        r#"{{ transaction(txid: "{lost}") {{ current }} now: transaction(txid: "{edited}")
+        {{ current links narration }} }}"#
+    );
+    let body = operator(&fixture.schema, &shown).await;
+    let now = json!({ "current": true, "links": [],
+        "narration": "Edited on another server" });
+    assert_eq!(body["data"]["now"], now, "{body}");
+    assert_eq!(body["data"]["transaction"]["current"], false, "{body}");
+    assert_eq!(waiting_identifiers(&fixture).await, ["t1", "t4"]);
+
+    // Ignored from there, and dropped by the bank: nothing puts it back.
+    let ignore = r#"mutation { ignoreBankTransactions(items: [{ transactionId: "t1" }])
+        { ok } }"#;
+    let body = run(&fixture.schema, Role::Write, ignore).await;
+    assert_eq!(
+        body["data"]["ignoreBankTransactions"][0]["ok"], true,
+        "{body}"
+    );
+    bank_removes(&fixture).await;
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    assert_eq!(waiting_on_disk(&fixture), ["t4"]);
+}
+
+/// Take t1's match off `entry` through the API: `[ok, code, bankOutcome]`.
+async fn unmatch_t1(fixture: &Fixture, entry: &str, row: &str) -> Value {
+    let unmatch = format!(
+        r#"mutation {{ unmatchBankTransactions(items: [{{ txid: "{entry}",
+        transactionId: "{row}" }}]) {{ ok code bankOutcome }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &unmatch).await;
+    let off = &body["data"]["unmatchBankTransactions"][0];
+    assert!(off.is_object(), "{body}");
+    json!([off["ok"], off["code"], off["bankOutcome"]])
+}
+
+/// 018 unit 2: an unmatch says where the row went, and is refused where it
+/// could go nowhere. A row the bank withdrew since goes nowhere, and says
+/// so. A statement's row this server never had waits for the server that
+/// has it. A bank feed's row whose account no bank maps now is refused, as
+/// a delete is; deleted and excluded all the same, its entry waits to go
+/// among the ignored, and the same transaction sent again by the bank
+/// meanwhile is compared with what the bank said, so it is no change.
+///
+/// Bug-catch: MB-R36 (an unmatch that could put its row nowhere made),
+/// MB-R37 (a withdrawn row said to be back), MB-R38 (a row on another
+/// server said to be here), MB-R39 (a deleted matched entry compared by its
+/// own date and first line).
+#[tokio::test]
+async fn an_unmatch_says_where_the_row_went() {
+    let fixture = waiting().await;
+    let entry = matched_to_an_entry(&fixture).await;
+    // A statement's row, matched on the server it was uploaded to.
+    let append = r#"mutation { appendTransaction(input: { date: "2026-10-29",
+        narration: "Paper", postings: [
+        { account: "Expenses:Office", amount: { number: "7.00", currency: "USD" } },
+        { account: "Assets:Bank:Checking", amount: { number: "-7.00", currency: "USD" } }] })
+        { txid } }"#;
+    let body = operator(&fixture.schema, append).await;
+    let paper = body["data"]["appendTransaction"]["txid"].as_str();
+    let paper = paper.unwrap_or_else(|| panic!("{body}")).to_owned();
+    let elsewhere = {
+        let mut service = fixture.ledger.write().await;
+        let writer = ledger::service::ChangeWriter {
+            entered_by: None,
+            corrected_at: "2026-12-01T10:00:00Z",
+            fits: &mut |_| Ok(()),
+            sign: &|_, _, _| None,
+            batch: None,
+            undoes: None,
+        };
+        let amount = ledger::model::Amount {
+            number: "-7.00".parse().expect("a number"),
+            currency: "USD".to_owned(),
+        };
+        let row = ledger::service::MatchedRow {
+            link: "bankfile-elsewhere",
+            account: "Assets:Bank:Checking",
+            amount: &amount,
+            date: chrono::NaiveDate::from_ymd_opt(2026, 11, 2).expect("a date"),
+            description: Some("PAPER CO"),
+            payee: None,
+        };
+        let mut matched = service.match_bank_rows_staged(&[(&paper, row)], writer);
+        let outcome = matched.remove(0).expect("matched");
+        service.persist_or_reload().expect("commits");
+        outcome.transaction_identifier
+    };
+    let waits = json!([true, null, "WAITING_FOR_BANK_SERVER"]);
+    assert_eq!(unmatch_t1(&fixture, &elsewhere, "elsewhere").await, waits);
+
+    // No bank maps the row's account now: refused, and the entry keeps it.
+    let open = r#"mutation { openAccount(name: "Assets:Bank:Savings", date: "2026-01-01") }"#;
+    let body = operator(&fixture.schema, open).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let mapping = |field: &str, account: &str, rest: &str| {
+        format!(
+            r#"mutation {{ {field}(itemId: "{ITEM_IDENTIFIER}", accountId: "{account}"{rest})
+            {{ itemId }} }}"#
+        )
+    };
+    let savings = r#", ledgerAccount: "Assets:Bank:Savings""#;
+    let body = operator(&fixture.schema, &mapping("mapBankAccount", "acc2", savings)).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let body = operator(&fixture.schema, &mapping("unmapBankAccount", "acc1", "")).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let refused = json!([false, "BANK_NOT_CONNECTED", null]);
+    assert_eq!(unmatch_t1(&fixture, &entry, "t1").await, refused);
+    // Deleted and excluded, it waits for its account; what the bank sends
+    // again meanwhile is the row as the bank said it.
+    let deleted = delete(&fixture, &entry, true).await;
+    assert_eq!(deleted, json!([true, null, "EXCLUDED"]));
+    restart_forgets_t1(&fixture).await;
+    bank_sends(&fixture, 12.34, "2026-11-01").await;
+    let plaid = fixture.plaid.as_ref().expect("Plaid on");
+    assert!(plaid.bank_changes().get("t1").is_none());
+
+    // A row the bank withdrew goes nowhere.
+    let fixture = waiting().await;
+    let entry = matched_to_an_entry(&fixture).await;
+    bank_removes(&fixture).await;
+    let gone = json!([true, null, "REMOVED_BY_BANK"]);
+    assert_eq!(unmatch_t1(&fixture, &entry, "t1").await, gone);
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+}
+
+/// 018 unit 2: a row booked from the inbox continues the entry that was
+/// booked from it and deleted, as before, though the row was matched to
+/// another entry first: the matched entry is no entry of the row's.
+///
+/// Bug-catch: MB-R35 (a matched version taken for the entry a row is
+/// booked again as).
+#[tokio::test]
+async fn a_row_booked_again_continues_the_entry_booked_from_it() {
+    let fixture = waiting().await;
+    let matched = matched_to_an_entry(&fixture).await;
+    let off = json!([true, null, "IN_INBOX"]);
+    assert_eq!(unmatch_t1(&fixture, &matched, "t1").await, off);
+    let booked = book(&fixture).await;
+    assert_eq!(
+        delete(&fixture, &booked, false).await,
+        json!([true, null, "IN_INBOX"])
+    );
+    let again = book(&fixture).await;
+    let shown = format!(
+        r#"{{ booked: transaction(txid: "{booked}") {{ entryId }}
+        again: transaction(txid: "{again}") {{ entryId }}
+        entryHistory(txid: "{again}") {{ changes {{ kind }} }} }}"#
+    );
+    let body = operator(&fixture.schema, &shown).await;
+    assert!(body["errors"].is_null(), "{body}");
+    assert_eq!(body["data"]["again"], body["data"]["booked"], "{body}");
+    let kinds = json!([{ "kind": "DELETED" }, { "kind": "POSTED_AGAIN" }]);
+    assert_eq!(body["data"]["entryHistory"]["changes"], kinds, "{body}");
+}
+
+/// 018 unit 2: a row whose match is off its entry doesn't go back to the
+/// inbox once another entry in the books has it. Here the match is taken
+/// off on another server and, before this one next reads its inbox, an
+/// entry is entered with the row's link, as `syncBank` or a typed link
+/// does: the row is that entry's, and waiting too it would be there twice.
+///
+/// Bug-catch: MB-R34 (a row another entry has put back).
+#[tokio::test]
+async fn a_row_another_entry_has_is_not_put_back() {
+    let fixture = waiting().await;
+    let matched = matched_to_an_entry(&fixture).await;
+    unmatch_elsewhere(&fixture, &matched).await;
+    let append = r#"mutation { appendTransaction(input: { date: "2026-11-01",
+        narration: "Typed with the bank's link", links: ["plaid-t1"], postings: [
+        { account: "Assets:Bank:Checking", amount: { number: "-12.34", currency: "USD" } },
+        { account: "Expenses:Office" }] }) { txid } }"#;
+    let body = operator(&fixture.schema, append).await;
+    assert!(
+        body["data"]["appendTransaction"]["txid"].is_string(),
+        "{body}"
+    );
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    assert_eq!(waiting_on_disk(&fixture), ["t4"]);
 }

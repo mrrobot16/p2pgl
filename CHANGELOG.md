@@ -7,8 +7,25 @@ break compatibility.
 
 ## [Unreleased]
 
+### Breaking
+
+- **Four metadata keys are the node's** (018 unit 1): `bank-row`,
+  `bank-date`, `bank-description` and `bank-payee`. A client's entry or
+  line with one is refused as any node key is, a line typed into the
+  `.bean` with one is refused when the file is read, and an import leaves
+  them off. Books that used one of these names for a key of their own
+  should rename it before upgrading.
+
 ### Added
 
+- **Taking a match off** (018 unit 2): `unmatchBankTransactions(items:
+  [{ txid, transactionId }])`, with a write key, on any server. The entry
+  is as it was before the match, and the row waits in the bank inbox again
+  as the bank sent it (`bankOutcome`). A row whose match lost to another
+  server's edit goes back too. A row that was matched, booked from the
+  inbox later, is a new entry; a deleted entry restored while another
+  entry has its bank row comes back without it. README, *Matching a bank
+  row to an entry*.
 - **Matching a bank row to an entry the books have** (018 unit 1):
   `matchBankTransactions(items: [{ transactionId, txid }])`, with a write
   key, up to 200 a call. A row of the bank inbox, a bank feed's or a
@@ -18,7 +35,9 @@ break compatibility.
   `bank-date`, `bank-description`, `bank-payee` in `Posting.metadata`,
   with `bankLine` true), and the row leaves the inbox. The entry then
   follows a bank entry's rules; deleted, its row goes back as the bank
-  sent it. `entryHistory` has the kinds `MATCHED` and `UNMATCHED`: a client
+  sent it. An entry takes one bank row for now
+  (`ALREADY_HAS_A_BANK_ROW`). `entryHistory` has the kinds `MATCHED` and
+  `UNMATCHED`: a client
   generated from the schema must take the new values. README, *Matching a
   bank row to an entry*.
 

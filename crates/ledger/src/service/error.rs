@@ -131,6 +131,9 @@ pub enum ServiceError {
     /// 018: a bank row matched to an entry with no line on the row's
     /// account, of its amount and currency, that isn't a bank row's already.
     NoMatchingLine,
+    /// 018 unit 2: a match taken off an entry that has no line the row was
+    /// matched to: the row isn't on it, or the entry was booked from it.
+    NotMatched,
 }
 
 impl std::fmt::Display for ServiceError {
@@ -247,6 +250,11 @@ impl std::fmt::Display for ServiceError {
                  bank's line first with its account and amount; change the other lines, the payee \
                  or the narration. One matched to a bank row keeps the matched line's account \
                  and amount, and may change its date"
+            ),
+            ServiceError::NotMatched => write!(
+                formatter,
+                "This bank row wasn't matched to this entry: it isn't on it, or the entry was \
+                 booked from it, and is deleted to send the row back"
             ),
             ServiceError::NoMatchingLine => write!(
                 formatter,
@@ -378,6 +386,7 @@ impl ServiceError {
             ServiceError::BankNotConnected => "BANK_NOT_CONNECTED",
             ServiceError::BankLineChanged => "BANK_LINE_CHANGED",
             ServiceError::NoMatchingLine => "NO_MATCHING_LINE",
+            ServiceError::NotMatched => "NOT_MATCHED",
         }
     }
 }

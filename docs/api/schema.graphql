@@ -388,13 +388,16 @@ type BankBooking {
 	transactionId: String!
 	ok: Boolean!
 	"""
-	The entry written, when booked.
+	The entry written, when booked; for a match (018), the matched
+	entry's new version.
 	"""
 	txid: TxId
 	"""
 	Why not: `NOT_IN_INBOX`, `ALREADY_BOOKED`, `BANK_TRANSACTION_IGNORED`,
 	`ALREADY_IGNORED`, `ACCOUNT_NOT_MAPPED`, `INVALID_INPUT`, or the
-	ledger's refusal of the entry (`ACCOUNT_NOT_OPEN`, …).
+	ledger's refusal of the entry (`ACCOUNT_NOT_OPEN`, …). For a match:
+	`NO_MATCHING_LINE`, `ALREADY_HAS_A_BANK_ROW`, or the entry's own
+	(`NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `VOIDED`, `NOT_EDITABLE`).
 	"""
 	code: String
 	message: String
@@ -607,6 +610,40 @@ type BankSyncNote {
 	"""
 	transactionId: String
 	reason: String!
+}
+
+"""
+What became of one match of an `unmatchBankTransactions` (018 unit 2).
+"""
+type BankUnmatch {
+	"""
+	The txid sent.
+	"""
+	txid: TxId!
+	ok: Boolean!
+	"""
+	Why not: `NOT_MATCHED` (the row isn't matched to this entry: it
+	isn't on it, or the entry was booked from it and is deleted
+	instead), `BANK_NOT_CONNECTED` (a bank feed's row whose account no
+	bank of this server maps now, so it couldn't go back), or the
+	entry's own (`NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `NOT_EDITABLE`).
+	"""
+	code: String
+	message: String
+	"""
+	The entry's version without the match. With `NOT_CURRENT`, the
+	entry's version now, to send instead; null if it is deleted.
+	"""
+	currentTxid: TxId
+	"""
+	Where the row went: `IN_INBOX`, on this server, which has the row;
+	`WAITING_FOR_BANK_SERVER`, when another server has it, which puts it
+	back before its inbox is next used; `REMOVED_BY_BANK`, when the bank
+	withdrew it since, and nothing goes back. As a delete says it: for a
+	bank feed's row `IN_INBOX` is where it goes, at once unless the
+	inbox is full, when it waits for room.
+	"""
+	bankOutcome: BankOutcome
 }
 
 """
@@ -1819,15 +1856,30 @@ type MutationRoot {
 	`Posting.bankLine` true. The row leaves the inbox. The
 	entry then follows a bank entry's rules: the matched line keeps its
 	account and amount, and the entry can't be voided; deleted, the row
-	goes back to the inbox. An entry between two bank accounts takes a
-	row for each. A bank feed's row or a statement's, on the server that
-	has it. Each is matched or refused on its own (`ok`, `code`):
-	`NOT_IN_INBOX`, `BANK_TRANSACTION_IGNORED`, `ALREADY_BOOKED`,
-	`ACCOUNT_NOT_MAPPED`, or what the entry answers (`NOT_FOUND`,
-	`NOT_CURRENT`, `VOIDED`). A match sent again answers the entry as it
-	is. A write key.
+	goes back to the inbox. An entry takes one bank row for now: one
+	booked from a row, or matched to one, answers
+	`ALREADY_HAS_A_BANK_ROW`. A bank feed's row or a statement's, on the
+	server that has it. Each is matched or refused on its own (`ok`,
+	`code`): `NOT_IN_INBOX`, `BANK_TRANSACTION_IGNORED`,
+	`ALREADY_BOOKED`, `ACCOUNT_NOT_MAPPED`, or what the entry answers:
+	`NO_SUCH_TRANSACTION`, `NOT_CURRENT` (changed since, or deleted),
+	`VOIDED`, `NOT_EDITABLE` (the txid of a reversal). A match sent again
+	answers the entry as it is. A write key.
 	"""
 	matchBankTransactions(items: [MatchInput!]!): [BankBooking!]!
+	"""
+	Take matches off entries (018 unit 2), up to 200 a call, each on its
+	own: the entry's new version (`currentTxid`) has neither the row's
+	link nor the line's keys, and is otherwise the entry (`entryHistory`
+	says `UNMATCHED`); the row waits in the bank inbox again, as the
+	bank sent it, on the server that has it (`bankOutcome`). On any
+	server of the company. Only a match comes off (`NOT_MATCHED`
+	otherwise): an entry booked from a row is deleted to send the row
+	back. An unmatch sent again, while nothing else has changed the
+	entry, answers the same version; after another change,
+	`NOT_CURRENT` with the entry's version now. A write key.
+	"""
+	unmatchBankTransactions(items: [UnmatchInput!]!): [BankUnmatch!]!
 	"""
 	Ignore transactions waiting in the bank inbox (008), up to 200 a call
 	— a transfer already entered by hand, a duplicate: each leaves the
@@ -1995,7 +2047,8 @@ type Posting {
 	statement's, the id as `bankInbox` gave it); `bank-date`, the bank's
 	own date for it; and `bank-description` and `bank-payee`, where the
 	bank gave them. The line an entry was booked from has none: the
-	entry's date, narration and payee are the bank's.
+	entry's date is the bank's, and its narration and payee too unless
+	the person booking gave others.
 	"""
 	bankLine: Boolean!
 }
@@ -3068,6 +3121,21 @@ type TrialBalanceRow {
 }
 
 scalar TxId
+
+"""
+One match to take off: the entry, and the row matched to it.
+"""
+input UnmatchInput {
+	"""
+	The entry's current version.
+	"""
+	txid: TxId!
+	"""
+	The row, by the id `bankInbox` gave it: the entry's line says it in
+	its `bank-row` key, after `plaid-` or `bankfile-`.
+	"""
+	transactionId: String!
+}
 
 """
 Result of the `verify` query — DAG integrity check.

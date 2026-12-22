@@ -167,6 +167,7 @@ pub(crate) const INBOX_FIELDS: &[&str] = &[
     "bankInbox",
     "ignoredBankTransactions",
     "classifyBankTransactions",
+    "matchBankTransactions",
     "ignoreBankTransactions",
     "restoreBankTransactions",
 ];
@@ -668,7 +669,7 @@ mod tests {
             assert_eq!(code(&body), Some("NOT_AN_ADMIN_NODE"), "{request}: {body}");
         }
 
-        let bank_feed: [(&str, &str); 18] = [
+        let bank_feed: [(&str, &str); 19] = [
             ("connectedBanks", "{ connectedBanks { itemId } }"),
             ("bankInbox", "{ bankInbox { total } }"),
             (
@@ -715,6 +716,10 @@ mod tests {
             (
                 "classifyBankTransactions",
                 r#"mutation { classifyBankTransactions(items: [{ transactionId: "t", account: "Expenses:Office" }]) { ok } }"#,
+            ),
+            (
+                "matchBankTransactions",
+                r#"mutation { matchBankTransactions(items: [{ transactionId: "t", txid: "0000000000000000000000000000000000000000000000000000000000000000" }]) { ok } }"#,
             ),
             (
                 "ignoreBankTransactions",

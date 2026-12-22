@@ -2102,6 +2102,32 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_inbox_unmatch",
+      "_type": "request",
+      "parentId": "fld_inbox",
+      "name": "6c. Take a match off an entry",
+      "description": "Up to 200 a call, each on its own (018 unit 2), on any server: the entry is as it was before the match, and the row waits in the inbox again as the bank sent it. bankOutcome: IN_INBOX here, WAITING_FOR_BANK_SERVER when another server has the row. Only a match comes off (NOT_MATCHED): an entry booked from a row is deleted instead. txid: the entry's current version, typed here.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation UnmatchBankTransactions($items: [UnmatchInput!]!) { unmatchBankTransactions(items: $items) { txid ok code message currentTxid bankOutcome } }\",\"variables\":{\"items\":[{\"txid\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"transactionId\":\"{{ _.transaction_id }}\"}]},\"operationName\":\"UnmatchBankTransactions\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_inbox_split",
       "_type": "request",
       "parentId": "fld_inbox",

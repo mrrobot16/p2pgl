@@ -2483,3 +2483,119 @@ fn a_bank_row_is_matched_to_a_line_of_an_entry() {
     assert_eq!(result.new_directives, 0, "{result:?}");
     remove_ledger_and_journal(&path);
 }
+
+fn unmatched(
+    service: &mut LedgerService,
+    identifier: &str,
+    link: &str,
+) -> Result<EditOutcome, ServiceError> {
+    let fits = &mut |_: &[Directive]| Ok(());
+    let mut outcomes = service.unmatch_bank_rows_staged(&[(identifier, link)], writer(fits));
+    service.persist_or_reload().expect("commits");
+    outcomes.remove(0)
+}
+
+/// 018 unit 2: a match is taken off. The new version has neither the row's
+/// link nor the line's keys, and is otherwise the entry; the history says
+/// unmatched, and the entry can be voided again. Sent again, it writes
+/// nothing. Only a match comes off: not a row the entry doesn't have, nor
+/// the row an entry was booked from. The versions a row was matched to are
+/// listed, old ones too, for the server that has the row. A deleted entry
+/// restored comes back with its row, unless another entry has the row by
+/// then: it comes back without it.
+///
+/// Bug-catch: MB-R24 (a match taken off leaves its link), MB-R25 (or the
+/// line's keys), MB-R26 (a row booked from taken off), MB-R27 (an unmatch
+/// sent again not known for one, and refused), MB-R28 (a restored entry keeps a row another
+/// entry has), MB-R29 (a matched version not listed).
+#[test]
+fn a_match_is_taken_off_and_a_restored_entry_leaves_a_row_another_has() {
+    use crate::corrections::{bank_lines, has_bank_line_key};
+    let (mut service, path) = setup_with_accounts();
+    let amount = Amount {
+        number: dec!(-25),
+        currency: "USD".to_owned(),
+    };
+    let row = |link: &'static str| MatchedRow {
+        link,
+        account: "Equity:Opening",
+        amount: &amount,
+        date: make_date(2024, 1, 18),
+        description: Some("CHECK 101"),
+        payee: None,
+    };
+    let cheque = |narration: &str| cash_entry(make_date(2024, 1, 15), narration, dec!(25));
+    let entered = appended(&mut service, cheque("Cheque 101"));
+    let now = matched(&mut service, &entered, row("plaid-t1")).expect("matched");
+    let now = now.transaction_identifier;
+
+    let refused = unmatched(&mut service, &now, "plaid-t2");
+    assert!(
+        matches!(refused, Err(ServiceError::NotMatched)),
+        "{refused:?}"
+    );
+    let booked = appended(&mut service, bank_entry("Fee", "plaid-b1"));
+    let refused = unmatched(&mut service, &booked, "plaid-b1");
+    assert!(
+        matches!(refused, Err(ServiceError::NotMatched)),
+        "{refused:?}"
+    );
+
+    let outcome = unmatched(&mut service, &now, "plaid-t1").expect("unmatched");
+    let free = outcome.transaction_identifier.clone();
+    assert_eq!(outcome.written.len(), 2);
+    let entry = record(&service, &free);
+    assert!(entry.links.is_empty(), "{entry:?}");
+    assert!(bank_lines(&entry).is_empty());
+    let mut lines = entry.postings.iter();
+    assert!(lines.all(|line| !has_bank_line_key(&line.metadata)));
+    let own = (entry.date, entry.narration.as_deref());
+    assert_eq!(own, (make_date(2024, 1, 15), Some("Cheque 101")));
+    assert_eq!(cash(&service), Some(dec!(50)));
+    assert_eq!(
+        kinds(&service, &free),
+        [ChangeKind::Matched, ChangeKind::Unmatched]
+    );
+    let again = unmatched(&mut service, &now, "plaid-t1").expect("a retry");
+    assert_eq!(
+        (again.transaction_identifier, again.written),
+        (free.clone(), vec![])
+    );
+    let refused = unmatched(&mut service, &free, "plaid-t1");
+    assert!(
+        matches!(refused, Err(ServiceError::NotMatched)),
+        "{refused:?}"
+    );
+    let listed: Vec<&str> = service
+        .read_model()
+        .matched_versions()
+        .map(|version| version.transaction_identifier.as_str())
+        .collect();
+    assert_eq!(listed, [now.as_str()]);
+    void(&mut service, &[&free])
+        .remove(0)
+        .expect("voided, as any entry");
+
+    // Restored with its row; and without it, once another entry has it.
+    let first = appended(&mut service, cheque("Cheque 102"));
+    let first = matched(&mut service, &first, row("plaid-t3")).expect("matched");
+    let first = first.transaction_identifier;
+    delete(&mut service, &[&first]).remove(0).expect("deleted");
+    let with_its_row = restored(&mut service, &first);
+    assert_eq!(record(&service, &with_its_row).links, ["plaid-t3"]);
+    assert_eq!(bank_lines(&record(&service, &with_its_row)).len(), 1);
+    delete(&mut service, &[&with_its_row])
+        .remove(0)
+        .expect("deleted again");
+    let second = appended(&mut service, cheque("Cheque 103"));
+    let second = matched(&mut service, &second, row("plaid-t3")).expect("the row, to another");
+    let without = restored(&mut service, &with_its_row);
+    let entry = record(&service, &without);
+    assert!(entry.links.is_empty(), "{entry:?}");
+    let mut lines = entry.postings.iter();
+    assert!(lines.all(|line| !has_bank_line_key(&line.metadata)));
+    assert_eq!(entry.narration.as_deref(), Some("Cheque 102"));
+    let other = record(&service, &second.transaction_identifier);
+    assert_eq!(other.links, ["plaid-t3"]);
+    remove_ledger_and_journal(&path);
+}

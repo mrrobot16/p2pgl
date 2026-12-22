@@ -32,7 +32,8 @@ pub struct Posting {
     /// statement's, the id as `bankInbox` gave it); `bank-date`, the bank's
     /// own date for it; and `bank-description` and `bank-payee`, where the
     /// bank gave them. The line an entry was booked from has none: the
-    /// entry's date, narration and payee are the bank's.
+    /// entry's date is the bank's, and its narration and payee too unless
+    /// the person booking gave others.
     pub bank_line: bool,
 }
 

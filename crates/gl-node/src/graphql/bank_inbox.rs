@@ -238,8 +238,20 @@ pub(super) async fn booked_on_page(
                 continue;
             };
             let transaction = &entry.version.transaction;
-            let amount = super::plaid::bank_amount(transaction, suspense);
-            booked.insert(identifier.to_owned(), (transaction.date, amount));
+            // A row matched to the entry (018) is the bank's by its own
+            // line, with the bank's date for it.
+            let link = import_link(identifier);
+            let lines = ledger::corrections::bank_lines(transaction);
+            let line = lines.iter().find(|line| line.matched && line.link == link);
+            let row = line.and_then(|line| ledger::corrections::bank_row(transaction, line));
+            let as_booked = match row {
+                Some(row) => (row.date, row.amount.map(|amount| amount.number)),
+                None => {
+                    let amount = super::plaid::bank_amount(transaction, suspense);
+                    (transaction.date, amount)
+                }
+            };
+            booked.insert(identifier.to_owned(), as_booked);
         }
     }
     booked
@@ -1074,12 +1086,15 @@ pub struct BankBooking {
     #[graphql(name = "transactionId")]
     pub transaction_identifier: String,
     pub ok: bool,
-    /// The entry written, when booked.
+    /// The entry written, when booked; for a match (018), the matched
+    /// entry's new version.
     #[graphql(name = "txid")]
     pub entry_identifier: Option<TransactionIdentifier>,
     /// Why not: `NOT_IN_INBOX`, `ALREADY_BOOKED`, `BANK_TRANSACTION_IGNORED`,
     /// `ALREADY_IGNORED`, `ACCOUNT_NOT_MAPPED`, `INVALID_INPUT`, or the
-    /// ledger's refusal of the entry (`ACCOUNT_NOT_OPEN`, …).
+    /// ledger's refusal of the entry (`ACCOUNT_NOT_OPEN`, …). For a match:
+    /// `NO_MATCHING_LINE`, `ALREADY_HAS_A_BANK_ROW`, or the entry's own
+    /// (`NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `VOIDED`, `NOT_EDITABLE`).
     pub code: Option<String>,
     pub message: Option<String>,
     /// With `ACCOUNT_NOT_OPEN` (011 unit 4b), every account not open yet on the
@@ -1327,8 +1342,13 @@ async fn classify_one(
     // Booked before this call read the books, or by it since; deleted since
     // (014 unit 4a), it is booked again.
     let held_entry = held.get(&link);
-    let deleted = held_entry.filter(|held| held.deleted);
-    let in_books = (held_entry.is_some() && deleted.is_none()) || inbox.booked_lately(identifier);
+    let off_the_books = held_entry.filter(|held| held.deleted);
+    let in_books =
+        (held_entry.is_some() && off_the_books.is_none()) || inbox.booked_lately(identifier);
+    // 018 unit 2: a row that was matched to an entry, and is off it (the
+    // entry deleted, or the match taken off), is booked as a new entry. Only
+    // an entry booked from the row is continued.
+    let deleted = off_the_books.filter(|held| !held.matched);
     let Some(waiting) = inbox.contents().waiting.get(identifier).cloned() else {
         if inbox.contents().ignored.contains_key(identifier) {
             return BankBooking::refused(

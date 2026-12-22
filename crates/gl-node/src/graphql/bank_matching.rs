@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_graphql::{Context, InputObject, Result};
+use async_graphql::{Context, InputObject, Result, SimpleObject};
 use ledger::corrections::{bank_lines, BANK_LINK_PREFIX, STATEMENT_LINK_PREFIX};
 use ledger::model::Amount as LedgerAmount;
 use ledger::service::MatchedRow;
@@ -93,8 +93,19 @@ pub(super) async fn match_bank_transactions(
         }
         leave(&mut open.inbox, &leaving);
     }
+    // Counts only: no row's amount, payee or text reaches the log.
+    let say = |matches: &[BankBooking]| {
+        let matched = matches.iter().filter(|answer| answer.ok).count();
+        let not_matched = matches.len() - matched;
+        tracing::info!(
+            matched,
+            not_matched,
+            "bank rows matched to entries in the books"
+        );
+    };
     let asked = |answer: &BankBooking| answer.code.as_deref() == Some("NOT_IN_INBOX");
     if !matches.iter().any(asked) {
+        say(&matches);
         return Ok(matches);
     }
     // The feed's rows are matched by now: a failure here must not hide them.
@@ -102,6 +113,7 @@ pub(super) async fn match_bank_transactions(
         Ok(open) => open,
         Err(error) => {
             tracing::warn!(error = %error.message, "the statements' rows could not be opened to match from; a bank feed's rows were matched");
+            say(&matches);
             return Ok(matches);
         }
     };
@@ -121,14 +133,18 @@ pub(super) async fn match_bank_transactions(
         matches[place] = match_one(context, ledger, from, item, STATEMENT_LINK_PREFIX).await;
     }
     leave(&mut open.inbox, &leaving);
-    let matched = matches.iter().filter(|answer| answer.ok).count();
-    // Counts only: no row's amount, payee or text reaches the log.
-    tracing::info!(
-        matched,
-        not_matched = matches.len() - matched,
-        "bank rows matched to entries in the books"
-    );
+    say(&matches);
     Ok(matches)
+}
+
+/// Whether the version `identifier` has a bank row already, booked or
+/// matched. Such an entry takes no other for now: what puts a deleted
+/// entry's row back, and books it again, knows one row an entry (a
+/// transfer's second row comes with unit 3).
+async fn has_a_bank_row(ledger: &SharedLedger, identifier: &str) -> bool {
+    let service = ledger.read().await;
+    let version = service.read_model().transaction(identifier);
+    version.is_some_and(|version| !bank_lines(&version.transaction).is_empty())
 }
 
 /// The current version of the entry `identifier` is a version of, if a line
@@ -208,6 +224,12 @@ async fn match_one(
         let message = "its bank account is not mapped to a ledger account now (mapBankAccount)";
         return BankBooking::refused(identifier, "ACCOUNT_NOT_MAPPED", message);
     };
+    // The version named must be the current one to be matched, so what it
+    // has is what the entry has.
+    if has_a_bank_row(ledger, entry).await {
+        let message = "this entry has a bank row already, booked or matched; an entry takes one";
+        return BankBooking::refused(identifier, "ALREADY_HAS_A_BANK_ROW", message);
+    }
     let amount = LedgerAmount {
         number: waiting.amount,
         currency: waiting.currency.clone(),
@@ -234,4 +256,186 @@ async fn match_one(
         }
         Err(error) => BankBooking::failed(identifier, &error),
     }
+}
+
+/// One match to take off: the entry, and the row matched to it.
+#[derive(InputObject, Debug, Clone)]
+pub struct UnmatchInput {
+    /// The entry's current version.
+    #[graphql(name = "txid")]
+    pub entry_identifier: TransactionIdentifier,
+    /// The row, by the id `bankInbox` gave it: the entry's line says it in
+    /// its `bank-row` key, after `plaid-` or `bankfile-`.
+    #[graphql(name = "transactionId")]
+    pub transaction_identifier: String,
+}
+
+/// What became of one match of an `unmatchBankTransactions` (018 unit 2).
+#[derive(SimpleObject, Debug, Clone)]
+pub struct BankUnmatch {
+    /// The txid sent.
+    #[graphql(name = "txid")]
+    pub entry_identifier: TransactionIdentifier,
+    pub ok: bool,
+    /// Why not: `NOT_MATCHED` (the row isn't matched to this entry: it
+    /// isn't on it, or the entry was booked from it and is deleted
+    /// instead), `BANK_NOT_CONNECTED` (a bank feed's row whose account no
+    /// bank of this server maps now, so it couldn't go back), or the
+    /// entry's own (`NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `NOT_EDITABLE`).
+    pub code: Option<String>,
+    pub message: Option<String>,
+    /// The entry's version without the match. With `NOT_CURRENT`, the
+    /// entry's version now, to send instead; null if it is deleted.
+    #[graphql(name = "currentTxid")]
+    pub current_entry_identifier: Option<TransactionIdentifier>,
+    /// Where the row went: `IN_INBOX`, on this server, which has the row;
+    /// `WAITING_FOR_BANK_SERVER`, when another server has it, which puts it
+    /// back before its inbox is next used; `REMOVED_BY_BANK`, when the bank
+    /// withdrew it since, and nothing goes back. As a delete says it: for a
+    /// bank feed's row `IN_INBOX` is where it goes, at once unless the
+    /// inbox is full, when it waits for room.
+    pub bank_outcome: Option<super::corrections::BankOutcome>,
+}
+
+impl BankUnmatch {
+    fn refused(item: &UnmatchInput, code: &str, message: impl Into<String>) -> Self {
+        Self {
+            entry_identifier: item.entry_identifier.clone(),
+            ok: false,
+            code: Some(code.to_owned()),
+            message: Some(message.into()),
+            current_entry_identifier: None,
+            bank_outcome: None,
+        }
+    }
+}
+
+/// The matched line of the version `identifier` that is the row
+/// `transaction`, a bank feed's or a statement's: its link, and the account
+/// it is on.
+async fn matched_line(
+    ledger: &SharedLedger,
+    identifier: &str,
+    transaction: &str,
+) -> Option<(String, String)> {
+    let service = ledger.read().await;
+    let entry = &service.read_model().transaction(identifier)?.transaction;
+    let lines = bank_lines(entry);
+    let line = lines.iter().find(|line| {
+        let of = |prefix: &str| line.link.strip_prefix(prefix) == Some(transaction);
+        line.matched && (of(BANK_LINK_PREFIX) || of(STATEMENT_LINK_PREFIX))
+    })?;
+    let account = entry.postings.get(line.place)?.account.clone();
+    Some((line.link.to_owned(), account))
+}
+
+/// Take matches off entries (018 unit 2), each on its own, on any server of
+/// the company: the entry is as it was before the match, and the row goes
+/// back to the inbox of the server that has it. On this server, at once.
+pub(super) async fn unmatch_bank_transactions(
+    context: &Context<'_>,
+    items: Vec<UnmatchInput>,
+) -> Result<Vec<BankUnmatch>> {
+    use super::corrections::BankOutcome;
+    too_many(items.len())?;
+    let ledger = ledger(context)?;
+    let (plaid, banks) = super::corrections::mapped_bank_accounts(context).await?;
+    let mut answers = Vec::with_capacity(items.len());
+    // The rows that came off, by kind: a bank feed's, a statement's.
+    let (mut of_the_feed, mut of_statements) = (Vec::new(), Vec::new());
+    for (place, item) in items.iter().enumerate() {
+        let entry = item.entry_identifier.0.as_str();
+        let row = item.transaction_identifier.as_str();
+        let line = matched_line(ledger, entry, row).await;
+        // With no such line the books say why: no such entry, not matched.
+        let (link, account) =
+            line.unwrap_or_else(|| (format!("{BANK_LINK_PREFIX}{row}"), String::new()));
+        let from_the_feed = link.starts_with(BANK_LINK_PREFIX);
+        let mapped = banks
+            .as_ref()
+            .is_none_or(|banks| banks.contains_key(&account));
+        if from_the_feed && !account.is_empty() && plaid.is_some() && !mapped {
+            let message = "no bank of this server maps the row's bank account now, so it couldn't go back to the bank inbox: map the account again";
+            answers.push(BankUnmatch::refused(item, "BANK_NOT_CONNECTED", message));
+            continue;
+        }
+        let made = super::corrections::change(context, None, None, |service, writer| {
+            let mut outcomes = service.unmatch_bank_rows_staged(&[(entry, &link)], writer);
+            let outcome = outcomes.remove(0)?;
+            let written = outcome.written.clone();
+            Ok((outcome.transaction_identifier, written))
+        });
+        match made.await {
+            Ok(current) => {
+                let rows = if from_the_feed {
+                    &mut of_the_feed
+                } else {
+                    &mut of_statements
+                };
+                rows.push((place, row.to_owned()));
+                answers.push(BankUnmatch {
+                    entry_identifier: item.entry_identifier.clone(),
+                    ok: true,
+                    code: None,
+                    message: None,
+                    current_entry_identifier: Some(TransactionIdentifier(current)),
+                    bank_outcome: Some(BankOutcome::WaitingForBankServer),
+                });
+            }
+            Err(error) => {
+                let failed = BankBooking::failed(row, &error);
+                let code = failed.code.unwrap_or_else(|| "INTERNAL".to_owned());
+                let message = failed.message.unwrap_or_default();
+                // What to load instead, where the entry was changed since
+                // (`NOT_CURRENT`), as a delete answers it.
+                let current = error.extensions.as_ref();
+                let current = current.and_then(|extension| extension.get("currentTxid"));
+                let current = current.and_then(|current| match current {
+                    async_graphql::Value::String(current) => Some(current.clone()),
+                    _ => None,
+                });
+                answers.push(BankUnmatch {
+                    current_entry_identifier: current.map(TransactionIdentifier),
+                    ..BankUnmatch::refused(item, &code, message)
+                });
+            }
+        }
+    }
+    // Back on this server at once, where it has the rows.
+    if let (Some(plaid), false) = (plaid, of_the_feed.is_empty()) {
+        super::bank_returns::put_back_deleted_now(plaid, ledger).await;
+        let withdrawn = plaid.bank_changes();
+        for (place, row) in &of_the_feed {
+            let gone = withdrawn.get(row);
+            let gone = gone.is_some_and(|change| change.transaction.is_none());
+            answers[*place].bank_outcome = Some(match (gone, banks.is_some()) {
+                (true, _) => BankOutcome::RemovedByBank,
+                (false, true) => BankOutcome::InInbox,
+                (false, false) => BankOutcome::WaitingForBankServer,
+            });
+        }
+    }
+    if !of_statements.is_empty() {
+        // Opening the statements' rows puts back what is to go back.
+        match open_statements(context).await {
+            Ok(open) => {
+                for (place, row) in &of_statements {
+                    if open.inbox.contents().holds(row) {
+                        answers[*place].bank_outcome = Some(BankOutcome::InInbox);
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(error = %error.message, "the statements' rows could not be read after a match was taken off");
+            }
+        }
+    }
+    let unmatched = answers.iter().filter(|answer| answer.ok).count();
+    let not_unmatched = answers.len() - unmatched;
+    tracing::info!(
+        unmatched,
+        not_unmatched,
+        "matches taken off entries in the books"
+    );
+    Ok(answers)
 }

@@ -1024,6 +1024,66 @@ impl LedgerService {
         self.replace(identifier, &version, matched, writing, writer)
     }
 
+    /// Take matches off entries (018 unit 2), each on its own: an edit whose
+    /// new version has neither the row's `link` nor, on the line the row
+    /// was, what said so ([`BANK_LINE_KEYS`]). Nothing else of the entry
+    /// changes. In memory only, like [`Self::match_bank_rows_staged`].
+    ///
+    /// Only a match comes off: the row an entry was booked from is the
+    /// entry, which is deleted to send it back. One taken off already from
+    /// that version writes nothing.
+    pub fn unmatch_bank_rows_staged(
+        &mut self,
+        matches: &[(&str, &str)],
+        mut writer: ChangeWriter<'_>,
+    ) -> Vec<Result<EditOutcome, ServiceError>> {
+        let versions = matches
+            .iter()
+            .filter_map(|(identifier, _)| self.version_to_change(identifier).ok());
+        let accounts = accounts_of(versions);
+        let mut assertions = Assertions::on(self, &accounts);
+        let mut writing = Writing::Now(&mut assertions);
+        matches
+            .iter()
+            .map(|(identifier, link)| self.unmatch_one(identifier, link, &mut writing, &mut writer))
+            .collect()
+    }
+
+    fn unmatch_one(
+        &mut self,
+        identifier: &str,
+        link: &str,
+        writing: &mut Writing<'_>,
+        writer: &mut ChangeWriter<'_>,
+    ) -> Result<EditOutcome, ServiceError> {
+        let version = self.version_to_change(identifier)?.clone();
+        let matched_at = |entry: &Transaction| {
+            let mut lines = bank_lines(entry).into_iter();
+            let line = lines.find(|line| line.matched && line.link == link);
+            line.map(|line| line.place)
+        };
+        let has_link = |entry: &Transaction| entry.links.iter().any(|held| held == link);
+        let place = matched_at(&version);
+        let current = self.read_model.current_version(identifier);
+        if let Some(indexed) = current.and_then(|current| self.read_model.transaction(current)) {
+            let now = &indexed.transaction;
+            let made_from = now.metadata.get(REPLACES).map(String::as_str);
+            // A retry: the match came off that very version by the last
+            // change.
+            if place.is_some() && made_from == Some(identifier) && !has_link(now) {
+                return Ok(EditOutcome {
+                    transaction_identifier: indexed.transaction_identifier.clone(),
+                    written: Vec::new(),
+                });
+            }
+        }
+        self.require_current(identifier)?;
+        let place = place.ok_or(ServiceError::NotMatched)?;
+        let mut unmatched = self.as_now(&version, writer)?;
+        leave_bank_row(&mut unmatched, link, Some(place));
+        self.replace(identifier, &version, unmatched, writing, writer)
+    }
+
     /// `version` as this change enters it again: its lines and its own keys,
     /// by who makes the change and when.
     fn as_now(
@@ -1204,6 +1264,16 @@ impl LedgerService {
         let version = self.version_to_change(&deleted)?.clone();
         let order = self.next_stamp()?;
         let mut restored = self.as_now(&version, writer)?;
+        // 018 unit 2: a bank row another entry has by now is that entry's.
+        // This one comes back without it, as an entry with no word of the
+        // bank; the person sees both, and deletes the one too many.
+        let lines = bank_lines(&version);
+        for line in lines {
+            if self.read_model.has_link(line.link) {
+                let place = line.matched.then_some(line.place);
+                leave_bank_row(&mut restored, line.link, place);
+            }
+        }
         restored.metadata.extend([
             (REPLACES.to_owned(), deleted.clone()),
             (FOLLOWS.to_owned(), delete.clone()),
@@ -1416,6 +1486,16 @@ fn is_same_entry(first: &Transaction, second: &Transaction) -> bool {
         && sorted(&first.links) == sorted(&second.links)
         && first.postings == second.postings
         && own_keys(&first.metadata).eq(own_keys(&second.metadata))
+}
+
+/// Take the bank row `link` off `entry`: its link, and what said the line at
+/// `place` was the row's, where the row was matched to a line.
+fn leave_bank_row(entry: &mut Transaction, link: &str, place: Option<usize>) {
+    entry.links.retain(|held| held != link);
+    if let Some(line) = place.and_then(|place| entry.postings.get_mut(place)) {
+        line.metadata
+            .retain(|key, _| !BANK_LINE_KEYS.contains(&key.as_str()));
+    }
 }
 
 /// An entry's links from the bank, a feed's or a statement's, sorted.

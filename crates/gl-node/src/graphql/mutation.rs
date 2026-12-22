@@ -782,13 +782,15 @@ impl MutationRoot {
     /// `Posting.bankLine` true. The row leaves the inbox. The
     /// entry then follows a bank entry's rules: the matched line keeps its
     /// account and amount, and the entry can't be voided; deleted, the row
-    /// goes back to the inbox. An entry between two bank accounts takes a
-    /// row for each. A bank feed's row or a statement's, on the server that
-    /// has it. Each is matched or refused on its own (`ok`, `code`):
-    /// `NOT_IN_INBOX`, `BANK_TRANSACTION_IGNORED`, `ALREADY_BOOKED`,
-    /// `ACCOUNT_NOT_MAPPED`, or what the entry answers (`NOT_FOUND`,
-    /// `NOT_CURRENT`, `VOIDED`). A match sent again answers the entry as it
-    /// is. A write key.
+    /// goes back to the inbox. An entry takes one bank row for now: one
+    /// booked from a row, or matched to one, answers
+    /// `ALREADY_HAS_A_BANK_ROW`. A bank feed's row or a statement's, on the
+    /// server that has it. Each is matched or refused on its own (`ok`,
+    /// `code`): `NOT_IN_INBOX`, `BANK_TRANSACTION_IGNORED`,
+    /// `ALREADY_BOOKED`, `ACCOUNT_NOT_MAPPED`, or what the entry answers:
+    /// `NO_SUCH_TRANSACTION`, `NOT_CURRENT` (changed since, or deleted),
+    /// `VOIDED`, `NOT_EDITABLE` (the txid of a reversal). A match sent again
+    /// answers the entry as it is. A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn match_bank_transactions(
         &self,
@@ -796,6 +798,25 @@ impl MutationRoot {
         items: Vec<super::bank_matching::MatchInput>,
     ) -> Result<Vec<super::bank_inbox::BankBooking>> {
         super::bank_matching::match_bank_transactions(context, items).await
+    }
+
+    /// Take matches off entries (018 unit 2), up to 200 a call, each on its
+    /// own: the entry's new version (`currentTxid`) has neither the row's
+    /// link nor the line's keys, and is otherwise the entry (`entryHistory`
+    /// says `UNMATCHED`); the row waits in the bank inbox again, as the
+    /// bank sent it, on the server that has it (`bankOutcome`). On any
+    /// server of the company. Only a match comes off (`NOT_MATCHED`
+    /// otherwise): an entry booked from a row is deleted to send the row
+    /// back. An unmatch sent again, while nothing else has changed the
+    /// entry, answers the same version; after another change,
+    /// `NOT_CURRENT` with the entry's version now. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn unmatch_bank_transactions(
+        &self,
+        context: &Context<'_>,
+        items: Vec<super::bank_matching::UnmatchInput>,
+    ) -> Result<Vec<super::bank_matching::BankUnmatch>> {
+        super::bank_matching::unmatch_bank_transactions(context, items).await
     }
 
     /// Ignore transactions waiting in the bank inbox (008), up to 200 a call

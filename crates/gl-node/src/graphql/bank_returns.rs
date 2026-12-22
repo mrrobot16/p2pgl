@@ -267,7 +267,113 @@ fn find(read_model: &ReadModel, returned: &BTreeSet<String>, prefix: &str) -> Fo
             _ => found.settled.extend(deletes),
         }
     }
+    left_by_matches(read_model, returned, prefix, &fetched_at, &mut found);
     found
+}
+
+/// What notes that the row `link` left the version `version` it was matched
+/// to, in [`InboxContents::returned`]: handled once, like a delete.
+fn match_left(version: &str, link: &str) -> String {
+    format!("match {version} {link}")
+}
+
+/// Add to `found` the rows of matches that are off their entries (018 unit
+/// 2), to go back to the inbox as deleted entries' rows do: a match taken
+/// off (`unmatchBankTransactions`, on any server), and one that lost to
+/// another server's change of the same version. Each version a row was
+/// matched to is looked at once it isn't current:
+///
+/// * the entry's current version has the row still: the match lives on, and
+///   this version is settled;
+/// * the entry is deleted with the row on it: the delete puts the row back
+///   (above), not this;
+/// * else the row is off the entry. If another entry has it by now it is
+///   that entry's, and settled; if none has, it goes back as the bank sent
+///   it, from what the version's line says.
+fn left_by_matches(
+    read_model: &ReadModel,
+    returned: &BTreeSet<String>,
+    prefix: &str,
+    fetched_at: &str,
+    found: &mut Found,
+) {
+    for version in read_model.matched_versions() {
+        let identifier = version.transaction_identifier.as_str();
+        // A version that is current has its row: one look-up, and no more.
+        let current = read_model.current_version(identifier);
+        if current == Some(identifier) {
+            continue;
+        }
+        let entry = &version.transaction;
+        let lines = ledger::corrections::bank_lines(entry);
+        let matched_here = |line: &&ledger::corrections::BankLine<'_>| {
+            line.matched && line.link.starts_with(prefix)
+        };
+        for line in lines.iter().filter(matched_here) {
+            let note = match_left(identifier, line.link);
+            if returned.contains(&note) {
+                continue;
+            }
+            let has_it = |other: &ledger::model::Transaction| {
+                other.links.iter().any(|link| link == line.link)
+            };
+            let on_the_entry = match current {
+                Some(current) => {
+                    let current = read_model.transaction(current);
+                    if current.is_some_and(|current| has_it(&current.transaction)) {
+                        found.settled.push(note);
+                        continue;
+                    }
+                    false
+                }
+                None => {
+                    let deleted = read_model.deleted_entry(identifier);
+                    let with_the_row =
+                        deleted.filter(|deleted| has_it(&deleted.version.transaction));
+                    // Once that delete is handled this version is too: a
+                    // restore makes a version of its own. So what is looked
+                    // at again is only what still has something to do.
+                    let handled = with_the_row.as_ref();
+                    let handled =
+                        handled.is_some_and(|deleted| returned.contains(deleted.change.record));
+                    if handled {
+                        found.settled.push(note);
+                        continue;
+                    }
+                    with_the_row.is_some()
+                }
+            };
+            if on_the_entry {
+                continue;
+            }
+            let bank_identifier = line.link.strip_prefix(prefix);
+            let bank_identifier = bank_identifier.filter(|rest| !rest.is_empty());
+            let row = ledger::corrections::bank_row(entry, line);
+            let sent = row
+                .as_ref()
+                .zip(bank_identifier)
+                .and_then(|(row, bank_identifier)| {
+                    let sent = as_the_bank_sent(row, bank_identifier, fetched_at)?;
+                    Some((row.account.to_owned(), sent))
+                });
+            let Some((on_account, transaction)) = sent else {
+                found.settled.push(note);
+                continue;
+            };
+            if read_model.has_link(line.link) {
+                found.settled.push(note);
+                continue;
+            }
+            found.deleted.push(Deleted {
+                deletes: vec![note],
+                excluded: false,
+                at: fetched_at.to_owned(),
+                by: None,
+                account: on_account,
+                transaction,
+            });
+        }
+    }
 }
 
 /// What `entry` puts back, but for the deletes it handles.
@@ -287,7 +393,7 @@ fn deleted(
     let identifier = line.link.strip_prefix(prefix);
     let identifier = identifier.filter(|rest| !rest.is_empty())?;
     let row = ledger::corrections::bank_row(version, line)?;
-    let amount = row.amount?;
+    let transaction = as_the_bank_sent(&row, identifier, fetched_at)?;
     let metadata = &reversal.metadata;
     Some(Deleted {
         deletes: Vec::new(),
@@ -297,20 +403,31 @@ fn deleted(
         at: entry.change.at.to_owned(),
         by: metadata.get(ledger::access_record::ENTERED_BY).cloned(),
         account: row.account.to_owned(),
-        transaction: InboxTransaction {
-            transaction_identifier: identifier.to_owned(),
-            item_identifier: String::new(),
-            account_identifier: String::new(),
-            date: row.date,
-            amount: amount.number,
-            currency: amount.currency.clone(),
-            payee: row.payee.map(str::to_owned),
-            description: row.description.map(str::to_owned),
-            category: None,
-            fetched_at: fetched_at.to_owned(),
-            ledger_account: None,
-            upload: None,
-        },
+        transaction,
+    })
+}
+
+/// `row`, a bank row as the books keep it, as the inbox holds one, with the
+/// id `identifier`: what goes back to wait. On no bank's account yet.
+fn as_the_bank_sent(
+    row: &ledger::corrections::BankRow<'_>,
+    identifier: &str,
+    fetched_at: &str,
+) -> Option<InboxTransaction> {
+    let amount = row.amount?;
+    Some(InboxTransaction {
+        transaction_identifier: identifier.to_owned(),
+        item_identifier: String::new(),
+        account_identifier: String::new(),
+        date: row.date,
+        amount: amount.number,
+        currency: amount.currency.clone(),
+        payee: row.payee.map(str::to_owned),
+        description: row.description.map(str::to_owned),
+        category: None,
+        fetched_at: fetched_at.to_owned(),
+        ledger_account: None,
+        upload: None,
     })
 }
 
