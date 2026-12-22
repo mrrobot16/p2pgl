@@ -42,6 +42,10 @@ struct MatchedFrom<'a> {
     mapped: &'a HashMap<(&'a str, &'a str), &'a str>,
     held: &'a HashMap<String, HeldImport>,
     leaving: &'a mut Vec<String>,
+    /// The versions this call made, by the txid an item named: a later item
+    /// naming the same one, a transfer's other row, is matched to the entry
+    /// as it is by then (unit 3).
+    made: &'a mut HashMap<String, String>,
 }
 
 /// Take the rows `leaving` out of `inbox`, in one write. A failure is
@@ -75,6 +79,7 @@ pub(super) async fn match_bank_transactions(
     let ledger = ledger(context)?;
     let rows = items.iter().map(|item| &item.transaction_identifier);
     let mut matches = none_waits(rows);
+    let mut made = HashMap::new();
     if let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() {
         let mut open = plaid.open_inbox().await.map_err(failed)?;
         super::bank_returns::put_back_into(plaid, ledger, &mut open.inbox).await;
@@ -88,6 +93,7 @@ pub(super) async fn match_bank_transactions(
                 mapped: &mapped,
                 held: &held,
                 leaving: &mut leaving,
+                made: &mut made,
             };
             matches[place] = match_one(context, ledger, from, item, BANK_LINK_PREFIX).await;
         }
@@ -129,22 +135,13 @@ pub(super) async fn match_bank_transactions(
             mapped: &nothing_mapped,
             held: &held,
             leaving: &mut leaving,
+            made: &mut made,
         };
         matches[place] = match_one(context, ledger, from, item, STATEMENT_LINK_PREFIX).await;
     }
     leave(&mut open.inbox, &leaving);
     say(&matches);
     Ok(matches)
-}
-
-/// Whether the version `identifier` has a bank row already, booked or
-/// matched. Such an entry takes no other for now: what puts a deleted
-/// entry's row back, and books it again, knows one row an entry (a
-/// transfer's second row comes with unit 3).
-async fn has_a_bank_row(ledger: &SharedLedger, identifier: &str) -> bool {
-    let service = ledger.read().await;
-    let version = service.read_model().transaction(identifier);
-    version.is_some_and(|version| !bank_lines(&version.transaction).is_empty())
 }
 
 /// The current version of the entry `identifier` is a version of, if a line
@@ -174,9 +171,12 @@ async fn match_one(
         mapped,
         held,
         leaving,
+        made,
     } = from;
     let identifier = item.transaction_identifier.as_str();
-    let entry = item.entry_identifier.0.as_str();
+    let named = item.entry_identifier.0.as_str();
+    let entry = made.get(named).cloned();
+    let entry = entry.as_deref().unwrap_or(named);
     let link = format!("{prefix}{identifier}");
     let mut leave = |identifier: &str| {
         if !leaving.iter().any(|left| left == identifier) {
@@ -191,6 +191,8 @@ async fn match_one(
     if in_books || waiting.is_none() {
         if let Some(current) = matched_before(ledger, entry, &link).await {
             leave(identifier);
+            // A call sent again: its later items are matched to this.
+            made.insert(named.to_owned(), current.clone());
             return BankBooking::done(identifier, Some(TransactionIdentifier(current)));
         }
     }
@@ -224,12 +226,6 @@ async fn match_one(
         let message = "its bank account is not mapped to a ledger account now (mapBankAccount)";
         return BankBooking::refused(identifier, "ACCOUNT_NOT_MAPPED", message);
     };
-    // The version named must be the current one to be matched, so what it
-    // has is what the entry has.
-    if has_a_bank_row(ledger, entry).await {
-        let message = "this entry has a bank row already, booked or matched; an entry takes one";
-        return BankBooking::refused(identifier, "ALREADY_HAS_A_BANK_ROW", message);
-    }
     let amount = LedgerAmount {
         number: waiting.amount,
         currency: waiting.currency.clone(),
@@ -242,16 +238,17 @@ async fn match_one(
         description: waiting.description.as_deref(),
         payee: waiting.payee.as_deref(),
     };
-    let made = super::corrections::change(context, None, None, |service, writer| {
+    let matching = super::corrections::change(context, None, None, |service, writer| {
         let mut outcomes = service.match_bank_rows_staged(&[(entry, row)], writer);
         let outcome = outcomes.remove(0)?;
         let written = outcome.written.clone();
         Ok((outcome.transaction_identifier, written))
     });
-    match made.await {
+    match matching.await {
         Ok(current) => {
             inbox.note_booked(identifier, (waiting.date, Some(waiting.amount)));
             leave(identifier);
+            made.insert(named.to_owned(), current.clone());
             BankBooking::done(identifier, Some(TransactionIdentifier(current)))
         }
         Err(error) => BankBooking::failed(identifier, &error),

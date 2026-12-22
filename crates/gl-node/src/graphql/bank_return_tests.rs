@@ -1552,3 +1552,115 @@ async fn a_row_another_entry_has_is_not_put_back() {
     assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
     assert_eq!(waiting_on_disk(&fixture), ["t4"]);
 }
+
+/// 018 unit 3: a transfer booked from one account's row is matched to the
+/// row the other account's bank shows, a bank feed's and a statement's on
+/// one entry. Only the match comes off, and is made again: the row the
+/// entry was booked from is the entry. Deleted, both rows wait again. The bank feed's row booked
+/// again continues the entry it was booked as, without the row that was
+/// only matched to it, which waits and is matched again. Where the bank
+/// withdrew one row since, the delete says so of that row, and says of the
+/// entry what is left to do: the other row, in the inbox.
+///
+/// Bug-catch: MB-R44 (a delete's outcome not the one that leaves most to
+/// do), MB-R46 (a booked entry not continued for a row that was matched to
+/// it).
+#[tokio::test]
+async fn a_booked_transfer_is_matched_to_its_other_accounts_row() {
+    let fixture = waiting().await;
+    let open = r#"mutation { openAccount(name: "Assets:Bank:Savings", date: "2026-01-01") }"#;
+    let body = operator(&fixture.schema, open).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let upload = r#"mutation { uploadBankStatement(ledgerAccount: "Assets:Bank:Savings",
+        name: "savings.csv", rows: [{ date: "2026-11-02", amount: "12.34", currency: "USD",
+        description: "FROM CHECKING" }]) { added } }"#;
+    let body = operator(&fixture.schema, upload).await;
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 1, "{body}");
+    let of_the_file = r#"{ bankInbox(source: FILE) { transactions { transactionId } } }"#;
+    let body = run(&fixture.schema, Role::Write, of_the_file).await;
+    let row = body["data"]["bankInbox"]["transactions"][0]["transactionId"].as_str();
+    let row = row.unwrap_or_else(|| panic!("{body}")).to_owned();
+
+    let book_t1 = r#"mutation { classifyBankTransactions(items: [{ transactionId: "t1",
+        account: "Assets:Bank:Savings" }]) { ok txid code } }"#;
+    let booked = async || {
+        let body = run(&fixture.schema, Role::Write, book_t1).await;
+        let booking = &body["data"]["classifyBankTransactions"][0];
+        assert_eq!(booking["ok"], true, "{body}");
+        booking["txid"].as_str().expect("a txid").to_owned()
+    };
+    let matched = async |entry: &str| {
+        let matching = format!(
+            r#"mutation {{ matchBankTransactions(items: [{{ transactionId: "{row}",
+            txid: "{entry}" }}]) {{ ok txid code }} }}"#
+        );
+        let body = run(&fixture.schema, Role::Write, &matching).await;
+        let made = &body["data"]["matchBankTransactions"][0];
+        assert_eq!(made["ok"], true, "{body}");
+        made["txid"].as_str().expect("a txid").to_owned()
+    };
+    let shown = async |entry: &str| {
+        let query = format!(
+            r#"{{ transaction(txid: "{entry}") {{ entryId links
+            postings {{ account bankLine }} }} }}"#
+        );
+        let body = operator(&fixture.schema, &query).await;
+        body["data"]["transaction"].clone()
+    };
+    let transfer = booked().await;
+    let both = matched(&transfer).await;
+    let entry = shown(&both).await;
+    let lines = json!([
+        { "account": "Assets:Bank:Checking", "bankLine": true },
+        { "account": "Assets:Bank:Savings", "bankLine": true },
+    ]);
+    assert_eq!(entry["postings"], lines, "{entry}");
+    let mut links = vec!["plaid-t1".to_owned(), format!("bankfile-{row}")];
+    links.sort();
+    let mut held: Vec<String> = serde_json::from_value(entry["links"].clone()).expect("links");
+    held.sort();
+    assert_eq!(held, links);
+    let refused = json!([false, "NOT_MATCHED", null]);
+    assert_eq!(unmatch_t1(&fixture, &both, "t1").await, refused);
+    let off = json!([true, null, "IN_INBOX"]);
+    assert_eq!(unmatch_t1(&fixture, &both, &row).await, off);
+    let query = format!(r#"{{ entryHistory(txid: "{both}") {{ currentTxid }} }}"#);
+    let body = operator(&fixture.schema, &query).await;
+    let booked_alone = body["data"]["entryHistory"]["currentTxid"].as_str();
+    let booked_alone = booked_alone.unwrap_or_else(|| panic!("{body}")).to_owned();
+    assert_eq!(shown(&booked_alone).await["links"], json!(["plaid-t1"]));
+    let both = matched(&booked_alone).await;
+
+    // Deleted: both wait. The feed's row booked again continues the entry,
+    // with its own link alone; the statement's row is matched to it again.
+    assert_eq!(
+        delete(&fixture, &both, false).await,
+        json!([true, null, "IN_INBOX"])
+    );
+    assert_eq!(waiting_identifiers(&fixture).await.len(), 3);
+    let again = booked().await;
+    let continued = shown(&again).await;
+    assert_eq!(continued["entryId"], entry["entryId"], "{continued}");
+    assert_eq!(continued["links"], json!(["plaid-t1"]), "{continued}");
+    let both = matched(&again).await;
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+
+    // The bank withdraws its row: the delete says so of it, and of the
+    // entry what is left to do, the statement's row in the inbox.
+    bank_removes(&fixture).await;
+    let query = format!(
+        r#"mutation {{ deleteTransactions(items: [{{ txid: "{both}" }}])
+        {{ ok bankOutcome bankOutcomes {{ transactionId outcome }} }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &query).await;
+    let deletion = &body["data"]["deleteTransactions"][0];
+    assert_eq!(deletion["bankOutcome"], "IN_INBOX", "{body}");
+    let rows = deletion["bankOutcomes"].as_array().expect("rows");
+    let outcome = |identifier: &str| {
+        let row = rows.iter().find(|row| row["transactionId"] == identifier);
+        row.map(|row| row["outcome"].clone())
+    };
+    assert_eq!(outcome("t1"), Some(json!("REMOVED_BY_BANK")), "{body}");
+    assert_eq!(outcome(&row), Some(json!("IN_INBOX")), "{body}");
+    assert_eq!(waiting_identifiers(&fixture).await, [row.as_str(), "t4"]);
+}

@@ -51,7 +51,8 @@ fn alike(row: &Waiting) -> Alike<'_> {
 ///
 /// An entry in the books with a line on the row's ledger account, of its
 /// amount, on its date. Not where that line is the bank's line of an entry
-/// booked from a row of the row's own kind: the bank feed gives each
+/// booked from a row of the row's own kind, or one a row of that kind was
+/// matched to (018): the bank feed gives each
 /// transaction once, and a statement's rows alike are as many payments
 /// (unit 5a), so two alike of one kind on one account are two payments. The
 /// other side of such an entry is another matter: a transfer booked from
@@ -93,19 +94,23 @@ pub(super) fn looks_like(
         let read = read_model.journal_page(&filter, false, usize::MAX, 0);
         for entry in read.entries {
             let transaction = &entry.transaction;
-            let of = |prefix: &str| {
-                transaction
-                    .links
-                    .iter()
-                    .any(|link| link.starts_with(prefix))
+            // Which of its lines are a bank's, by the books' one rule (018
+            // unit 3): the first of an entry booked from a row, and any line
+            // a row was matched to.
+            let bank = ledger::corrections::bank_lines(transaction);
+            let of = |place: usize, prefix: &str| {
+                let mut lines = bank.iter().filter(|line| line.place == place);
+                lines.any(|line| line.link.starts_with(prefix))
             };
             // An entry booked from a statement's row this server doesn't
             // have is no row of its own: the payment a row here may be.
-            let of_a_row_here = transaction.links.iter().any(|link| {
-                let row = link.strip_prefix(STATEMENT_LINK_PREFIX);
-                row.is_some_and(|row| remembered.contains(row))
-            });
-            let kinds = (of(BANK_LINK_PREFIX), of_a_row_here);
+            let of_a_row_here = |place: usize| {
+                let mut lines = bank.iter().filter(|line| line.place == place);
+                lines.any(|line| {
+                    let row = line.link.strip_prefix(STATEMENT_LINK_PREFIX);
+                    row.is_some_and(|row| remembered.contains(row))
+                })
+            };
             for (place, line) in transaction.postings.iter().enumerate() {
                 let Some(account) = accounts.get(line.account.as_str()) else {
                     continue;
@@ -119,11 +124,11 @@ pub(super) fn looks_like(
                     amount.number.normalize(),
                     amount.currency.as_str(),
                 );
-                // The bank's line is the first of an entry from the bank:
-                // the line the row of that kind was booked as.
-                let bank_line = place == 0;
+                // Whether this line is a row's already, of each kind: a row
+                // of that kind alike is then another payment.
+                let kinds = (of(place, BANK_LINK_PREFIX), of_a_row_here(place));
                 let identifier = entry.transaction_identifier.as_str();
-                let entry = (identifier, kinds.0 && bank_line, kinds.1 && bank_line);
+                let entry = (identifier, kinds.0, kinds.1);
                 entries.entry(what).or_default().push(entry);
             }
         }

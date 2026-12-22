@@ -396,7 +396,7 @@ type BankBooking {
 	Why not: `NOT_IN_INBOX`, `ALREADY_BOOKED`, `BANK_TRANSACTION_IGNORED`,
 	`ALREADY_IGNORED`, `ACCOUNT_NOT_MAPPED`, `INVALID_INPUT`, or the
 	ledger's refusal of the entry (`ACCOUNT_NOT_OPEN`, …). For a match:
-	`NO_MATCHING_LINE`, `ALREADY_HAS_A_BANK_ROW`, or the entry's own
+	`NO_MATCHING_LINE`, or the entry's own
 	(`NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `VOIDED`, `NOT_EDITABLE`).
 	"""
 	code: String
@@ -552,6 +552,17 @@ enum BankOutcome {
 	unit 4b): it doesn't go back to the inbox.
 	"""
 	REMOVED_BY_BANK
+}
+
+"""
+What became of one bank row of a deleted entry (018 unit 3).
+"""
+type BankRowOutcome {
+	"""
+	The row, by its id in the bank inbox.
+	"""
+	transactionId: String!
+	outcome: BankOutcome!
 }
 
 """
@@ -1856,9 +1867,10 @@ type MutationRoot {
 	`Posting.bankLine` true. The row leaves the inbox. The
 	entry then follows a bank entry's rules: the matched line keeps its
 	account and amount, and the entry can't be voided; deleted, the row
-	goes back to the inbox. An entry takes one bank row for now: one
-	booked from a row, or matched to one, answers
-	`ALREADY_HAS_A_BANK_ROW`. A bank feed's row or a statement's, on the
+	goes back to the inbox. An entry between two bank accounts takes a
+	row on each of its lines on a bank account (unit 3), and one call may
+	name it twice by
+	the same txid. A bank feed's row or a statement's, on the
 	server that has it. Each is matched or refused on its own (`ok`,
 	`code`): `NOT_IN_INBOX`, `BANK_TRANSACTION_IGNORED`,
 	`ALREADY_BOOKED`, `ACCOUNT_NOT_MAPPED`, or what the entry answers:
@@ -3014,10 +3026,20 @@ type TransactionDeletion {
 	"""
 	currentTxid: TxId
 	"""
-	For an entry from the bank feed that was deleted, what became of its
-	bank transaction; null for any other.
+	For an entry from the bank that was deleted, what became of its bank
+	row; null for any other. Of an entry with several rows (018 unit 3),
+	the one of `bankOutcomes` that leaves most to do.
 	"""
 	bankOutcome: BankOutcome
+	"""
+	What became of each bank row of the entry (018 unit 3), in the order
+	of its links: an entry between two bank accounts has a row on each.
+	Empty for an entry that isn't from the bank, and for one not deleted.
+	`bankOutcome` is the one of these that leaves most to do:
+	`WAITING_FOR_BANK_SERVER`, then `IN_INBOX`, `EXCLUDED`,
+	`REMOVED_BY_BANK`.
+	"""
+	bankOutcomes: [BankRowOutcome!]!
 	"""
 	With `BREAKS_BALANCE_ASSERTION`, the account of the `balance` it would
 	break (unit 4c).

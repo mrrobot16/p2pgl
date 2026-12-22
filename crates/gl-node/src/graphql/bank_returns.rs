@@ -209,7 +209,7 @@ fn restored(
     read_model: &ReadModel,
     returned: &BTreeSet<String>,
     prefix: &str,
-) -> Vec<(String, Option<String>)> {
+) -> Vec<(String, Vec<String>)> {
     let restores = read_model.restores().filter(|version| {
         of_the_kind(&version.transaction, prefix)
             && !returned.contains(&version.transaction_identifier)
@@ -217,18 +217,19 @@ fn restored(
     restores
         .map(|version| {
             let links = version.transaction.links.iter();
-            let mut bank = links.filter_map(|link| link.strip_prefix(prefix));
+            // Every row of this inbox the entry has again (018 unit 3).
+            let bank = links.filter_map(|link| link.strip_prefix(prefix));
             let identifier = version.transaction_identifier.clone();
-            (identifier, bank.next().map(str::to_owned))
+            (identifier, bank.map(str::to_owned).collect())
         })
         .collect()
 }
 
 /// Take each of `restored` out of `contents`, waiting or ignored, and note
 /// its restore: each is handled once.
-fn take_out(contents: &mut InboxContents, restored: Vec<(String, Option<String>)>) {
+fn take_out(contents: &mut InboxContents, restored: Vec<(String, Vec<String>)>) {
     for (restore, bank) in restored {
-        if let Some(identifier) = bank {
+        for identifier in bank {
             contents.waiting.remove(&identifier);
             contents.ignored.remove(&identifier);
         }
@@ -257,14 +258,38 @@ fn find(read_model: &ReadModel, returned: &BTreeSet<String>, prefix: &str) -> Fo
         if !record.is_some_and(|record| of_the_kind(&record.transaction, prefix)) {
             continue;
         }
-        let deletes: Vec<String> = deletes.into_iter().map(str::to_owned).collect();
+        let mut deletes: Vec<String> = deletes.into_iter().map(str::to_owned).collect();
+        deletes.sort_unstable();
         let entry = read_model.deleted_entry(version);
         let entry = entry.filter(|entry| entry.change.from == version);
-        match entry.and_then(|entry| deleted(read_model, &entry, &fetched_at, prefix)) {
-            Some(deleted) if !handled.contains(version) => {
-                found.deleted.push(Deleted { deletes, ..deleted });
+        let rows = entry.map(|entry| deleted(read_model, &entry, &fetched_at, prefix));
+        let mut rows = rows.unwrap_or_default();
+        if rows.is_empty() || handled.contains(version) {
+            found.settled.extend(deletes);
+            continue;
+        }
+        if rows.len() == 1 {
+            let row = rows.remove(0);
+            found.deleted.push(Deleted { deletes, ..row });
+            continue;
+        }
+        // Several rows of this inbox on one entry (018 unit 3): each is
+        // noted by itself, so that one put back doesn't settle another that
+        // waits for its account or for room; the delete, once all are. The
+        // note names the version deleted, not the delete: another server's
+        // delete of it, arriving later, finds the row handled.
+        let mut left = 0;
+        for row in rows {
+            let of_the_row = format!("{version} {}", row.transaction.transaction_identifier);
+            if returned.contains(&of_the_row) {
+                continue;
             }
-            _ => found.settled.extend(deletes),
+            left += 1;
+            let deletes = vec![of_the_row];
+            found.deleted.push(Deleted { deletes, ..row });
+        }
+        if left == 0 {
+            found.settled.extend(deletes);
         }
     }
     left_by_matches(read_model, returned, prefix, &fetched_at, &mut found);
@@ -382,29 +407,35 @@ fn deleted(
     entry: &DeletedEntry<'_>,
     fetched_at: &str,
     prefix: &str,
-) -> Option<Deleted> {
+) -> Vec<Deleted> {
     let version = &entry.version.transaction;
-    let reversal = &read_model.transaction(entry.change.record)?.transaction;
-    // The row's line by the books' one rule (018): the first of an entry
+    let Some(reversal) = read_model.transaction(entry.change.record) else {
+        return Vec::new();
+    };
+    let metadata = &reversal.transaction.metadata;
+    // Each row's line by the books' one rule (018): the first of an entry
     // booked from the row, the line a row was matched to, with what the
-    // bank said of it there.
+    // bank said of it there. An entry between two bank accounts has a row
+    // on each (unit 3).
     let lines = ledger::corrections::bank_lines(version);
-    let line = lines.iter().find(|line| line.link.starts_with(prefix))?;
-    let identifier = line.link.strip_prefix(prefix);
-    let identifier = identifier.filter(|rest| !rest.is_empty())?;
-    let row = ledger::corrections::bank_row(version, line)?;
-    let transaction = as_the_bank_sent(&row, identifier, fetched_at)?;
-    let metadata = &reversal.metadata;
-    Some(Deleted {
-        deletes: Vec::new(),
-        excluded: metadata
-            .get(EXCLUDED_FROM_INBOX)
-            .is_some_and(|value| value == "true"),
-        at: entry.change.at.to_owned(),
-        by: metadata.get(ledger::access_record::ENTERED_BY).cloned(),
-        account: row.account.to_owned(),
-        transaction,
-    })
+    let lines = lines.iter().filter(|line| line.link.starts_with(prefix));
+    let rows = lines.filter_map(|line| {
+        let identifier = line.link.strip_prefix(prefix);
+        let identifier = identifier.filter(|rest| !rest.is_empty())?;
+        let row = ledger::corrections::bank_row(version, line)?;
+        let transaction = as_the_bank_sent(&row, identifier, fetched_at)?;
+        Some(Deleted {
+            deletes: Vec::new(),
+            excluded: metadata
+                .get(EXCLUDED_FROM_INBOX)
+                .is_some_and(|value| value == "true"),
+            at: entry.change.at.to_owned(),
+            by: metadata.get(ledger::access_record::ENTERED_BY).cloned(),
+            account: row.account.to_owned(),
+            transaction,
+        })
+    });
+    rows.collect()
 }
 
 /// `row`, a bank row as the books keep it, as the inbox holds one, with the
@@ -652,6 +683,82 @@ mod tests {
         }
         assert!(put_back(&mut contents, found, &owners()).is_empty());
         assert!(contents.returned.is_empty());
+    }
+
+    /// 018 unit 3: an entry with a row on each of two bank accounts, deleted.
+    /// Each row goes back by itself: the one whose account is mapped at
+    /// once, the other when its account is, and only then is the delete
+    /// settled. A row put back and booked since isn't put back again when
+    /// another server's delete of the same version arrives.
+    ///
+    /// Bug-catch: MB-R48 (a row noted by the delete, so that another delete
+    /// puts it back again), MB-R49 (the first row back settling the delete
+    /// for the row that waits), MB-R50 (the delete settled while a row
+    /// waits).
+    #[test]
+    fn each_row_of_an_entry_goes_back_by_itself() {
+        use ledger::corrections::BANK_ROW;
+        let (mut version, _, _) = deleted_twice();
+        version.links = vec!["plaid-t1".to_owned(), "plaid-t2".to_owned()];
+        version.postings = vec![
+            line("Assets:Bank:Checking", dec!(-50)),
+            line("Assets:Bank:Savings", dec!(50)),
+        ];
+        for (posting, link) in version.postings.iter_mut().zip(["plaid-t1", "plaid-t2"]) {
+            let mark = (BANK_ROW.to_owned(), link.to_owned());
+            posting.metadata.extend([mark]);
+        }
+        let delete = |at: &str, order: &str| {
+            let mut reversal = reversal_of(&version, &identifier(&version), None, &[], at);
+            let order = (EDIT_ORDER.to_owned(), order.to_owned());
+            reversal.metadata.extend([order]);
+            reversal
+        };
+        let ours = delete("2026-12-01T10:00:00Z", "7");
+        let theirs = delete("2026-12-01T09:00:00Z", "5");
+        let waiting = |contents: &InboxContents| -> Vec<String> {
+            contents.waiting.keys().cloned().collect()
+        };
+
+        // Only the checking account is mapped: its row goes back, the other
+        // waits, and the delete isn't settled.
+        let mut contents = InboxContents::default();
+        let read_model = books(&[&version, &ours]);
+        let found = find(&read_model, &contents.returned, BANK_LINK_PREFIX);
+        assert_eq!(found.deleted.len(), 2);
+        assert_eq!(put_back(&mut contents, found, &owners()), ["t1"]);
+        assert!(!contents.returned.contains(&identifier(&ours)));
+
+        // The row is booked from the inbox, and another server's delete of
+        // the version arrives: the row isn't put back again.
+        contents.waiting.remove("t1");
+        let read_model = books(&[&version, &ours, &theirs]);
+        let found = find(&read_model, &contents.returned, BANK_LINK_PREFIX);
+        assert!(put_back(&mut contents, found, &owners()).is_empty());
+        assert!(waiting(&contents).is_empty());
+        assert!(!contents.returned.contains(&identifier(&ours)));
+
+        // The savings account mapped: its row goes back, and the deletes are
+        // settled by the pass after.
+        let mut both = owners();
+        let savings = ("item".to_owned(), "acc2".to_owned());
+        both.insert("Assets:Bank:Savings".to_owned(), savings);
+        let found = find(&read_model, &contents.returned, BANK_LINK_PREFIX);
+        assert_eq!(put_back(&mut contents, found, &both), ["t2"]);
+        let found = find(&read_model, &contents.returned, BANK_LINK_PREFIX);
+        assert!(found.deleted.is_empty());
+        assert!(put_back(&mut contents, found, &both).is_empty());
+        for delete in [&ours, &theirs] {
+            assert!(contents.returned.contains(&identifier(delete)));
+        }
+        // With the deletes settled, the versions' own notes are (018 unit
+        // 2), and then nothing is left to look at.
+        let found = find(&read_model, &contents.returned, BANK_LINK_PREFIX);
+        assert!(found.deleted.is_empty());
+        assert!(put_back(&mut contents, found, &both).is_empty());
+        let found = find(&read_model, &contents.returned, BANK_LINK_PREFIX);
+        assert!(found.deleted.is_empty() && found.settled.is_empty());
+        assert_eq!(waiting(&contents), ["t2"]);
     }
 
     /// Two bank accounts mapped to one ledger account: the first by bank id,

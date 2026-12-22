@@ -22,8 +22,7 @@ const INBOX: &str = "{ bankInbox { total transactions { transactionId uploadId d
 /// date, among the entries from the bank, and its bank line, the second,
 /// says in its keys which row it is, with the bank's date and words for it;
 /// the history says
-/// matched. Sent again, the match answers the same entry, and the entry
-/// takes no second row (unit 1b). A row of another
+/// matched. Sent again, the match answers the same entry. A row of another
 /// amount finds no line, a row that isn't there is said so, and a read key
 /// matches nothing. The entry then follows a bank entry's rules: not voided,
 /// its matched line kept by an edit, which may change its words and its
@@ -34,7 +33,7 @@ const INBOX: &str = "{ bankInbox { total transactions { transactionId uploadId d
 /// matched row left in Pending), MB-R13 (a bank's line not marked), MB-R14
 /// (a match sent again refused), MB-R15 (a deleted entry's row put back as
 /// the entry reads, not as the bank sent it), MB-R16 (a statement's row
-/// can't be matched), MB-R21 (a second bank row matched to an entry).
+/// can't be matched).
 #[tokio::test]
 async fn a_bookkeeper_matches_a_statements_row_to_an_entry() {
     const BANK: &str = "Assets:Bank";
@@ -148,10 +147,11 @@ async fn a_bookkeeper_matches_a_statements_row_to_an_entry() {
     );
     assert_eq!(data["journalPage"]["total"], 1, "{body}");
     assert_eq!(data["journal"], json!([{ "narration": "Cheque 101" }]));
-    // An entry takes one bank row for now: this one has its own.
+    // A second row finds a line only on its own account, of its amount:
+    // this one is of another amount.
     let body = matched(OPERATOR, &coffee, &current).await;
     let second = &body["data"]["matchBankTransactions"][0]["code"];
-    assert_eq!(second, "ALREADY_HAS_A_BANK_ROW", "{body}");
+    assert_eq!(second, "NO_MATCHING_LINE", "{body}");
     assert_eq!(
         data["account"]["balances"][0]["number"], "-900.00",
         "{body}"
@@ -374,4 +374,198 @@ async fn a_bookkeeper_takes_a_match_off_and_books_the_row_as_new() {
     );
     assert_eq!(body["data"]["journalPage"]["total"], 1, "{body}");
     assert_eq!(inbox().await["total"], 0);
+}
+
+/// 018 unit 3: a transfer between two bank accounts is one entry, and takes
+/// the row each account's bank shows. With one side matched, a row alike on
+/// that account looks like nothing the books lack a row for, and finds no
+/// line; the other side is matched by a call that names the entry as it was
+/// sent, twice. Both lines are the bank's. Deleted, both rows wait again,
+/// and the delete says where each went; restored, both leave; deleted with
+/// `excludeFromInbox`, both are among the ignored.
+///
+/// Bug-catch: MB-R40 (only an entry's first row put back), MB-R41 (a second
+/// row settled with the first), MB-R42 (a restore taking one row out),
+/// MB-R43 (a delete not saying where each row went), MB-R45 (a call's later
+/// item not matched to the entry as it is by then), MB-R47 (a matched line
+/// that isn't first taken for no bank's), MB-R51 (a call sent again whose
+/// later item isn't matched to the entry as it is).
+#[tokio::test]
+async fn a_transfer_takes_a_row_from_each_account() {
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in ["Assets:Bank", "Assets:Savings"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let append =
+        "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }";
+    let transfer = json!({ "date": "2026-03-09", "narration": "To savings", "postings": [
+        { "account": "Assets:Bank", "amount": { "number": "-500.00", "currency": "USD" } },
+        { "account": "Assets:Savings", "amount": { "number": "500.00", "currency": "USD" } } ] });
+    let body = send_as(&node, OPERATOR, append, json!({ "input": transfer })).await;
+    let entered = body["data"]["appendTransaction"]["txid"].clone();
+    let upload = "mutation($account: String!, $rows: [StatementRow!]!) { uploadBankStatement(\
+        ledgerAccount: $account, name: \"march.csv\", rows: $rows) { added } }";
+    let uploaded = async |account: &str, rows: Value| {
+        let sent = json!({ "account": account, "rows": rows });
+        let body = send_as(&node, OPERATOR, upload, sent).await;
+        assert!(body["errors"].is_null(), "{body}");
+    };
+    let row = |date: &str, number: &str, description: &str| {
+        json!([{ "date": date, "amount": number, "currency": "USD",
+            "description": description }])
+    };
+    uploaded("Assets:Bank", row("2026-03-10", "-500.00", "TO SAVINGS")).await;
+    uploaded(
+        "Assets:Savings",
+        row("2026-03-11", "500.00", "FROM CHECKING"),
+    )
+    .await;
+    let inbox = "{ bankInbox { total transactions { transactionId description \
+        possibleDuplicate { txid } } } }";
+    let waiting = async || {
+        let body = send_as(&node, OPERATOR, inbox, json!({})).await;
+        assert!(body["errors"].is_null(), "{body}");
+        body["data"]["bankInbox"].clone()
+    };
+    let page = waiting().await;
+    let of = |page: &Value, description: &str| {
+        let rows = page["transactions"].as_array().expect("rows");
+        let row = rows.iter().find(|row| row["description"] == description);
+        row.unwrap_or_else(|| panic!("{description}: {page}"))
+            .clone()
+    };
+    let (bank_row, savings_row) = (
+        of(&page, "TO SAVINGS")["transactionId"].clone(),
+        of(&page, "FROM CHECKING")["transactionId"].clone(),
+    );
+    let matched = async |items: Value| {
+        let body = send_as(&node, OPERATOR, MATCH, json!({ "items": items })).await;
+        assert!(body["errors"].is_null(), "{body}");
+        body["data"]["matchBankTransactions"].clone()
+    };
+
+    // The savings side first: its line, the second, is the bank's then, so
+    // a row alike on that account is another payment.
+    let made = matched(json!([{ "transactionId": savings_row, "txid": entered }])).await;
+    assert_eq!(made[0]["ok"], true, "{made}");
+    let one_side = made[0]["txid"].clone();
+    uploaded("Assets:Savings", row("2026-03-09", "500.00", "ALIKE")).await;
+    let alike = of(&waiting().await, "ALIKE");
+    assert_eq!(alike["possibleDuplicate"], Value::Null, "{alike}");
+    let no_line = matched(json!([{ "transactionId": alike["transactionId"],
+        "txid": one_side }]))
+    .await;
+    assert_eq!(no_line[0]["code"], "NO_MATCHING_LINE", "{no_line}");
+
+    // Taken off, and both sides matched by one call that names the entry as
+    // it was before either.
+    let unmatch = "mutation($items: [UnmatchInput!]!) { unmatchBankTransactions(items: $items) \
+        { ok currentTxid } }";
+    let items = json!({ "items": [{ "txid": one_side, "transactionId": savings_row }] });
+    let body = send_as(&node, OPERATOR, unmatch, items).await;
+    let free = body["data"]["unmatchBankTransactions"][0]["currentTxid"].clone();
+    assert!(free.is_string(), "{body}");
+    let made = matched(json!([
+        { "transactionId": bank_row, "txid": free },
+        { "transactionId": savings_row, "txid": free },
+    ]))
+    .await;
+    assert_eq!(
+        json!([made[0]["ok"], made[1]["ok"]]),
+        json!([true, true]),
+        "{made}"
+    );
+    assert_ne!(made[0]["txid"], made[1]["txid"]);
+    // One side off again, and the same call sent again: the side still
+    // matched answers the entry as it is, and the other is matched to that.
+    let items = json!({ "items": [{ "txid": made[1]["txid"], "transactionId": savings_row }] });
+    let body = send_as(&node, OPERATOR, unmatch, items).await;
+    let one_off = body["data"]["unmatchBankTransactions"][0]["currentTxid"].clone();
+    assert!(one_off.is_string(), "{body}");
+    let made = matched(json!([
+        { "transactionId": bank_row, "txid": free },
+        { "transactionId": savings_row, "txid": free },
+    ]))
+    .await;
+    assert_eq!(
+        json!([made[0]["ok"], made[0]["txid"], made[1]["ok"]]),
+        json!([true, one_off, true]),
+        "{made}"
+    );
+    let current = made[1]["txid"].clone();
+    let shown = "query($txid: TxId!) { transaction(txid: $txid) { date links \
+        postings { account bankLine metadata { key value } } } }";
+    let body = send_as(&node, OPERATOR, shown, json!({ "txid": current })).await;
+    let entry = &body["data"]["transaction"];
+    let link = |row: &Value| format!("bankfile-{}", row.as_str().expect("an id"));
+    let line = |account: &str, date: &str, description: &str, row: &Value| {
+        json!({ "account": account, "bankLine": true, "metadata": [
+            { "key": "bank-date", "value": date },
+            { "key": "bank-description", "value": description },
+            { "key": "bank-row", "value": link(row) },
+        ] })
+    };
+    let both = json!([
+        line("Assets:Bank", "2026-03-10", "TO SAVINGS", &bank_row),
+        line(
+            "Assets:Savings",
+            "2026-03-11",
+            "FROM CHECKING",
+            &savings_row
+        ),
+    ]);
+    assert_eq!(entry["postings"], both, "{body}");
+    assert_eq!(entry["date"], "2026-03-09", "{body}");
+    assert_eq!(entry["links"].as_array().map(Vec::len), Some(2), "{body}");
+    assert_eq!(waiting().await["total"], 1);
+
+    // Deleted: both rows wait again, and the delete says where each went.
+    let delete = "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items) \
+        { ok bankOutcome bankOutcomes { transactionId outcome } } }";
+    let deleted = async |entry: &Value, exclude: bool| {
+        let items = json!({ "items": [{ "txid": entry, "excludeFromInbox": exclude }] });
+        let body = send_as(&node, OPERATOR, delete, items).await;
+        let deletion = body["data"]["deleteTransactions"][0].clone();
+        assert_eq!(deletion["ok"], true, "{body}");
+        let rows = deletion["bankOutcomes"].as_array().expect("rows");
+        let mut rows: Vec<(String, String)> = rows
+            .iter()
+            .map(|row| {
+                let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+                (text("transactionId"), text("outcome"))
+            })
+            .collect();
+        rows.sort();
+        (deletion["bankOutcome"].clone(), rows)
+    };
+    let each = |outcome: &str| {
+        let mut rows: Vec<(String, String)> = [&bank_row, &savings_row]
+            .iter()
+            .map(|row| (row.as_str().expect("an id").to_owned(), outcome.to_owned()))
+            .collect();
+        rows.sort();
+        rows
+    };
+    let (outcome, rows) = deleted(&current, false).await;
+    assert_eq!((outcome, rows), (json!("IN_INBOX"), each("IN_INBOX")));
+    assert_eq!(waiting().await["total"], 3);
+
+    // Restored: both leave. Deleted and excluded: both among the ignored.
+    let restore = "mutation($txids: [TxId!]!) { restoreTransactions(txids: $txids) \
+        { ok currentTxid } }";
+    let body = send_as(&node, OPERATOR, restore, json!({ "txids": [current] })).await;
+    let restored = body["data"]["restoreTransactions"][0]["currentTxid"].clone();
+    assert!(restored.is_string(), "{body}");
+    assert_eq!(waiting().await["total"], 1);
+    let (outcome, rows) = deleted(&restored, true).await;
+    assert_eq!((outcome, rows), (json!("EXCLUDED"), each("EXCLUDED")));
+    assert_eq!(waiting().await["total"], 1);
+    let ignored = "{ ignoredBankTransactions { total } }";
+    let body = send_as(&node, OPERATOR, ignored, json!({})).await;
+    assert_eq!(
+        body["data"]["ignoredBankTransactions"]["total"], 2,
+        "{body}"
+    );
 }

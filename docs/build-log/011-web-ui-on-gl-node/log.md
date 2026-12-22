@@ -2319,4 +2319,4 @@ to commit. The commit hash is filled in once the maintainer has committed.
 
 - **Also in this commit:** in 018's log and the index, the commit of its
   units 1b and 2, which the maintainer made one (5e72a15).
-- **Commit:**
+- **Commit:** 3f34904 (on 5e72a15)

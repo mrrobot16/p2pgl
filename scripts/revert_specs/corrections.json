@@ -742,8 +742,8 @@
   },
   "CO-R53-a-bank-entrys-outcome-not-said": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "            (true, false) => Some(BankOutcome::WaitingForBankServer),",
-    "new": "            (true, false) => None,",
+    "old": "        let bank_outcome = outcomes.max_by_key(left_to_do);",
+    "new": "        let bank_outcome = outcomes.max_by_key(left_to_do);\n        let waits = Some(BankOutcome::WaitingForBankServer);\n        let bank_outcome = bank_outcome.filter(|_| bank_outcome != waits);",
     "runs": [
       [
         "-p",
@@ -1264,8 +1264,8 @@
   },
   "CO-R91-put-back-only-at-the-next-read": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "    if let (Some(plaid), true) = (plaid, deleted_from_the_bank) {\n        super::bank_returns::put_back_deleted_now(plaid, super::plaid::ledger(context)?).await;\n",
-    "new": "    if let (Some(plaid), true) = (plaid, deleted_from_the_bank) {\n",
+    "old": "    if let (Some(plaid), true) = (plaid, rows.iter().any(|row| !row.statement)) {\n        super::bank_returns::put_back_deleted_now(plaid, super::plaid::ledger(context)?).await;",
+    "new": "    if let (Some(_), true) = (plaid, rows.iter().any(|row| !row.statement)) {",
     "runs": [
       [
         "-p",
@@ -1432,8 +1432,8 @@
   },
   "CO-R103-deleted-with-nowhere-to-go": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "refused.push(standing.not_connected);",
-    "new": "refused.push(false && standing.not_connected);",
+    "old": "        not_connected: current && !item.exclude_from_inbox && nowhere_to_go,",
+    "new": "        not_connected: false && current && !item.exclude_from_inbox && nowhere_to_go,",
     "runs": [
       [
         "-p",
@@ -1446,8 +1446,8 @@
   },
   "CO-R104-refused-though-excluded": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "            && !item.exclude_from_inbox\n",
-    "new": "",
+    "old": "        not_connected: current && !item.exclude_from_inbox && nowhere_to_go,",
+    "new": "        not_connected: current && nowhere_to_go,",
     "runs": [
       [
         "-p",
@@ -1570,8 +1570,8 @@
   },
   "CO-R113-posted-again-with-another-bank-link": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "        if bank_links(&posted) != bank_links(&version) {",
-    "new": "        if false {",
+    "old": "        if bank_links(&posted) != booked {",
+    "new": "        if false && bank_links(&posted) != booked {",
     "runs": [
       [
         "-p",
@@ -1610,8 +1610,8 @@
   },
   "CO-R116-a-versions-other-delete-put-back": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "Some(deleted) if !handled.contains(version) =>",
-    "new": "Some(deleted) =>",
+    "old": "        if rows.is_empty() || handled.contains(version) {",
+    "new": "        if rows.is_empty() {",
     "runs": [
       [
         "-p",
@@ -1799,8 +1799,8 @@
   },
   "CO-R129-the-delete-not-told": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "            (true, _) if withdrawn => Some(BankOutcome::RemovedByBank),\n",
-    "new": "",
+    "old": "            (false, true) => BankOutcome::RemovedByBank,",
+    "new": "            (false, true) => BankOutcome::InInbox,",
     "runs": [
       [
         "-p",
@@ -1813,8 +1813,8 @@
   },
   "CO-R130-refused-bank-not-connected": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "            && !withdrawn\n",
-    "new": "",
+    "old": "        if statement.is_none() && !withdrawn && banks.is_some() && !mapped {",
+    "new": "        if statement.is_none() && banks.is_some() && !mapped {",
     "runs": [
       [
         "-p",

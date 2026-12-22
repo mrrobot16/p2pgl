@@ -270,8 +270,8 @@
   },
   "MB-R20-a-matched-entrys-bank-judged-by-its-first-line": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "                .and_then(|line| entry.postings.get(line.place));",
-    "new": "                .and_then(|_| entry.postings.first());",
+    "old": "        let account = entry.and_then(|entry| entry.postings.get(line.place));",
+    "new": "        let account = entry.and_then(|entry| entry.postings.first());",
     "runs": [
       [
         "-p",
@@ -282,24 +282,10 @@
       ]
     ]
   },
-  "MB-R21-a-second-bank-row-matched-to-an-entry": {
-    "file": "crates/gl-node/src/graphql/bank_matching.rs",
-    "old": "    if has_a_bank_row(ledger, entry).await {",
-    "new": "    if false && has_a_bank_row(ledger, entry).await {",
-    "runs": [
-      [
-        "-p",
-        "gl-node",
-        "--bin",
-        "gl-node",
-        "a_bookkeeper_matches_a_statements_row_to_an_entry"
-      ]
-    ]
-  },
   "MB-R22-a-deleted-matched-entrys-row-not-put-back": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "    let line = lines.iter().find(|line| line.link.starts_with(prefix))?;",
-    "new": "    let line = lines.iter().find(|line| !line.matched && line.link.starts_with(prefix))?;",
+    "old": "    let lines = lines.iter().filter(|line| line.link.starts_with(prefix));",
+    "new": "    let lines = lines.iter().filter(|line| !line.matched && line.link.starts_with(prefix));",
     "runs": [
       [
         "-p",
@@ -574,6 +560,174 @@
         "--bin",
         "gl-node",
         "an_unmatch_says_where_the_row_went"
+      ]
+    ]
+  },
+  "MB-R40-only-an-entrys-first-row-put-back": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "    rows.collect()\n}",
+    "new": "    rows.take(1).collect()\n}",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transfer_takes_a_row_from_each_account"
+      ]
+    ]
+  },
+  "MB-R41-a-second-row-settled-with-the-first": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        if rows.len() == 1 {",
+    "new": "        if !rows.is_empty() {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transfer_takes_a_row_from_each_account"
+      ]
+    ]
+  },
+  "MB-R42-a-restore-taking-one-row-out": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            (identifier, bank.map(str::to_owned).collect())",
+    "new": "            (identifier, bank.take(1).map(str::to_owned).collect())",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transfer_takes_a_row_from_each_account"
+      ]
+    ]
+  },
+  "MB-R43-a-delete-not-saying-where-each-row-went": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "            bank_outcomes,\n            assertion_account,",
+    "new": "            bank_outcomes: Vec::new(),\n            assertion_account,",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transfer_takes_a_row_from_each_account"
+      ]
+    ]
+  },
+  "MB-R44-a-deletes-outcome-not-the-one-that-leaves-most-to-do": {
+    "file": "crates/gl-node/src/graphql/corrections.rs",
+    "old": "        let bank_outcome = outcomes.max_by_key(left_to_do);",
+    "new": "        let bank_outcome = outcomes.min_by_key(left_to_do);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_booked_transfer_is_matched_to_its_other_accounts_row"
+      ]
+    ]
+  },
+  "MB-R45-a-calls-later-item-not-matched-to-the-entry-as-it-is": {
+    "file": "crates/gl-node/src/graphql/bank_matching.rs",
+    "old": "            leave(identifier);\n            made.insert(named.to_owned(), current.clone());\n            BankBooking::done",
+    "new": "            leave(identifier);\n            BankBooking::done",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transfer_takes_a_row_from_each_account"
+      ]
+    ]
+  },
+  "MB-R46-a-booked-entry-not-continued-for-a-matched-row": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            .filter(|line| !line.matched)\n            .map(|line| line.link)",
+    "new": "            .map(|line| line.link)",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_booked_transfer_is_matched_to_its_other_accounts_row"
+      ]
+    ]
+  },
+  "MB-R47-a-matched-line-that-isnt-first-taken-for-no-banks": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "                let kinds = (of(place, BANK_LINK_PREFIX), of_a_row_here(place));",
+    "new": "                let kinds = (of(place, BANK_LINK_PREFIX), of_a_row_here(0));",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transfer_takes_a_row_from_each_account"
+      ]
+    ]
+  },
+  "MB-R48-a-row-noted-by-the-delete-not-the-version": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            let of_the_row = format!(\"{version} {}\", row.transaction.transaction_identifier);",
+    "new": "            let of_the_row = format!(\"{} {}\", deletes[0], row.transaction.transaction_identifier);",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_row_of_an_entry_goes_back_by_itself"
+      ]
+    ]
+  },
+  "MB-R49-the-first-row-back-settling-the-delete": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            let deletes = vec![of_the_row];",
+    "new": "            let _ = of_the_row;\n            let deletes = deletes.clone();",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_row_of_an_entry_goes_back_by_itself"
+      ]
+    ]
+  },
+  "MB-R50-the-delete-settled-while-a-row-waits": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "        if left == 0 {",
+    "new": "        if left == 0 || true {",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "each_row_of_an_entry_goes_back_by_itself"
+      ]
+    ]
+  },
+  "MB-R51-a-call-sent-again-not-matching-its-later-item": {
+    "file": "crates/gl-node/src/graphql/bank_matching.rs",
+    "old": "            // A call sent again: its later items are matched to this.\n            made.insert(named.to_owned(), current.clone());",
+    "new": "            // A call sent again: its later items are matched to this.",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_transfer_takes_a_row_from_each_account"
       ]
     ]
   }

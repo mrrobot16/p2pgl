@@ -2404,14 +2404,22 @@ mutation {
   the entry isn't voided (`NOT_VOIDABLE`). Its date is its own, the bank's
   being in `bank-date`, and may be edited, as may its other lines, payee
   and narration.
-- **An entry takes one bank row for now.** One booked from a row, or
-  matched to one, answers `ALREADY_HAS_A_BANK_ROW`. A transfer's second
-  row, the one its other account's bank shows, is to come.
-- **Deleted, the row goes back to the inbox as the bank sent it,** from
+- **A transfer takes a row from each account.** An entry between two bank
+  accounts is matched to the row each account's bank shows, a bank feed's
+  or a statement's, each on its own line: so too an entry booked from one
+  account's row, to the other's. A line holds one row. One call may name
+  the entry twice, by the same txid: the second row is matched to the
+  entry as the first left it.
+- **Deleted, each row goes back to the inbox as the bank sent it,** from
   what the line's keys say, on the server that has the inbox.
+  `bankOutcomes` says where each went, `[{ transactionId outcome }]`, and
+  `bankOutcome` the one of them that leaves most to do
+  (`WAITING_FOR_BANK_SERVER`, then `IN_INBOX`, `EXCLUDED`,
+  `REMOVED_BY_BANK`); `excludeFromInbox` is for every row of the entry.
+  Restored, each leaves again.
 - **Each is matched or refused on its own,** up to 200 a call:
   `NOT_IN_INBOX`, `BANK_TRANSACTION_IGNORED`, `ALREADY_BOOKED`,
-  `ACCOUNT_NOT_MAPPED`, `NO_MATCHING_LINE`, `ALREADY_HAS_A_BANK_ROW`, or
+  `ACCOUNT_NOT_MAPPED`, `NO_MATCHING_LINE`, or
   what the entry answers: `NO_SUCH_TRANSACTION`, `NOT_CURRENT` (it was
   changed since, or deleted), `VOIDED`, `NOT_EDITABLE` (the txid of a
   reversal). A write key, on the server that has the row.
@@ -2441,7 +2449,9 @@ mutation {
   was matched to an entry, and is back in the inbox because the entry was
   deleted or the match taken off, doesn't continue that entry when it is
   booked, as a row booked again continues the entry booked from it: the
-  entry a person typed and the bank's row stay two.
+  entry a person typed and the bank's row stay two. An entry continued so
+  has the row it was booked from, and no row that was matched to it: that
+  one waits by itself, to be matched again.
 - **A deleted entry restored while another entry has its row** comes back
   without it: with no bank link, as an entry of its own. The books then
   show both, and the one too many is deleted.

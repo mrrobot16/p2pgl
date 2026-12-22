@@ -29,8 +29,8 @@ refusal, what goes back to Pending, and the possible-duplicate mark.
   `ALREADY_BOOKED` (the row's link is on an entry), `NO_SUCH_TRANSACTION`,
   `NOT_CURRENT` (changed since, or deleted), `VOIDED`, `NOT_EDITABLE` (a
   reversal's txid), `NO_MATCHING_LINE` (no line on the row's account of its
-  amount and currency that has no row yet), and until unit 3
-  `ALREADY_HAS_A_BANK_ROW` (the entry has one, booked or matched).
+  amount and currency that has no row yet). (Units 1b and 2 refused an
+  entry that had a row, `ALREADY_HAS_A_BANK_ROW`; unit 3 took that off.)
 - `unmatchBankTransactions(items: [{ txid, transactionId }])`, write key,
   on any server: `{ txid ok currentTxid code bankOutcome }`. `NOT_MATCHED`
   where the row is what the entry was booked from, or isn't on it.
@@ -51,9 +51,9 @@ refusal, what goes back to Pending, and the possible-duplicate mark.
 - `entryHistory` gains the kinds `MATCHED` and `UNMATCHED`.
 - A delete of an entry with two rows: `bankOutcome` is the one that leaves
   most to do (`WAITING_FOR_BANK_SERVER` before `IN_INBOX`), and
-  `bankOutcomes`, `[{ transactionId outcome }]`, lists each row's, wherever
-  `bankOutcome` is (`deleteTransactions`, `changeTransactions`' and
-  `undoBatch`'s deletes). One `excludeFromInbox` is for both rows.
+  `bankOutcomes`, `[{ transactionId outcome }]`, lists each row's, on
+  `deleteTransactions`, the one call that answers a `bankOutcome` (a
+  batch's deletes answer none). One `excludeFromInbox` is for both rows.
 
 ## Files that change
 - `crates/ledger/src/corrections.rs`: the line keys, `bank_lines`.
@@ -140,6 +140,22 @@ delete, a lost match), a booked entry answering differently than in
   `NOT_CURRENT`), as a delete does.
 - **`unmatchBankTransactions` answers `{ txid ok code message currentTxid
   bankOutcome }`,** `txid` the one sent, as a delete answers.
+
+## Unit 3, as built (2026-12-22)
+- **A line holds one row, an entry as many as it has lines on bank
+  accounts.** The rule of unit 1 already said so; this unit makes what
+  comes after a match know it. A delete puts back every row of the entry,
+  each noted by itself, so that one put back doesn't settle another that
+  waits for its account or for room; a restore takes each out.
+- **`bankOutcomes`** on `deleteTransactions` alone: `changeTransactions`
+  and `undoBatch` answer no `bankOutcome`, so they have none to list.
+- **One call, both rows.** Two items naming one txid: the second is
+  matched to the version the first made.
+- **A booked entry continued** (a deleted entry's row booked again from
+  the inbox) comes back with the rows it was booked from. A row that was
+  matched to it waits by itself.
+- **The possible-duplicate mark** reads the one rule: a line a row was
+  matched to, wherever it is, is that kind's bank line.
 
 ## Decided for unit 2 (maintainer, 2026-12-21)
 - **A deleted matched entry's row, booked from Pending, is a new entry.**

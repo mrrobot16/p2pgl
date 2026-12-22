@@ -18,6 +18,12 @@ break compatibility.
 
 ### Added
 
+- **A transfer matched to both its accounts' rows** (018 unit 3): an entry
+  between two bank accounts takes the row each bank shows, each on its own
+  line, in one call or two; so does an entry booked from one of them. A
+  delete says where each row went: `TransactionDeletion.bankOutcomes`,
+  `[{ transactionId outcome }]`, beside `bankOutcome`, which is the one
+  that leaves most to do. README, *Matching a bank row to an entry*.
 - **The voided entries, listed** (011 unit 29): `journalPage(voided:
   true)`, with its total, and `journal(voided: true)`, beside the other
   filters. README, *Journal (Transaction Log)*.
@@ -38,8 +44,7 @@ break compatibility.
   `bank-date`, `bank-description`, `bank-payee` in `Posting.metadata`,
   with `bankLine` true), and the row leaves the inbox. The entry then
   follows a bank entry's rules; deleted, its row goes back as the bank
-  sent it. An entry takes one bank row for now
-  (`ALREADY_HAS_A_BANK_ROW`). `entryHistory` has the kinds `MATCHED` and
+  sent it. `entryHistory` has the kinds `MATCHED` and
   `UNMATCHED`: a client
   generated from the schema must take the new values. README, *Matching a
   bank row to an entry*.

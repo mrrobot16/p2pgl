@@ -1177,7 +1177,16 @@ impl LedgerService {
             });
         }
         let posted = Self::own_transaction(input, own, writer.entered())?;
-        if bank_links(&posted) != bank_links(&version) {
+        // 018 unit 3: with the links of the rows the entry was booked from,
+        // which it continues. A row that was matched to it isn't the
+        // entry's own: it is back in the inbox by itself, and stays off.
+        let mut booked: Vec<&str> = bank_lines(&version)
+            .into_iter()
+            .filter(|line| !line.matched)
+            .map(|line| line.link)
+            .collect();
+        booked.sort_unstable();
+        if bank_links(&posted) != booked {
             return Err(ServiceError::BankLineChanged);
         }
         let order = self.next_stamp()?;

@@ -1093,7 +1093,7 @@ pub struct BankBooking {
     /// Why not: `NOT_IN_INBOX`, `ALREADY_BOOKED`, `BANK_TRANSACTION_IGNORED`,
     /// `ALREADY_IGNORED`, `ACCOUNT_NOT_MAPPED`, `INVALID_INPUT`, or the
     /// ledger's refusal of the entry (`ACCOUNT_NOT_OPEN`, …). For a match:
-    /// `NO_MATCHING_LINE`, `ALREADY_HAS_A_BANK_ROW`, or the entry's own
+    /// `NO_MATCHING_LINE`, or the entry's own
     /// (`NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `VOIDED`, `NOT_EDITABLE`).
     pub code: Option<String>,
     pub message: Option<String>,

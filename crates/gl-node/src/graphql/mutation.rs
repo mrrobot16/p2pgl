@@ -782,9 +782,10 @@ impl MutationRoot {
     /// `Posting.bankLine` true. The row leaves the inbox. The
     /// entry then follows a bank entry's rules: the matched line keeps its
     /// account and amount, and the entry can't be voided; deleted, the row
-    /// goes back to the inbox. An entry takes one bank row for now: one
-    /// booked from a row, or matched to one, answers
-    /// `ALREADY_HAS_A_BANK_ROW`. A bank feed's row or a statement's, on the
+    /// goes back to the inbox. An entry between two bank accounts takes a
+    /// row on each of its lines on a bank account (unit 3), and one call may
+    /// name it twice by
+    /// the same txid. A bank feed's row or a statement's, on the
     /// server that has it. Each is matched or refused on its own (`ok`,
     /// `code`): `NOT_IN_INBOX`, `BANK_TRANSACTION_IGNORED`,
     /// `ALREADY_BOOKED`, `ACCOUNT_NOT_MAPPED`, or what the entry answers:

@@ -194,3 +194,76 @@
 - **Departures from the plan:** none.
 - **Also in this commit:** unit 1b, made one commit with this unit.
 - **Commit:** 5e72a15 (on 0366088)
+
+## 2026-12-22 — Unit 3: transfers
+
+- **What changed:** an entry between two bank accounts takes the row each
+  account's bank shows, each on its own line, so does an entry booked from
+  one of them; and what comes after a match knows several rows
+  (`plan.md`, *Unit 3, as built*). A delete puts every row back and says
+  where each went (`TransactionDeletion.bankOutcomes`); a restore takes
+  each out; a booked entry is continued without the rows that were only
+  matched to it; the possible-duplicate mark reads the books' one rule.
+  Files: `crates/gl-node/src/graphql/bank_matching.rs` (the limit of unit
+  1b taken off, one call naming an entry twice), `bank_returns.rs`
+  (`deleted`, `find`, `restored`), `corrections.rs` (`bank_standing`,
+  `delete_transactions`), `possible_duplicates.rs`;
+  `crates/ledger/src/service/correcting.rs` (`post_again_staged`); README,
+  CHANGELOG, the schema.
+- **As built:**
+  - A delete's rows are noted one by one where an entry has several of an
+    inbox, by the version deleted: one put back doesn't settle another
+    that waits for its account or for room, and the delete is settled once
+    all are. An entry with one row is handled as before.
+  - `bankOutcome` is the one of `bankOutcomes` that leaves most to do:
+    `WAITING_FOR_BANK_SERVER`, then `IN_INBOX`, `EXCLUDED`,
+    `REMOVED_BY_BANK`. For an entry with one row it is what it was.
+  - The delete was written again over an entry's rows, and 16 older checks
+    whose code that moved were anchored again.
+- **Gate:** passed, 2,063 tests, on the second run. The first failed one
+  test, `a_company_started_over_leaves_its_other_server_until_invited_or_restored`:
+  its node found the port the test had picked for it taken (`Address
+  already in use`), as once in 017. The upgrade rehearsal from 0.10.0
+  (`shipped_binary`, `an_upgrade`) passed.
+- **Revert checks:** 47 of 47 bite. `match_bank.json`: MB-R40 to MB-R51,
+  this unit's twelve, and the 22 of units 1 and 2 on the node's side,
+  which this unit's code runs under or moved (MB-R20 and MB-R22 anchored
+  again; MB-R21 retired with the limit it held). Anchored again,
+  and biting: CO-R53, R91, R103, R104, R113, R116, R129 and R130
+  (`corrections.json`); IM-R108, R109, R114, R125 and R130
+  (`imports.json`). The sixteen anchored in the ledger (MB-R1 to R10, R24
+  to R29) weren't run again: this unit changes none of their code.
+- **Review:** an independent read found an entry with one row handled as
+  before in every changed function, and two rows put back, restored and
+  excluded rightly on one server. It found, and these are mended:
+  - *A row put back twice.* Each row of a deleted entry was noted under
+    the delete's id. Another server's delete of the same version, arriving
+    after one row was back and booked, changed which id that was, and the
+    row went back again. The note names the version now (MB-R48).
+  - No test had one row back while the other waited, which is what the
+    notes are for: a test of its own now, with the passes one by one
+    (MB-R49, MB-R50).
+  - A call sent again after one of its two rows was matched answered
+    `NOT_CURRENT` for the other (MB-R51).
+  - Words: a transfer's lines "on a bank account"; the possible-duplicate
+    rule's own account of itself; two tests' comments.
+  No second read was made of these.
+
+- **Known and left:**
+  - `Transaction.bankChange` and a register row's show what the bank did
+    to one of an entry's rows: for a transfer with a bank feed's row on
+    each account, the first of them changed. For unit 5.
+  - Three cases answer otherwise than before, each an entry no call makes:
+    one with a typed `plaid-` link and a `bankfile-` one, none marked (its
+    delete is refused where no bank maps its first line's account); one
+    with two typed `plaid-` links (both go back, where one did); one from
+    the bank with no lines (deleted, with no outcome).
+  - What units 2's log left: a match that lost coming back, and a restore
+    on a server that hasn't heard the row moved.
+- **Departures from the plan:** `bankOutcomes` is on `deleteTransactions`
+  alone. The plan, and what the UI session was told, had it wherever
+  `bankOutcome` is, naming a batch's deletes: those answer no
+  `bankOutcome`, so there is nothing to list beside.
+- **Also in this commit:** in 011's log and the index, the commit of its
+  unit 29.
+- **Commit:**
