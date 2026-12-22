@@ -6,9 +6,9 @@
 
 use super::*;
 use crate::corrections::{
-    bank_lines, is_bank_link, is_batch_identifier, is_from_the_bank_feed, is_voided, reversal_of,
-    ChangeKind, BANK_DATE, BANK_DESCRIPTION, BANK_LINE_KEYS, BANK_PAYEE, BANK_ROW, BATCH,
-    CLIENT_KEY_PREFIX, COPY, CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS,
+    bank_lines, is_bank_link, is_batch_identifier, is_from_the_bank_feed, is_voided, matching_line,
+    reversal_of, ChangeKind, BANK_DATE, BANK_DESCRIPTION, BANK_LINE_KEYS, BANK_PAYEE, BANK_ROW,
+    BATCH, CLIENT_KEY_PREFIX, COPY, CORRECTED_AT, EDIT_ORDER, EXCLUDED_FROM_INBOX, FOLLOWS,
     MAXIMUM_SETTLED, REPLACES, RESTORES, REVERSES, UNDOES_BATCH, VOIDED,
 };
 use crate::read_model::ExactAmount;
@@ -999,15 +999,8 @@ impl LedgerService {
         if is_voided(&version) {
             return Err(ServiceError::Voided);
         }
-        let taken: HashSet<usize> = bank_lines(&version).iter().map(|line| line.place).collect();
-        let fits = |(place, line): (usize, &Posting)| {
-            let same = line.amount.as_ref().is_some_and(|amount| {
-                amount.number == row.amount.number && amount.currency == row.amount.currency
-            });
-            (same && line.account == row.account && !taken.contains(&place)).then_some(place)
-        };
-        let mut lines = version.postings.iter().enumerate();
-        let place = lines.find_map(fits).ok_or(ServiceError::NoMatchingLine)?;
+        let place = matching_line(&version, row.account, row.amount);
+        let place = place.ok_or(ServiceError::NoMatchingLine)?;
 
         let mut matched = self.as_now(&version, writer)?;
         matched.links.push(row.link.to_owned());

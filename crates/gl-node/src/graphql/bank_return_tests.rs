@@ -282,7 +282,8 @@ async fn an_edit_keeps_what_the_bank_says() {
 /// On the server with the banks, an entry whose bank account no bank maps now
 /// is refused `BANK_NOT_CONNECTED`: it couldn't go back to the inbox. With
 /// `excludeFromInbox` it is deleted, and goes among the ignored once the
-/// account is mapped again.
+/// account is mapped again. A row waiting on that account has no entries to
+/// be matched to meanwhile, as it has no ledger account (018 unit 4).
 ///
 /// Bug-catch: CO-R103 (deleted with nowhere to go), CO-R104 (refused though
 /// excluded), CO-R105 (never put back once mapped again).
@@ -308,6 +309,10 @@ async fn an_unmapped_bank_entry_is_deleted_only_when_excluded() {
     );
     let body = operator(&fixture.schema, &unmap).await;
     assert!(body["errors"].is_null(), "{body}");
+    let candidates = r#"{ bankMatchCandidates(transactionId: "t4") { total } }"#;
+    let body = run(&fixture.schema, Role::Write, candidates).await;
+    let code = &body["errors"][0]["extensions"]["code"];
+    assert_eq!(code, "ACCOUNT_NOT_MAPPED", "{body}");
 
     let refused = delete(&fixture, &entry, false).await;
     assert_eq!(refused, json!([false, "BANK_NOT_CONNECTED", null]));
@@ -1082,12 +1087,15 @@ async fn an_undo_follows_the_bank_as_single_changes_do() {
 /// refused: the books have it. What the bank sends again is compared with
 /// what the bank said, not with the entry's date, so the same transaction
 /// sent again is no change. Deleted, the row is back in the inbox as the
-/// bank sent it, on its bank account.
+/// bank sent it, on its bank account. Before the match Pending suggests the
+/// entry for the row, of its bank alone too, and the row's search lists it
+/// (unit 4).
 ///
 /// Bug-catch: MB-R17 (a bank feed's row matched without its account's
 /// mapping), MB-R18 (a matched transaction compared by the entry's date),
 /// MB-R19 (a matched row put back by the first line's account), MB-R20 (a
-/// matched entry's bank judged by its first line).
+/// matched entry's bank judged by its first line), MB-R62 (a bank feed's
+/// rows suggested nothing).
 #[tokio::test]
 async fn a_feeds_row_is_matched_to_an_entry_and_goes_back_as_the_bank_sent_it() {
     let fixture = waiting().await;
@@ -1099,6 +1107,26 @@ async fn a_feeds_row_is_matched_to_an_entry_and_goes_back_as_the_bank_sent_it() 
     let body = operator(&fixture.schema, append).await;
     let entered = body["data"]["appendTransaction"]["txid"].as_str();
     let entered = entered.unwrap_or_else(|| panic!("{body}")).to_owned();
+
+    // Unit 4: the entry, four days before the row, is what the row may be.
+    let suggested = format!(
+        r#"{{ every: bankInbox(suggested: true) {{ total transactions {{ transactionId
+            suggestedMatches {{ txid line }} }} }}
+        of_the_bank: bankInbox(itemId: "{ITEM_IDENTIFIER}") {{ total transactions {{
+            transactionId suggestedMatches {{ txid line }} }} }}
+        bankMatchCandidates(transactionId: "t1") {{ total candidates {{ txid }} }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &suggested).await;
+    assert!(body["errors"].is_null(), "{body}");
+    let the_row = json!({ "transactionId": "t1",
+        "suggestedMatches": [{ "txid": entered, "line": 1 }] });
+    let every = json!({ "total": 1, "transactions": [the_row] });
+    assert_eq!(body["data"]["every"], every, "{body}");
+    let nothing = json!({ "transactionId": "t4", "suggestedMatches": [] });
+    let of_the_bank = json!({ "total": 2, "transactions": [the_row, nothing] });
+    assert_eq!(body["data"]["of_the_bank"], of_the_bank, "{body}");
+    let listed = json!({ "total": 1, "candidates": [{ "txid": entered }] });
+    assert_eq!(body["data"]["bankMatchCandidates"], listed, "{body}");
 
     let matching = format!(
         r#"mutation {{ matchBankTransactions(items: [{{ transactionId: "t1",

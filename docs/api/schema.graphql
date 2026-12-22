@@ -502,7 +502,8 @@ A page of the inbox.
 """
 type BankInboxPage {
 	"""
-	How many transactions wait (of this bank and account, when asked for).
+	How many transactions wait (of this bank and account, when asked
+	for; with `suggested`, of those with a suggested match).
 	"""
 	total: Int!
 	"""
@@ -522,6 +523,20 @@ type BankInboxPage {
 	true)`'s total. Counted only when asked for.
 	"""
 	bankChanged: Int!
+}
+
+"""
+A page of the entries a row could be matched to (018 unit 4).
+"""
+type BankMatchCandidates {
+	"""
+	How many entries the row could be matched to, of those asked for.
+	"""
+	total: Int!
+	"""
+	The nearest to the row's date first.
+	"""
+	candidates: [MatchCandidate!]!
 }
 
 """
@@ -1233,6 +1248,18 @@ type InboxEntry {
 	"""
 	possibleDuplicate: PossibleDuplicate
 	"""
+	The entries in the books it may be (018 unit 4), for a row waiting
+	in `bankInbox`: up to three that `matchBankTransactions` would take
+	with it, each with a line on the row's ledger account, of its amount
+	and currency, that no bank row is on yet, dated within ten days of
+	the row, the nearest first. Never a voided entry. None for a row at
+	zero, one whose bank account isn't mapped, and a row among the
+	ignored. An entry `possibleDuplicate` names may be among them: typed
+	by hand, it is both. Worked out when the inbox is read, only for a
+	request that asks.
+	"""
+	suggestedMatches: [MatchCandidate!]!
+	"""
 	The bank it is from: `connectedBanks { itemId }`. Null for a row
 	that came from no bank connection (017 unit 4).
 	"""
@@ -1363,6 +1390,32 @@ type LeftOut {
 	"""
 	kind: String!
 	count: Int!
+}
+
+"""
+An entry a row of the bank inbox can be matched to (018 unit 4): what a
+person needs to tell it is the row's payment. Its other fields are
+`transaction(txid:)`'s.
+"""
+type MatchCandidate {
+	"""
+	The entry's current version: what `matchBankTransactions` takes with
+	the row.
+	"""
+	txid: TxId!
+	date: Date!
+	payee: String
+	narration: String
+	"""
+	Its lines, as `Transaction.postings` gives them.
+	"""
+	postings: [Posting!]!
+	"""
+	Which of `postings` the row would be, counted from 0: the first on
+	the row's ledger account, of its amount and currency, that no bank
+	row is on yet. The others are the entry's other side.
+	"""
+	line: Int!
 }
 
 """
@@ -2283,11 +2336,28 @@ type QueryRoot {
 	many wait in each account (`waitingByAccount`), whatever `accountId`,
 	`ledgerAccount` and `source`. With `source` (017 unit 5b), only a
 	bank feed's rows (`FEED`) or only the statements' (`FILE`): with
-	`ledgerAccount`, the page of an account's statements alone. No bank
-	feed's row on a server that doesn't hold the company's bank
-	connections (`me.bankFeed`). A write key.
+	`ledgerAccount`, the page of an account's statements alone. With
+	`suggested` (018 unit 4), only the rows that have a suggested match
+	(`suggestedMatches`), and `total` counts those; `waitingByAccount`
+	counts every row all the same. No bank feed's row on a server that
+	doesn't hold the company's bank connections (`me.bankFeed`). A write
+	key.
 	"""
-	bankInbox(itemId: String, accountId: String, ledgerAccount: String, source: InboxSource, first: Int! = 200, offset: Int! = 0): BankInboxPage!
+	bankInbox(itemId: String, accountId: String, ledgerAccount: String, source: InboxSource, suggested: Boolean! = false, first: Int! = 200, offset: Int! = 0): BankInboxPage!
+	"""
+	Every entry in the books the row `transactionId` of the bank inbox
+	could be matched to (018 unit 4), for a person who looks for one
+	`suggestedMatches` didn't offer: of any date, or dated `from` to
+	`to` (each included), and with `search`, those whose payee or
+	narration holds it, whatever the case. Each is an entry
+	`matchBankTransactions` would take with the row. The nearest to the
+	row's date first, then in the journal's order; `first` of them (at
+	most 1000) from `offset`, with how many there are. Refused:
+	`NOT_IN_INBOX` (no such row waits here: booked, matched or ignored
+	since, or another server's), `ACCOUNT_NOT_MAPPED` (a bank feed's row
+	whose bank account is mapped to no ledger account now). A write key.
+	"""
+	bankMatchCandidates(transactionId: String!, from: Date, to: Date, search: String, first: Int! = 50, offset: Int! = 0): BankMatchCandidates!
 	"""
 	The bank statements uploaded on this server (017 unit 5a), of
 	`ledgerAccount` or of every account, the latest first, each with who

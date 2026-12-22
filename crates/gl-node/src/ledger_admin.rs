@@ -5618,7 +5618,12 @@ mod tests {
     #[tokio::test]
     async fn a_small_answer_and_health_stay_plain() {
         let node = node().await;
-        let small = json!({ "query": "{ me { role allowedFields } }" });
+        // The same few bytes sixteen times: a size that doesn't grow with
+        // the API, as `allowedFields` does with each field added.
+        let roles: String = (0..16)
+            .map(|alias| format!("a{alias}: me {{ role }} "))
+            .collect();
+        let small = json!({ "query": format!("{{ {roles} }}") });
         let (status, headers, plain) = send_accepting(
             &node.application,
             "/graphql",
@@ -5634,7 +5639,7 @@ mod tests {
         // threshold of ours) compresses it.
         assert!(plain.len() >= 256, "{} bytes", plain.len());
         let answer: Value = serde_json::from_slice(&plain).expect("plain JSON");
-        assert_eq!(answer["data"]["me"]["role"], "OPERATOR", "{answer}");
+        assert_eq!(answer["data"]["a15"]["role"], "OPERATOR", "{answer}");
         let (status, headers, _) = send_accepting(
             &node.application,
             "/health",

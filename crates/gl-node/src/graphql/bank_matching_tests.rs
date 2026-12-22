@@ -569,3 +569,267 @@ async fn a_transfer_takes_a_row_from_each_account() {
         "{body}"
     );
 }
+
+/// 018 unit 4: Pending says which entries a row may be. A statement's row
+/// for a cheque is suggested the three entries nearest its date that it
+/// could be matched to, the nearest first and, of two as near, the earlier;
+/// a fourth is left to the search. Never an entry dated more than ten days
+/// away, one on another account, a voided one, or one whose line has a row
+/// already. `suggested` gives only the rows with a suggestion, and counts
+/// them, whatever the page. *Find other match* lists every entry the row
+/// could be matched to, of any date, by dates and by words, with its total.
+/// What is suggested is what a match takes: on the line it says.
+///
+/// A row at zero is suggested nothing, and its search never lists a voided
+/// entry, whose lines are all at zero. The tenth day counts and the
+/// eleventh doesn't, for a later row as for an earlier; an entry with two
+/// lines alike is offered once.
+///
+/// Bug-catch: MB-R2 (an entry whose line has a row suggested again), MB-R52
+/// (a voided entry listed for a row at zero), MB-R53 (an entry of any date
+/// suggested), MB-R54 (the first three of the journal, not the nearest),
+/// MB-R55 (`suggested` gives every row), MB-R56 (the search narrows
+/// nothing), MB-R57 (the candidates in the journal's order), MB-R58 (a read
+/// key reads the candidates), MB-R59 (the dates narrow nothing), MB-R60 (a
+/// row at zero suggested an entry), MB-R61 (a candidate's line said to be
+/// the first), MB-R63 (the tenth day left out), MB-R64 (the days read from
+/// the first row's alone), MB-R65 (an entry with two lines alike offered
+/// twice), MB-R66 (a candidate's lines never given), MB-R67 (nor a
+/// suggestion's).
+#[tokio::test]
+async fn a_row_is_suggested_the_entries_it_could_be() {
+    const BANK: &str = "Assets:Bank";
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in [BANK, "Assets:Savings", "Expenses:Rent", "Expenses:Office"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let grant = "mutation { grantAccess(name: \"Rea\", role: READ) { key } }";
+    let body = send_as(&node, OPERATOR, grant, json!({})).await;
+    let reader = body["data"]["grantAccess"]["key"].as_str();
+    let reader = reader.unwrap_or_else(|| panic!("{body}")).to_owned();
+
+    let append =
+        "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }";
+    let entered = async |date: &str, payee: &str, narration: &str, lines: [(&str, &str); 2]| {
+        let lines: Vec<Value> = lines
+            .iter()
+            .map(|(account, number)| {
+                json!({ "account": account, "amount": { "number": number, "currency": "USD" } })
+            })
+            .collect();
+        let entry = json!({ "date": date, "payee": payee, "narration": narration,
+            "postings": lines });
+        let body = send_as(&node, OPERATOR, append, json!({ "input": entry })).await;
+        let entered = body["data"]["appendTransaction"]["txid"].clone();
+        assert!(entered.is_string(), "{body}");
+        entered
+    };
+    let rent = [("Expenses:Rent", "900.00"), (BANK, "-900.00")];
+    let four_before = entered("2026-02-25", "Landlord", "Cheque 101", rent).await;
+    let one_after = entered("2026-03-02", "Landlord", "Cheque 102", rent).await;
+    let four_after = entered("2026-03-05", "Estate office", "Rent, the flat", rent).await;
+    let seven_after = entered("2026-03-08", "Landlord", "Rent, the garage", rent).await;
+    let far = entered("2026-03-20", "Estate office", "Rent, the store", rent).await;
+    // Never suggested: another account's, and a voided one.
+    let savings = [("Expenses:Rent", "900.00"), ("Assets:Savings", "-900.00")];
+    entered("2026-03-01", "Landlord", "From savings", savings).await;
+    let voided = entered("2026-03-01", "Landlord", "Written in error", rent).await;
+    let void = "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) { ok } }";
+    let body = send_as(&node, OPERATOR, void, json!({ "txids": [voided] })).await;
+    assert_eq!(body["data"]["voidTransactions"][0]["ok"], true, "{body}");
+    // The stationer's is nineteen days from its row.
+    let paper = [("Expenses:Office", "75.00"), (BANK, "-75.00")];
+    let stationer = entered("2026-03-20", "Stationer", "Paper", paper).await;
+    // The fee's row is of the 25th: two charges entered as one the day
+    // before, one ten days after, one eleven.
+    let twice = json!({ "date": "2026-03-24", "narration": "Fees, two", "postings": [
+        { "account": BANK, "amount": { "number": "-12.00", "currency": "USD" } },
+        { "account": BANK, "amount": { "number": "-12.00", "currency": "USD" } },
+        { "account": "Expenses:Office", "amount": { "number": "24.00", "currency": "USD" } } ] });
+    let body = send_as(&node, OPERATOR, append, json!({ "input": twice })).await;
+    let twice = body["data"]["appendTransaction"]["txid"].clone();
+    assert!(twice.is_string(), "{body}");
+    let fee = [("Expenses:Office", "12.00"), (BANK, "-12.00")];
+    let tenth_day = entered("2026-04-04", "Bank", "Fee", fee).await;
+    entered("2026-04-05", "Bank", "Fee, late", fee).await;
+    // A line at zero on the bank account, of an entry that isn't voided.
+    let at_zero = json!({ "date": "2026-03-01", "narration": "Fee waived", "postings": [
+        { "account": BANK, "amount": { "number": "0.00", "currency": "USD" } },
+        { "account": "Expenses:Office", "amount": { "number": "5.00", "currency": "USD" } },
+        { "account": "Assets:Savings", "amount": { "number": "-5.00", "currency": "USD" } } ] });
+    let body = send_as(&node, OPERATOR, append, json!({ "input": at_zero })).await;
+    let waived = body["data"]["appendTransaction"]["txid"].clone();
+    assert!(waived.is_string(), "{body}");
+
+    let row = |date: &str, number: &str, description: &str| json!({ "date": date, "amount": number, "currency": "USD", "description": description });
+    let rows = json!([
+        row("2026-03-01", "-900.00", "CHECK 101"),
+        row("2026-03-01", "-900.00", "CHECK 102"),
+        row("2026-03-01", "-75.00", "STATIONER"),
+        row("2026-03-25", "-12.00", "BANK FEE"),
+        row("2026-03-01", "0.00", "FEE WAIVED"),
+    ]);
+    let upload = "mutation($rows: [StatementRow!]!) { uploadBankStatement(ledgerAccount: \
+        \"Assets:Bank\", name: \"march.csv\", rows: $rows) { added } }";
+    let body = send_as(&node, OPERATOR, upload, json!({ "rows": rows })).await;
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 5, "{body}");
+
+    let inbox = async |arguments: &str| {
+        let query = format!(
+            "{{ bankInbox{arguments} {{ total transactions {{ transactionId description \
+             suggestedMatches {{ txid date payee narration line \
+             postings {{ account bankLine }} }} }} }} }}"
+        );
+        let body = send_as(&node, OPERATOR, &query, json!({})).await;
+        assert!(body["errors"].is_null(), "{body}");
+        body["data"]["bankInbox"].clone()
+    };
+    let of = |page: &Value, description: &str| {
+        let rows = page["transactions"].as_array().expect("rows");
+        let mut rows = rows.iter();
+        let row = rows.find(|row| row["description"] == description);
+        row.unwrap_or_else(|| panic!("{description}: {page}"))
+            .clone()
+    };
+    let suggested = |row: &Value| -> Vec<Value> {
+        let matches = row["suggestedMatches"].as_array().expect("a list");
+        matches.iter().map(|entry| entry["txid"].clone()).collect()
+    };
+
+    // Every row, each with what it is suggested.
+    let page = inbox("").await;
+    assert_eq!(page["total"], 5, "{page}");
+    assert!(suggested(&of(&page, "FEE WAIVED")).is_empty(), "{page}");
+    let zero_row = of(&page, "FEE WAIVED")["transactionId"].clone();
+    let nearest = vec![one_after.clone(), four_before.clone(), four_after.clone()];
+    let (first, second) = (of(&page, "CHECK 101"), of(&page, "CHECK 102"));
+    assert_eq!(suggested(&first), nearest, "{first}");
+    assert_eq!(suggested(&second), nearest, "{second}");
+    assert!(suggested(&of(&page, "STATIONER")).is_empty(), "{page}");
+    let fees = of(&page, "BANK FEE");
+    assert_eq!(suggested(&fees), vec![twice.clone(), tenth_day.clone()]);
+    assert_eq!(fees["suggestedMatches"][0]["line"], 0, "{fees}");
+    let cheque = &first["suggestedMatches"][0];
+    let shown = json!({ "txid": one_after, "date": "2026-03-02", "payee": "Landlord",
+        "narration": "Cheque 102", "line": 1,
+        "postings": [{ "account": "Expenses:Rent", "bankLine": false },
+            { "account": BANK, "bankLine": false }] });
+    assert_eq!(cheque, &shown);
+
+    // Only the rows with a suggestion, counted whatever the page.
+    let page = inbox("(suggested: true)").await;
+    assert_eq!(page["total"], 3, "{page}");
+    assert_eq!(page["transactions"].as_array().map(Vec::len), Some(3));
+    let page = inbox("(suggested: true, first: 1, offset: 1)").await;
+    assert_eq!(page["total"], 3, "{page}");
+    let rows = page["transactions"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{page}");
+    assert_eq!(suggested(&rows[0]), nearest, "{page}");
+
+    // Find other match: every entry the row could be, of any date.
+    let candidates = "query($row: String!, $from: Date, $to: Date, $search: String, \
+        $first: Int = 50, $offset: Int = 0) { bankMatchCandidates(transactionId: $row, from: $from, \
+        to: $to, search: $search, first: $first, offset: $offset) \
+        { total candidates { txid line postings { account } } } }";
+    let found = async |key: &str, row: &Value, narrowed: Value| {
+        let mut sent = narrowed;
+        sent["row"] = row.clone();
+        send_as(&node, key, candidates, sent).await
+    };
+    let listed = async |row: &Value, narrowed: Value| -> (Value, Vec<Value>) {
+        let body = found(OPERATOR, row, narrowed).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let page = &body["data"]["bankMatchCandidates"];
+        let entries = page["candidates"].as_array().expect("a list");
+        let entries = entries.iter().map(|entry| entry["txid"].clone());
+        (page["total"].clone(), entries.collect())
+    };
+    let (rent_row, other_row) = (
+        first["transactionId"].clone(),
+        second["transactionId"].clone(),
+    );
+    let every = vec![
+        one_after.clone(),
+        four_before.clone(),
+        four_after.clone(),
+        seven_after.clone(),
+        far.clone(),
+    ];
+    assert_eq!(listed(&rent_row, json!({})).await, (json!(5), every));
+    let page = listed(&rent_row, json!({ "first": 2, "offset": 1 })).await;
+    assert_eq!(
+        page,
+        (json!(5), vec![four_before.clone(), four_after.clone()])
+    );
+    let words = listed(&rent_row, json!({ "search": "CHEQUE" })).await;
+    assert_eq!(
+        words,
+        (json!(2), vec![one_after.clone(), four_before.clone()])
+    );
+    let payee = listed(&rent_row, json!({ "search": " estate " })).await;
+    assert_eq!(payee, (json!(2), vec![four_after.clone(), far.clone()]));
+    let dated = json!({ "from": "2026-03-05", "to": "2026-03-08" });
+    let dated = listed(&rent_row, dated).await;
+    assert_eq!(
+        dated,
+        (json!(2), vec![four_after.clone(), seven_after.clone()])
+    );
+    let paper_row = of(&inbox("").await, "STATIONER")["transactionId"].clone();
+    assert_eq!(
+        listed(&paper_row, json!({})).await,
+        (json!(1), vec![stationer])
+    );
+    assert_eq!(listed(&zero_row, json!({})).await, (json!(1), vec![waived]));
+    let body = found(OPERATOR, &paper_row, json!({})).await;
+    let lines = &body["data"]["bankMatchCandidates"]["candidates"][0]["postings"];
+    let both = json!([{ "account": "Expenses:Office" }, { "account": BANK }]);
+    assert_eq!(lines, &both, "{body}");
+    // Not for a read key, nor for a row that doesn't wait.
+    let body = found(&reader, &rent_row, json!({})).await;
+    assert!(
+        body["data"].is_null() && body["errors"].is_array(),
+        "{body}"
+    );
+    let body = found(OPERATOR, &json!("nothing"), json!({})).await;
+    assert_eq!(
+        body["errors"][0]["extensions"]["code"], "NOT_IN_INBOX",
+        "{body}"
+    );
+
+    // What is suggested is what a match takes, on the line it says. Its line
+    // has a row from then on: the entry is the other row's no more.
+    let items = json!({ "items": [{ "transactionId": other_row, "txid": one_after }] });
+    let body = send_as(&node, OPERATOR, MATCH, items).await;
+    let made = body["data"]["matchBankTransactions"][0].clone();
+    assert_eq!(made["ok"], true, "{body}");
+    let lines = "query($txid: TxId!) { transaction(txid: $txid) { postings { bankLine } } }";
+    let body = send_as(&node, OPERATOR, lines, json!({ "txid": made["txid"] })).await;
+    let lines = &body["data"]["transaction"]["postings"];
+    assert_eq!(lines[1]["bankLine"], true, "{body}");
+    let page = inbox("(suggested: true)").await;
+    assert_eq!(page["total"], 2, "{page}");
+    let left = vec![four_before.clone(), four_after.clone(), seven_after.clone()];
+    assert_eq!(suggested(&of(&page, "CHECK 101")), left, "{page}");
+    let (total, entries) = listed(&rent_row, json!({})).await;
+    assert_eq!((total, entries.len()), (json!(4), 4));
+    let body = found(OPERATOR, &other_row, json!({})).await;
+    assert_eq!(
+        body["errors"][0]["extensions"]["code"], "NOT_IN_INBOX",
+        "{body}"
+    );
+    // Nor for a row among the ignored.
+    let ignore = "mutation($row: String!) { ignoreBankTransactions(items: \
+        [{ transactionId: $row }]) { ok } }";
+    let body = send_as(&node, OPERATOR, ignore, json!({ "row": paper_row })).await;
+    assert_eq!(
+        body["data"]["ignoreBankTransactions"][0]["ok"], true,
+        "{body}"
+    );
+    let body = found(OPERATOR, &paper_row, json!({})).await;
+    assert_eq!(
+        body["errors"][0]["extensions"]["code"], "NOT_IN_INBOX",
+        "{body}"
+    );
+}

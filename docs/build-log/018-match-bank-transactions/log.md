@@ -266,4 +266,78 @@
   `bankOutcome`, so there is nothing to list beside.
 - **Also in this commit:** in 011's log and the index, the commit of its
   unit 29.
+- **Commit:** f38493f (on 3f34904)
+
+## 2026-12-22 — Unit 4: suggestions
+
+- **What changed:** Pending says which entries a waiting row may be, and
+  a search finds the others (`plan.md`, *Unit 4, as built*).
+  `InboxEntry.suggestedMatches`: up to three entries the row could be
+  matched to, dated within ten days of it, the nearest first.
+  `bankInbox(suggested: true)`: the rows that have one, with their total.
+  `bankMatchCandidates(transactionId, from, to, search, first, offset)`:
+  every entry the row could be matched to, of any date, with a write key.
+  Files: `crates/ledger/src/corrections.rs` (`matching_line`, the rule the
+  match had inline, which `correcting.rs` now calls);
+  `crates/gl-node/src/graphql/match_candidates.rs` (new: `suggested`,
+  `candidates`), `bank_inbox.rs` (the field, the filter),
+  `bank_matching.rs` (`MatchCandidate`, `bank_match_candidates`),
+  `query.rs`, `access_control.rs`; README, CHANGELOG, the schema, Insomnia.
+- **As built:**
+  - One rule says a row can be matched to an entry, and the match and the
+    suggestions both read it: what is suggested is what a match takes.
+  - The books are read once for a page's suggestions, the entries dated
+    within the days its rows span and ten either side; with `suggested`,
+    once for every row asked for. What the filter keeps and what is shown
+    come from the same read.
+  - Of two entries as many days from the row, the earlier comes first. An
+    entry with two lines alike is offered once, on the first free one.
+- **Gate:** passed, 2,064 tests, on the second run. The first failed one
+  test, `a_small_answer_and_health_stay_plain`, and by this unit: it asked
+  for the operator's `allowedFields` as an answer under 1 KiB, which the
+  new field took past 1 KiB, where an answer is compressed. The node did
+  as it should; the test now asks for sixteen small answers, a size that
+  doesn't grow with the API. The upgrade rehearsal from 0.10.0
+  (`shipped_binary`, `an_upgrade`) passed.
+
+- **Revert checks:** 48 of 48 bite. `match_bank.json`: MB-R52 to MB-R67, this
+  unit's sixteen, and MB-R1 to MB-R17, the rule and the match, whose code
+  this unit moved or runs under (MB-R1 and MB-R2 anchored again in
+  `matching_line`, MB-R2 run by this unit's test too; MB-R17 anchored
+  again). Anchored again where a line they name moved, and biting: IM-R84
+  (`imports.json`), WU-R134 (`web_ui_api.json`), BI-R8
+  (`bank_inbox.json`), CO-R97 (`corrections.json`). Run again because the
+  inbox's read changed under them, and biting: the possible-duplicate
+  checks IM-R116, R117, R121, R122 and R124 to R128, R130. WU-R114, which
+  the mended test holds, bites.
+
+- **Review:** an independent read found the rule moved into the ledger
+  exactly as the match had it, the totals right for every filter, no key
+  below a write key reaching any of it, and nothing that breaks. It
+  found, and these are mended:
+  - *An entry shown as it was.* With `suggested` and `suggestedMatches`
+    both asked for, the books were read twice, and an entry changed in
+    between was shown by a version no longer current. One read now.
+    Mending it, the read was at first still held when the books were read
+    again for `possibleDuplicate`, which a waiting writer would have
+    stopped; the compiler's lint refused the line, and the read is let go
+    by name.
+  - Tests there weren't: the tenth day and the eleventh, a later row's
+    days (MB-R63, MB-R64), an entry with two lines alike (MB-R65), a
+    candidate's and a suggestion's lines (MB-R66, MB-R67), a row of an
+    account not mapped, an ignored row.
+  - Words: the README and the plan said the suggestions are worked out
+    for the page, which isn't so with `suggested`.
+  No second read was made of these.
+- **Known and left:**
+  - A row still waiting whose link an entry already has (its leaving the
+    inbox failed to be written) is suggested entries, and a match then
+    answers `ALREADY_BOOKED` and takes it out.
+  - The cost of a page on large books is measured in unit 5.
+  - What units 2 and 3 left.
+- **Departures from the plan:** a suggestion is a `MatchCandidate`, not a
+  `Transaction`, which the plan and the UI session had: with a
+  `Transaction` `bankInbox` would offer 71 fields, over the 63 a heavy
+  field's weight covers (`everything_a_field_offers_fits_its_weight`).
+  The type has what the UI session said Pending shows, and `line`.
 - **Commit:**

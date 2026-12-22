@@ -210,6 +210,28 @@ pub fn bank_lines(entry: &Transaction) -> Vec<BankLine<'_>> {
         .collect()
 }
 
+/// The line of `entry` a bank row of `account` and `amount` can be matched
+/// to (018): the first on that account, of that amount and currency, that
+/// isn't a bank row's already. None on a voided entry, whose lines are at
+/// zero for good.
+///
+/// The one rule for "the row can be matched to this entry": the match
+/// itself, and the entries the bank inbox suggests for a row, both read it.
+pub fn matching_line(entry: &Transaction, account: &str, amount: &Amount) -> Option<usize> {
+    if is_voided(entry) {
+        return None;
+    }
+    let taken = bank_lines(entry);
+    let taken = |place: usize| taken.iter().any(|line| line.place == place);
+    let fits = |(place, line): (usize, &Posting)| {
+        let same = line.amount.as_ref().is_some_and(|of_the_line| {
+            of_the_line.number == amount.number && of_the_line.currency == amount.currency
+        });
+        (same && line.account == account && !taken(place)).then_some(place)
+    };
+    entry.postings.iter().enumerate().find_map(fits)
+}
+
 /// What the bank said of a row, as the books keep it (018).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BankRow<'a> {

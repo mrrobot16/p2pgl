@@ -1136,8 +1136,8 @@
   },
   "IM-R84-a-statements-uploads-read-with-a-read-key": {
     "file": "crates/gl-node/src/access_control.rs",
-    "old": "    &[\"bankInbox\", \"ignoredBankTransactions\", \"statementUploads\"];",
-    "new": "    &[\"bankInbox\", \"ignoredBankTransactions\"];",
+    "old": "    \"statementUploads\",\n    \"bankMatchCandidates\",",
+    "new": "    \"bankMatchCandidates\",",
     "runs": [
       [
         "-p",

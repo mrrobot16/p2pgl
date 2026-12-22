@@ -98,9 +98,14 @@ pub const ADMIN_FIELDS: &[&str] = &[
 /// inbox (build-log 008) holds bank transactions not yet booked, which only
 /// a bookkeeper — who can book them — may see; the ones ignored (011, the
 /// UI's item 1), which a bookkeeper may put back; and the statements
-/// uploaded (017 unit 5a), whose rows are in that inbox.
-pub const WRITE_QUERY_FIELDS: &[&str] =
-    &["bankInbox", "ignoredBankTransactions", "statementUploads"];
+/// uploaded (017 unit 5a), whose rows are in that inbox; and the entries one
+/// of its rows could be matched to (018 unit 4), asked for by the row.
+pub const WRITE_QUERY_FIELDS: &[&str] = &[
+    "bankInbox",
+    "ignoredBankTransactions",
+    "statementUploads",
+    "bankMatchCandidates",
+];
 
 /// The schema extension that enforces [`Role`]s; see the module doc.
 pub struct AccessControl;

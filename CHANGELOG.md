@@ -18,6 +18,14 @@ break compatibility.
 
 ### Added
 
+- **Which entries a bank row may be** (018 unit 4): `InboxEntry
+  .suggestedMatches`, up to three entries a waiting row could be matched
+  to, dated within ten days of it, the nearest first, worked out only
+  when selected; `bankInbox(suggested: true)`, the rows that have one,
+  with their total; and `bankMatchCandidates(transactionId, from, to,
+  search, first, offset)`, every entry the row could be matched to, of any
+  date, with a write key. Each is a `MatchCandidate` (`txid date payee
+  narration postings line`). README, *Matching a bank row to an entry*.
 - **A transfer matched to both its accounts' rows** (018 unit 3): an entry
   between two bank accounts takes the row each bank shows, each on its own
   line, in one call or two; so does an entry booked from one of them. A

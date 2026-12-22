@@ -16,9 +16,10 @@ use ledger::corrections::{bank_lines, BANK_LINK_PREFIX, STATEMENT_LINK_PREFIX};
 use ledger::model::Amount as LedgerAmount;
 use ledger::service::MatchedRow;
 
-use super::bank_inbox::{mapped_accounts, none_waits, too_many, BankBooking};
-use super::plaid::{failed, held_by_link, held_imports, ledger, HeldImport};
-use super::scalars::TransactionIdentifier;
+use super::bank_inbox::{mapped_accounts, none_waits, too_many, waiting_row, BankBooking};
+use super::match_candidates::{Candidate, Narrowed};
+use super::plaid::{failed, held_by_link, held_imports, ledger, refused, HeldImport};
+use super::scalars::{DateScalar, TransactionIdentifier};
 use super::statements::open_statements;
 use super::SharedLedger;
 use crate::bank_inbox::BankInbox;
@@ -435,4 +436,117 @@ pub(super) async fn unmatch_bank_transactions(
         "matches taken off entries in the books"
     );
     Ok(answers)
+}
+
+/// An entry a row of the bank inbox can be matched to (018 unit 4): what a
+/// person needs to tell it is the row's payment. Its other fields are
+/// `transaction(txid:)`'s.
+#[derive(SimpleObject, Debug, Clone)]
+pub struct MatchCandidate {
+    /// The entry's current version: what `matchBankTransactions` takes with
+    /// the row.
+    #[graphql(name = "txid")]
+    pub entry_identifier: TransactionIdentifier,
+    pub date: DateScalar,
+    pub payee: Option<String>,
+    pub narration: Option<String>,
+    /// Its lines, as `Transaction.postings` gives them.
+    pub postings: Vec<super::types::Posting>,
+    /// Which of `postings` the row would be, counted from 0: the first on
+    /// the row's ledger account, of its amount and currency, that no bank
+    /// row is on yet. The others are the entry's other side.
+    pub line: usize,
+}
+
+/// `candidates` as the API shows them, with their lines if `with_postings`.
+/// One the books no longer have is left out.
+pub(super) fn shown(
+    read_model: &ledger::read_model::ReadModel,
+    candidates: &[Candidate],
+    with_postings: bool,
+) -> Vec<MatchCandidate> {
+    let shown = candidates.iter().filter_map(|candidate| {
+        let entry = &read_model.transaction(&candidate.identifier)?.transaction;
+        let postings = if with_postings {
+            super::query::postings_to_graphql(entry)
+        } else {
+            Vec::new()
+        };
+        Some(MatchCandidate {
+            entry_identifier: TransactionIdentifier(candidate.identifier.clone()),
+            date: DateScalar(entry.date),
+            payee: entry.payee.clone(),
+            narration: entry.narration.clone(),
+            postings,
+            line: candidate.place,
+        })
+    });
+    shown.collect()
+}
+
+/// A page of the entries a row could be matched to (018 unit 4).
+#[derive(SimpleObject, Debug, Clone)]
+pub struct BankMatchCandidates {
+    /// How many entries the row could be matched to, of those asked for.
+    pub total: usize,
+    /// The nearest to the row's date first.
+    pub candidates: Vec<MatchCandidate>,
+}
+
+/// The most entries one `bankMatchCandidates` returns.
+const MAXIMUM_CANDIDATES: usize = 1000;
+
+/// The entries the row `identifier` could be matched to that `narrowed`
+/// keeps, `page.0` of them from `page.1` (018 unit 4). The row is a bank
+/// feed's, or else a statement's.
+pub(super) async fn bank_match_candidates(
+    context: &Context<'_>,
+    identifier: &str,
+    narrowed: &Narrowed<'_>,
+    page: (usize, usize),
+) -> Result<BankMatchCandidates> {
+    let ledger = ledger(context)?;
+    let mut row = None;
+    if let Some(plaid) = context.data_opt::<Arc<crate::plaid::PlaidService>>() {
+        let mut open = plaid.open_inbox().await.map_err(failed)?;
+        super::bank_returns::put_back_into(plaid, ledger, &mut open.inbox).await;
+        if let Some(waiting) = open.inbox.contents().waiting.get(identifier) {
+            let connections = plaid.connections().await.map_err(failed)?;
+            let mapped = mapped_accounts(&connections);
+            let bank_account = (
+                waiting.item_identifier.as_str(),
+                waiting.account_identifier.as_str(),
+            );
+            let Some(account) = mapped.get(&bank_account) else {
+                let message =
+                    "its bank account is not mapped to a ledger account now (mapBankAccount)";
+                return Err(refused("ACCOUNT_NOT_MAPPED", message.to_owned()));
+            };
+            row = Some(waiting_row(waiting, account, false));
+        }
+    }
+    if row.is_none() {
+        let open = open_statements(context).await?;
+        let waiting = open.inbox.contents().waiting.get(identifier);
+        row = waiting.and_then(|waiting| {
+            let account = waiting.ledger_account.as_deref()?;
+            Some(waiting_row(waiting, account, true))
+        });
+    }
+    let Some(row) = row else {
+        let message = "no such transaction waits in the bank inbox";
+        return Err(refused("NOT_IN_INBOX", message.to_owned()));
+    };
+    let with_postings = context.look_ahead().field("candidates").field("postings");
+    let service = ledger.read().await;
+    let read_model = service.read_model();
+    let found = super::match_candidates::candidates(read_model, &row, narrowed);
+    let total = found.len();
+    let (first, offset) = page;
+    let found = found.into_iter().skip(offset);
+    let found: Vec<Candidate> = found.take(first.min(MAXIMUM_CANDIDATES)).collect();
+    Ok(BankMatchCandidates {
+        total,
+        candidates: shown(read_model, &found, with_postings.exists()),
+    })
 }

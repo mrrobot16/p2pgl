@@ -28,6 +28,7 @@ pub mod grouped_report;
 mod import_tests;
 pub mod imports;
 pub mod inputs;
+mod match_candidates;
 pub mod me;
 pub mod mutation;
 pub mod plaid;

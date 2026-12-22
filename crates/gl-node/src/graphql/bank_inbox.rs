@@ -73,6 +73,16 @@ pub struct InboxEntry {
     /// ignored. Worked out when the inbox is read, only for a request that
     /// asks.
     pub possible_duplicate: Option<PossibleDuplicate>,
+    /// The entries in the books it may be (018 unit 4), for a row waiting
+    /// in `bankInbox`: up to three that `matchBankTransactions` would take
+    /// with it, each with a line on the row's ledger account, of its amount
+    /// and currency, that no bank row is on yet, dated within ten days of
+    /// the row, the nearest first. Never a voided entry. None for a row at
+    /// zero, one whose bank account isn't mapped, and a row among the
+    /// ignored. An entry `possibleDuplicate` names may be among them: typed
+    /// by hand, it is both. Worked out when the inbox is read, only for a
+    /// request that asks.
+    pub suggested_matches: Vec<super::bank_matching::MatchCandidate>,
     /// The bank it is from: `connectedBanks { itemId }`. Null for a row
     /// that came from no bank connection (017 unit 4).
     #[graphql(name = "itemId")]
@@ -127,7 +137,8 @@ pub struct PossibleDuplicate {
 /// A page of the inbox.
 #[derive(SimpleObject, Debug, Clone)]
 pub struct BankInboxPage {
-    /// How many transactions wait (of this bank and account, when asked for).
+    /// How many transactions wait (of this bank and account, when asked
+    /// for; with `suggested`, of those with a suggested match).
     pub total: usize,
     /// Oldest first, then by Plaid's id.
     pub transactions: Vec<InboxEntry>,
@@ -494,16 +505,21 @@ fn stopped(
 /// bank, and of bank account `account_id` when given (011 unit 2d) — oldest
 /// first, `first` of them (at most [`MAXIMUM_PAGE`]) from `offset`; and how
 /// many wait in each account of the bank (or of every bank), whatever
-/// `account_id`, from the same read of the inbox.
+/// `account_id`, from the same read of the inbox. With `suggested` (018
+/// unit 4), only the rows that have a suggested match.
 pub(super) async fn bank_inbox(
     context: &Context<'_>,
-    item_identifier: Option<String>,
-    account_identifier: Option<String>,
-    ledger_account: Option<String>,
-    source: Option<InboxSource>,
+    asked: InboxAsked,
     first: usize,
     offset: usize,
 ) -> Result<BankInboxPage> {
+    let InboxAsked {
+        item_identifier,
+        account_identifier,
+        ledger_account,
+        source,
+        suggested,
+    } = asked;
     // A server without the company's bank connections has no bank feed's
     // row (017 unit 4): none of them, not a refusal.
     let plaid = context.data_opt::<Arc<crate::plaid::PlaidService>>();
@@ -519,12 +535,17 @@ pub(super) async fn bank_inbox(
         .field("transactions")
         .field("possibleDuplicate")
         .exists();
+    // 018 unit 4: so are the entries each row could be matched to; with
+    // `suggested`, for every row asked for, not the page's alone.
+    let matches = selected.field("transactions").field("suggestedMatches");
+    let with_matches = matches.exists();
+    let with_rows = with_duplicates || with_matches || suggested;
     let mut known: Vec<Waiting> = Vec::new();
     let mut remembered: std::collections::HashSet<String> = std::collections::HashSet::new();
     let feed = if let Some(plaid) = plaid {
         let mut open = plaid.open_inbox().await.map_err(failed)?;
         super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;
-        if with_duplicates {
+        if with_rows {
             for row in open.inbox.contents().waiting.values() {
                 let bank_account = (
                     row.item_identifier.as_str(),
@@ -608,7 +629,7 @@ pub(super) async fn bank_inbox(
             let Some(of) = row.ledger_account.as_deref() else {
                 continue;
             };
-            if with_duplicates {
+            if with_rows {
                 known.push(waiting_row(row, of, true));
             }
             if !listed {
@@ -651,9 +672,44 @@ pub(super) async fn bank_inbox(
     } else {
         0
     };
+    // 018 unit 4: the entries each row could be matched to, from one state
+    // of the books: what `suggested` keeps and what is shown are the same
+    // read, so no entry changed in between is shown as it was.
+    let held = if suggested || with_matches {
+        Some(ledger(context)?.read().await)
+    } else {
+        None
+    };
+    let books = held.as_ref().map(|service| service.read_model());
+    // Only the rows with a suggested match, of every row asked for.
+    let mut suggestions = HashMap::new();
+    if let (Some(read_model), true) = (books, suggested) {
+        let rows = rows_of(&known, waiting.iter());
+        suggestions = super::match_candidates::suggested(read_model, &rows);
+        waiting.retain(|row| suggestions.contains_key(&row.transaction_identifier));
+    }
     let total = waiting.len();
     let page = waiting.into_iter().skip(offset);
     let page: Vec<InboxTransaction> = page.take(first.min(MAXIMUM_PAGE)).collect();
+    let mut suggested_matches = HashMap::new();
+    if let (Some(read_model), true) = (books, with_matches) {
+        if !suggested {
+            let rows = rows_of(&known, page.iter());
+            suggestions = super::match_candidates::suggested(read_model, &rows);
+        }
+        // An entry's lines are the bulk of it: only when selected.
+        let with_postings = matches.field("postings").exists();
+        for row in &page {
+            let identifier = &row.transaction_identifier;
+            if let Some(found) = suggestions.remove(identifier) {
+                let shown = super::bank_matching::shown(read_model, &found, with_postings);
+                suggested_matches.insert(identifier.clone(), shown);
+            }
+        }
+    }
+    // Let go before the books are read again below: a writer waiting between
+    // two reads of one request would stop both.
+    drop(held);
     let mut looks = if with_duplicates {
         let on_page: std::collections::HashSet<&str> = page
             .iter()
@@ -674,6 +730,8 @@ pub(super) async fn bank_inbox(
             entry_identifier: looks.entry.map(TransactionIdentifier),
             transaction_identifier: looks.row,
         });
+        let matches = suggested_matches.remove(&entry.transaction_identifier);
+        entry.suggested_matches = matches.unwrap_or_default();
         entry
     });
     let transactions = transactions.collect();
@@ -685,8 +743,38 @@ pub(super) async fn bank_inbox(
     })
 }
 
-/// `row`, of `ledger_account`, as the duplicate rule takes one (017 unit 5c).
-fn waiting_row(row: &InboxTransaction, ledger_account: &str, statement: bool) -> Waiting {
+/// What narrows a `bankInbox`.
+#[derive(Debug, Clone, Default)]
+pub(super) struct InboxAsked {
+    pub item_identifier: Option<String>,
+    pub account_identifier: Option<String>,
+    pub ledger_account: Option<String>,
+    pub source: Option<InboxSource>,
+    /// Only the rows with a suggested match (018 unit 4).
+    pub suggested: bool,
+}
+
+/// Those of `known` that are among `rows`: a row of no ledger account is
+/// not among `known`, and is compared with nothing.
+fn rows_of<'a>(
+    known: &[Waiting],
+    rows: impl Iterator<Item = &'a InboxTransaction>,
+) -> Vec<Waiting> {
+    let rows: std::collections::HashSet<&str> = rows
+        .map(|row| row.transaction_identifier.as_str())
+        .collect();
+    let known = known.iter();
+    let known = known.filter(|row| rows.contains(row.identifier.as_str()));
+    known.cloned().collect()
+}
+
+/// `row`, of `ledger_account`, as the duplicate rule and the suggested
+/// matches take one (017 unit 5c, 018 unit 4).
+pub(super) fn waiting_row(
+    row: &InboxTransaction,
+    ledger_account: &str,
+    statement: bool,
+) -> Waiting {
     Waiting {
         identifier: row.transaction_identifier.clone(),
         statement,
@@ -708,6 +796,7 @@ fn inbox_entry(
     if transaction.ledger_account.is_some() {
         return InboxEntry {
             possible_duplicate: None,
+            suggested_matches: Vec::new(),
             source: InboxSource::File,
             upload_identifier: transaction.upload,
             institution_name: None,
@@ -738,6 +827,7 @@ fn inbox_entry(
     });
     InboxEntry {
         possible_duplicate: None,
+        suggested_matches: Vec::new(),
         source: InboxSource::Feed,
         upload_identifier: None,
         institution_name: bank.and_then(|bank| bank.institution_name.clone()),

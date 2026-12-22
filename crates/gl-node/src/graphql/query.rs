@@ -844,9 +844,12 @@ impl QueryRoot {
     /// many wait in each account (`waitingByAccount`), whatever `accountId`,
     /// `ledgerAccount` and `source`. With `source` (017 unit 5b), only a
     /// bank feed's rows (`FEED`) or only the statements' (`FILE`): with
-    /// `ledgerAccount`, the page of an account's statements alone. No bank
-    /// feed's row on a server that doesn't hold the company's bank
-    /// connections (`me.bankFeed`). A write key.
+    /// `ledgerAccount`, the page of an account's statements alone. With
+    /// `suggested` (018 unit 4), only the rows that have a suggested match
+    /// (`suggestedMatches`), and `total` counts those; `waitingByAccount`
+    /// counts every row all the same. No bank feed's row on a server that
+    /// doesn't hold the company's bank connections (`me.bankFeed`). A write
+    /// key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     #[allow(clippy::too_many_arguments)]
     async fn bank_inbox(
@@ -856,17 +859,54 @@ impl QueryRoot {
         #[graphql(name = "accountId")] account_identifier: Option<String>,
         ledger_account: Option<String>,
         source: Option<super::statements::InboxSource>,
+        #[graphql(default)] suggested: bool,
         #[graphql(default = 200)] first: u32,
         #[graphql(default = 0)] offset: u32,
     ) -> async_graphql::Result<super::bank_inbox::BankInboxPage> {
-        super::bank_inbox::bank_inbox(
-            context,
+        let asked = super::bank_inbox::InboxAsked {
             item_identifier,
             account_identifier,
             ledger_account,
             source,
-            first as usize,
-            offset as usize,
+            suggested,
+        };
+        super::bank_inbox::bank_inbox(context, asked, first as usize, offset as usize).await
+    }
+
+    /// Every entry in the books the row `transactionId` of the bank inbox
+    /// could be matched to (018 unit 4), for a person who looks for one
+    /// `suggestedMatches` didn't offer: of any date, or dated `from` to
+    /// `to` (each included), and with `search`, those whose payee or
+    /// narration holds it, whatever the case. Each is an entry
+    /// `matchBankTransactions` would take with the row. The nearest to the
+    /// row's date first, then in the journal's order; `first` of them (at
+    /// most 1000) from `offset`, with how many there are. Refused:
+    /// `NOT_IN_INBOX` (no such row waits here: booked, matched or ignored
+    /// since, or another server's), `ACCOUNT_NOT_MAPPED` (a bank feed's row
+    /// whose bank account is mapped to no ledger account now). A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    #[allow(clippy::too_many_arguments)]
+    async fn bank_match_candidates(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "transactionId")] transaction_identifier: String,
+        from: Option<DateScalar>,
+        to: Option<DateScalar>,
+        search: Option<String>,
+        #[graphql(default = 50)] first: u32,
+        #[graphql(default = 0)] offset: u32,
+    ) -> async_graphql::Result<super::bank_matching::BankMatchCandidates> {
+        let narrowed = super::match_candidates::Narrowed {
+            from: from.map(|date| date.0),
+            to: to.map(|date| date.0),
+            search: search.as_deref(),
+        };
+        let page = (first as usize, offset as usize);
+        super::bank_matching::bank_match_candidates(
+            context,
+            &transaction_identifier,
+            &narrowed,
+            page,
         )
         .await
     }

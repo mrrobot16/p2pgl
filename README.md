@@ -2456,6 +2456,52 @@ mutation {
   without it: with no bank link, as an entry of its own. The books then
   show both, and the one too many is deleted.
 
+**Which entry a row may be** (018 unit 4). The inbox says, for each row
+waiting, the entries it could be matched to, and a search finds the others:
+
+```graphql
+{
+  bankInbox(suggested: true) {
+    total
+    transactions {
+      transactionId date amount { number currency }
+      suggestedMatches { txid date payee narration line postings { account amount { number currency } } }
+    }
+  }
+  bankMatchCandidates(transactionId: "…", from: "2026-01-01", to: "2026-03-31", search: "landlord", first: 50) {
+    total
+    candidates { txid date payee narration line }
+  }
+}
+```
+
+- **`suggestedMatches`** on a row of `bankInbox`: up to three entries
+  `matchBankTransactions` would take with the row, dated within ten days of
+  it, the nearest first and, of two as near, the earlier. Each has a line
+  on the row's ledger account, of its amount and currency, that no bank
+  row is on yet, and isn't voided. A row at zero, and a bank feed's row
+  whose account isn't mapped, is suggested nothing. Worked out when the
+  inbox is read, only for a request that selects it, from one read of the
+  books: for the page's rows, or with `suggested`, for every row asked
+  for.
+- **A suggestion is a `MatchCandidate`:** the entry's `txid` (its current
+  version, to send with the row), `date`, `payee`, `narration`, its
+  `postings`, and `line`, which of them the row would be, counted from 0.
+  The entry's other fields are `transaction(txid:)`'s.
+- **`bankInbox(suggested: true)`** gives only the rows with a suggestion,
+  and `total` counts them, whatever the page; `waitingByAccount` counts
+  every row all the same.
+- **`bankMatchCandidates(transactionId:)`** lists every entry the row
+  could be matched to, of any date, the nearest to the row's date first,
+  with `total`: dated `from` to `to` (each included) when given, and with
+  `search`, those whose payee or narration holds it, whatever the case;
+  `first` of them (50 unless said, at most 1000) from `offset`. Refused:
+  `NOT_IN_INBOX` (no such row waits on this server), `ACCOUNT_NOT_MAPPED`.
+  A write key.
+- **`possibleDuplicate` stays what it was.** An entry typed by hand on the
+  row's date is both: what the row looks like, and what it may be matched
+  to. An entry whose line has a row already is only the first.
+
 #### Importing transactions
 
 An admin maps each bank account to an account the ledger has opened, then

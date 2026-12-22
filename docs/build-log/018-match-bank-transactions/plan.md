@@ -34,8 +34,10 @@ refusal, what goes back to Pending, and the possible-duplicate mark.
 - `unmatchBankTransactions(items: [{ txid, transactionId }])`, write key,
   on any server: `{ txid ok currentTxid code bankOutcome }`. `NOT_MATCHED`
   where the row is what the entry was booked from, or isn't on it.
-- `InboxEntry.suggestedMatches`: up to three entries, each a `Transaction`,
-  nearest date first, worked out with the page as `possibleDuplicate` is,
+- `InboxEntry.suggestedMatches`: up to three entries, each a
+  `MatchCandidate` (unit 4 as built; planned as a `Transaction`),
+  nearest date first, worked out with the page as `possibleDuplicate` is
+  (with `suggested`, for every row asked for),
   only when asked for. Only entries the row can be matched to: never one
   whose line already holds a row, which stays `possibleDuplicate`'s case.
   `bankInbox(suggested: true)` gives the rows that have one, with their
@@ -156,6 +158,27 @@ delete, a lost match), a booked entry answering differently than in
   matched to it waits by itself.
 - **The possible-duplicate mark** reads the one rule: a line a row was
   matched to, wherever it is, is that kind's bank line.
+
+## Unit 4, as built (2026-12-22)
+- **A suggestion is a `MatchCandidate`, not a `Transaction`:** `txid date
+  payee narration postings line`. A `Transaction` offers 42 fields, and
+  `bankInbox` 28 without it: with it, 71, over the 63 a heavy field's
+  weight covers. This type has what the UI session said Pending shows (the
+  date, the words, the lines with their keys), and brings `bankInbox` to
+  50. `line` says which line the row would be, so a client needn't work
+  the rule out again. `bankMatchCandidates` answers the same type.
+- **One rule for "the row can be matched to this entry":**
+  `ledger::corrections::matching_line`, which the match itself reads. So
+  what is suggested is what a match takes.
+- **Nearest first, then the journal's order:** of two entries as many days
+  from the row, the earlier comes first.
+- **A row at zero is suggested nothing,** as it looks like nothing
+  (`possibleDuplicate`); its search still lists what it could be matched
+  to, never a voided entry.
+- **`bankMatchCandidates` refuses** a row that doesn't wait on this server
+  (`NOT_IN_INBOX`) and a bank feed's row of an account not mapped
+  (`ACCOUNT_NOT_MAPPED`), as a match does; `first` is 50 unless said, at
+  most 1000.
 
 ## Decided for unit 2 (maintainer, 2026-12-21)
 - **A deleted matched entry's row, booked from Pending, is a new entry.**
