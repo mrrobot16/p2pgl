@@ -48,7 +48,8 @@ compatibility, and the CHANGELOG's *Breaking* section says how.
   rollback procedure of `docs/OPERATIONS.md` from the previous release's
   binary to this one, and another puts a server on the previous release
   between two on this one, which must keep a record of cleared marks it
-  doesn't read and pass it on (019).
+  doesn't read and pass it on (019), and a reconciliation's record
+  likewise (020).
 - None of them runs nodes on separate machines. Behaviour across a real
   network (NAT, relays, latency, partitions) is checked by the deployment's own
   rehearsal, not by a release.

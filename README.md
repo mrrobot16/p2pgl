@@ -2678,8 +2678,8 @@ mutation {
 - **`beginningBalanceOff`** is the beginning less the last statement's
   ending balance. It is zero unless a reconciled line was changed, voided
   or deleted since; or two servers finished statements of the account
-  while apart, so that its reconciled lines come to neither's ending
-  balance; or a reconciliation's records are still on their way to this
+  while apart that don't take the same lines; or a reconciliation's
+  records are still on their way to this
   server; or a reconciliation typed into the `.bean` names lines that
   don't come to its balance. It is a warning, not a bar: a statement adds
   up whenever `difference` is zero, as it does once a line deleted by
@@ -2754,10 +2754,16 @@ mutation {
   `RECONCILED` off, so one made on a server that hadn't heard of the
   reconciliation changes nothing that shows. Of two reconciliations of
   one account made while servers were apart, both stand, and a line both
-  name is reconciled once. The parts of a large reconciliation travel as
-  records do, one by one: a server that holds some of them has those
-  lines reconciled until the rest arrive. A server still on 0.11.0 keeps
-  the records and shows no status (OPERATIONS, *To 0.12.0*).
+  name is reconciled once. When the two don't take the same lines, the
+  account's reconciled lines may then come to neither statement's ending
+  balance, and every server says by how much (`beginningBalanceOff`). A
+  reconciliation made on one server while another rewords one of its
+  entries stands on the reworded entry; with the line's amount changed
+  afterwards, the line is no longer reconciled on any server. The parts of a large reconciliation travel as records
+  do, one by one: a server that holds some of them has those lines
+  reconciled until the rest arrive. A server still on 0.11.0 keeps the
+  records, passes them on to the company's other servers, and shows no
+  status (OPERATIONS, *To 0.12.0*).
 - **A record typed into the `.bean`** by the operator is taken when the
   node starts, as a mark typed there is. It is held to two of the call's
   limits: a line it names on an income or an expense account stays as it

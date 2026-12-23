@@ -136,4 +136,67 @@
   - Every account's last statement in one call waits for the next entry,
     with history.
 - **Departures from the plan:** none.
+- **Commit:** 492c600 (on ee2dfcb)
+
+## 2026-12-23 — Unit 3: between servers, the previous release, measured
+
+- **What changed:** no product code. Reconciliations are shown between
+  three servers on the shipped binary and with a server on 0.11.0 between
+  two on this release, and measured on large books (`plan.md`, *Unit 3,
+  as built*). Files: `crates/gl-node/tests/shipped_binary.rs`
+  (`reconciliations_are_the_companys_on_every_server`,
+  `the_previous_release_keeps_reconciliations_and_passes_them_on`,
+  `reconcile_account`, `with_status`); `xtask/src/measure_imports.rs`
+  (`--reconcile`, `measure_reconciled`) and `main.rs`;
+  `scripts/revert_specs/reconciliation.json` (RC-R47); README (*Between
+  servers*), CHANGELOG, OPERATIONS (*To 0.12.0*, *Sizing*), RELEASE,
+  CLAUDE.md.
+- **Gate:** passed, 2,094 tests, on the code as fixed after the review.
+- **Revert checks:** 1 of 1 bites (RC-R47: a peer's reconciliation not
+  taken into what a server reads; the statement finished on A never shows
+  on B). Every anchor occurs once (1,388 checks in 26 files).
+- **With 0.11.0's binary:** the upgrade rehearsal, the mixed-version test
+  of marks and the new one of reconciliations all pass: the server on
+  0.11.0 keeps the records, and the third server, with only that one to
+  hear from, shows the lines as reconciled.
+- **Measured** (`cargo xtask measure-imports --entries 0 --existing 50000
+  --cleared-lines 20000 --reconcile`, release build): `reconciling` 0.05 s
+  for where the account stands and 0.05 s with a statement's sums, 999
+  lines left out; `reconcileAccount` of 20,000 lines 0.08 s, 20 records
+  in the file once the node stopped; the register's reconciled rows
+  0.07 s, the others 0.07 s; memory 471 MiB at boot, 725 MiB at its
+  highest while ticking, 771 MiB while reconciling, 504 MiB started
+  again; the file 15.1 MiB. Four runs: three within a few MiB of these,
+  one with peaks of 535 and 544 MiB and the same times.
+- **Review:** an independent read found nothing that blocks. Taken from
+  it:
+  - The README said two reconciliations made apart leave the account's
+    lines at neither statement's balance. That is so only when the two
+    don't take the same lines: it says "may" now, here and for
+    `beginningBalanceOff`.
+  - The README read as if a line's amount had been changed while the
+    reconciliation was made. The test changes it afterwards, and the
+    README says so.
+  - The three-server test could have passed before B's untick reached A
+    and C. It now waits for the record in their files, and holds the
+    lines against it again.
+  - The tool worked out how many records a reconciliation has. It counts
+    them in the books' file now, after the node has stopped: the file
+    has none of them while the node runs, which a first count showed.
+  - `--reconcile` with more than 20,000 lines is refused before anything
+    is marked; the usage says what the phase reports.
+  No second read was made of these.
+- **Known and left:**
+  - Everything runs on one machine, on loopback, and "apart" is a server
+    stopped. Separate machines, relays, latency and a real partition are
+    the deployment's rehearsal (RELEASE).
+  - A line's amount changed on one server while another reconciles it,
+    and a line two reconciliations both name, are shown by the `ledger`
+    fold's test alone, for every order of arrival.
+  - The test with 0.11.0's binary runs only where the binary is given:
+    by hand, and by `release.sh --previous`.
+  - What the node's memory peak is due to, and why one run in four was
+    some 230 MiB lower, the runs don't say (019's log has the same).
+  - What units 1 and 2 left, but for what this unit measured.
+- **Departures from the plan:** none.
 - **Commit:**

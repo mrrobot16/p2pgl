@@ -24,6 +24,16 @@ break compatibility.
 
 ### Added
 
+- **Reconciliations between servers, and measured** (020 unit 3): three
+  servers of a company agree on a statement finished on one, on two
+  statements of one account finished while they were apart, on a mark
+  made by a server that hadn't heard of a reconciliation, and on a
+  reconciliation of two records, on the shipped binary; and a server on
+  0.11.0 between two on this release keeps the records and passes them
+  on. `cargo xtask measure-imports --cleared-lines N --reconcile`
+  measures it: on books of 50,000 entries a statement of 20,000 lines is
+  finished in 0.08 s and `reconciling` answers in 0.05 s (OPERATIONS,
+  *Sizing*).
 - **`reconciling`** (020 unit 2): where an account stands against the
   bank's statements and what a statement comes to, before it is finished.
   `reconciling(account, currency, statementDate, endingBalance, leaveOut)`

@@ -448,10 +448,12 @@ binary, on one machine (`docs/RELEASE.md`).
 - **Reconciliations are records of their own** in the `.bean` too
   (`event "openledger-reconciled"`, dated the statement's date), written
   by `reconcileAccount`: one record for each 1,000 lines of a statement.
-  A server still on 0.11.0 keeps them in its file and shows no line as
-  reconciled; going back to 0.11.0 without the backup they stay in the
-  file unread, and are there again once the server is upgraded. Rehearsed
-  from 0.11.0's binary with a reconciliation in the books. No entry and
+  A server still on 0.11.0 keeps them in its file, passes them on to the
+  company's other servers, and shows no line as reconciled; going back to
+  0.11.0 without the backup they stay in the file unread, and are there
+  again once the server is upgraded. Rehearsed from 0.11.0's binary with
+  a reconciliation in the books, and shown with 0.11.0's binary between
+  two servers on this release. No entry and
   no balance differs, and no `balance` line is written. Upgrade every
   server before people reconcile: on a server still on 0.11.0 the lines
   read as before and nothing says the account was reconciled.
@@ -1150,6 +1152,19 @@ statement each answer in 0.2 s or less (014 unit 5, `--edits 1000`).
   and 707 MiB at its highest. A run that marked 1,000 lines in place of
   20,000 reached 612 MiB, so most of the rise is there with few marks
   too; the runs don't say what it is due to.
+- **Reconciling** (020, the same command with `--reconcile`, one build on
+  one machine, 10 cores): on books of 50,000 entries with 20,000 lines of
+  the bank account ticked, `reconciling` answers in 0.05 s, for where the
+  account stands and with a statement's sums, 999 lines left out.
+  `reconcileAccount` finishes that statement of 20,000 lines in 0.08 s,
+  and the books' file then holds its 20 records. A page of 100 of the
+  register's reconciled rows with their total, or of the others, answers
+  in 0.07 s. The node's memory was 471 MiB at boot, 725 MiB at its
+  highest while the lines were ticked and the register read, and 771 MiB
+  while the statement was finished and read; started again on those
+  books it was 504 MiB. The books' file was 15.1 MiB. Of four runs three
+  gave these figures within a few MiB, and one peaked at 535 and 544 MiB
+  with the same times; the runs don't say what the difference is due to.
 - **Open files:** allow at least 4,096 (`ulimit -n`; systemd `LimitNOFILE`).
   A ledger with P2P uses about 5, and every HTTP connection one more.
 - **Boot:** the config file's ledger starts first, then the others in

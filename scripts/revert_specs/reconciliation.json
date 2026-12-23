@@ -368,5 +368,13 @@
     "runs": [
       ["-p", "ledger", "--lib", "a_record_says_its_statement"]
     ]
+  },
+  "RC-R47-a-peers-reconciliation-not-taken-into-what-a-server-reads": {
+    "file": "crates/ledger/src/service/remote.rs",
+    "old": "                // All other directive types: insert directly.\n                match self.dag.insert(directive.clone(), false)? {\n                    InsertResult::Inserted { content_identifier } => {\n                        self.read_model.index_directive(&directive);",
+    "new": "                // All other directive types: insert directly.\n                match self.dag.insert(directive.clone(), false)? {\n                    InsertResult::Inserted { content_identifier } => {\n                        let _ = &self.read_model;",
+    "runs": [
+      ["-p", "gl-node", "--test", "shipped_binary", "reconciliations_are_the_companys_on_every_server"]
+    ]
   }
 }

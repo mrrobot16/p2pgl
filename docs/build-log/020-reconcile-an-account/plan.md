@@ -336,6 +336,33 @@ review.
 - **Not in this unit:** every account's last statement in one call, which
   the UI session wants with history (the next entry).
 
+## Unit 3, as built (2026-12-23)
+- **Three servers, on the shipped binary:** a statement finished on one
+  shows on the others, with where the account stands. Two Aprils of one
+  account finished apart both stand: every line either names is
+  reconciled, there is one last statement, and each server says the
+  beginning is off by the same amount. A tick and an untick made by a
+  server that hadn't heard of a reconciliation take nothing off it. A
+  reconciliation stands on an entry another server reworded meanwhile;
+  with the line's amount changed it is off everywhere, and put back it
+  is on again. A reconciliation of 1,998 lines, two records, made on one
+  server is whole on the others. A restart reads the same.
+- **0.11.0 between two servers on this release** keeps the records in
+  its file and passes them on: the third server, started with only the
+  0.11.0 one to hear from, shows the lines as reconciled. Run with
+  0.11.0's binary; `release.sh --previous` runs it.
+- **Measured** (`measure-imports --cleared-lines 20000 --reconcile` on
+  books of 50,000 entries): the figures are in OPERATIONS, *Sizing*. The
+  tool checks that the call took the lines the query counted and that
+  the account then stands at the statement.
+- **No product code changed** in this unit.
+- **From the review:** the three-server test waits for the untick made
+  in ignorance to reach the other two servers before it holds the lines
+  against it; the tool counts a reconciliation's records in the books'
+  file once the node has stopped, and refuses `--reconcile` with more
+  than 20,000 lines; the README says two reconciliations made apart may
+  leave the account off, not that they do.
+
 ## What the UI session said (2026-12-23)
 - **Each tick is saved as it is made:** a click sends `setCleared` at
   once, *Mark all visible* up to 1,000 lines a call, and the UI then asks

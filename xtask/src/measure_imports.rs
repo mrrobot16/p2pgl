@@ -1,8 +1,9 @@
 //! Measure a large import and a large bank statement inbox on a gl-node
 //! (`docs/build-log/017-imports`, unit 6), and Pending's suggested matches
 //! on large books (`docs/build-log/018-match-bank-transactions`, unit 5),
-//! and cleared marks and the register's filter by them
-//! (`docs/build-log/019-cleared-marks`, unit 3).
+//! cleared marks and the register's filter by them
+//! (`docs/build-log/019-cleared-marks`, unit 3), and reconciling a statement
+//! of the lines marked (`docs/build-log/020-reconcile-an-account`, unit 3).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,9 +45,15 @@ reports one JSON line:
              register with each row's status (100 rows, and 1,000), of the
              register asked for the cleared rows and for the others, and of
              the page of that one entry's rows
+  reconciled with --reconcile, after the lines are marked: the bank account
+             reconciled to a statement that takes them, the one entry's 999
+             lines left out: the seconds of `reconciling` for where the
+             account stands and with the statement's sums, of the call that
+             finishes it, and of the register asked for the reconciled rows
+             and for the others, and how many records the file then holds
 
 Usage:
-  cargo xtask measure-imports [--entries N] [--padding N] [--existing N] [--statement-rows N] [--pending-rows N] [--cleared-lines N] [--binary PATH]
+  cargo xtask measure-imports [--entries N] [--padding N] [--existing N] [--statement-rows N] [--pending-rows N] [--cleared-lines N] [--reconcile] [--binary PATH]
 
 --entries N (default 50000; 0 for none) is the import's size, and --padding N
 lengthens each entry's narration by N characters (520 brings 50,000 entries
@@ -56,7 +63,9 @@ types N entries into the books before the node starts. --statement-rows N
 --pending-rows N (default 0: none) is how many are uploaded and left waiting
 for the suggested matches, which needs --existing. --cleared-lines N
 (default 0: none) is how many lines of the bank account are marked cleared,
-which needs as many --existing. The
+which needs as many --existing. --reconcile then reconciles the bank account
+to a statement that takes those lines (020; up to 20,000), and needs
+--cleared-lines. The
 default binary is target/release/gl-node (build it with
 `cargo build --release -p gl-node`). Everything stays on loopback. On a
 failure the work directory and its node.log are kept, and their path printed.";
@@ -67,6 +76,7 @@ struct Options {
     statement_rows: usize,
     pending_rows: usize,
     cleared_lines: usize,
+    reconcile: bool,
     padding: usize,
     binary: PathBuf,
 }
@@ -78,6 +88,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
         statement_rows: 0,
         pending_rows: 0,
         cleared_lines: 0,
+        reconcile: false,
         padding: 0,
         binary: crate::repository_root().join("target/release/gl-node"),
     };
@@ -103,10 +114,19 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
             "--cleared-lines" => {
                 options.cleared_lines = count("--cleared-lines", value("--cleared-lines")?)?;
             }
+            "--reconcile" => options.reconcile = true,
             "--padding" => options.padding = count("--padding", value("--padding")?)?,
             "--binary" => options.binary = PathBuf::from(value("--binary")?),
             _ => return Err(USAGE.to_owned()),
         }
+    }
+    if options.reconcile && options.cleared_lines == 0 {
+        return Err(format!("--reconcile needs --cleared-lines\n\n{USAGE}"));
+    }
+    if options.reconcile && options.cleared_lines > 20_000 {
+        return Err(format!(
+            "--reconcile takes at most 20000 --cleared-lines, what one statement can\n\n{USAGE}"
+        ));
     }
     Ok(options)
 }
@@ -809,6 +829,77 @@ fn measure_cleared(server: &Server, lines: usize) -> Result<Vec<(String, Value)>
     ])
 }
 
+/// Reconciling (020 unit 3), after [`measure_cleared`]: where the bank
+/// account stands, what a statement of the year's end comes to, the call
+/// that finishes it, and the register asked for the reconciled rows and for
+/// the others. The statement takes every line marked but the 999 of the one
+/// entry of many lines, which the calls leave out.
+fn measure_reconciled(server: &Server) -> Result<Vec<(String, Value)>, String> {
+    const STANDS: &str = "query($date: Date, $ending: Decimal, $leaveOut: [StatementLine!]) { reconciling(account: \"Assets:Bank\", statementDate: $date, endingBalance: $ending, leaveOut: $leaveOut) { lastStatementDate lastEndingBalance { number } beginningBalance { number } beginningBalanceOff { number } payments { count total { number } } deposits { count total { number } } clearedBalance { number } difference { number } } }";
+    const FINISH: &str = "mutation($ending: Decimal!, $leaveOut: [StatementLine!]) { reconcileAccount(account: \"Assets:Bank\", statementDate: \"2025-12-31\", endingBalance: $ending, leaveOut: $leaveOut) { lines } }";
+    const ONE_DAY: &str = "{ register(account: \"Assets:Bank\", from: \"2025-12-30\", to: \"2025-12-30\", limit: 1000) { txid line } }";
+    const LISTED: &str = "query($cleared: [ClearedStatus!]) { registerPage(account: \"Assets:Bank\", limit: 100, cleared: $cleared) { total rows { id txid date amount { number currency } balance { number currency } line bankLine cleared } } }";
+    let one_day = server.ask(ONE_DAY, json!({}))?;
+    let leave_out: Vec<Value> = one_day["register"]
+        .as_array()
+        .map(|rows| rows.iter())
+        .into_iter()
+        .flatten()
+        .map(|row| json!({ "txid": row["txid"], "line": row["line"] }))
+        .collect();
+    let (_, start) = asked_thrice(server, STANDS, &json!({}))?;
+    let statement = json!({ "date": "2025-12-31", "leaveOut": leave_out });
+    let (sums, before) = asked_thrice(server, STANDS, &statement)?;
+    let sums = &sums["reconciling"];
+    let counted = |lines: &str| sums[lines]["count"].as_u64().unwrap_or(0);
+    let lines = counted("payments") + counted("deposits");
+    let ending = sums["clearedBalance"]["number"].clone();
+    let finish = json!({ "ending": ending, "leaveOut": leave_out });
+    let (made, finished) = server.timed(FINISH, finish)?;
+    let made = made["reconcileAccount"]["lines"].as_u64().unwrap_or(0);
+    if made != lines || lines == 0 {
+        return Err(format!(
+            "the statement was said to take {lines} lines, and the call took {made}"
+        ));
+    }
+    let (stands, after) = asked_thrice(server, STANDS, &json!({}))?;
+    let stands = &stands["reconciling"];
+    let off = stands["beginningBalanceOff"]["number"].as_str();
+    let off = off.and_then(|off| off.parse::<f64>().ok());
+    if stands["lastStatementDate"] != json!("2025-12-31") || off != Some(0.0) {
+        return Err(format!(
+            "after the statement the account stands at {stands}"
+        ));
+    }
+    let listed = |cleared: Value| asked_thrice(server, LISTED, &json!({ "cleared": cleared }));
+    let (reconciled, only_reconciled) = listed(json!(["RECONCILED"]))?;
+    let (others, only_others) = listed(json!(["NOT_CLEARED", "CLEARED"]))?;
+    Ok(vec![
+        ("reconciled_lines".to_owned(), json!(made)),
+        ("reconciled_left_out".to_owned(), json!(leave_out.len())),
+        ("reconciling_start_seconds".to_owned(), json!(start)),
+        ("reconciling_statement_seconds".to_owned(), json!(before)),
+        ("reconcile_call_seconds".to_owned(), json!(round(finished))),
+        ("reconciling_after_seconds".to_owned(), json!(after)),
+        (
+            "register_reconciled_total".to_owned(),
+            reconciled["registerPage"]["total"].clone(),
+        ),
+        (
+            "register_reconciled_seconds".to_owned(),
+            json!(only_reconciled),
+        ),
+        (
+            "register_not_reconciled_total".to_owned(),
+            others["registerPage"]["total"].clone(),
+        ),
+        (
+            "register_not_reconciled_seconds".to_owned(),
+            json!(only_others),
+        ),
+    ])
+}
+
 fn run(options: &Options) -> Result<(), String> {
     in_work_directory("gl-node-measure-imports-", |work| {
         let port = free_stream_port()?;
@@ -898,6 +989,15 @@ fn run(options: &Options) -> Result<(), String> {
                     let highest = peak.load(Ordering::Relaxed);
                     fields.push(("cleared_rss_mib_peak".to_owned(), json!(mebibytes(highest))));
                 }
+                if options.reconcile {
+                    peak.store(0, Ordering::Relaxed);
+                    fields.extend(measure_reconciled(&server)?);
+                    let highest = peak.load(Ordering::Relaxed);
+                    fields.push((
+                        "reconciled_rss_mib_peak".to_owned(),
+                        json!(mebibytes(highest)),
+                    ));
+                }
                 Ok(fields)
             })();
             over.store(true, Ordering::Relaxed);
@@ -916,6 +1016,13 @@ fn run(options: &Options) -> Result<(), String> {
             json!(round(stop_started.elapsed())),
         ));
         fields.push(("exit_code".to_owned(), json!(code)));
+        if options.reconcile {
+            // The reconciliation's records, as the books' file has them
+            // once the node has stopped and written it.
+            let written = fs::read_to_string(&books).map_err(|error| error.to_string())?;
+            let records = written.matches("event \"openledger-reconciled\"").count();
+            fields.push(("reconciliation_records".to_owned(), json!(records)));
+        }
         if code == 0 {
             let restarted = Instant::now();
             let mut node = Node::start_logging(&options.binary, work, &key, "node-restarted.log")?;
@@ -979,6 +1086,14 @@ mod tests {
         );
         assert_eq!(options.pending_rows, 5);
         assert_eq!(options.cleared_lines, 4);
+        assert!(!options.reconcile);
+        let mut reconciling = given.clone();
+        reconciling.push("--reconcile".to_owned());
+        assert!(parse(&reconciling).expect("options").reconcile);
+        assert!(parse(&["--reconcile".to_owned()]).is_err());
+        let too_many = "--cleared-lines 20001 --reconcile";
+        let too_many: Vec<String> = too_many.split(' ').map(str::to_owned).collect();
+        assert!(parse(&too_many).is_err());
         assert_eq!(parse(&[]).expect("defaults").cleared_lines, 0);
         assert_eq!(parse(&[]).expect("defaults").pending_rows, 0);
         let defaults = parse(&[]).expect("defaults");
