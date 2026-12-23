@@ -2132,17 +2132,368 @@ fn imports_and_statements_are_one_companys_on_every_server() {
     }
 }
 
+/// The answers of every server of `nodes` to `query`, once `holds` is true
+/// of each: they must be the same, and one is given back.
+fn alike_on(nodes: &[Node], query: &str, holds: &dyn Fn(&Value) -> bool) -> Value {
+    let answers: Vec<Value> = nodes
+        .iter()
+        .map(|node| once(node, query, holds)["data"].clone())
+        .collect();
+    assert_eq!(answers[0], answers[1], "A and B: {query}");
+    assert_eq!(answers[0], answers[2], "A and C: {query}");
+    answers[0].clone()
+}
+
+/// 018 unit 5: a match is the company's on every server, on the shipped
+/// binary. A cheque typed on B is what A's Pending suggests for the row of a
+/// statement uploaded on A, whose rows are A's alone. A matches it: every
+/// server has the entry among those from the bank, on its own date, its
+/// bank line saying which row it is and what the bank said. B may not void
+/// it, and B's edit keeps the line's keys. C takes the match off: the row
+/// waits for its server, and A has it back as the bank sent it. Then a
+/// match made on A and two edits made on B, each with the other servers
+/// stopped: the match loses, every server settles on B's entry with no row,
+/// and A has the row back, so no row is lost. Matched again, it stands. A
+/// transfer typed on C takes a row from each account in one call on A; B
+/// deletes it and is told each row waits for its server, and A has both
+/// back. B has the same books after a restart.
+///
+/// Bug-catch: MB-R30 (a row whose match is off not put back): the row C's
+/// unmatch sends back never reaches A's Pending.
+#[test]
+fn a_match_is_the_companys_on_every_server() {
+    let directories = three_directories();
+    let mut nodes = three_servers_in_acme(&directories);
+    let chart: Vec<Value> = ["Assets:Bank", "Assets:Savings", "Expenses:Rent"]
+        .iter()
+        .map(|name| json!({ "name": name, "date": "2026-01-01" }))
+        .collect();
+    acme_data(
+        &nodes[0],
+        "mutation($accounts: [AccountToOpen!]!) { openAccounts(accounts: $accounts) { opened } }",
+        json!({ "accounts": chart }),
+    );
+    let accounts = |answer: &Value| answer["data"]["accounts"].as_array().map(Vec::len) == Some(3);
+    alike_on(&nodes, "{ accounts { name } }", &accounts);
+
+    let usd = |number: &str| json!({ "number": number, "currency": "USD" });
+    let entered = |node: &Node, date: &str, narration: &str, lines: [(&str, &str); 2]| {
+        let lines: Vec<Value> = lines
+            .iter()
+            .map(|(account, number)| json!({ "account": account, "amount": usd(number) }))
+            .collect();
+        let entry = json!({ "date": date, "narration": narration, "postings": lines });
+        let answer = acme_data(
+            node,
+            "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }",
+            json!({ "input": entry }),
+        );
+        let entered = answer["appendTransaction"]["txid"].as_str();
+        entered.expect("a txid").to_owned()
+    };
+    let rent = [("Expenses:Rent", "900.00"), ("Assets:Bank", "-900.00")];
+    let cheque = entered(&nodes[1], "2026-02-25", "Cheque 101", rent);
+    let journal_of = |count: usize| {
+        move |answer: &Value| answer["data"]["journal"].as_array().map(Vec::len) == Some(count)
+    };
+    alike_on(&nodes, "{ journal { narration } }", &journal_of(1));
+
+    // The statements of both accounts, uploaded on A: their rows are A's.
+    let upload = |account: &str, rows: Value| {
+        acme_data(
+            &nodes[0],
+            "mutation($account: String!, $rows: [StatementRow!]!) { uploadBankStatement(
+                ledgerAccount: $account, name: \"march.csv\", rows: $rows) { added } }",
+            json!({ "account": account, "rows": rows }),
+        );
+    };
+    let row = |date: &str, number: &str, description: &str| json!({ "date": date, "amount": number, "currency": "USD", "description": description });
+    upload(
+        "Assets:Bank",
+        json!([
+            row("2026-03-01", "-900.00", "CHECK 101"),
+            row("2026-03-09", "-500.00", "TO SAVINGS")
+        ]),
+    );
+    upload(
+        "Assets:Savings",
+        json!([row("2026-03-10", "500.00", "FROM CHECKING")]),
+    );
+    let inbox = "{ bankInbox { total transactions { transactionId description date
+        suggestedMatches { txid line } } } }";
+    let pending = |node: &Node| acme(node, inbox)["data"]["bankInbox"].clone();
+    let waiting = |page: &Value, description: &str| {
+        let rows = page["transactions"].as_array().expect("rows");
+        let mut rows = rows.iter();
+        let row = rows.find(|row| row["description"] == description);
+        row.unwrap_or_else(|| panic!("{description}: {page}"))
+            .clone()
+    };
+    let on_a = pending(&nodes[0]);
+    assert_eq!(on_a["total"], 3, "{on_a}");
+    let rent_row = waiting(&on_a, "CHECK 101");
+    // What B typed is what A's Pending says the row may be.
+    let suggested = json!([{ "txid": cheque, "line": 1 }]);
+    assert_eq!(rent_row["suggestedMatches"], suggested, "{on_a}");
+    let rent_row = rent_row["transactionId"]
+        .as_str()
+        .expect("a row")
+        .to_owned();
+    assert_eq!(pending(&nodes[1])["total"], 0);
+    assert_eq!(pending(&nodes[2])["total"], 0);
+    let elsewhere = acme(
+        &nodes[1],
+        &format!(r#"{{ bankMatchCandidates(transactionId: "{rent_row}") {{ total }} }}"#),
+    );
+    let code = &elsewhere["errors"][0]["extensions"]["code"];
+    assert_eq!(code, "NOT_IN_INBOX", "{elsewhere}");
+
+    // A matches it: the company's, on every server.
+    let matched_to = |node: &Node, items: Value| -> Vec<String> {
+        let answer = acme_data(
+            node,
+            "mutation($items: [MatchInput!]!) { matchBankTransactions(items: $items)
+                { ok txid code } }",
+            json!({ "items": items }),
+        );
+        let made = answer["matchBankTransactions"].as_array().expect("answers");
+        let made = made.iter().map(|made| {
+            assert_eq!(made["ok"], true, "{answer}");
+            made["txid"].as_str().expect("a txid").to_owned()
+        });
+        made.collect()
+    };
+    let matched = matched_to(
+        &nodes[0],
+        json!([{ "transactionId": rent_row, "txid": cheque }]),
+    )
+    .remove(0);
+    let books = format!(
+        r#"{{ journalPage(fromBank: true) {{ total entries {{ txid date narration links
+            postings {{ account bankLine metadata {{ key value }} }} }} }}
+        entryHistory(txid: "{cheque}") {{ currentTxid changes {{ kind applied }} }}
+        account(name: "Assets:Bank") {{ balances {{ number }} }}
+        deletedEntries {{ total }} verify {{ ok quarantined }} }}"#
+    );
+    let current = |version: &str| {
+        let version = version.to_owned();
+        move |answer: &Value| answer["data"]["entryHistory"]["currentTxid"] == version.as_str()
+    };
+    let changed = |books: &Value, kind: &str, applied: bool| {
+        let changes = books["entryHistory"]["changes"]
+            .as_array()
+            .expect("changes");
+        let mut changes = changes.iter();
+        changes.any(|change| change["kind"] == kind && change["applied"] == applied)
+    };
+    let on_all = alike_on(&nodes, &books, &current(&matched));
+    assert!(changed(&on_all, "MATCHED", true), "{on_all}");
+    let link = format!("bankfile-{rent_row}");
+    let as_matched = json!({ "txid": matched, "date": "2026-02-25", "narration": "Cheque 101",
+        "links": [link],
+        "postings": [
+            { "account": "Expenses:Rent", "bankLine": false, "metadata": [] },
+            { "account": "Assets:Bank", "bankLine": true, "metadata": [
+                { "key": "bank-date", "value": "2026-03-01" },
+                { "key": "bank-description", "value": "CHECK 101" },
+                { "key": "bank-row", "value": link },
+            ] },
+        ] });
+    assert_eq!(on_all["journalPage"]["total"], 1, "{on_all}");
+    assert_eq!(on_all["journalPage"]["entries"][0], as_matched, "{on_all}");
+    assert_eq!(pending(&nodes[0])["total"], 2);
+
+    // B holds it to a bank entry's rules, and B's edit, sent with the link
+    // and without the line's keys, keeps them.
+    let void = "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) { ok code } }";
+    let voided = acme_data(&nodes[1], void, json!({ "txids": [matched] }));
+    let refused = json!({ "ok": false, "code": "NOT_VOIDABLE" });
+    assert_eq!(voided["voidTransactions"][0], refused);
+    let edit = |node: &Node, version: &str, narration: &str, links: &[&str]| {
+        let lines: Vec<Value> = rent
+            .iter()
+            .map(|(account, number)| json!({ "account": account, "amount": usd(number) }))
+            .collect();
+        let entry = json!({ "date": "2026-02-25", "narration": narration, "links": links,
+            "postings": lines });
+        let answer = acme_data(
+            node,
+            "mutation($txid: TxId!, $input: TransactionInput!) {
+                editTransaction(txid: $txid, input: $input) { txid } }",
+            json!({ "txid": version, "input": entry }),
+        );
+        let edited = answer["editTransaction"]["txid"].as_str();
+        edited.expect("a txid").to_owned()
+    };
+    let edited = edit(&nodes[1], &matched, "Cheque 101, March", &[&link]);
+    let on_all = alike_on(&nodes, &books, &current(&edited));
+    let lines = &on_all["journalPage"]["entries"][0]["postings"];
+    assert_eq!(lines, &as_matched["postings"], "{on_all}");
+
+    // C takes the match off: the row waits for its server, and A has it back.
+    let unmatched = acme_data(
+        &nodes[2],
+        "mutation($items: [UnmatchInput!]!) { unmatchBankTransactions(items: $items)
+            { ok code currentTxid bankOutcome } }",
+        json!({ "items": [{ "txid": edited, "transactionId": rent_row }] }),
+    );
+    let unmatched = &unmatched["unmatchBankTransactions"][0];
+    assert_eq!(unmatched["ok"], true, "{unmatched}");
+    assert_eq!(unmatched["bankOutcome"], "WAITING_FOR_BANK_SERVER");
+    let unmatched = unmatched["currentTxid"]
+        .as_str()
+        .expect("a txid")
+        .to_owned();
+    let three_wait = |answer: &Value| answer["data"]["bankInbox"]["total"] == 3;
+    let back = once(&nodes[0], inbox, three_wait);
+    let back = waiting(&back["data"]["bankInbox"], "CHECK 101");
+    let as_sent = json!({ "transactionId": rent_row, "description": "CHECK 101",
+        "date": "2026-03-01", "suggestedMatches": [{ "txid": unmatched, "line": 1 }] });
+    assert_eq!(back, as_sent);
+    let on_all = alike_on(&nodes, &books, &current(&unmatched));
+    assert!(changed(&on_all, "UNMATCHED", true), "{on_all}");
+    assert_eq!(on_all["journalPage"]["total"], 0, "{on_all}");
+
+    // A match made on A, and two edits made on B, each with the other
+    // servers stopped: the later change is B's, and the match loses.
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    assert_eq!(nodes[2].stop().code(), Some(0));
+    let item = json!([{ "transactionId": rent_row, "txid": unmatched }]);
+    matched_to(&nodes[0], item);
+    assert_eq!(pending(&nodes[0])["total"], 2);
+    assert_eq!(nodes[0].stop().code(), Some(0));
+    nodes[1]
+        .start("b-alone")
+        .unwrap_or_else(|log| panic!("boot b alone: {log}"));
+    let once_on_b = edit(&nodes[1], &unmatched, "Edited on B", &[]);
+    let twice_on_b = edit(&nodes[1], &once_on_b, "Edited again on B", &[]);
+    for (index, label) in [(0, "a-again"), (2, "c-again")] {
+        nodes[index]
+            .start(label)
+            .unwrap_or_else(|log| panic!("boot {label}: {log}"));
+    }
+    let lost = |answer: &Value| {
+        let history = &answer["data"]["entryHistory"];
+        let matches = history["changes"].as_array().map(|changes| {
+            let changes = changes.iter();
+            changes.filter(|change| change["kind"] == "MATCHED").count()
+        });
+        history["currentTxid"] == twice_on_b.as_str() && matches == Some(2)
+    };
+    let on_all = alike_on(&nodes, &books, &lost);
+    assert!(changed(&on_all, "MATCHED", false), "{on_all}");
+    assert_eq!(on_all["journalPage"]["total"], 0, "{on_all}");
+    // No row is lost: the entry has none, and A has it back in Pending.
+    let back = once(&nodes[0], inbox, three_wait);
+    let back = waiting(&back["data"]["bankInbox"], "CHECK 101");
+    let suggested = json!([{ "txid": twice_on_b, "line": 1 }]);
+    assert_eq!(back["suggestedMatches"], suggested, "{back}");
+    // Matched again, it stands.
+    let item = json!([{ "transactionId": rent_row, "txid": twice_on_b }]);
+    let stands = matched_to(&nodes[0], item).remove(0);
+    let on_all = alike_on(&nodes, &books, &current(&stands));
+    assert_eq!(on_all["journalPage"]["total"], 1, "{on_all}");
+
+    // A transfer typed on C takes a row from each account, in one call on A.
+    let between = [("Assets:Bank", "-500.00"), ("Assets:Savings", "500.00")];
+    let transfer = entered(&nodes[2], "2026-03-09", "To savings", between);
+    alike_on(&nodes, "{ journal { narration } }", &journal_of(2));
+    let on_a = pending(&nodes[0]);
+    let rows: Vec<Value> = ["TO SAVINGS", "FROM CHECKING"]
+        .iter()
+        .map(|description| waiting(&on_a, description)["transactionId"].clone())
+        .collect();
+    let items = json!([
+        { "transactionId": rows[0], "txid": transfer },
+        { "transactionId": rows[1], "txid": transfer },
+    ]);
+    let both = matched_to(&nodes[0], items).remove(1);
+    let with_both = |answer: &Value| {
+        let entries = answer["data"]["journalPage"]["entries"].as_array();
+        entries.is_some_and(|entries| entries.iter().any(|entry| entry["txid"] == both.as_str()))
+    };
+    let on_all = alike_on(&nodes, &books, &with_both);
+    assert_eq!(on_all["journalPage"]["total"], 2, "{on_all}");
+    let entries = on_all["journalPage"]["entries"]
+        .as_array()
+        .expect("entries");
+    let mut entries = entries.iter();
+    let transfer = entries.find(|entry| entry["txid"] == both.as_str());
+    let transfer = transfer.unwrap_or_else(|| panic!("the transfer: {on_all}"));
+    let of_the_bank: Vec<&Value> = transfer["postings"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .map(|line| &line["bankLine"])
+        .collect();
+    assert_eq!(of_the_bank, [&json!(true), &json!(true)], "{transfer}");
+    assert_eq!(pending(&nodes[0])["total"], 0);
+
+    // B deletes it, and is told each row waits for its server; A has both.
+    let deleted = acme_data(
+        &nodes[1],
+        "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items)
+            { ok bankOutcome bankOutcomes { transactionId outcome } } }",
+        json!({ "items": [{ "txid": both }] }),
+    );
+    let deleted = &deleted["deleteTransactions"][0];
+    assert_eq!(deleted["ok"], true, "{deleted}");
+    assert_eq!(deleted["bankOutcome"], "WAITING_FOR_BANK_SERVER");
+    let mut outcomes: Vec<(String, String)> = deleted["bankOutcomes"]
+        .as_array()
+        .expect("outcomes")
+        .iter()
+        .map(|outcome| {
+            let row = outcome["transactionId"].as_str().expect("a row");
+            let outcome = outcome["outcome"].as_str().expect("an outcome");
+            (row.to_owned(), outcome.to_owned())
+        })
+        .collect();
+    outcomes.sort();
+    let mut each: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| {
+            let row = row.as_str().expect("a row").to_owned();
+            (row, "WAITING_FOR_BANK_SERVER".to_owned())
+        })
+        .collect();
+    each.sort();
+    assert_eq!(outcomes, each);
+    let two_wait = |answer: &Value| answer["data"]["bankInbox"]["total"] == 2;
+    once(&nodes[0], inbox, two_wait);
+    let one_deleted = |answer: &Value| answer["data"]["deletedEntries"]["total"] == 1;
+    let on_all = alike_on(&nodes, &books, &one_deleted);
+    assert_eq!(on_all["journalPage"]["total"], 1, "{on_all}");
+    assert_eq!(
+        on_all["verify"],
+        json!({ "ok": true, "quarantined": [] }),
+        "{on_all}"
+    );
+
+    // B after a restart has the same books.
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    nodes[1]
+        .start("b-restarted")
+        .unwrap_or_else(|log| panic!("boot b again: {log}"));
+    assert_eq!(acme(&nodes[1], &books)["data"], on_all, "B after a restart");
+    for node in nodes.iter_mut() {
+        assert_eq!(node.stop().code(), Some(0));
+    }
+}
+
 /// The upgrade and rollback procedure of docs/OPERATIONS.md, from the previous
 /// release's binary (`GL_NODE_PREVIOUS_BINARY`) to this one: the previous
 /// version writes a ledger and a backup is taken; this version starts on those
 /// files with the balance unchanged, writes, edits the entry made before the
 /// upgrade and deletes the one made after (014), restores that one, voids it
 /// by a batch, and undoes the batch and then that undo (016), imports a file
-/// and books a row of a bank statement (017), and starts a
+/// and books a row of a bank statement (017), matches another of its rows to
+/// an entry typed before (018), and starts a
 /// company over (015); the previous version, started on those files as they are, keeps the
-/// balance, shows the corrections as this one does, and serves the company on
-/// its new books, and this version then finds its review list and its
-/// statements' rows as it left them; the previous version starts on the restored backup with the
+/// balance, shows the corrections as this one does, takes the matched entry
+/// for one from the bank, and serves the company on
+/// its new books, and this version then finds its review list, its
+/// statements' rows and its match as it left them; the previous version starts on the restored backup with the
 /// pre-upgrade balance; and this version upgrades from there again. Skipped
 /// when the variable is unset — `release.sh --previous` sets it.
 ///
@@ -2207,8 +2558,9 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         .expect("txid")
         .to_owned();
     assert_eq!(node.cash(), usd("1500"));
-    // 011 unit 26: the previous release wrote no time, and sending its entry
-    // again, with one now, is still no second entry.
+    // 011 unit 26: sending the previous release's entry again, at another
+    // time, is still no second entry; each entry has the time it was
+    // entered (the previous release, 0.11.0, writes one too).
     let again = post(&node, "2024-02-01", "Before the upgrade", "1000");
     assert_eq!(
         again["data"]["appendTransaction"]["txid"], before_upgrade,
@@ -2218,7 +2570,7 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     let times = node.graphql("{ journal { enteredAt } }");
     let times = &times["data"]["journal"];
     assert!(
-        times[0]["enteredAt"].is_null() && times[1]["enteredAt"].is_string(),
+        times[0]["enteredAt"].is_string() && times[1]["enteredAt"].is_string(),
         "{times}"
     );
     // A correction of each: the entry from before the upgrade edited, the one
@@ -2295,10 +2647,35 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     let uploaded = node.mutate(
         r#"mutation { uploadBankStatement(ledgerAccount: "Assets:Bank", name: "april.csv", rows: [
             { date: "2024-04-02", amount: "-900.00", currency: "USD", description: "RENT" },
-            { date: "2024-04-03", amount: "-4.50", currency: "USD", description: "COFFEE" }])
+            { date: "2024-04-03", amount: "-4.50", currency: "USD", description: "COFFEE" },
+            { date: "2024-04-05", amount: "-60.00", currency: "USD", description: "CHECK 7" }])
             { added } }"#,
     );
-    assert_eq!(uploaded["data"]["uploadBankStatement"]["added"], 2);
+    assert_eq!(uploaded["data"]["uploadBankStatement"]["added"], 3);
+    // 018: a cheque typed days before the bank shows it, and its row matched
+    // to it, as Pending suggests.
+    let typed = node.mutate(
+        r#"mutation { appendTransaction(input: { date: "2024-03-30", narration: "Cheque 7",
+            postings: [{ account: "Expenses:Rent", amount: { number: "60.00", currency: "USD" } },
+            { account: "Assets:Bank", amount: { number: "-60.00", currency: "USD" } }] })
+            { txid } }"#,
+    );
+    let typed = typed["data"]["appendTransaction"]["txid"].clone();
+    let suggested = node.graphql(
+        "{ bankInbox(suggested: true) { transactions { transactionId
+            suggestedMatches { txid } } } }",
+    );
+    let cheque = &suggested["data"]["bankInbox"]["transactions"][0];
+    assert_eq!(cheque["suggestedMatches"][0]["txid"], typed, "{suggested}");
+    let cheque = cheque["transactionId"].as_str().expect("a row");
+    let typed = typed.as_str().expect("a txid");
+    let matched = node.mutate(&format!(
+        r#"mutation {{ matchBankTransactions(items: [{{ transactionId: "{cheque}",
+            txid: "{typed}" }}]) {{ ok txid }} }}"#
+    ));
+    let matched = &matched["data"]["matchBankTransactions"][0];
+    assert_eq!(matched["ok"], true, "{matched}");
+    let matched = matched["txid"].as_str().expect("a txid").to_owned();
     let waiting = node.graphql("{ bankInbox { transactions { transactionId } } }");
     let rent = waiting["data"]["bankInbox"]["transactions"][0]["transactionId"]
         .as_str()
@@ -2312,14 +2689,27 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         booked["data"]["classifyBankTransactions"][0]["ok"], true,
         "{booked}"
     );
-    let beside_the_books = "{ stagedImports { waiting approved } bankInbox { total }
-        statementUploads { name } journalPage(fromBank: true) { total } }";
+    let beside_the_books = format!(
+        r#"{{ stagedImports {{ waiting approved }} bankInbox {{ total }}
+        statementUploads {{ name }} journalPage(fromBank: true) {{ total }}
+        transaction(txid: "{matched}") {{ date current
+            postings {{ account bankLine metadata {{ key }} }} }} }}"#
+    );
+    let beside_the_books = beside_the_books.as_str();
     let as_left = node.graphql(beside_the_books)["data"].clone();
+    let keys = json!([{ "key": "bank-date" }, { "key": "bank-description" },
+        { "key": "bank-row" }]);
     let both = json!({ "stagedImports": [{ "waiting": 0, "approved": 1 }],
         "bankInbox": { "total": 1 }, "statementUploads": [{ "name": "april.csv" }],
-        "journalPage": { "total": 1 } });
-    assert_eq!(as_left, both, "the import and the statement");
-    node.assert_verified("after the import and the statement");
+        "journalPage": { "total": 2 },
+        "transaction": { "date": "2024-03-30", "current": true, "postings": [
+            { "account": "Expenses:Rent", "bankLine": false, "metadata": [] },
+            { "account": "Assets:Bank", "bankLine": true, "metadata": keys }] } });
+    assert_eq!(as_left, both, "the import, the statement and the match");
+    let of_the_bank = r#"{ account(name: "Assets:Bank") { balances { number currency } } }"#;
+    let bank_as_left = node.graphql(of_the_bank)["data"].clone();
+    assert!(bank_as_left["account"]["balances"][0]["number"].is_string());
+    node.assert_verified("after the import, the statement and the match");
     // A company added and started over (015), with an entry in each books.
     let run = |node: &Node, arguments: &[&str]| run_gl_node(node, arguments, None);
     let in_acme = |node: &Node, narration: &str| {
@@ -2391,8 +2781,23 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     let journal = node.graphql("{ journal { narration } }");
     assert_eq!(
         journal["data"]["journal"].as_array().map(Vec::len),
-        Some(4),
-        "one entry, edited; another voided, at zero; the imported one and the statement's: {journal}"
+        Some(5),
+        "one entry, edited; another voided, at zero; the imported one, the statement's and the matched one: {journal}"
+    );
+    // 018: the previous release reads the matched entry, and takes it for
+    // one from the bank (OPERATIONS, *To 0.12.0*): the books are the same.
+    let from_the_bank = node.graphql(&format!(
+        r#"{{ journalPage(fromBank: true) {{ total }}
+        transaction(txid: "{matched}") {{ date current links }} }}"#
+    ));
+    let link = format!("bankfile-{cheque}");
+    let read = json!({ "journalPage": { "total": 2 },
+        "transaction": { "date": "2024-03-30", "current": true, "links": [link] } });
+    assert_eq!(from_the_bank["data"], read, "{from_the_bank}");
+    assert_eq!(
+        node.graphql(of_the_bank)["data"],
+        bank_as_left,
+        "the previous release keeps the bank account's balance"
     );
     assert_eq!(node.stop().code(), Some(0));
     // 2c. And forward again (017): the previous release left the review list
@@ -2404,7 +2809,7 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     assert_eq!(
         node.graphql(beside_the_books)["data"],
         as_left,
-        "the review list and the statements' rows after the previous release ran"
+        "the review list, the statements' rows and the match after the previous release ran"
     );
     assert_eq!(node.stop().code(), Some(0));
     let archives: Vec<_> = std::fs::read_dir(directory.join("data/ledgers/acme/archives"))

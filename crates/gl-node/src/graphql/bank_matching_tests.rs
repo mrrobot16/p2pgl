@@ -833,3 +833,160 @@ async fn a_row_is_suggested_the_entries_it_could_be() {
         "{body}"
     );
 }
+
+/// 018 unit 5: an entry whose bank line was written without its amount, as
+/// a Beancount file often has it, has that amount in the books, so a row
+/// finds it: entered through the API, and brought by an import.
+///
+/// Bug-catch: MB-R69 (a line written without its amount not given one: the
+/// entry isn't taken, and nothing is there for a row to be matched to). No
+/// code of 018 fills the amount in; this holds matching to what does.
+#[tokio::test]
+async fn an_entry_written_without_its_bank_amount_is_matched() {
+    const BANK: &str = "Assets:Bank";
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in [BANK, "Expenses:Rent"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let append =
+        "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }";
+    let typed = json!({ "date": "2026-03-01", "narration": "Typed", "postings": [
+        { "account": "Expenses:Rent", "amount": { "number": "900.00", "currency": "USD" } },
+        { "account": BANK } ] });
+    let body = send_as(&node, OPERATOR, append, json!({ "input": typed })).await;
+    let typed = body["data"]["appendTransaction"]["txid"].clone();
+    assert!(typed.is_string(), "{body}");
+    let begin = "mutation { beginImport(name: \"old.bean\", source: \"bean\") }";
+    let body = send_as(&node, OPERATOR, begin, json!({})).await;
+    let import = body["data"]["beginImport"].clone();
+    let text = "2026-03-02 * \"Imported\"\n  Expenses:Rent  40 USD\n  Assets:Bank\n";
+    let add =
+        "mutation($id: String!, $text: String!) { addToImport(id: $id, part: 1, text: $text) \
+        finishImport(id: $id) { refusedTotal } approveImport(id: $id) { entered } }";
+    let body = send_as(&node, OPERATOR, add, json!({ "id": import, "text": text })).await;
+    assert_eq!(body["data"]["approveImport"]["entered"], 1, "{body}");
+
+    let rows = json!([
+        { "date": "2026-03-01", "amount": "-900.00", "currency": "USD", "description": "RENT" },
+        { "date": "2026-03-02", "amount": "-40.00", "currency": "USD", "description": "OLD" },
+    ]);
+    let upload = "mutation($rows: [StatementRow!]!) { uploadBankStatement(ledgerAccount: \
+        \"Assets:Bank\", name: \"march.csv\", rows: $rows) { added } }";
+    let body = send_as(&node, OPERATOR, upload, json!({ "rows": rows })).await;
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 2, "{body}");
+    let inbox = "{ bankInbox(suggested: true) { total transactions { transactionId description \
+        suggestedMatches { txid narration line } } } }";
+    let body = send_as(&node, OPERATOR, inbox, json!({})).await;
+    let page = &body["data"]["bankInbox"];
+    assert_eq!(page["total"], 2, "{body}");
+    let rows = page["transactions"].as_array().expect("rows");
+    assert_eq!(rows[0]["suggestedMatches"][0]["txid"], typed, "{body}");
+    assert_eq!(rows[1]["suggestedMatches"][0]["narration"], "Imported");
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({ "transactionId": row["transactionId"],
+                "txid": row["suggestedMatches"][0]["txid"] })
+        })
+        .collect();
+    let body = send_as(&node, OPERATOR, MATCH, json!({ "items": items })).await;
+    let made = &body["data"]["matchBankTransactions"];
+    assert_eq!(made[0]["ok"], true, "{body}");
+    assert_eq!(made[1]["ok"], true, "{body}");
+}
+
+/// 018 unit 5: a record's tags and links are answered in the order the file
+/// has them, sorted, by the server that wrote it too: what it answers from
+/// memory is what it answers after a restart, and what every other server
+/// of the company answers. A transfer's two bank links were otherwise in
+/// the order matched on one server, and sorted on the others.
+///
+/// Bug-catch: MB-R68 (a record held with its links in the order written).
+#[tokio::test]
+async fn a_records_tags_and_links_are_held_as_the_file_has_them() {
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in ["Assets:Bank", "Expenses:Rent"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let append = "mutation($input: TransactionInput!) { appendTransaction(input: $input) \
+        { txid tags links } }";
+    let entry = json!({ "date": "2026-03-01", "narration": "Rent",
+        "tags": ["office", "march"], "links": ["zeta", "alpha"], "postings": [
+        { "account": "Expenses:Rent", "amount": { "number": "900.00", "currency": "USD" } },
+        { "account": "Assets:Bank" } ] });
+    let body = send_as(&node, OPERATOR, append, json!({ "input": entry })).await;
+    let written = &body["data"]["appendTransaction"];
+    assert_eq!(written["tags"], json!(["march", "office"]), "{body}");
+    assert_eq!(written["links"], json!(["alpha", "zeta"]), "{body}");
+    let journal = "{ journal { tags links } }";
+    let body = send_as(&node, OPERATOR, journal, json!({})).await;
+    let read = json!([{ "tags": ["march", "office"], "links": ["alpha", "zeta"] }]);
+    assert_eq!(body["data"]["journal"], read, "{body}");
+}
+
+/// 018 unit 6: a suggestion and a candidate carry the entry's own keys, as
+/// `transaction(txid:)` gives them: a client that keeps an entry's kind and
+/// number in `ui-` keys names it by them, "Check 1001". The keys of its
+/// lines stay on its lines.
+///
+/// Bug-catch: MB-R71 (a candidate's own keys never given).
+#[tokio::test]
+async fn a_candidate_carries_its_entrys_keys() {
+    const BANK: &str = "Assets:Bank";
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in [BANK, "Expenses:Rent"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let append = "mutation($input: TransactionInput!) { appendTransaction(input: $input) \
+        { txid metadata { key value } } }";
+    let cheque = json!({ "date": "2026-03-03", "payee": "Landlord", "narration": "Rent",
+        "metadata": [{ "key": "ui-type", "value": "check" }, { "key": "ui-ref", "value": "1001" }],
+        "postings": [
+        { "account": "Expenses:Rent", "amount": { "number": "900.00", "currency": "USD" },
+            "metadata": [{ "key": "ui-memo", "value": "March" }] },
+        { "account": BANK, "amount": { "number": "-900.00", "currency": "USD" } } ] });
+    let body = send_as(&node, OPERATOR, append, json!({ "input": cheque })).await;
+    let written = body["data"]["appendTransaction"].clone();
+    assert!(written["txid"].is_string(), "{body}");
+    let keys = written["metadata"].as_array().expect("its keys");
+    let of = |key: &str| {
+        let mut keys = keys.iter();
+        let found = keys.find(|entry| entry["key"] == key);
+        found.map(|entry| entry["value"].clone())
+    };
+    assert_eq!(of("ui-type"), Some(json!("check")), "{body}");
+    assert_eq!(of("ui-ref"), Some(json!("1001")), "{body}");
+    assert_eq!(of("ui-memo"), None, "{body}");
+
+    let rows = json!([
+        { "date": "2026-03-01", "amount": "-900.00", "currency": "USD", "description": "CHECK 1001" },
+    ]);
+    let upload = "mutation($rows: [StatementRow!]!) { uploadBankStatement(ledgerAccount: \
+        \"Assets:Bank\", name: \"march.csv\", rows: $rows) { added } }";
+    let body = send_as(&node, OPERATOR, upload, json!({ "rows": rows })).await;
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 1, "{body}");
+
+    // With its lines asked for and without: the keys are the entry's.
+    let inbox = "{ bankInbox { transactions { transactionId suggestedMatches \
+        { txid metadata { key value } } } } }";
+    let body = send_as(&node, OPERATOR, inbox, json!({})).await;
+    let row = &body["data"]["bankInbox"]["transactions"][0];
+    assert_eq!(row["suggestedMatches"], json!([written]), "{body}");
+    let candidates = "query($row: String!) { bankMatchCandidates(transactionId: $row) \
+        { candidates { txid metadata { key value } postings { metadata { key value } } } } }";
+    let sent = json!({ "row": row["transactionId"] });
+    let body = send_as(&node, OPERATOR, candidates, sent).await;
+    let found = &body["data"]["bankMatchCandidates"]["candidates"];
+    assert_eq!(found.as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(found[0]["txid"], written["txid"], "{body}");
+    assert_eq!(found[0]["metadata"], written["metadata"], "{body}");
+    let memo = json!([{ "key": "ui-memo", "value": "March" }]);
+    assert_eq!(found[0]["postings"][0]["metadata"], memo, "{body}");
+    assert_eq!(found[0]["postings"][1]["metadata"], json!([]), "{body}");
+}

@@ -291,7 +291,9 @@ pub struct BankUnmatch {
     /// back before its inbox is next used; `REMOVED_BY_BANK`, when the bank
     /// withdrew it since, and nothing goes back. As a delete says it: for a
     /// bank feed's row `IN_INBOX` is where it goes, at once unless the
-    /// inbox is full, when it waits for room.
+    /// inbox is full, when it waits for room. Null where another entry in
+    /// the books has the row (018 unit 5, which two servers apart can come
+    /// to): it stays that entry's, and nothing goes back.
     pub bank_outcome: Option<super::corrections::BankOutcome>,
 }
 
@@ -365,19 +367,25 @@ pub(super) async fn unmatch_bank_transactions(
         });
         match made.await {
             Ok(current) => {
+                // Another entry has the row too: it is that entry's, and
+                // goes back nowhere.
+                let elsewhere = ledger.read().await.read_model().has_link(&link);
                 let rows = if from_the_feed {
                     &mut of_the_feed
                 } else {
                     &mut of_statements
                 };
-                rows.push((place, row.to_owned()));
+                if !elsewhere {
+                    rows.push((place, row.to_owned()));
+                }
+                let waits = (!elsewhere).then_some(BankOutcome::WaitingForBankServer);
                 answers.push(BankUnmatch {
                     entry_identifier: item.entry_identifier.clone(),
                     ok: true,
                     code: None,
                     message: None,
                     current_entry_identifier: Some(TransactionIdentifier(current)),
-                    bank_outcome: Some(BankOutcome::WaitingForBankServer),
+                    bank_outcome: waits,
                 });
             }
             Err(error) => {
@@ -456,6 +464,10 @@ pub struct MatchCandidate {
     /// the row's ledger account, of its amount and currency, that no bank
     /// row is on yet. The others are the entry's other side.
     pub line: usize,
+    /// The entry's own keys, as `Transaction.metadata` gives them (018 unit
+    /// 6): a client's `ui-` keys among them, by which it says what kind of
+    /// entry this is and its number.
+    pub metadata: Vec<super::types::MetadataEntry>,
 }
 
 /// `candidates` as the API shows them, with their lines if `with_postings`.
@@ -479,6 +491,7 @@ pub(super) fn shown(
             narration: entry.narration.clone(),
             postings,
             line: candidate.place,
+            metadata: super::query::shown_metadata(&entry.metadata),
         })
     });
     shown.collect()

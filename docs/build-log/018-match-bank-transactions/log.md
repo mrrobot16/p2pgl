@@ -340,4 +340,110 @@
   `Transaction` `bankInbox` would offer 71 fields, over the 63 a heavy
   field's weight covers (`everything_a_field_offers_fits_its_weight`).
   The type has what the UI session said Pending shows, and `line`.
+- **Commit:** 9251cb2 (on f38493f)
+
+## 2026-12-22 — Unit 5: several servers, the upgrade from 0.11.0, measured
+
+- **What changed:** matching is shown to be the company's between three
+  real servers, rehearsed across the upgrade from 0.11.0, and measured on
+  large books (`plan.md`, *Unit 5, as built*). Files:
+  `crates/gl-node/tests/shipped_binary.rs` (the three servers; the
+  rehearsal with a match); `crates/ledger/src/service/authoring.rs` (a
+  record's tags and links sorted when written);
+  `crates/gl-node/src/graphql/bank_matching.rs` (an unmatch's answer where
+  another entry has the row); `xtask/src/measure_imports.rs`
+  (`--pending-rows`); README, CHANGELOG, OPERATIONS (*To 0.12.0*,
+  *Sizing*), the schema.
+- **Found by the three servers:** a transfer's two bank links were in the
+  order matched on the server that matched and sorted on the others, one
+  record answered two ways until that server restarted. Any entry sent
+  with its tags or links out of order was so. A record the API writes is
+  now sorted as the file has it. The txid, the signature and every
+  comparison of two entries were already of the sorted form.
+- **Measured** (`cargo xtask measure-imports --entries 0 --existing 50000
+  --pending-rows 5000`, the release build, 10 cores, one run): booted in
+  2.3 s with 467 MiB; a page of 200 rows 0.01 s plain and 0.02 s with its
+  600 suggestions; 1,000 rows 0.08 s; `suggested: true`, all 5,000 rows
+  having one, 0.04 s; a row's 100 candidates 0.01 s, searched too; one
+  call of 200 rows 0.88 s, 106 matched and 94 refused as their entry had
+  gone to a row alike; memory at its highest 497 MiB.
+- **Gate:** passed, 2,068 tests, on the first run. The upgrade rehearsal
+  (`shipped_binary`, `an_upgrade`) passed from 0.11.0's binary, which is
+  the previous release from now on.
+
+- **Revert checks:** 9 of 9 bite. `match_bank.json`: MB-R68 (the sort), MB-R69
+  (a line written without its amount) and MB-R70 (the unmatch's answer),
+  this unit's; MB-R30 by its two tests and by the three servers' test;
+  MB-R34 to MB-R38, whose code the unmatch's answer runs beside (MB-R38
+  anchored again).
+
+- **Review:** an independent read found the sort safe: the txid and the
+  signature don't see the order, every comparison of entries is of sorted
+  or unordered links, nothing reads a link by its place but `bankChange`,
+  and every record the node writes passes the one place. It found no
+  racy assertion in the three servers' test. It found, and these are
+  mended:
+  - *An unmatch said its row went back when another entry had it.* On the
+    bank's server it answered `IN_INBOX`, and `WAITING_FOR_BANK_SERVER`
+    for a statement's row, though nothing goes back. It answers no
+    `bankOutcome` now (MB-R70). The code was unit 2's; this unit's README
+    sends a person down that path.
+  - The docs said 200 rows were matched in 0.9 s: 106 were. They said tags
+    and links are sorted for every entry: for those the API writes. They
+    said `bankChange` shows the first row that changed: the one whose link
+    sorts first. They said the balances are the same on 0.11.0, where the
+    rehearsal compared one account: it compares the bank account's too.
+  - MB-R69's name said more than it shows, and the three servers' test
+    named the wrong step for MB-R30.
+  No second read was made of these.
+- **Known and left:**
+  - *One row on two entries,* by changes on two servers that hadn't
+    synced (README, *Between servers*): the node writes nothing by itself,
+    and a person deletes the entry too many or takes the match off. An
+    open question for the maintainer: whether the bank's server should
+    take such a match off by itself.
+  - An entry typed into the `.bean` with its tags or links out of order
+    is answered as typed by its own server until it restarts, and sorted
+    by the others: the sort is where the API writes, not where the file
+    is read.
+  - `bankChange` on a transfer with two of a bank feed's rows shows one
+    row's change. A list would take `entryHistory` past the 63 fields.
+  - The rehearsal no longer sends again an entry written without a time,
+    which only 0.10.0 wrote; the unit tests of 011 unit 26 hold that.
+  - The three servers' test shows the links' order only when the two row
+    ids happen to sort the other way, about one run in two; the unit test
+    `a_records_tags_and_links_are_held_as_the_file_has_them` holds it.
+- **Departures from the plan:** none in what was planned. Beyond it: the
+  sort, and the unmatch's answer.
+- **Commit:** e8cc4ee (on 9251cb2)
+
+## 2026-12-22 — Unit 6: a candidate's own keys
+
+- **What changed:** `MatchCandidate.metadata`, the entry's own keys as
+  `Transaction.metadata` gives them, on `suggestedMatches` and
+  `bankMatchCandidates` (`plan.md`, *Unit 6, as built*). Asked by the UI
+  session, which names a suggestion by the entry's `ui-type` and `ui-ref`
+  keys. Files: `crates/gl-node/src/graphql/bank_matching.rs` (the field,
+  filled by `shown_metadata`, as `Transaction.metadata` is);
+  `bank_matching_tests.rs` (`a_candidate_carries_its_entrys_keys`);
+  README, CHANGELOG, the schema, the Insomnia request.
+- **Its weight:** `bankInbox` offers 53 fields (50 before),
+  `bankMatchCandidates` 26 (23).
+- **Gate:** passed, 2,069 tests, on the first run; run again after the
+  review's two changes, and passed, 2,069. The upgrade rehearsal wasn't
+  run: the unit reads, and writes nothing.
+- **Revert checks:** 3 of 3 bite: MB-R71 (a candidate's own keys never
+  given), new, and MB-R66 and MB-R67 beside it.
+- **Review:** an independent read of the diff found the code right: the
+  keys are `Transaction.metadata`'s, by the same function; a key that
+  reads the inbox could already read them; the weights are as said; the
+  keys are copied for every candidate whether asked for or not, which at
+  3,000 candidates is under a millisecond, so no look-ahead. Two changes
+  came of it: the CHANGELOG's unit 4 entry listed a candidate's fields
+  without `metadata`, and the test said the lines' keys stay on the lines
+  without asserting it (it asserts it now). No second read was made of
+  these.
+- **Known and left:** nothing of this unit's. What unit 5 left stands.
+- **Departures from the plan:** the unit isn't in the plan's order of
+  work; it was asked after unit 5.
 - **Commit:**

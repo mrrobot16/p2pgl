@@ -1581,6 +1581,42 @@ async fn a_row_another_entry_has_is_not_put_back() {
     assert_eq!(waiting_on_disk(&fixture), ["t4"]);
 }
 
+/// 018 unit 5: one row on two entries, which changes on two servers that
+/// hadn't synced can leave: here an entry matched to t1, and another typed
+/// with t1's link. The match taken off, the other entry keeps the row:
+/// nothing goes back to the inbox, and the unmatch says so with no
+/// `bankOutcome`, where it said the row was in the inbox.
+///
+/// Bug-catch: MB-R70 (an unmatch saying a row went back that another entry
+/// has).
+#[tokio::test]
+async fn a_match_taken_off_a_row_another_entry_has_sends_nothing_back() {
+    let fixture = waiting().await;
+    let matched = matched_to_an_entry(&fixture).await;
+    let append = r#"mutation { appendTransaction(input: { date: "2026-11-01",
+        narration: "Typed with the bank's link", links: ["plaid-t1"], postings: [
+        { account: "Assets:Bank:Checking", amount: { number: "-12.34", currency: "USD" } },
+        { account: "Expenses:Office" }] }) { txid } }"#;
+    let body = operator(&fixture.schema, append).await;
+    let typed = body["data"]["appendTransaction"]["txid"].clone();
+    assert!(typed.is_string(), "{body}");
+    let unmatch = format!(
+        r#"mutation {{ unmatchBankTransactions(items: [{{ txid: "{matched}",
+        transactionId: "t1" }}]) {{ ok code bankOutcome }} }}"#
+    );
+    let body = run(&fixture.schema, Role::Write, &unmatch).await;
+    let nowhere = json!({ "ok": true, "code": null, "bankOutcome": null });
+    assert_eq!(
+        body["data"]["unmatchBankTransactions"][0], nowhere,
+        "{body}"
+    );
+    assert_eq!(waiting_identifiers(&fixture).await, ["t4"]);
+    let from_the_bank = "{ journalPage(fromBank: true) { total entries { txid } } }";
+    let body = operator(&fixture.schema, from_the_bank).await;
+    let the_other = json!({ "total": 1, "entries": [{ "txid": typed }] });
+    assert_eq!(body["data"]["journalPage"], the_other, "{body}");
+}
+
 /// 018 unit 3: a transfer booked from one account's row is matched to the
 /// row the other account's bank shows, a bank feed's and a statement's on
 /// one entry. Only the match comes off, and is made again: the row the

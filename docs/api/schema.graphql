@@ -667,7 +667,9 @@ type BankUnmatch {
 	back before its inbox is next used; `REMOVED_BY_BANK`, when the bank
 	withdrew it since, and nothing goes back. As a delete says it: for a
 	bank feed's row `IN_INBOX` is where it goes, at once unless the
-	inbox is full, when it waits for room.
+	inbox is full, when it waits for room. Null where another entry in
+	the books has the row (018 unit 5, which two servers apart can come
+	to): it stays that entry's, and nothing goes back.
 	"""
 	bankOutcome: BankOutcome
 }
@@ -1416,6 +1418,12 @@ type MatchCandidate {
 	row is on yet. The others are the entry's other side.
 	"""
 	line: Int!
+	"""
+	The entry's own keys, as `Transaction.metadata` gives them (018 unit
+	6): a client's `ui-` keys among them, by which it says what kind of
+	entry this is and its number.
+	"""
+	metadata: [Metadata!]!
 }
 
 """

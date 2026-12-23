@@ -1,5 +1,6 @@
 //! Measure a large import and a large bank statement inbox on a gl-node
-//! (`docs/build-log/017-imports`, unit 6).
+//! (`docs/build-log/017-imports`, unit 6), and Pending's suggested matches
+//! on large books (`docs/build-log/018-match-bank-transactions`, unit 5).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,15 +31,22 @@ reports one JSON line:
              the seconds of an upload, of a booking call, of a page of
              Pending with its possible duplicates, and of the list of
              uploads, and the file's size
+  pending    N rows uploaded and left waiting, each alike entries the books
+             have (--existing): the seconds of a page of Pending plain, with
+             its suggested matches (200 rows, and 1,000), of the rows that
+             have a suggestion, of a row's candidates with and without a
+             search, and of 200 rows matched in one call
 
 Usage:
-  cargo xtask measure-imports [--entries N] [--padding N] [--existing N] [--statement-rows N] [--binary PATH]
+  cargo xtask measure-imports [--entries N] [--padding N] [--existing N] [--statement-rows N] [--pending-rows N] [--binary PATH]
 
 --entries N (default 50000; 0 for none) is the import's size, and --padding N
 lengthens each entry's narration by N characters (520 brings 50,000 entries
 near the 32 MiB an import may be). --existing N
 types N entries into the books before the node starts. --statement-rows N
-(default 0: none) is how many statement rows are uploaded and booked. The
+(default 0: none) is how many statement rows are uploaded and booked.
+--pending-rows N (default 0: none) is how many are uploaded and left waiting
+for the suggested matches, which needs --existing. The
 default binary is target/release/gl-node (build it with
 `cargo build --release -p gl-node`). Everything stays on loopback. On a
 failure the work directory and its node.log are kept, and their path printed.";
@@ -47,6 +55,7 @@ struct Options {
     entries: usize,
     existing: usize,
     statement_rows: usize,
+    pending_rows: usize,
     padding: usize,
     binary: PathBuf,
 }
@@ -56,6 +65,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
         entries: 50_000,
         existing: 0,
         statement_rows: 0,
+        pending_rows: 0,
         padding: 0,
         binary: crate::repository_root().join("target/release/gl-node"),
     };
@@ -74,6 +84,9 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
             "--existing" => options.existing = count("--existing", value("--existing")?)?,
             "--statement-rows" => {
                 options.statement_rows = count("--statement-rows", value("--statement-rows")?)?;
+            }
+            "--pending-rows" => {
+                options.pending_rows = count("--pending-rows", value("--pending-rows")?)?;
             }
             "--padding" => options.padding = count("--padding", value("--padding")?)?,
             "--binary" => options.binary = PathBuf::from(value("--binary")?),
@@ -538,6 +551,115 @@ fn measure_statements(
     ])
 }
 
+/// Pending row `index`: alike entry `index * 7` of the books [`book`] types,
+/// on its date, on the bank account, of its amount.
+fn pending_row(index: usize) -> Value {
+    let entry = index * 7;
+    json!({
+        "date": format!("2025-{:02}-{:02}", entry % 12 + 1, entry % 28 + 1),
+        "amount": format!("-{}.{:02}", entry % 500 + 1, entry % 100),
+        "currency": "USD",
+        "description": format!("PENDING {index}"),
+    })
+}
+
+/// The middle of three askings of `query`, in seconds, and the last answer.
+fn asked_thrice(server: &Server, query: &str, variables: &Value) -> Result<(Value, f64), String> {
+    let mut took = Vec::new();
+    let mut answer = Value::Null;
+    for _ in 0..3 {
+        let (data, elapsed) = server.timed(query, variables.clone())?;
+        took.push(elapsed);
+        answer = data;
+    }
+    Ok((answer, median(&took)))
+}
+
+/// Pending's suggested matches (018 unit 5): `rows` uploaded and left
+/// waiting, each alike entries of the books, and what each read takes.
+fn measure_pending(server: &Server, rows: usize) -> Result<Vec<(String, Value)>, String> {
+    const UPLOAD: &str = "mutation($rows: [StatementRow!]!, $name: String!) { uploadBankStatement(ledgerAccount: \"Assets:Bank\", name: $name, rows: $rows) { added } }";
+    const PLAIN: &str = "{ bankInbox(ledgerAccount: \"Assets:Bank\", first: 200) { total transactions { transactionId date amount { number currency } description } } }";
+    const SUGGESTED: &str = "query($first: Int!, $only: Boolean!) { bankInbox(ledgerAccount: \"Assets:Bank\", first: $first, suggested: $only) { total transactions { transactionId date amount { number currency } description suggestedMatches { txid date payee narration line postings { account amount { number currency } bankLine } } } } }";
+    const CANDIDATES: &str = "query($row: String!, $search: String) { bankMatchCandidates(transactionId: $row, search: $search, first: 50) { total candidates { txid date payee narration line postings { account amount { number currency } } } } }";
+    const MATCH: &str =
+        "mutation($items: [MatchInput!]!) { matchBankTransactions(items: $items) { ok code } }";
+    let mut sent = 0;
+    while sent < rows {
+        let count = 5_000.min(rows - sent);
+        let batch: Vec<Value> = (sent..sent + count).map(pending_row).collect();
+        let name = format!("pending-{}.csv", sent / 5_000 + 1);
+        server.ask(UPLOAD, json!({ "rows": batch, "name": name }))?;
+        sent += count;
+    }
+    let (_, plain) = asked_thrice(server, PLAIN, &json!({}))?;
+    let page = |first: usize, only: bool| {
+        asked_thrice(server, SUGGESTED, &json!({ "first": first, "only": only }))
+    };
+    let (shown, of_200) = page(200, false)?;
+    let (_, of_1000) = page(1_000, false)?;
+    let (only, filtered) = page(200, true)?;
+    let waiting = shown["bankInbox"]["transactions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let suggested: usize = waiting
+        .iter()
+        .map(|row| row["suggestedMatches"].as_array().map_or(0, Vec::len))
+        .sum();
+    let first = waiting.first().ok_or("no row waits")?;
+    let row = first["transactionId"].clone();
+    let (found, candidates) =
+        asked_thrice(server, CANDIDATES, &json!({ "row": row, "search": null }))?;
+    let search = json!({ "row": row, "search": "supplier 7" });
+    let (_, searched) = asked_thrice(server, CANDIDATES, &search)?;
+    // Each of the page's rows to the first entry it is suggested: two rows
+    // alike are suggested one entry, which the second is refused.
+    let items: Vec<Value> = waiting
+        .iter()
+        .filter_map(|row| {
+            let entry = row["suggestedMatches"].get(0)?;
+            Some(json!({ "transactionId": row["transactionId"], "txid": entry["txid"] }))
+        })
+        .collect();
+    let (made, matching) = server.timed(MATCH, json!({ "items": items }))?;
+    let made = made["matchBankTransactions"].as_array();
+    let matched = made.map_or(0, |made| {
+        let made = made.iter();
+        made.filter(|one| one["ok"] == json!(true)).count()
+    });
+    let (after, of_200_after) = page(200, false)?;
+    Ok(vec![
+        ("pending_rows".to_owned(), json!(sent)),
+        ("pending_page_plain_seconds".to_owned(), json!(plain)),
+        ("pending_page_200_seconds".to_owned(), json!(of_200)),
+        ("pending_page_200_suggestions".to_owned(), json!(suggested)),
+        ("pending_page_1000_seconds".to_owned(), json!(of_1000)),
+        (
+            "pending_with_a_suggestion".to_owned(),
+            only["bankInbox"]["total"].clone(),
+        ),
+        ("pending_suggested_only_seconds".to_owned(), json!(filtered)),
+        (
+            "candidates_of_a_row".to_owned(),
+            found["bankMatchCandidates"]["total"].clone(),
+        ),
+        ("candidates_seconds".to_owned(), json!(candidates)),
+        ("candidates_searched_seconds".to_owned(), json!(searched)),
+        ("match_call_items".to_owned(), json!(items.len())),
+        ("match_call_matched".to_owned(), json!(matched)),
+        ("match_call_seconds".to_owned(), json!(round(matching))),
+        (
+            "pending_rows_after".to_owned(),
+            after["bankInbox"]["total"].clone(),
+        ),
+        (
+            "pending_page_200_after_seconds".to_owned(),
+            json!(of_200_after),
+        ),
+    ])
+}
+
 fn run(options: &Options) -> Result<(), String> {
     in_work_directory("gl-node-measure-imports-", |work| {
         let port = free_stream_port()?;
@@ -615,6 +737,12 @@ fn run(options: &Options) -> Result<(), String> {
                         json!(mebibytes(highest)),
                     ));
                 }
+                if options.pending_rows > 0 {
+                    peak.store(0, Ordering::Relaxed);
+                    fields.extend(measure_pending(&server, options.pending_rows)?);
+                    let highest = peak.load(Ordering::Relaxed);
+                    fields.push(("pending_rss_mib_peak".to_owned(), json!(mebibytes(highest))));
+                }
                 Ok(fields)
             })();
             over.store(true, Ordering::Relaxed);
@@ -686,15 +814,15 @@ mod tests {
     /// Bug-catch: an option read as another, or a default changed unsaid.
     #[test]
     fn options_parse_as_the_usage_says() {
-        let given: Vec<String> = ["--entries", "7", "--existing", "3", "--statement-rows", "9"]
-            .iter()
-            .map(|text| (*text).to_owned())
-            .collect();
+        let given = "--entries 7 --existing 3 --statement-rows 9 --pending-rows 5";
+        let given: Vec<String> = given.split(' ').map(str::to_owned).collect();
         let options = parse(&given).expect("options");
         assert_eq!(
             (options.entries, options.existing, options.statement_rows),
             (7, 3, 9)
         );
+        assert_eq!(options.pending_rows, 5);
+        assert_eq!(parse(&[]).expect("defaults").pending_rows, 0);
         let defaults = parse(&[]).expect("defaults");
         assert_eq!(
             (defaults.entries, defaults.existing, defaults.statement_rows),
@@ -714,5 +842,16 @@ mod tests {
             .map(|index| statement_row(index).to_string())
             .collect();
         assert_eq!(rows.len(), 20_000);
+        let pending: std::collections::HashSet<String> = (0..20_000)
+            .map(|index| pending_row(index).to_string())
+            .collect();
+        assert_eq!(pending.len(), 20_000);
+        // Row 3 is alike entry 21 of the books `book` types.
+        let third = pending_row(3);
+        assert_eq!(third["date"], "2025-10-22");
+        assert_eq!(third["amount"], "-22.21");
+        assert!(book(22).contains(
+            "2025-10-22 * \"Supplier 21\" \"Invoice 21\"\n  Expenses:Supplies  22.21 USD"
+        ));
     }
 }

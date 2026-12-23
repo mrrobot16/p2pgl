@@ -425,6 +425,16 @@ binary, on one machine (`docs/RELEASE.md`).
 - **A bank server still on 0.11.0 doesn't put back a row whose match was
   taken off** on another server, or lost to another server's edit: it
   knows only deletes. The row is back once that server is upgraded.
+- **Going back to 0.11.0 without the backup, the books are read as they
+  are:** the balances the same, the bank account's too, and a matched
+  entry among those from the bank.
+  Rehearsed for this release from 0.11.0's binary, with a match in the
+  books, as the upgrade and the rollback to the backup are.
+- **`tags` and `links` are answered sorted from the moment an entry is
+  written through the API,** where the server that wrote it answered them
+  as sent until its next restart. Nothing in the files changes. A line
+  typed into the `.bean` with them out of order is answered as typed
+  until the node next starts.
 
 ### To 0.11.0, the release with starting over (from 0.10.0)
 
@@ -1097,6 +1107,17 @@ statement each answer in 0.2 s or less (014 unit 5, `--edits 1000`).
   some 160,000 entries booked from statements, in 1.8 GiB of memory, and
   the next booking was refused (`RESOURCE_LIMIT_EXCEEDED`), its row left
   waiting. The statements' own 64 MiB would be some 330,000 rows.
+- **Suggested matches** (018, `cargo xtask measure-imports --entries 0
+  --existing 50000 --pending-rows 5000`, one build on one machine, 10
+  cores): on books of 50,000 entries with 5,000 rows waiting, each alike a
+  hundred entries of the books, a page of 200 rows with its suggestions
+  answers in 0.02 s and one of 1,000 rows in 0.08 s (0.01 s without
+  them); the rows that have a suggestion, worked out for all 5,000, in
+  0.04 s; and a row's candidates, searched or not, in 0.01 s. One call
+  sent a page's 200 rows, each with the first entry it was suggested, and
+  took 0.9 s: 106 were matched, each an edit written to disk on its own,
+  and 94 refused, their entry having gone to a row alike. The node's
+  memory rose by 30 MiB over the 467 MiB it booted with.
 - **Open files:** allow at least 4,096 (`ulimit -n`; systemd `LimitNOFILE`).
   A ledger with P2P uses about 5, and every HTTP connection one more.
 - **Boot:** the config file's ledger starts first, then the others in

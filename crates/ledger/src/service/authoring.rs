@@ -381,6 +381,12 @@ impl LedgerService {
         parent: Option<&str>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<AppendOutcome, ServiceError> {
+        // Tags and links in the order the file has them (§3.3.2), which is
+        // how every other server, and this one after a restart, holds the
+        // record: so what is answered from memory here is what they answer
+        // (018 unit 5: a transfer's two bank links, in the order matched).
+        resolved.tags.sort();
+        resolved.links.sort();
         // The content id hashes the economic body only — the envelope stamped
         // next is excluded — so it is known before stamping, and the stamp
         // needs it to choose parents that cannot close a cycle (L-40).

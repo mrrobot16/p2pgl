@@ -2132,12 +2132,12 @@
       "_type": "request",
       "parentId": "fld_inbox",
       "name": "6d. The entries a row could be matched to",
-      "description": "018 unit 4. suggestedMatches: up to three entries a waiting row could be matched to, within ten days of it, the nearest first; bankInbox(suggested: true) gives only the rows with one. bankMatchCandidates: every entry the row could be matched to, of any date, narrowed by from, to and search (payee or narration). NOT_IN_INBOX, ACCOUNT_NOT_MAPPED. A write key.",
+      "description": "018 unit 4. suggestedMatches: up to three entries a waiting row could be matched to, within ten days of it, the nearest first; bankInbox(suggested: true) gives only the rows with one. bankMatchCandidates: every entry the row could be matched to, of any date, narrowed by from, to and search (payee or narration). NOT_IN_INBOX, ACCOUNT_NOT_MAPPED. A write key. Each carries the entry's own keys in metadata (018 unit 6).",
       "method": "POST",
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"query MatchCandidates($row: String!, $from: Date, $to: Date, $search: String) { bankInbox(suggested: true) { total transactions { transactionId date amount { number currency } description suggestedMatches { txid date payee narration line } } } bankMatchCandidates(transactionId: $row, from: $from, to: $to, search: $search, first: 50) { total candidates { txid date payee narration line postings { account amount { number currency } bankLine } } } }\",\"variables\":{\"row\":\"{{ _.transaction_id }}\",\"from\":null,\"to\":null,\"search\":null},\"operationName\":\"MatchCandidates\"}"
+        "text": "{\"query\":\"query MatchCandidates($row: String!, $from: Date, $to: Date, $search: String) { bankInbox(suggested: true) { total transactions { transactionId date amount { number currency } description suggestedMatches { txid date payee narration line metadata { key value } } } } bankMatchCandidates(transactionId: $row, from: $from, to: $to, search: $search, first: 50) { total candidates { txid date payee narration line metadata { key value } postings { account amount { number currency } bankLine } } } }\",\"variables\":{\"row\":\"{{ _.transaction_id }}\",\"from\":null,\"to\":null,\"search\":null},\"operationName\":\"MatchCandidates\"}"
       },
       "headers": [
         {

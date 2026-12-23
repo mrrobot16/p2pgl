@@ -15,9 +15,26 @@ break compatibility.
   `.bean` with one is refused when the file is read, and an import leaves
   them off. Books that used one of these names for a key of their own
   should rename it before upgrading.
+- **The `tags` and `links` of an entry written through the API are
+  answered sorted at once** (018 unit 5), as the file has them. The server
+  that wrote an entry answered them in the order sent until it restarted,
+  and sorted from then on, as every other server of the company did from
+  the start. An entry typed into the `.bean` with them out of order is
+  still answered as typed by its own server until that server restarts.
 
 ### Added
 
+- **Matching between servers, and measured** (018 unit 5): three servers
+  of a company agree on a match, an edit of the matched entry, a match
+  taken off, a match that lost to another server's edit (its row back in
+  Pending) and a transfer's two rows, on the shipped binary. The upgrade
+  and rollback are rehearsed from 0.11.0 on books with a match.
+  `cargo xtask measure-imports --pending-rows N` measures Pending's
+  suggestions (OPERATIONS, *Sizing a node with several ledgers*).
+- **A match candidate's keys** (018 unit 6): `MatchCandidate.metadata`,
+  the entry's own keys as `Transaction.metadata` gives them, on
+  `suggestedMatches` and `bankMatchCandidates`: a client names a
+  suggestion by its `ui-` keys, a cheque and its number.
 - **Which entries a bank row may be** (018 unit 4): `InboxEntry
   .suggestedMatches`, up to three entries a waiting row could be matched
   to, dated within ten days of it, the nearest first, worked out only
@@ -25,7 +42,8 @@ break compatibility.
   with their total; and `bankMatchCandidates(transactionId, from, to,
   search, first, offset)`, every entry the row could be matched to, of any
   date, with a write key. Each is a `MatchCandidate` (`txid date payee
-  narration postings line`). README, *Matching a bank row to an entry*.
+  narration postings line`, and `metadata`, unit 6). README, *Matching a
+  bank row to an entry*.
 - **A transfer matched to both its accounts' rows** (018 unit 3): an entry
   between two bank accounts takes the row each bank shows, each on its own
   line, in one call or two; so does an entry booked from one of them. A

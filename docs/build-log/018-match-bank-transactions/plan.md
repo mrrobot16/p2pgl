@@ -180,6 +180,52 @@ delete, a lost match), a booked entry answering differently than in
   (`ACCOUNT_NOT_MAPPED`), as a match does; `first` is 50 unless said, at
   most 1000.
 
+## Unit 5, as built (2026-12-22)
+- **Three servers, on the shipped binary:** a cheque typed on one server
+  is what another's Pending suggests; the match, an edit of the matched
+  entry, the match taken off, a match that lost to edits made while the
+  servers were apart (its row back, and matched again) and a transfer's
+  two rows deleted from a third server: every server answers the same.
+- **A record's tags and links are sorted when the API writes it,** as the
+  file has them. The three servers showed a transfer's two bank links in
+  the order matched on the server that matched, and sorted on the others:
+  one record, answered two ways, until that server restarted. It was so
+  for any entry sent with its links out of order.
+- **The rehearsal is from 0.11.0,** with a row matched to a typed entry:
+  0.11.0 reads those books with the same balances and takes the matched
+  entry for one from the bank; this release finds the match as it left
+  it; the rollback to the backup and the upgrade from it are as before.
+- **Measured** (`cargo xtask measure-imports --entries 0 --existing 50000
+  --pending-rows 5000`, the release build, 10 cores): a page of 200 rows
+  with suggestions 0.02 s, of 1,000 rows 0.08 s; `suggested: true` over
+  5,000 rows 0.04 s; a row's candidates 0.01 s; one call of 200 rows, 106
+  of them matched and 94 refused (rows alike are suggested one entry),
+  0.9 s. A page's cost, the plan's risk, is small.
+- **Left as they are, and said in the README:** one row on two entries,
+  which takes changes on two servers that hadn't synced (a lost match
+  that stands again after its row was booked anew; a restore that hadn't
+  heard the row moved): the node writes nothing by itself, and a person
+  deletes the entry too many or takes the match off. And `bankChange` on
+  a transfer with two of a bank feed's rows shows the first that changed:
+  a list would take `entryHistory` past the 63 fields.
+
+## Unit 6, as built (2026-12-22)
+Asked by the UI session once it had read units 4 and 5: Pending names a
+suggestion as QuickBooks does, "Check 1001, 12/03/2026, Landlord", and
+the UI keeps an entry's kind and number on the entry, in its `ui-type`
+and `ui-ref` keys. A `MatchCandidate` had the lines' keys and not the
+entry's.
+
+- **`MatchCandidate.metadata: [Metadata!]!`**, the entry's own keys as
+  `Transaction.metadata` gives them: every key but the node's
+  `openledger-…`, sorted, `entered-by` and `entered-at` among them. On
+  `suggestedMatches` and on `bankMatchCandidates`, which are made by one
+  function.
+- **Its weight:** `bankInbox` offers 53 fields (50 before) and
+  `bankMatchCandidates` 26 (23), of the 63 a field may.
+- **Not built:** tags and links, which the UI doesn't need to name a
+  suggestion; `transaction(txid:)` has them.
+
 ## Decided for unit 2 (maintainer, 2026-12-21)
 - **A deleted matched entry's row, booked from Pending, is a new entry.**
   It doesn't continue the deleted one, as a row booked again continues the

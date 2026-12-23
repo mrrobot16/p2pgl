@@ -295,7 +295,7 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 | `payee` | Optional counterparty name | `payee: \"Amazon\"` |
 | `narration` | Description of what happened | `"Monthly rent"` |
 | `tags` | Optional tags for categorization | `tags: [\"recurring\", \"q3\"]` |
-| `links` | Optional reference links | `links: [\"invoice-2024-001\"]` |
+| `links` | Optional reference links; answered sorted, as `tags` are, whatever order they were sent in | `links: [\"invoice-2024-001\"]` |
 | `postings` | At least 2 lines. Each needs `account` + `amount` (one may omit amount) | See examples below |
 | `amount.number` | Decimal string — positive = debit, negative = credit | `"100.50"`, `"-100.50"` |
 | `amount.currency` | 3-letter currency code | `"USD"`, `"EUR"`, `"BTC"` |
@@ -2465,12 +2465,12 @@ waiting, the entries it could be matched to, and a search finds the others:
     total
     transactions {
       transactionId date amount { number currency }
-      suggestedMatches { txid date payee narration line postings { account amount { number currency } } }
+      suggestedMatches { txid date payee narration line metadata { key value } postings { account amount { number currency } } }
     }
   }
   bankMatchCandidates(transactionId: "…", from: "2026-01-01", to: "2026-03-31", search: "landlord", first: 50) {
     total
-    candidates { txid date payee narration line }
+    candidates { txid date payee narration line metadata { key value } }
   }
 }
 ```
@@ -2486,8 +2486,11 @@ waiting, the entries it could be matched to, and a search finds the others:
   for.
 - **A suggestion is a `MatchCandidate`:** the entry's `txid` (its current
   version, to send with the row), `date`, `payee`, `narration`, its
-  `postings`, and `line`, which of them the row would be, counted from 0.
-  The entry's other fields are `transaction(txid:)`'s.
+  `postings`, `line`, which of them the row would be, counted from 0, and
+  `metadata`, the entry's own keys as `Transaction.metadata` gives them
+  (018 unit 6): a client that keeps an entry's kind and number in `ui-`
+  keys names a suggestion by them, a cheque and its number. The entry's
+  other fields are `transaction(txid:)`'s.
 - **`bankInbox(suggested: true)`** gives only the rows with a suggestion,
   and `total` counts them, whatever the page; `waitingByAccount` counts
   every row all the same.
@@ -2501,6 +2504,34 @@ waiting, the entries it could be matched to, and a search finds the others:
 - **`possibleDuplicate` stays what it was.** An entry typed by hand on the
   row's date is both: what the row looks like, and what it may be matched
   to. An entry whose line has a row already is only the first.
+
+**Between servers** (018 unit 5). A match is the company's: every server
+has the matched entry among those from the bank and holds it to their
+rules, and any of them may edit it or take the match off. The rows are
+the inbox's, on the server that has them.
+
+- **An edit of a matched entry sends its bank link back** (`links`), as an
+  edit of an entry booked from the bank does, and needn't send the line's
+  keys: the node keeps them (`BANK_LINE_CHANGED` otherwise).
+- **A match and another server's change of the same entry,** each made
+  before the two synced, settle as any two changes do: the later stands
+  on every server. A match that lost is in `entryHistory` as `MATCHED`,
+  not applied, and its row is back in Pending.
+- **One row on two entries** can come of changes on two servers that
+  hadn't synced, in two ways. A match loses to another server's edit, its
+  row goes back and is booked as a new entry, and the other server then
+  deletes its own edit, having never heard of the match: the match stands
+  again. Or a deleted entry is restored on a server that hasn't heard its
+  row was booked or matched since. Both entries are then among those from
+  the bank, with the same link. The node leaves the books as they are:
+  delete the entry too many, or take the match off: the other keeps the
+  row, and the unmatch answers no `bankOutcome`, since nothing goes back.
+  After a delete the row shows in Pending again until it is next
+  booked or matched, which answers `ALREADY_BOOKED` and takes it out.
+- **A transfer whose two rows are both a bank feed's** shows in
+  `bankChange` what the bank did since to one of them: of those it
+  changed, the one whose link sorts first. Deleted, each row goes back as
+  the bank has it now.
 
 #### Importing transactions
 

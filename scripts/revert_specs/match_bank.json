@@ -441,6 +441,13 @@
         "--bin",
         "gl-node",
         "a_bookkeeper_takes_a_match_off_and_books_the_row_as_new"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--test",
+        "shipped_binary",
+        "a_match_is_the_companys_on_every_server"
       ]
     ]
   },
@@ -544,8 +551,8 @@
   },
   "MB-R38-a-row-on-another-server-said-to-be-here": {
     "file": "crates/gl-node/src/graphql/bank_matching.rs",
-    "old": "                    bank_outcome: Some(BankOutcome::WaitingForBankServer),",
-    "new": "                    bank_outcome: Some(BankOutcome::InInbox),",
+    "old": "                let waits = (!elsewhere).then_some(BankOutcome::WaitingForBankServer);",
+    "new": "                let waits = (!elsewhere).then_some(BankOutcome::InInbox);",
     "runs": [
       [
         "-p",
@@ -959,6 +966,62 @@
         "--bin",
         "gl-node",
         "a_row_is_suggested_the_entries_it_could_be"
+      ]
+    ]
+  },
+  "MB-R68-a-record-held-with-its-links-in-the-order-written": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        resolved.tags.sort();\n        resolved.links.sort();",
+    "new": "        resolved.tags.sort();",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_records_tags_and_links_are_held_as_the_file_has_them"
+      ]
+    ]
+  },
+  "MB-R69-a-line-written-without-its-amount-not-given-one": {
+    "file": "crates/ledger/src/validate.rs",
+    "old": "                posting.amount = Some(resolved_amount.clone());",
+    "new": "                let _ = &resolved_amount;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_entry_written_without_its_bank_amount_is_matched"
+      ]
+    ]
+  },
+  "MB-R70-an-unmatch-saying-a-row-went-back-that-another-entry-has": {
+    "file": "crates/gl-node/src/graphql/bank_matching.rs",
+    "old": "                let elsewhere = ledger.read().await.read_model().has_link(&link);",
+    "new": "                let elsewhere = false;",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_match_taken_off_a_row_another_entry_has_sends_nothing_back"
+      ]
+    ]
+  },
+  "MB-R71-a-candidates-own-keys-never-given": {
+    "file": "crates/gl-node/src/graphql/bank_matching.rs",
+    "old": "            metadata: super::query::shown_metadata(&entry.metadata),",
+    "new": "            metadata: Vec::new(),",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_candidate_carries_its_entrys_keys"
       ]
     ]
   }
