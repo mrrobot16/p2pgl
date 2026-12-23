@@ -1,0 +1,159 @@
+# Plan: cleared marks (from intent.md, 2026-12-23)
+
+Status: draft.
+
+## The record
+A mark is an `event` of the node's own type, as the company label is:
+
+```beancount
+2026-12-23 event "openledger-cleared" "2 marked, 1 unmarked"
+  by: "ana"
+  record: "5f0c…"
+  mark-order: "4127"
+  at: "2026-12-23T15:04:05Z"
+  cleared: "ab12…:1:-900.00:USD:Assets:Bank cd34…:1:-75.00:USD:Assets:Bank"
+  uncleared: "ef56…:1:-12.00:USD:Assets:Bank"
+```
+
+- **A line is named by what it is, not where it is:** the entry (its first
+  version's txid, which no edit changes), the line's account, its amount
+  and currency, and which of the entry's lines alike it is, counted from 1.
+  Nothing in the name depends on a version, so a record means the same on
+  a server that hasn't the entry yet, and after any edit.
+- **This is decision 3 without more code:** a line whose account or amount
+  an edit changes no longer has the name that was marked, and a line
+  edited back has it again. An edit of anything else changes no name.
+- **The later wins:** of the records naming one line, the one with the
+  highest `mark-order` (then the highest id) says whether it is cleared.
+  `mark-order` is in the record's body, from the clock 014's `edit-order`
+  uses: the envelope's Lamport time isn't covered by a v1 id.
+- **One record a call**, naming what was marked and what was unmarked.
+  A call that changes nothing writes none.
+- **Not a `ui-` record:** `writeRecord` writes only `ui-` types, so no
+  client writes this one but through `setCleared`.
+
+## The rule
+A line of an entry's current version is **cleared** when the entry isn't
+voided and either a bank row is on the line (`bank_lines`, 018) or the
+latest record naming it marks it and its account is an asset or a
+liability. A line of an older version, of a deleted entry or of a voided
+one isn't. The rule is one function in `ledger`, used by every read, and
+it applies the account rule to what it reads too: a record that names an
+expense line, typed into the `.bean` or sent by a peer, marks nothing.
+
+## The API
+```graphql
+enum ClearedStatus { NOT_CLEARED CLEARED }   # RECONCILED joins with reconciling
+
+type Posting     { … cleared: ClearedStatus! }   # with bankLine: can't be unticked
+type RegisterRow { … cleared: ClearedStatus! }   # the row's own line
+
+register(…, cleared: ClearedStatus): [RegisterRow!]!       # null: every line
+registerPage(…, cleared: ClearedStatus): RegisterPage!     # total counts those asked
+
+input ClearedLineInput { txid: TxId!  line: Int!  cleared: Boolean! }
+type ClearedLine { txid: TxId!  line: Int!  ok: Boolean!  cleared: ClearedStatus
+                   code: String  message: String }
+setCleared(lines: [ClearedLineInput!]!): [ClearedLine!]!
+```
+
+- **`setCleared`** takes up to 1,000 lines, each the current version's
+  txid and the line counted from 0, as `MatchCandidate.line`. Each is
+  answered on its own; those accepted are written as one record, or none
+  of them if the write fails. A write key, on any server.
+- **Refused, each line by itself:** `NO_SUCH_TRANSACTION`, `NOT_CURRENT`
+  (the txid is an older version), `NO_SUCH_LINE`, `VOIDED`,
+  `NOT_A_CLEARABLE_ACCOUNT` (not `Assets:` or `Liabilities:`), `BANK_LINE`
+  (unmarking a line a bank row is on), and a line given twice in a call.
+- **Answered as done, with nothing written:** a line already as asked, and
+  marking a bank's line.
+- **Weight:** one field on `Posting` takes every field that gives lines up
+  by one: `approveImport`, the largest, to 62 of the 63 allowed. `register`
+  goes to 50 and `registerPage` to 52. Reconciling adds a value to the
+  enum, not a field.
+
+## Files that change
+- `crates/ledger/src/cleared_record.rs` (new): the type, a line's name
+  written and read, the fold (`ClearedMarks`), the rule.
+- `crates/ledger/src/dag.rs`: the records indexed as they are inserted,
+  as the label's are; `crates/ledger/src/service/authoring.rs`:
+  `record_cleared_event_staged`; `lib.rs`.
+- `crates/gl-node/src/graphql/cleared.rs` (new): `setCleared`;
+  `types.rs`, `query.rs`, `register.rs`, `mutation.rs`: the fields.
+- `crates/gl-node/tests/shipped_binary.rs`, `xtask/src/measure_imports.rs`.
+- `scripts/revert_specs/cleared_marks.json` (new, `CM-R…`).
+- README, CHANGELOG, OPERATIONS, `docs/api/schema.graphql`, Insomnia.
+
+## Order of work
+1. **The record, the rule, `setCleared`, `Posting.cleared`.** A line is
+   marked and unmarked and reads so wherever an entry's lines are given.
+   Through edits, a void and its restore, a delete and its restore, a
+   match and its unmatch, and a restart. The upgrade rehearsal runs with a
+   mark in the books: 0.11.0 must start on them and keep the record.
+2. **The register:** `RegisterRow.cleared`, the `cleared` filter on
+   `register` and `registerPage`, and the page's total of those asked.
+3. **Between servers, and measured:** three servers on the shipped binary
+   (marks on different lines while apart all stand; a mark and an unmark
+   of one line, the later wins on all three; a mark that arrives before
+   its entry). A server on 0.11.0 between two on this version passes the
+   record on. Measured on books of 50,000 entries: a register page with
+   and without the filter, and a call of 1,000 lines.
+
+## Risks
+- **A release that doesn't know the record** (unit 1, the riskiest): the
+  code read says 0.11.0 takes any `event` from a peer and from its file,
+  and checks no type. If the rehearsal shows otherwise, a rollback after
+  the first mark would not start, and the record must then be one 0.11.0
+  does take, or OPERATIONS must say every server is upgraded first and a
+  rollback takes the marks out. Shown before anything else is built on it.
+  Tried on 2026-12-23 with 0.11.0's binary, before any code: started on
+  books with such a record typed into the `.bean`, it took the record,
+  stamped and signed it, kept it in the file, and `verify` answered ok.
+  The rehearsal shows the same for a record this version wrote.
+- **Replication and arrival order:** the fold must give one answer for
+  any order of arrival, and for a record whose entry comes later. Tested
+  in `ledger` by folding every order, and in unit 3 between servers.
+- **A long value:** 1,000 lines is a value of about 150 KB in one record,
+  under the 1 MiB a record may be. A test writes and reads one at the
+  limit, across a restart.
+- **Two lines alike in one entry** are told apart only by their order:
+  with the first of two removed by an edit, the second takes its name and
+  its mark. Left so; the README says it.
+- **An amount written two ways** (`900.0`, `900.00`) must be one name:
+  the name holds the number without trailing zeros.
+- **The filter reads every line of the account** to count its total: on
+  50,000 lines, measured in unit 3.
+- **Start over, imports, exports:** marks stay in the archive with their
+  entries (015, already so); a `.bean` import leaves `event`s out (017);
+  the downloaded file keeps the records, as it keeps the label.
+
+## Alternatives rejected
+- **A mark as an edit of its entry** (a key on the line): two records and
+  a new txid for each tick, and a mark lost to any edit of the entry made
+  on another server meanwhile. The maintainer chose the record.
+- **A line named by a version's txid and its place:** a server holding the
+  record before the version can't read it, and following a line through
+  edits needs the versions' tree walked at every read.
+- **A `ui-` record written by the UI:** any write key could then mark any
+  line of any account, and each UI would fold them its own way.
+- **A Beancount posting flag** (`* Assets:Bank …`): changing it is an edit
+  of the entry.
+- **Who marked and when on each line:** two more fields on `Posting` take
+  `approveImport` past its weight. It is in the record; a query for it
+  waits until the UI asks.
+
+## Proof
+- `ledger` tests: a name written and read back; the fold in every order;
+  the rule through an edit of the amount and back, a void, a delete, a
+  bank row on and off; an expense line named by a typed record.
+- `gl-node` tests: `setCleared`'s answers and refusals; one record a call
+  and none for a call that changes nothing; a read key refused; a restart;
+  the register's rows, filter and total.
+- `shipped_binary`: unit 3's three servers; the rehearsal from 0.11.0.
+- A revert check for each rule above (`CM-R…`), each biting.
+- README (*Cleared marks*), CHANGELOG (*Added*), OPERATIONS (*To 0.12.0*).
+
+## Asked of the UI session (2026-12-23)
+What the register's ✓ column and its filter need, whether a line should
+say who marked it and when, and what the batch action sends. Its answers
+go here before unit 2.

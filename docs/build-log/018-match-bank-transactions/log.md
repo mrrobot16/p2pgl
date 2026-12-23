@@ -415,7 +415,7 @@
     `a_records_tags_and_links_are_held_as_the_file_has_them` holds it.
 - **Departures from the plan:** none in what was planned. Beyond it: the
   sort, and the unmatch's answer.
-- **Commit:** e8cc4ee (on 9251cb2)
+- **Commit:** 7dd3453 (on 9251cb2), one commit with unit 6
 
 ## 2026-12-22 — Unit 6: a candidate's own keys
 
@@ -446,4 +446,4 @@
 - **Known and left:** nothing of this unit's. What unit 5 left stands.
 - **Departures from the plan:** the unit isn't in the plan's order of
   work; it was asked after unit 5.
-- **Commit:**
+- **Commit:** 7dd3453 (on 9251cb2), one commit with unit 5
