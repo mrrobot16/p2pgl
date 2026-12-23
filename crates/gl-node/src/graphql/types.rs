@@ -336,6 +336,16 @@ pub struct RegisterRow {
     /// in all is refused, `TOO_MANY_LINES`: ask for fewer rows (100 rows
     /// always fit).
     pub other_lines: Vec<Posting>,
+    /// Which of the entry's lines the row is, counted from 0, as
+    /// `Transaction.postings` lists them (019 unit 2): with `txid`, what
+    /// `setCleared` takes.
+    pub line: usize,
+    /// Whether the row's line is a bank's, as `Posting.bankLine` (019 unit
+    /// 2): such a line is always cleared, and `setCleared` can't take its
+    /// mark off.
+    pub bank_line: bool,
+    /// Whether the row's line is cleared, as `Posting.cleared` (019 unit 2).
+    pub cleared: ClearedStatus,
     /// The entry's metadata, as on `Transaction`.
     pub entry_metadata: Vec<MetadataEntry>,
     /// This line's metadata, as on `Posting`.

@@ -340,7 +340,7 @@
   `Transaction` `bankInbox` would offer 71 fields, over the 63 a heavy
   field's weight covers (`everything_a_field_offers_fits_its_weight`).
   The type has what the UI session said Pending shows, and `line`.
-- **Commit:** 9251cb2 (on f38493f)
+- **Commit:** 205653b (on f38493f)
 
 ## 2026-12-22 — Unit 5: several servers, the upgrade from 0.11.0, measured
 
@@ -415,7 +415,7 @@
     `a_records_tags_and_links_are_held_as_the_file_has_them` holds it.
 - **Departures from the plan:** none in what was planned. Beyond it: the
   sort, and the unmatch's answer.
-- **Commit:** 7dd3453 (on 9251cb2), one commit with unit 6
+- **Commit:** 3114d8e (on 205653b), one commit with unit 6
 
 ## 2026-12-22 — Unit 6: a candidate's own keys
 
@@ -446,4 +446,4 @@
 - **Known and left:** nothing of this unit's. What unit 5 left stands.
 - **Departures from the plan:** the unit isn't in the plan's order of
   work; it was asked after unit 5.
-- **Commit:** 7dd3453 (on 9251cb2), one commit with unit 5
+- **Commit:** 3114d8e (on 205653b), one commit with unit 5

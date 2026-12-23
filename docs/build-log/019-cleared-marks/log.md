@@ -61,4 +61,49 @@
 - **Departures from the plan:** the fold is in the read model, not an
   index of the DAG's; of two records of one order the one that takes the
   mark off says, where the plan had the higher id decide.
+- **Commit:** f851eb4 (on bb90900)
+
+## 2026-12-23 — Unit 2: the register
+
+- **What changed:** an account's register says of each row which of its
+  entry's lines it is, whether that line is a bank's and whether it is
+  cleared, and lists only the rows of the statuses asked for (`plan.md`,
+  *Unit 2, as built*). Files: `crates/gl-node/src/graphql/types.rs`
+  (`RegisterRow.line`, `bankLine`, `cleared`); `register.rs` (the three
+  fields, the `cleared` filter, an entry's cleared lines worked out once);
+  `query.rs` (the argument on `register` and `registerPage`);
+  `cleared_tests.rs`
+  (`the_register_says_which_rows_are_cleared_and_lists_them`); README
+  (*Register*, *Cleared marks*), CHANGELOG, the schema, Insomnia.
+- **Its weight:** `register` offers 52 fields, `registerPage` 54.
+- **Gate:** passed, 2,078 tests, on the first run, and again after the
+  review's changes. The upgrade rehearsal wasn't run: the unit reads, and
+  writes nothing.
+- **Revert checks:** 7 of 7 bite: CM-R26 to CM-R31, new, and CM-R20,
+  anchored again as the register changed; and of 011's, WU-R154 and
+  WU-R328, anchored again too.
+- **Review:** an independent read of the diff found nothing important.
+  Taken from it:
+  - An entry's cleared lines were worked out for each of its rows, on the
+    page and, with the filter, over the whole account: for an entry of a
+    thousand lines on the account, a million names a page. They are
+    worked out once for an entry now (CM-R31).
+  - The README said `[NOT_CLEARED]` is what the bank hasn't shown yet: it
+    is also the voided rows, and on an income or an expense account every
+    row. It says so now.
+  - The test didn't show that the filter changes no balance, nor which
+    row a page gives: it does now.
+  No second read was made of these.
+- **Known and left:**
+  - The filter reads every entry of the account in the dates asked for,
+    under the books' read lock. Measured in unit 3, with an entry of many
+    lines on the account among the cases.
+  - `bankLine` on a row is shown for a matched entry; an entry booked from
+    the bank and a transfer's two rows go by the same rule and have no
+    row of their own in this unit's test.
+  - What unit 1 left.
+- **Departures from the plan:** none.
+- **Also in this commit:** in 018's log and the index, the commits of its
+  units 4, 5 and 6 as they are since a commit message was changed
+  (205653b, 3114d8e), and in this log unit 1's (f851eb4).
 - **Commit:**

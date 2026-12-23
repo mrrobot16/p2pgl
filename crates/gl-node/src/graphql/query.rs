@@ -728,7 +728,9 @@ impl QueryRoot {
     /// then lamport, then txid, then the line's place), newest first unless
     /// `oldestFirst`, from `from` to `to` if given, keeping only the rows
     /// matching every `where` (a line's own key decides; without it, the
-    /// entry's), paged after the filters. Each row carries the account's
+    /// entry's) and, with `cleared` (019 unit 2), only the lines whose status
+    /// is one of those given (null or an empty list: every line), paged
+    /// after the filters. Each row carries the account's
     /// balance just after it, from its first entry, whatever the filters.
     /// With `subaccounts` (unit 6b), also the lines of every account under
     /// `account` (`Income:Sales` takes `Income:Sales:Online`, not
@@ -747,6 +749,7 @@ impl QueryRoot {
         from: Option<DateScalar>,
         to: Option<DateScalar>,
         #[graphql(name = "where", default)] matches: Vec<super::types::MetadataMatch>,
+        cleared: Option<Vec<ClearedStatus>>,
         #[graphql(default)] oldest_first: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
@@ -758,6 +761,7 @@ impl QueryRoot {
             from,
             to,
             matches,
+            cleared,
             oldest_first,
             limit,
             offset,
@@ -778,6 +782,7 @@ impl QueryRoot {
         from: Option<DateScalar>,
         to: Option<DateScalar>,
         #[graphql(name = "where", default)] matches: Vec<super::types::MetadataMatch>,
+        cleared: Option<Vec<ClearedStatus>>,
         #[graphql(default)] oldest_first: bool,
         #[graphql(default = 100)] limit: i32,
         #[graphql(default = 0)] offset: i32,
@@ -789,6 +794,7 @@ impl QueryRoot {
             from,
             to,
             matches,
+            cleared,
             oldest_first,
             limit,
             offset,

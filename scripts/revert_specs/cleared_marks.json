@@ -156,8 +156,8 @@
   },
   "CM-R20-a-register-rows-other-lines-never-said-cleared": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "            let cleared = read_model.cleared_lines(line.transaction_identifier);",
-    "new": "            let cleared = vec![false; read_model.cleared_lines(line.transaction_identifier).len()];",
+    "old": "            other_lines(account, transaction, &cleared)",
+    "new": "            other_lines(account, transaction, &[])",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
     ]
@@ -200,6 +200,54 @@
     "new": "        let order = self.next_stamp()?.max(after.min(0));",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_record_typed_into_the_file_is_taken"]
+    ]
+  },
+  "CM-R26-a-register-rows-own-status-never-given": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        cleared: ClearedStatus::of(cleared_lines.is_cleared(line)),",
+    "new": "        cleared: ClearedStatus::of(cleared_lines.is_cleared(line) && account.is_empty()),",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_register_says_which_rows_are_cleared_and_lists_them"]
+    ]
+  },
+  "CM-R27-a-rows-line-said-to-be-the-first": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        line: line.posting_index,",
+    "new": "        line: line.posting_index.min(0),",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_register_says_which_rows_are_cleared_and_lists_them"]
+    ]
+  },
+  "CM-R28-a-row-never-said-to-be-the-banks": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        bank_line: is_bank_line(line),",
+    "new": "        bank_line: is_bank_line(line) && account.is_empty(),",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_register_says_which_rows_are_cleared_and_lists_them"]
+    ]
+  },
+  "CM-R29-the-register-asked-for-a-status-gives-every-row": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        wanted.contains(&ClearedStatus::of(self.is_cleared(line)))",
+    "new": "        wanted.contains(&ClearedStatus::of(self.is_cleared(line))) || !wanted.is_empty()",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_register_says_which_rows_are_cleared_and_lists_them"]
+    ]
+  },
+  "CM-R30-an-empty-list-of-statuses-gives-no-row": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "        let Some(wanted) = wanted.filter(|wanted| !wanted.is_empty()) else {",
+    "new": "        let Some(wanted) = wanted else {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_register_says_which_rows_are_cleared_and_lists_them"]
+    ]
+  },
+  "CM-R31-an-entrys-cleared-lines-given-to-the-entry-after-it": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "            .filter(|(entry, _)| *entry == line.transaction_identifier)",
+    "new": "            .filter(|(entry, _)| !entry.is_empty())",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_register_says_which_rows_are_cleared_and_lists_them"]
     ]
   }
 }

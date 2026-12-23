@@ -2380,7 +2380,9 @@ type QueryRoot {
 	then lamport, then txid, then the line's place), newest first unless
 	`oldestFirst`, from `from` to `to` if given, keeping only the rows
 	matching every `where` (a line's own key decides; without it, the
-	entry's), paged after the filters. Each row carries the account's
+	entry's) and, with `cleared` (019 unit 2), only the lines whose status
+	is one of those given (null or an empty list: every line), paged
+	after the filters. Each row carries the account's
 	balance just after it, from its first entry, whatever the filters.
 	With `subaccounts` (unit 6b), also the lines of every account under
 	`account` (`Income:Sales` takes `Income:Sales:Online`, not
@@ -2390,13 +2392,13 @@ type QueryRoot {
 	the filters, the paging and the total run over them all. Weighed like
 	`journal`. Any key.
 	"""
-	register(account: String!, subaccounts: Boolean! = false, from: Date, to: Date, where: [MetadataMatch!]! = [], oldestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): [RegisterRow!]!
+	register(account: String!, subaccounts: Boolean! = false, from: Date, to: Date, where: [MetadataMatch!]! = [], cleared: [ClearedStatus!], oldestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): [RegisterRow!]!
 	"""
 	`register`'s page and how many rows its filters match before `limit`
 	and `offset` (011 unit 13), from one read of the books, so the total
 	always matches the page. Weighed like `journal`. Any key.
 	"""
-	registerPage(account: String!, subaccounts: Boolean! = false, from: Date, to: Date, where: [MetadataMatch!]! = [], oldestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): RegisterPage!
+	registerPage(account: String!, subaccounts: Boolean! = false, from: Date, to: Date, where: [MetadataMatch!]! = [], cleared: [ClearedStatus!], oldestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): RegisterPage!
 	"""
 	The UI's records of `type` (011 unit 5), in the order the access and
 	label records fold in (lamport, then content id), paged; weighed like
@@ -2679,6 +2681,22 @@ type RegisterRow {
 	always fit).
 	"""
 	otherLines: [Posting!]!
+	"""
+	Which of the entry's lines the row is, counted from 0, as
+	`Transaction.postings` lists them (019 unit 2): with `txid`, what
+	`setCleared` takes.
+	"""
+	line: Int!
+	"""
+	Whether the row's line is a bank's, as `Posting.bankLine` (019 unit
+	2): such a line is always cleared, and `setCleared` can't take its
+	mark off.
+	"""
+	bankLine: Boolean!
+	"""
+	Whether the row's line is cleared, as `Posting.cleared` (019 unit 2).
+	"""
+	cleared: ClearedStatus!
 	"""
 	The entry's metadata, as on `Transaction`.
 	"""

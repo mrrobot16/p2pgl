@@ -2216,8 +2216,8 @@
   },
   "WU-R154-row-given-the-account-asked-for": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "        .map(|(name, line)| row(read_model, name, line, with_other_lines))\n",
-    "new": "        .map(|(_, line)| row(read_model, &account, line, with_other_lines))\n",
+    "old": "        .map(|(name, line)| row(&cleared_lines, name, line, with_other_lines))\n",
+    "new": "        .map(|(_, line)| row(&cleared_lines, &account, line, with_other_lines))\n",
     "runs": [
       [
         "-p",

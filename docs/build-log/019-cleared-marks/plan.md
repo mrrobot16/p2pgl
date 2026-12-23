@@ -196,6 +196,21 @@ setCleared(lines: [ClearedLineInput!]!): [ClearedLine!]!
   servers, which the fold's test shows for every order of arrival; real
   servers show it in unit 3.
 
+## Unit 2, as built (2026-12-23)
+- **`RegisterRow.line`, `bankLine` and `cleared`,** as the UI session
+  asked: the row's place in its entry, whether a bank row is on it, and
+  its status, each by the rule `Posting` reads.
+- **`cleared: [ClearedStatus!]`** on `register` and `registerPage`: only
+  the rows of the statuses given. Null and an empty list give every row.
+  The filter runs with the others, before the paging, so the page's
+  `total` counts the rows asked for.
+- **Its cost:** an entry's cleared lines are worked out once for an entry,
+  however many rows it has on the account (from the review: an entry may
+  have a thousand lines): for the entries of the page, and with the
+  filter for every entry of the account in the dates asked for. Measured
+  in unit 3, with an entry of many lines on the account among the cases.
+- **Its weight:** `register` offers 52 fields and `registerPage` 54.
+
 ## What the UI session said (2026-12-23)
 The shape suits. Taken, all in unit 2:
 

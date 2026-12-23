@@ -24,6 +24,13 @@ break compatibility.
 
 ### Added
 
+- **The register's cleared column and filter** (019 unit 2): a
+  `RegisterRow` says which of its entry's lines it is (`line`, counted
+  from 0: with `txid`, what `setCleared` takes), whether that line is a
+  bank's (`bankLine`) and whether it is cleared (`cleared`); and
+  `register` and `registerPage` take `cleared: [ClearedStatus!]`, the
+  statuses to list, null or empty for every row, with `total` counting
+  the rows asked for.
 - **Cleared marks** (019 unit 1): `setCleared(lines)` marks lines of the
   books as shown by the bank, the card or the lender, and takes the mark
   off, up to 1,000 lines a call, each answered on its own; and

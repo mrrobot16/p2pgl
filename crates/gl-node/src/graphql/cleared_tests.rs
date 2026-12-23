@@ -552,3 +552,142 @@ async fn a_record_typed_into_the_file_is_taken() {
     assert!(written.is_ok(), "{written:?}");
     assert_eq!(booted.read_model().cleared_lines(cheque), [false, false]);
 }
+
+/// 019 unit 2: an account's register says of each row which of its entry's
+/// lines it is, whether that line is a bank's, and whether it is cleared;
+/// and lists only the rows of the statuses asked for, the page's total
+/// counting those. No list, and an empty one, ask for every row. A row's
+/// `txid` and `line` are what `setCleared` takes.
+///
+/// Bug-catch: CM-R26 (a register row's own status never given), CM-R27 (a
+/// row's line said to be the first), CM-R28 (a row never said to be the
+/// bank's), CM-R29 (the register asked for a status gives every row),
+/// CM-R30 (an empty list of statuses gives no row), CM-R31 (an entry's
+/// cleared lines given to the entry after it).
+#[tokio::test]
+async fn the_register_says_which_rows_are_cleared_and_lists_them() {
+    let node = node(true, None);
+    open(&node, &[BANK, "Expenses:Rent"]).await;
+    let first = entered(&node, payment(BANK, "Cheque 101", "900.00")).await;
+    entered(&node, payment(BANK, "Cheque 102", "75.00")).await;
+    entered(&node, payment(BANK, "Cheque 103", "12.00")).await;
+    // Its bank line is its first.
+    let bank_first = json!({ "date": "2026-03-01", "narration": "Bank first", "postings": [
+        { "account": BANK, "amount": { "number": "-40.00", "currency": "USD" } },
+        { "account": "Expenses:Rent", "amount": { "number": "40.00", "currency": "USD" } } ] });
+    entered(&node, bank_first).await;
+    // Matched to a statement's row: the bank's line.
+    let fourth = entered(&node, payment(BANK, "Cheque 104", "60.00")).await;
+    let rows = json!([{ "date": "2026-03-02", "amount": "-60.00", "currency": "USD",
+        "description": "CHECK 104" }]);
+    let upload = "mutation($rows: [StatementRow!]!) { uploadBankStatement(ledgerAccount: \
+        \"Assets:Bank\", name: \"march.csv\", rows: $rows) { added } }";
+    let body = send_as(&node, OPERATOR, upload, json!({ "rows": rows })).await;
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 1, "{body}");
+    let inbox = "{ bankInbox { transactions { transactionId } } }";
+    let body = send_as(&node, OPERATOR, inbox, json!({})).await;
+    let row = body["data"]["bankInbox"]["transactions"][0]["transactionId"].clone();
+    let match_row = "mutation($items: [MatchInput!]!) { matchBankTransactions(items: $items) \
+        { ok } }";
+    let items = json!({ "items": [{ "transactionId": row, "txid": fourth }] });
+    let body = send_as(&node, OPERATOR, match_row, items).await;
+    assert_eq!(
+        body["data"]["matchBankTransactions"][0]["ok"], true,
+        "{body}"
+    );
+    // Ticked, then voided: no tick shows.
+    let void = entered(&node, payment(BANK, "Voided", "5.00")).await;
+    let body = set(&node, OPERATOR, &[(&first, 1, true), (&void, 1, true)]).await;
+    assert_eq!(body["data"]["setCleared"][1]["ok"], true, "{body}");
+    let voiding = "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) { ok } }";
+    let body = send_as(&node, OPERATOR, voiding, json!({ "txids": [void] })).await;
+    assert_eq!(body["data"]["voidTransactions"][0]["ok"], true, "{body}");
+
+    let register = "query($cleared: [ClearedStatus!], $limit: Int = 100, $offset: Int = 0) { \
+        register(account: \"Assets:Bank\", oldestFirst: true, cleared: $cleared) \
+            { narration txid line bankLine cleared voided balance { number } } \
+        registerPage(account: \"Assets:Bank\", oldestFirst: true, cleared: $cleared, \
+            limit: $limit, offset: $offset) { total rows { narration } } }";
+    let read = async |variables: Value| {
+        let body = send_as(&node, OPERATOR, register, variables).await;
+        assert!(body["errors"].is_null(), "{body}");
+        body["data"].clone()
+    };
+    // The rows' narrations, sorted, and the page's total.
+    let listed = async |variables: Value| -> (Vec<String>, Value) {
+        let data = read(variables).await;
+        let rows = data["register"].as_array().expect("rows");
+        let narrations = rows.iter().filter_map(|row| row["narration"].as_str());
+        let mut narrations: Vec<String> = narrations.map(str::to_owned).collect();
+        narrations.sort();
+        (narrations, data["registerPage"]["total"].clone())
+    };
+    let named = |names: &[&str]| -> Vec<String> {
+        let mut names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        names.sort();
+        names
+    };
+    let every = named(&[
+        "Bank first",
+        "Cheque 101",
+        "Cheque 102",
+        "Cheque 103",
+        "Cheque 104",
+        "Voided",
+    ]);
+
+    let data = read(json!({})).await;
+    let rows = data["register"].as_array().expect("rows").clone();
+    let of = |narration: &str| {
+        let mut rows = rows.iter();
+        let row = rows.find(|row| row["narration"] == narration);
+        row.unwrap_or_else(|| panic!("{narration}: {data}")).clone()
+    };
+    let said = |narration: &str| {
+        let row = of(narration);
+        json!([row["line"], row["bankLine"], row["cleared"], row["voided"]])
+    };
+    assert_eq!(said("Cheque 101"), json!([1, false, "CLEARED", false]));
+    assert_eq!(said("Cheque 102"), json!([1, false, "NOT_CLEARED", false]));
+    assert_eq!(said("Bank first"), json!([0, false, "NOT_CLEARED", false]));
+    assert_eq!(said("Cheque 104"), json!([1, true, "CLEARED", false]));
+    assert_eq!(said("Voided"), json!([1, false, "NOT_CLEARED", true]));
+
+    // A row's own `txid` and `line` mark it.
+    let bank_first = of("Bank first");
+    let line = usize::try_from(bank_first["line"].as_u64().expect("a line")).expect("a line");
+    let body = set(&node, OPERATOR, &[(&bank_first["txid"], line, true)]).await;
+    assert_eq!(body["data"]["setCleared"][0]["ok"], true, "{body}");
+
+    let ticked = named(&["Bank first", "Cheque 101", "Cheque 104"]);
+    let unticked = named(&["Cheque 102", "Cheque 103", "Voided"]);
+    assert_eq!(listed(json!({})).await, (every.clone(), json!(6)));
+    assert_eq!(
+        listed(json!({ "cleared": [] })).await,
+        (every.clone(), json!(6))
+    );
+    assert_eq!(
+        listed(json!({ "cleared": ["CLEARED"] })).await,
+        (ticked, json!(3))
+    );
+    assert_eq!(
+        listed(json!({ "cleared": ["NOT_CLEARED"] })).await,
+        (unticked, json!(3))
+    );
+    let both = json!({ "cleared": ["NOT_CLEARED", "CLEARED"] });
+    assert_eq!(listed(both).await, (every, json!(6)));
+    // The total counts those asked for, whatever the page.
+    let paged = json!({ "cleared": ["CLEARED"], "limit": 1, "offset": 1 });
+    let data = read(paged).await;
+    let page = &data["registerPage"];
+    assert_eq!(page["total"], 3, "{page}");
+    let second = json!([{ "narration": data["register"][1]["narration"] }]);
+    assert_eq!(page["rows"], second, "{data}");
+    // The rows left out change no balance: each row asked for carries the
+    // account's balance just after it, as it does among every row.
+    for row in data["register"].as_array().expect("rows") {
+        let among_all = of(row["narration"].as_str().expect("a narration"));
+        assert_eq!(row["balance"], among_all["balance"], "{data}");
+        assert!(row["balance"][0]["number"].is_string(), "{data}");
+    }
+}

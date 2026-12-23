@@ -816,6 +816,17 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
   every one with all its other lines, so a page whose rows' other lines
   come to more than 100,000 in all is refused whole (`TOO_MANY_LINES`):
   ask for fewer rows. A page of 100 rows always fits.
+- **`line`, `bankLine` and `cleared`** (019 unit 2, since 0.12.0): which
+  of the entry's lines the row is, counted from 0 as `postings` lists
+  them; whether it is a bank's line; and whether it is cleared, as
+  `Posting.cleared`. The row's `txid` and `line` are what `setCleared`
+  takes (*Cleared marks*); a row with `bankLine` is always cleared, and
+  its mark can't be taken off. A voided row isn't cleared.
+- **`cleared: [ClearedStatus!]`** (019 unit 2): only the rows whose status
+  is one of those given: `[CLEARED]` the ticked ones, `[NOT_CLEARED]` the
+  others. Null, or an empty list, gives every row. Like `where` it hides
+  rows and changes no balance, and `registerPage`'s `total` counts the
+  rows asked for.
 - `from`, `to`, `limit` and `offset` as for `journal`, paged after the
   filters, and weighed like it.
 - **`registerPage`**: the page and the number of rows the filters match,
@@ -2566,6 +2577,13 @@ mutation {
 - **`Posting.cleared`** is `CLEARED` or `NOT_CLEARED`, wherever an entry's
   lines are given. Only a line of an entry's current version is cleared:
   none of an older version's, a deleted entry's or a voided one's.
+- **An account's register** says it of each row (`RegisterRow.cleared`,
+  with the row's `line` and `bankLine`), and lists only the rows of the
+  statuses asked for: `register(account: "Assets:Bank", cleared:
+  [NOT_CLEARED])` is what the bank hasn't shown yet, and the account's
+  voided rows, which are never cleared (`voided` says which). On an
+  income or an expense account every row is `NOT_CLEARED` (*Register*,
+  above).
 - **A bank's line is always cleared.** A line with a bank row on it
   (`bankLine`), of an entry booked from Pending or matched to a row, is
   cleared with nothing written, and its mark can't be taken off

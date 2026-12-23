@@ -2,7 +2,9 @@
 //! its lines with the account's balance just after each, the order every
 //! node shares, filtered by date and metadata, newest first by default.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use async_graphql::{Context, ErrorExtensions, Result};
 use ledger::read_model::RegisterLine;
@@ -12,7 +14,7 @@ use super::query::{
     shown_metadata,
 };
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
-use super::types::{Amount, MetadataMatch, Posting, RegisterPage, RegisterRow};
+use super::types::{Amount, ClearedStatus, MetadataMatch, Posting, RegisterPage, RegisterRow};
 use super::SharedLedger;
 
 /// The node's own (envelope) keys, which a filter never matches and a report
@@ -61,15 +63,75 @@ fn other_lines(
     others.map(|(_, shown)| shown).collect()
 }
 
+/// Whether `line` is a bank's line of its entry (018), by the books' one
+/// rule.
+fn is_bank_line(line: &RegisterLine<'_>) -> bool {
+    let lines = ledger::corrections::bank_lines(line.transaction);
+    lines.iter().any(|bank| bank.place == line.posting_index)
+}
+
+/// Which lines of the entries a register reads are cleared (019), by the
+/// books' one rule, worked out once for an entry however many of its lines
+/// are on the account: a register lists an entry's lines one after another,
+/// so the last entry asked for is the one kept.
+struct ClearedLines<'a> {
+    read_model: &'a ledger::read_model::ReadModel,
+    last: RefCell<Option<OfEntry<'a>>>,
+}
+
+/// An entry's txid, and which of its lines are cleared.
+type OfEntry<'a> = (&'a str, Rc<[bool]>);
+
+impl<'a> ClearedLines<'a> {
+    fn new(read_model: &'a ledger::read_model::ReadModel) -> Self {
+        let last = RefCell::new(None);
+        Self { read_model, last }
+    }
+
+    /// Which lines of `line`'s entry are cleared.
+    fn of_entry(&self, line: &RegisterLine<'a>) -> Rc<[bool]> {
+        let mut last = self.last.borrow_mut();
+        if let Some((_, cleared)) = last
+            .as_ref()
+            .filter(|(entry, _)| *entry == line.transaction_identifier)
+        {
+            return Rc::clone(cleared);
+        }
+        let cleared: Rc<[bool]> = self
+            .read_model
+            .cleared_lines(line.transaction_identifier)
+            .into();
+        *last = Some((line.transaction_identifier, Rc::clone(&cleared)));
+        cleared
+    }
+
+    /// Whether `line` is cleared.
+    fn is_cleared(&self, line: &RegisterLine<'a>) -> bool {
+        self.of_entry(line).get(line.posting_index) == Some(&true)
+    }
+
+    /// Whether `line` is one of `wanted`, the statuses a register was asked
+    /// for (019 unit 2). None, or an empty list, asks for every line, and
+    /// reads no line's status.
+    fn is_wanted(&self, line: &RegisterLine<'a>, wanted: Option<&[ClearedStatus]>) -> bool {
+        let Some(wanted) = wanted.filter(|wanted| !wanted.is_empty()) else {
+            return true;
+        };
+        wanted.contains(&ClearedStatus::of(self.is_cleared(line)))
+    }
+}
+
 /// `line` as the API shows a register row; its entry's other lines too with
 /// `with_other_lines`, which a request that doesn't select them leaves off.
-/// `read_model` is the one the line is from: it says which lines are cleared.
-fn row(
-    read_model: &ledger::read_model::ReadModel,
+/// `cleared_lines` says which lines are cleared, of the books the line is
+/// from.
+fn row<'a>(
+    cleared_lines: &ClearedLines<'a>,
     account: &str,
-    line: &RegisterLine<'_>,
+    line: &RegisterLine<'a>,
     with_other_lines: bool,
 ) -> RegisterRow {
+    let cleared = cleared_lines.of_entry(line);
     let transaction = line.transaction;
     let posting = &transaction.postings[line.posting_index];
     let entry = transaction
@@ -109,11 +171,13 @@ fn row(
         exact: line.exact,
         other_accounts: other_accounts.into_iter().map(str::to_owned).collect(),
         other_lines: if with_other_lines {
-            let cleared = read_model.cleared_lines(line.transaction_identifier);
             other_lines(account, transaction, &cleared)
         } else {
             Vec::new()
         },
+        line: line.posting_index,
+        bank_line: is_bank_line(line),
+        cleared: ClearedStatus::of(cleared_lines.is_cleared(line)),
         entry_metadata: shown_metadata(&transaction.metadata),
         line_metadata: shown_metadata(&posting.metadata),
         voided: ledger::corrections::is_voided(transaction),
@@ -132,6 +196,7 @@ pub(super) async fn register(
     from: Option<DateScalar>,
     to: Option<DateScalar>,
     matches: Vec<MetadataMatch>,
+    cleared: Option<Vec<ClearedStatus>>,
     oldest_first: bool,
     limit: i32,
     offset: i32,
@@ -143,6 +208,7 @@ pub(super) async fn register(
         from,
         to,
         matches,
+        cleared,
         oldest_first,
         limit,
         offset,
@@ -164,6 +230,7 @@ pub(super) async fn register_page(
     from: Option<DateScalar>,
     to: Option<DateScalar>,
     matches: Vec<MetadataMatch>,
+    cleared: Option<Vec<ClearedStatus>>,
     oldest_first: bool,
     limit: i32,
     offset: i32,
@@ -188,6 +255,7 @@ pub(super) async fn register_page(
             .map_err(|error| out_of_range_error("register", error))?;
         lines_by_account.push((name, lines));
     }
+    let cleared_lines = ClearedLines::new(read_model);
     let kept: Vec<(&str, &RegisterLine<'_>)> = lines_by_account
         .iter()
         .flat_map(|(name, lines)| {
@@ -198,6 +266,7 @@ pub(super) async fn register_page(
                     from.as_ref().is_none_or(|from| date >= from.0)
                         && to.as_ref().is_none_or(|to| date <= to.0)
                         && carries(line, &matches)
+                        && cleared_lines.is_wanted(line, cleared.as_deref())
                 })
                 .map(|line| (*name, line))
                 .collect();
@@ -234,7 +303,7 @@ pub(super) async fn register_page(
     }
     let rows = page
         .into_iter()
-        .map(|(name, line)| row(read_model, name, line, with_other_lines))
+        .map(|(name, line)| row(&cleared_lines, name, line, with_other_lines))
         .collect();
     Ok(RegisterPage { rows, total })
 }
@@ -1097,10 +1166,11 @@ mod tests {
         let read_model = service.read_model();
         let lines = read_model.try_register_lines_from("Assets:Bank", None);
         let lines = lines.expect("the bank's lines");
-        let unasked = super::row(read_model, "Assets:Bank", &lines[0], false);
+        let cleared_lines = super::ClearedLines::new(read_model);
+        let unasked = super::row(&cleared_lines, "Assets:Bank", &lines[0], false);
         assert!(unasked.other_lines.is_empty());
         assert_eq!(
-            super::row(read_model, "Assets:Bank", &lines[0], true)
+            super::row(&cleared_lines, "Assets:Bank", &lines[0], true)
                 .other_lines
                 .len(),
             2
