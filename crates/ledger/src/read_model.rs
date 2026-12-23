@@ -345,6 +345,17 @@ impl StatementLines {
         Ok(self.cleared().reported()?.value)
     }
 
+    /// [`Self::reconciled`] less `last_ending_balance`, the ending balance
+    /// of the account's last statement: nothing, unless a reconciled line
+    /// changed since, two servers finished statements of the account while
+    /// apart, a reconciliation's record is still on its way, or one typed
+    /// into the `.bean` doesn't add up.
+    pub fn reconciled_less(&self, last_ending_balance: Decimal) -> Result<Decimal, OutOfRange> {
+        let last = ExactAmount::from_decimal(last_ending_balance);
+        let off = self.reconciled.exact().plus(last.negated());
+        Ok(off.reported()?.value)
+    }
+
     /// `ending_balance` less [`Self::cleared_balance`], and whether it is
     /// exactly nothing: the statement adds up.
     pub fn difference(&self, ending_balance: Decimal) -> Result<(Decimal, bool), OutOfRange> {

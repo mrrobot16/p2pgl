@@ -312,5 +312,61 @@
     "runs": [
       ["-p", "ledger", "--lib", "the_last_statement_is_the_same_in_every_order_of_arrival"]
     ]
+  },
+  "RC-R40-a-payment-counted-as-a-deposit": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                let (count, total) = if number.is_sign_negative() && !number.is_zero() {",
+    "new": "                let (count, total) = if number.is_sign_negative() && number.is_zero() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_node_says_where_an_account_stands_and_what_a_statement_comes_to"]
+    ]
+  },
+  "RC-R41-the-beginning-never-said-to-be-off": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        let off = self.reconciled.exact().plus(last.negated());",
+    "new": "        let off = last.plus(last.negated());",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_node_says_where_an_account_stands_and_what_a_statement_comes_to"]
+    ]
+  },
+  "RC-R42-the-difference-given-the-other-way-round": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        let difference = ending.plus(self.cleared().negated());",
+    "new": "        let difference = self.cleared().plus(ending.negated());",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_node_says_where_an_account_stands_and_what_a_statement_comes_to"]
+    ]
+  },
+  "RC-R43-a-statements-sums-given-without-its-date": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if date.is_some() {",
+    "new": "    if date.is_some() || ending_balance.is_some() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_node_says_where_an_account_stands_and_what_a_statement_comes_to"]
+    ]
+  },
+  "RC-R44-the-lines-left-out-counted-in-the-sums": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    let statement = read_model.statement_lines(&account, &currency, date, &left_out);",
+    "new": "    let statement = read_model.statement_lines(&account, &currency, date, &HashSet::new());",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_node_says_where_an_account_stands_and_what_a_statement_comes_to"]
+    ]
+  },
+  "RC-R45-an-accounts-last-statement-never-said": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "        last_statement_date: last.map(|last| DateScalar(last.date)),",
+    "new": "        last_statement_date: last.filter(|_| false).map(|last| DateScalar(last.date)),",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_node_says_where_an_account_stands_and_what_a_statement_comes_to"]
+    ]
+  },
+  "RC-R46-a-statement-of-a-balance-past-any-amount-kept-as-an-accounts-last": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "        if !crate::validate::amount_within_cap(number) {",
+    "new": "        if !crate::validate::amount_within_cap(number) && account.is_empty() {",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_record_says_its_statement"]
+    ]
   }
 }

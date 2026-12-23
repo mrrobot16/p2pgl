@@ -85,4 +85,55 @@
   currency check are new, from the review. `NO_SUCH_ACCOUNT` is an
   account never opened or closed that has no line, and `CURRENCY_NEEDED`
   is also an account with no line yet when no currency is named.
+- **Commit:** ee2dfcb (on 17f8160)
+
+## 2026-12-23 — Unit 2: `reconciling`
+
+- **What changed:** the node says where an account stands against the
+  bank's statements and what a statement comes to, before it is finished
+  (`plan.md`, *Unit 2, as built*). Files:
+  `crates/gl-node/src/graphql/reconciliation.rs` (`reconciling`,
+  `Reconciling`, `StatementLines`), `query.rs` (the root field),
+  `reconciliation_tests.rs` (one test more);
+  `crates/ledger/src/read_model.rs` (`reconciled_less`),
+  `reconciliation_record.rs` (a balance past any amount says no
+  statement); `scripts/revert_specs/reconciliation.json`; README
+  (*Reconciling an account*), CHANGELOG, the schema, Insomnia. Nothing is
+  written by the query, and no record's meaning changes.
+- **Gate:** passed, 2,092 tests, on the code as fixed after the review.
+- **Revert checks:** 7 of 7 bite (RC-R40 to RC-R46), each by a failing
+  test. Every anchor occurs once (1,387 checks in 26 files).
+- **Upgrade rehearsal:** not run again: the unit adds a read, and unit
+  1's ran with a reconciliation in the books.
+- **Review:** an independent read found nothing important: for the same
+  arguments the sums and what `reconcileAccount` takes come from the
+  same calls. Taken from it:
+  - The docs gave two causes of a beginning that is off. Two servers
+    finishing statements of one account while apart, and a typed record
+    that doesn't add up, are two more, and all four are named now.
+  - The README said the next statement adds up only once the beginning
+    is no longer off. It adds up whenever the difference is zero, and
+    the test now finishes a statement while the beginning is off.
+  - "Finishes when the difference is zero" left out the call's refusals
+    for the statement's date and its size: said now, where it is said.
+  - The plan asked for the sums to be held against a finish with a line
+    left out: the test does that now, with the ending balance the query
+    gave.
+  - A record with an ending balance past what an amount may be made the
+    query fail whole for its account: such a record says no statement
+    now (RC-R46).
+  - No assertion read the currency answered when none is named, the
+    currency of each figure, a liability, an account in two currencies,
+    or the query's own `CURRENCY_NEEDED` and `INVALID_INPUT`: the test
+    has a card in two currencies now.
+  No second read was made of these.
+- **Known and left:**
+  - The query walks the account's entries and builds the names of the
+    lines taken, which it doesn't use. Its cost on large books is unit
+    3's to measure.
+  - It says nothing of the statement's date: a client compares it with
+    `lastStatementDate` and the day, and the call refuses.
+  - Every account's last statement in one call waits for the next entry,
+    with history.
+- **Departures from the plan:** none.
 - **Commit:**

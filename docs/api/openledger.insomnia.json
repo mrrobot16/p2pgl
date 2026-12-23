@@ -2154,6 +2154,32 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_entries_reconciling",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Where an account stands, and a statement's sums",
+      "description": "020 unit 2. reconciling: for an Assets: or a Liabilities: account, the date and ending balance of its last reconciliation (null: never), beginningBalance (what its reconciled lines come to now) and beginningBalanceOff (the beginning less the last ending balance; not zero when a reconciled line changed since or two servers finished statements apart; a warning, not a bar). With statementDate: payments (lines that lower the balance, in Beancount's sign) and deposits, each count and total, and clearedBalance; with endingBalance too, difference. The lines are those reconcileAccount would take with the same statementDate and leaveOut, so reconcileAccount finishes when difference is zero, unless it refuses the statement's date or more than 20,000 lines; reconciling says nothing of the date. Refused as reconcileAccount is for the account, the currency and leaveOut. Any key.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query Reconciling($account: String!, $currency: String, $statementDate: Date, $endingBalance: Decimal, $leaveOut: [StatementLine!]) { reconciling(account: $account, currency: $currency, statementDate: $statementDate, endingBalance: $endingBalance, leaveOut: $leaveOut) { account currency lastStatementDate lastEndingBalance { number currency } beginningBalance { number currency } beginningBalanceOff { number } payments { count total { number } } deposits { count total { number } } clearedBalance { number } difference { number } } }\",\"variables\":{\"account\":\"Assets:Bank:Checking\",\"statementDate\":\"2026-12-31\",\"endingBalance\":\"4210.55\",\"leaveOut\":[]},\"operationName\":\"Reconciling\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_entries_reconcile_account",
       "_type": "request",
       "parentId": "fld_entries",

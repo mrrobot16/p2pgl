@@ -763,3 +763,241 @@ async fn a_reconciliation_typed_into_the_file_is_taken() {
     let marks = booted.read_model().cleared_marks();
     assert_eq!(marks.reconciled_by(&name), Some("later"));
 }
+
+const RECONCILING: &str = "query($account: String!, $currency: String, $date: Date, \
+    $ending: Decimal, $leaveOut: [StatementLine!]) { reconciling(account: $account, \
+    currency: $currency, statementDate: $date, endingBalance: $ending, leaveOut: $leaveOut) \
+    { account currency lastStatementDate lastEndingBalance { number currency } \
+    beginningBalance { number currency } beginningBalanceOff { number currency } \
+    payments { count total { number currency } } \
+    deposits { count total { number currency } } \
+    clearedBalance { number currency } difference { number currency } } }";
+
+/// 020 unit 2: the node says where an account stands and what a statement
+/// comes to, by the rule `reconcileAccount` finishes by. Never reconciled,
+/// it begins at zero and has no last statement. For a statement's date it
+/// gives the payments and the deposits ticked, apart, and the cleared
+/// balance; with the ending balance, the difference; without a date, none
+/// of them. A line the call leaves out, a line not ticked, an entry dated
+/// after the statement and a line the bank showed after it are in no sum,
+/// and a line ticked since is in the next answer. What it counts is what
+/// `reconcileAccount` then takes, and that call finishes when the
+/// difference is zero. Afterwards the account begins where the statement
+/// ended; with a reconciled line edited since, it says by how much the
+/// beginning is off. A read key may ask; an account that can't be
+/// reconciled is refused as the call refuses it.
+///
+/// Bug-catch: RC-R40 (a payment counted as a deposit), RC-R41 (the
+/// beginning never said to be off), RC-R42 (the difference given the other
+/// way round), RC-R43 (a statement's sums given without its date), RC-R44
+/// (the lines left out counted in the sums), RC-R45 (an account's last
+/// statement never said).
+#[tokio::test]
+async fn the_node_says_where_an_account_stands_and_what_a_statement_comes_to() {
+    let node = node(true, None);
+    open(&node, &[BANK, "Expenses:Rent"]).await;
+    let grant = "mutation { grantAccess(name: \"Rea\", role: READ) { key } }";
+    let body = send_as(&node, OPERATOR, grant, json!({})).await;
+    let reader = body["data"]["grantAccess"]["key"].as_str();
+    let reader = reader.unwrap_or_else(|| panic!("{body}")).to_owned();
+    let asked = async |key: &str, variables: Value| {
+        let body = send_as(&node, key, RECONCILING, variables).await;
+        let said = body["data"]["reconciling"].clone();
+        assert!(said.is_object(), "{body}");
+        said
+    };
+    let number = |amount: &Value| {
+        let number = amount["number"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{amount}"));
+        number.parse::<rust_decimal::Decimal>().expect("a number")
+    };
+    let of = |text: &str| text.parse::<rust_decimal::Decimal>().expect("a number");
+
+    // Never reconciled, and no line yet: the currency is named.
+    let said = asked(&reader, json!({ "account": BANK, "currency": "USD" })).await;
+    let nothing = json!({ "account": BANK, "currency": "USD", "lastStatementDate": null,
+        "lastEndingBalance": null, "beginningBalance": { "number": "0", "currency": "USD" },
+        "beginningBalanceOff": null, "payments": null, "deposits": null,
+        "clearedBalance": null, "difference": null });
+    assert_eq!(said, nothing);
+
+    let deposit = entered(&node, dated("2025-12-01", BANK, "Sales", "2000.00")).await;
+    let first = entered(&node, dated("2025-12-05", BANK, "Cheque 101", "-900.00")).await;
+    let second = entered(&node, dated("2025-12-12", BANK, "Cheque 102", "-75.00")).await;
+    let third = entered(&node, dated("2025-12-20", BANK, "Cheque 103", "-12.00")).await;
+    let later = entered(&node, dated("2026-01-10", BANK, "Cheque 104", "-100.00")).await;
+    let paid_later = entered(&node, dated("2025-12-30", BANK, "Cheque 105", "-33.00")).await;
+    let ticked = [
+        (&deposit, 1, true),
+        (&first, 1, true),
+        (&second, 1, true),
+        (&later, 1, true),
+    ];
+    let body = set(&node, OPERATOR, &ticked).await;
+    assert_eq!(body["data"]["setCleared"][3]["ok"], true, "{body}");
+    // The bank paid cheque 105 on 2 January.
+    let rows = json!([{ "date": "2026-01-02", "amount": "-33.00", "currency": "USD",
+        "description": "CHECK 105" }]);
+    let upload = "mutation($rows: [StatementRow!]!) { uploadBankStatement(ledgerAccount: \
+        \"Assets:Bank\", name: \"january.csv\", rows: $rows) { added } }";
+    let body = send_as(&node, OPERATOR, upload, json!({ "rows": rows })).await;
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 1, "{body}");
+    let inbox = "{ bankInbox { transactions { transactionId } } }";
+    let body = send_as(&node, OPERATOR, inbox, json!({})).await;
+    let row = body["data"]["bankInbox"]["transactions"][0]["transactionId"].clone();
+    let match_row = "mutation($items: [MatchInput!]!) { matchBankTransactions(items: $items) \
+        { ok txid } }";
+    let items = json!({ "items": [{ "transactionId": row, "txid": paid_later }] });
+    let body = send_as(&node, OPERATOR, match_row, items).await;
+    assert_eq!(
+        body["data"]["matchBankTransactions"][0]["ok"], true,
+        "{body}"
+    );
+
+    // December: the deposit and two cheques are ticked. No date, no sums;
+    // a date, the sums; the ending balance too, the difference.
+    let said = asked(&reader, json!({ "account": BANK, "ending": "1013.00" })).await;
+    for sum in ["payments", "deposits", "clearedBalance", "difference"] {
+        assert!(said[sum].is_null(), "{sum}: {said}");
+    }
+    let december = |ending: Option<&str>, leave_out: Value| json!({ "account": BANK, "date": "2025-12-31", "ending": ending, "leaveOut": leave_out });
+    let said = asked(&reader, december(None, json!(null))).await;
+    assert_eq!(said["payments"]["count"], 2, "{said}");
+    assert_eq!(number(&said["payments"]["total"]), of("-975.00"), "{said}");
+    assert_eq!(said["payments"]["total"]["currency"], "USD", "{said}");
+    assert_eq!(said["deposits"]["count"], 1, "{said}");
+    assert_eq!(number(&said["deposits"]["total"]), of("2000.00"), "{said}");
+    assert_eq!(number(&said["clearedBalance"]), of("1025.00"), "{said}");
+    assert!(said["difference"].is_null(), "{said}");
+    assert_eq!(number(&said["beginningBalance"]), of("0"), "{said}");
+    let said = asked(&reader, december(Some("1013.00"), json!([]))).await;
+    assert_eq!(number(&said["difference"]), of("-12.00"), "{said}");
+    let left_out = json!([{ "txid": first, "line": 1 }]);
+    let said = asked(&reader, december(Some("1013.00"), left_out)).await;
+    assert_eq!(said["payments"]["count"], 1, "{said}");
+    assert_eq!(number(&said["payments"]["total"]), of("-75.00"), "{said}");
+    assert_eq!(number(&said["clearedBalance"]), of("1925.00"), "{said}");
+    assert_eq!(number(&said["difference"]), of("-912.00"), "{said}");
+
+    // The third cheque ticked: the next answer has it, and the statement
+    // adds up. What the node counted is what the call takes.
+    let body = set(&node, OPERATOR, &[(&third, 1, true)]).await;
+    assert_eq!(body["data"]["setCleared"][0]["ok"], true, "{body}");
+    let said = asked(&reader, december(Some("1013.00"), json!([]))).await;
+    assert_eq!(said["payments"]["count"], 3, "{said}");
+    assert_eq!(number(&said["difference"]), of("0"), "{said}");
+    let counted = said["payments"]["count"].as_u64().unwrap_or_default()
+        + said["deposits"]["count"].as_u64().unwrap_or_default();
+    let body = reconcile(&node, OPERATOR, "2025-12-31", "1013.00").await;
+    assert_eq!(body["data"]["reconcileAccount"]["lines"], counted, "{body}");
+
+    // The account stands at December's statement, and January's takes the
+    // two cheques the bank has shown by its end.
+    let january = json!({ "account": BANK, "date": "2026-01-31", "ending": "880.00" });
+    let said = asked(&reader, january.clone()).await;
+    assert_eq!(said["lastStatementDate"], "2025-12-31", "{said}");
+    let last = json!({ "number": "1013.00", "currency": "USD" });
+    assert_eq!(said["lastEndingBalance"], last, "{said}");
+    assert_eq!(number(&said["beginningBalance"]), of("1013.00"), "{said}");
+    assert_eq!(number(&said["beginningBalanceOff"]), of("0"), "{said}");
+    assert_eq!(said["payments"]["count"], 2, "{said}");
+    assert_eq!(number(&said["payments"]["total"]), of("-133.00"), "{said}");
+    assert_eq!(said["deposits"]["count"], 0, "{said}");
+    assert_eq!(number(&said["clearedBalance"]), of("880.00"), "{said}");
+    assert_eq!(number(&said["difference"]), of("0"), "{said}");
+
+    // Cheque 101 edited to another amount: the beginning is off by it.
+    let edit = "mutation($txid: TxId!, $input: TransactionInput!) \
+        { editTransaction(txid: $txid, input: $input) { txid } }";
+    let input = dated("2025-12-05", BANK, "Cheque 101", "-950.00");
+    let body = send_as(
+        &node,
+        OPERATOR,
+        edit,
+        json!({ "txid": first, "input": input }),
+    )
+    .await;
+    assert!(
+        body["data"]["editTransaction"]["txid"].is_string(),
+        "{body}"
+    );
+    let said = asked(&reader, january).await;
+    assert_eq!(number(&said["beginningBalance"]), of("1913.00"), "{said}");
+    assert_eq!(number(&said["beginningBalanceOff"]), of("900.00"), "{said}");
+    assert_eq!(number(&said["difference"]), of("-900.00"), "{said}");
+
+    // The beginning being off bars nothing. January without cheque 104:
+    // what the node says the statement comes to is what the call takes,
+    // and that ending balance finishes it.
+    let left_out = json!([{ "txid": later, "line": 1 }]);
+    let without = json!({ "account": BANK, "date": "2026-01-31", "leaveOut": left_out });
+    let said = asked(&reader, without.clone()).await;
+    assert_eq!(said["payments"]["count"], 1, "{said}");
+    assert_eq!(number(&said["payments"]["total"]), of("-33.00"), "{said}");
+    assert_eq!(said["currency"], "USD", "{said}");
+    for sum in ["beginningBalance", "beginningBalanceOff", "clearedBalance"] {
+        assert_eq!(said[sum]["currency"], "USD", "{sum}: {said}");
+    }
+    assert_eq!(said["deposits"]["total"]["currency"], "USD", "{said}");
+    let ending = said["clearedBalance"]["number"].as_str().expect("a number");
+    assert_eq!(of(ending), of("1880.00"));
+    let mut finish = without;
+    finish["ending"] = json!(ending);
+    let said = asked(&reader, finish.clone()).await;
+    assert_eq!(number(&said["difference"]), of("0"), "{said}");
+    assert_eq!(said["difference"]["currency"], "USD", "{said}");
+    let body = send_as(&node, OPERATOR, RECONCILE, finish).await;
+    assert_eq!(body["data"]["reconcileAccount"]["lines"], 1, "{body}");
+    assert_eq!(statuses(&node, &later).await[1], "CLEARED");
+
+    // A card, with charges in two currencies: the currency is asked for,
+    // and a charge lowers the card's balance as a cheque lowers the bank's.
+    open(&node, &["Liabilities:Card"]).await;
+    let charge = dated("2025-12-06", "Liabilities:Card", "By card", "-40.00");
+    let charge = entered(&node, charge).await;
+    let mut abroad = dated("2025-12-07", "Liabilities:Card", "Abroad", "-15.00");
+    for line in abroad["postings"].as_array_mut().expect("lines") {
+        line["amount"]["currency"] = json!("EUR");
+    }
+    let abroad = entered(&node, abroad).await;
+    let body = set(&node, OPERATOR, &[(&charge, 1, true), (&abroad, 1, true)]).await;
+    assert_eq!(body["data"]["setCleared"][1]["ok"], true, "{body}");
+    let card = |currency: Option<&str>| {
+        json!({ "account": "Liabilities:Card", "currency": currency, "date": "2025-12-31",
+            "ending": "-15.00" })
+    };
+    for (currency, expected) in [(None, "CURRENCY_NEEDED"), (Some("eur"), "INVALID_INPUT")] {
+        let body = send_as(&node, &reader, RECONCILING, card(currency)).await;
+        assert_eq!(code(&body), expected, "{body}");
+    }
+    let said = asked(&reader, card(Some("EUR"))).await;
+    assert_eq!(said["currency"], "EUR", "{said}");
+    let charges = json!({ "count": 1, "total": { "number": "-15.00", "currency": "EUR" } });
+    assert_eq!(said["payments"], charges, "{said}");
+    assert_eq!(said["deposits"]["count"], 0, "{said}");
+    assert_eq!(number(&said["difference"]), of("0"), "{said}");
+
+    // Refused as the call is.
+    let many: Vec<Value> = (0..=1_000)
+        .map(|line| json!({ "txid": deposit, "line": line }))
+        .collect();
+    for (variables, expected) in [
+        (json!({ "account": "Assets:Nowhere" }), "NO_SUCH_ACCOUNT"),
+        (
+            json!({ "account": "Expenses:Rent" }),
+            "NOT_A_CLEARABLE_ACCOUNT",
+        ),
+        (
+            json!({ "account": BANK, "currency": "EUR" }),
+            "CURRENCY_NOT_HELD",
+        ),
+        (
+            json!({ "account": BANK, "leaveOut": many }),
+            "INVALID_INPUT",
+        ),
+    ] {
+        let body = send_as(&node, &reader, RECONCILING, variables).await;
+        assert_eq!(code(&body), expected, "{body}");
+    }
+}

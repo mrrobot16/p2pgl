@@ -2427,6 +2427,30 @@ type QueryRoot {
 	"""
 	register(account: String!, subaccounts: Boolean! = false, from: Date, to: Date, where: [MetadataMatch!]! = [], cleared: [ClearedStatus!], oldestFirst: Boolean! = false, limit: Int! = 100, offset: Int! = 0): [RegisterRow!]!
 	"""
+	Where an account stands against the bank's statements (020), and
+	what a statement comes to: for `account`, an `Assets:` or a
+	`Liabilities:` account, in `currency` (needed only when the account
+	has lines in more than one, or none yet). Always: the date and the
+	ending balance of its last reconciliation, and what its reconciled
+	lines come to now, which is where the next statement begins. With
+	`statementDate`: the lines a statement of that date takes, the
+	payments and the deposits apart, and the cleared balance; with
+	`endingBalance` too, the difference. The lines are those
+	`reconcileAccount` would take with the same `statementDate` and
+	`leaveOut`: the account's cleared, not reconciled lines of entries
+	dated on or before it, a line a bank row was matched to only if the
+	bank's own date is on or before it too. So a client that ticks a
+	line (`setCleared`) and asks again reads the statement's sums, and
+	`reconcileAccount` finishes when `difference` is zero, unless it
+	refuses the statement for its date or for more than 20,000 lines
+	(the two counts say how many). Refused as
+	`reconcileAccount` is for the account and the currency
+	(`NO_SUCH_ACCOUNT`, `NOT_A_CLEARABLE_ACCOUNT`, `CURRENCY_NEEDED`,
+	`CURRENCY_NOT_HELD`, `INVALID_INPUT`); it says nothing of the
+	statement's date. Any key.
+	"""
+	reconciling(account: String!, currency: String, statementDate: Date, endingBalance: Decimal, leaveOut: [StatementLine!]): Reconciling!
+	"""
 	`register`'s page and how many rows its filters match before `limit`
 	and `offset` (011 unit 13), from one read of the books, so the total
 	always matches the page. Weighed like `journal`. Any key.
@@ -2562,6 +2586,64 @@ type Reconciliation {
 	How many lines it reconciled.
 	"""
 	lines: Int!
+}
+
+"""
+Where an account stands against the bank's statements, and what a
+statement of a date comes to (`reconciling`).
+"""
+type Reconciling {
+	account: String!
+	"""
+	The currency these figures are in.
+	"""
+	currency: String!
+	"""
+	The date of the last statement the account was reconciled to in this
+	currency. Null: never.
+	"""
+	lastStatementDate: Date
+	"""
+	That statement's ending balance.
+	"""
+	lastEndingBalance: Amount
+	"""
+	What the account's reconciled lines come to now: where the next
+	statement begins. Zero for an account never reconciled.
+	"""
+	beginningBalance: Amount!
+	"""
+	`beginningBalance` less `lastEndingBalance`. Not zero when a
+	reconciled line was changed, voided or deleted since; when two
+	servers finished statements of the account while apart; when a
+	reconciliation's records are still on their way to this server; or
+	when a reconciliation typed into the `.bean` doesn't add up. A
+	warning, not a bar: a statement is finished whenever `difference`
+	is zero. Null: never reconciled.
+	"""
+	beginningBalanceOff: Amount
+	"""
+	The lines a statement dated `statementDate` takes that lower the
+	account's balance, in Beancount's sign: money out of a bank, a
+	card's charges. Null without `statementDate`.
+	"""
+	payments: StatementLines
+	"""
+	Those that don't lower it. Null without `statementDate`.
+	"""
+	deposits: StatementLines
+	"""
+	`beginningBalance` and the lines taken, together. Null without
+	`statementDate`.
+	"""
+	clearedBalance: Amount
+	"""
+	`endingBalance` less `clearedBalance`: zero when the statement adds
+	up, and `reconcileAccount` then finishes it unless it refuses the
+	statement's date or its size. Null without `statementDate` and
+	`endingBalance`.
+	"""
+	difference: Amount
 }
 
 """
@@ -2955,6 +3037,15 @@ input StatementLine {
 	them.
 	"""
 	line: Int!
+}
+
+"""
+Some of an account's lines on a statement: how many, and what they come
+to.
+"""
+type StatementLines {
+	count: Int!
+	total: Amount!
 }
 
 """

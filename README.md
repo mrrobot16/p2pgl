@@ -2646,6 +2646,44 @@ mutation {
 { registerPage(account: "Assets:Bank:Checking", cleared: [RECONCILED]) { total } }
 ```
 
+```graphql
+{
+  reconciling(account: "Assets:Bank:Checking", statementDate: "2026-12-31",
+              endingBalance: "4210.55", leaveOut: []) {
+    lastStatementDate lastEndingBalance { number currency }
+    beginningBalance { number } beginningBalanceOff { number }
+    payments { count total { number } } deposits { count total { number } }
+    clearedBalance { number } difference { number }
+  }
+}
+```
+
+- **`reconciling`** says where an account stands and what a statement
+  comes to, before it is finished (020 unit 2). Always: the date and the
+  ending balance of the account's last reconciliation (null when there is
+  none), and `beginningBalance`, what its reconciled lines come to now.
+  With `statementDate`: the lines a statement of that date takes,
+  `payments` (those that lower the account's balance in Beancount's sign:
+  money out of a bank, a card's charges) and `deposits` (the others), each
+  with its count and its total in that sign, and `clearedBalance`, the
+  beginning and those lines together. With `endingBalance` too:
+  `difference`, the ending balance less the cleared balance.
+  `reconcileAccount` with the same `statementDate` and `leaveOut` takes
+  the lines counted here, and finishes when `difference` is zero, unless
+  it refuses the statement for its date (not after the last one, or in
+  the future) or for its size: `payments.count` and `deposits.count`
+  together say how many lines it would take, of the 20,000 it can. So a
+  screen that ticks a line (`setCleared`) and asks again shows the
+  statement's sums as the node has them. Any key.
+- **`beginningBalanceOff`** is the beginning less the last statement's
+  ending balance. It is zero unless a reconciled line was changed, voided
+  or deleted since; or two servers finished statements of the account
+  while apart, so that its reconciled lines come to neither's ending
+  balance; or a reconciliation's records are still on their way to this
+  server; or a reconciliation typed into the `.bean` names lines that
+  don't come to its balance. It is a warning, not a bar: a statement adds
+  up whenever `difference` is zero, as it does once a line deleted by
+  mistake is entered again and ticked.
 - **Which lines a statement takes:** the lines on the account itself (not
   its sub-accounts), in the statement's currency, that are `CLEARED` and
   not reconciled yet, of entries dated on or before `statementDate`. A
@@ -2705,8 +2743,10 @@ mutation {
   currency, and was never reconciled in it); `TOO_MANY_LINES` (more than
   20,000: reconcile to an earlier statement first); `INVALID_INPUT` (more
   than 1,000 lines in `leaveOut`, or a currency that isn't written as
-  one). A statement no line is on, a quiet month
-  whose ending balance is the beginning's, is finished like any other.
+  one). `reconciling` refuses the same for the account, the currency and
+  `leaveOut`, and says nothing of the statement's date. A statement no
+  line is on, a quiet month whose ending balance is the beginning's, is
+  finished like any other.
   To close a small difference, enter it as an ordinary entry, tick its
   line and finish. A write key, on any server of the company.
 - **Between servers,** the records add up to the same reconciled lines

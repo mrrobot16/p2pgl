@@ -1,6 +1,7 @@
 //! Reconciling an account through the API
-//! (`docs/build-log/020-reconcile-an-account`): `reconcileAccount` finishes
-//! a statement of the bank's. The account's cleared lines up to the
+//! (`docs/build-log/020-reconcile-an-account`): `reconciling` says where an
+//! account stands and what a statement comes to, and `reconcileAccount`
+//! finishes a statement of the bank's. The account's cleared lines up to the
 //! statement's date, with those reconciled before, must come to the
 //! statement's ending balance; they are then reconciled, in a record of its
 //! own (`ledger::reconciliation_record`) that changes no entry. Which lines
@@ -53,6 +54,112 @@ pub struct Reconciliation {
     pub ending_balance: Amount,
     /// How many lines it reconciled.
     pub lines: usize,
+}
+
+/// Some of an account's lines on a statement: how many, and what they come
+/// to.
+#[derive(SimpleObject, Debug, Clone)]
+#[graphql(name = "StatementLines")]
+pub struct StatementLinesTotal {
+    pub count: usize,
+    pub total: Amount,
+}
+
+/// Where an account stands against the bank's statements, and what a
+/// statement of a date comes to (`reconciling`).
+#[derive(SimpleObject, Debug, Clone)]
+pub struct Reconciling {
+    pub account: String,
+    /// The currency these figures are in.
+    pub currency: String,
+    /// The date of the last statement the account was reconciled to in this
+    /// currency. Null: never.
+    pub last_statement_date: Option<DateScalar>,
+    /// That statement's ending balance.
+    pub last_ending_balance: Option<Amount>,
+    /// What the account's reconciled lines come to now: where the next
+    /// statement begins. Zero for an account never reconciled.
+    pub beginning_balance: Amount,
+    /// `beginningBalance` less `lastEndingBalance`. Not zero when a
+    /// reconciled line was changed, voided or deleted since; when two
+    /// servers finished statements of the account while apart; when a
+    /// reconciliation's records are still on their way to this server; or
+    /// when a reconciliation typed into the `.bean` doesn't add up. A
+    /// warning, not a bar: a statement is finished whenever `difference`
+    /// is zero. Null: never reconciled.
+    pub beginning_balance_off: Option<Amount>,
+    /// The lines a statement dated `statementDate` takes that lower the
+    /// account's balance, in Beancount's sign: money out of a bank, a
+    /// card's charges. Null without `statementDate`.
+    pub payments: Option<StatementLinesTotal>,
+    /// Those that don't lower it. Null without `statementDate`.
+    pub deposits: Option<StatementLinesTotal>,
+    /// `beginningBalance` and the lines taken, together. Null without
+    /// `statementDate`.
+    pub cleared_balance: Option<Amount>,
+    /// `endingBalance` less `clearedBalance`: zero when the statement adds
+    /// up, and `reconcileAccount` then finishes it unless it refuses the
+    /// statement's date or its size. Null without `statementDate` and
+    /// `endingBalance`.
+    pub difference: Option<Amount>,
+}
+
+/// `reconciling`: where `account` stands, and what a statement dated
+/// `statement_date` of `ending_balance` comes to, by the rule
+/// `reconcileAccount` finishes by.
+pub(super) async fn reconciling(
+    context: &Context<'_>,
+    account: String,
+    currency: Option<String>,
+    statement_date: Option<DateScalar>,
+    ending_balance: Option<DecimalScalar>,
+    leave_out: Vec<StatementLineInput>,
+) -> Result<Reconciling> {
+    let left_out = left_out(&leave_out)?;
+    let ledger = ledger(context)?;
+    let service = ledger.read().await;
+    let currency = currency_of(&service, &account, currency.as_deref())?;
+    let read_model = service.read_model();
+    let date = statement_date.as_ref().map(|date| date.0);
+    let statement = read_model.statement_lines(&account, &currency, date, &left_out);
+    let out_of_range = |error| out_of_range_error("reconciling", error);
+    let amount = |number: rust_decimal::Decimal| Amount {
+        number: DecimalScalar(number),
+        currency: currency.clone(),
+    };
+    let last = read_model.last_statement(&account, &currency);
+    let off = last.map(|last| statement.reconciled_less(last.ending_balance.number));
+    let off = off.transpose().map_err(out_of_range)?;
+    let total = |lines: ledger::read_model::LinesTotal| StatementLinesTotal {
+        count: lines.count,
+        total: amount(lines.total),
+    };
+    let (mut payments, mut deposits, mut cleared_balance, mut difference) =
+        (None, None, None, None);
+    if date.is_some() {
+        payments = Some(total(statement.payments().map_err(out_of_range)?));
+        deposits = Some(total(statement.deposits().map_err(out_of_range)?));
+        let cleared = statement.cleared_balance().map_err(out_of_range)?;
+        cleared_balance = Some(amount(cleared));
+        if let Some(ending_balance) = ending_balance {
+            let (less, _) = statement
+                .difference(ending_balance.0)
+                .map_err(out_of_range)?;
+            difference = Some(amount(less));
+        }
+    }
+    Ok(Reconciling {
+        last_statement_date: last.map(|last| DateScalar(last.date)),
+        last_ending_balance: last.map(|last| amount(last.ending_balance.number)),
+        beginning_balance: amount(statement.reconciled().map_err(out_of_range)?),
+        beginning_balance_off: off.map(amount),
+        payments,
+        deposits,
+        cleared_balance,
+        difference,
+        account,
+        currency: currency.clone(),
+    })
 }
 
 /// The currency a call about `account` is in: the one it names, or the one

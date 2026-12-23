@@ -24,6 +24,15 @@ break compatibility.
 
 ### Added
 
+- **`reconciling`** (020 unit 2): where an account stands against the
+  bank's statements and what a statement comes to, before it is finished.
+  `reconciling(account, currency, statementDate, endingBalance, leaveOut)`
+  gives the last statement's date and ending balance, the beginning
+  balance (what the reconciled lines come to now) and by how much it is
+  off from the last statement, and for a statement's date the payments
+  and the deposits it takes (count and total each), the cleared balance
+  and the difference. It counts the lines `reconcileAccount` would take.
+  Any key. README, *Reconciling an account*.
 - **Reconciling an account** (020 unit 1): `reconcileAccount(account,
   currency, statementDate, endingBalance, leaveOut)` finishes a statement
   of the bank's. The account's cleared lines up to the statement's date,

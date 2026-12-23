@@ -111,6 +111,11 @@ impl Statement {
         let account = event.metadata.get(ACCOUNT)?.clone();
         let mut said = event.metadata.get(ENDING_BALANCE)?.split_whitespace();
         let number = Decimal::from_str(said.next()?).ok()?;
+        // No amount the books take is past the cap (T76), and one that is
+        // couldn't be held against what an account's lines come to.
+        if !crate::validate::amount_within_cap(number) {
+            return None;
+        }
         let currency = said.next()?.to_owned();
         if said.next().is_some() {
             return None;
@@ -206,12 +211,13 @@ mod tests {
     }
 
     /// A reconciliation's record says its statement, read back as written; a
-    /// record with no account, or with a balance that isn't a number and a
-    /// currency, says none. A reconciliation has one record for each 1,000
+    /// record with no account, with a balance that isn't a number and a
+    /// currency, or with one past what an amount may be, says none. A reconciliation has one record for each 1,000
     /// lines, and one when it has no line.
     /// Bug-catch: RC-R29 (an ending balance read with whatever follows its
     /// currency), RC-R23 (a reconciliation written as one record however
-    /// many its lines).
+    /// many its lines), RC-R46 (a statement of a balance past any amount
+    /// kept as an account's last).
     #[test]
     fn a_record_says_its_statement() {
         let written = record((2026, 12, 31), 7, "9d3e", "4210.55");
@@ -231,6 +237,7 @@ mod tests {
             (ENDING_BALANCE, "4210.55"),
             (ENDING_BALANCE, "much USD"),
             (ENDING_BALANCE, "4210.55 USD more"),
+            (ENDING_BALANCE, "-79000000000000000000000000000 USD"),
         ] {
             let mut other = written.clone();
             other.metadata.insert(key.to_owned(), said.to_owned());

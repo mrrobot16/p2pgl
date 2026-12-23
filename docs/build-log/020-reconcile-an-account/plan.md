@@ -315,6 +315,27 @@ review.
   how the records add up between servers, which the fold's test shows
   for every order of arrival.
 
+## Unit 2, as built (2026-12-23)
+- **`reconciling`** as planned: one read of the books under the read
+  lock, by the function `reconcileAccount` finishes by
+  (`ReadModel::statement_lines`), so the sums and what is finished can't
+  differ. It checks the account, the currency and `leaveOut` as the call
+  does, with the call's own function, and says nothing of the
+  statement's date: a client compares it with `lastStatementDate`.
+- **Without `statementDate`** the four sums are null, whatever else is
+  given; `difference` needs `endingBalance` too.
+- **`beginningBalanceOff`** is worked out exactly, as the difference is.
+  It is a warning, not a bar: the test finishes a statement while it
+  isn't zero.
+- **From the review:** a record whose ending balance is past what an
+  amount may be says no statement, so it can't make the query fail for
+  its account; the docs name every cause of a beginning that is off, and
+  say that a zero difference still leaves the call's refusals for the
+  statement's date and size.
+- **Its weight:** `reconciling` offers 28 fields.
+- **Not in this unit:** every account's last statement in one call, which
+  the UI session wants with history (the next entry).
+
 ## What the UI session said (2026-12-23)
 - **Each tick is saved as it is made:** a click sends `setCleared` at
   once, *Mark all visible* up to 1,000 lines a call, and the UI then asks

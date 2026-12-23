@@ -769,6 +769,48 @@ impl QueryRoot {
         .await
     }
 
+    /// Where an account stands against the bank's statements (020), and
+    /// what a statement comes to: for `account`, an `Assets:` or a
+    /// `Liabilities:` account, in `currency` (needed only when the account
+    /// has lines in more than one, or none yet). Always: the date and the
+    /// ending balance of its last reconciliation, and what its reconciled
+    /// lines come to now, which is where the next statement begins. With
+    /// `statementDate`: the lines a statement of that date takes, the
+    /// payments and the deposits apart, and the cleared balance; with
+    /// `endingBalance` too, the difference. The lines are those
+    /// `reconcileAccount` would take with the same `statementDate` and
+    /// `leaveOut`: the account's cleared, not reconciled lines of entries
+    /// dated on or before it, a line a bank row was matched to only if the
+    /// bank's own date is on or before it too. So a client that ticks a
+    /// line (`setCleared`) and asks again reads the statement's sums, and
+    /// `reconcileAccount` finishes when `difference` is zero, unless it
+    /// refuses the statement for its date or for more than 20,000 lines
+    /// (the two counts say how many). Refused as
+    /// `reconcileAccount` is for the account and the currency
+    /// (`NO_SUCH_ACCOUNT`, `NOT_A_CLEARABLE_ACCOUNT`, `CURRENCY_NEEDED`,
+    /// `CURRENCY_NOT_HELD`, `INVALID_INPUT`); it says nothing of the
+    /// statement's date. Any key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn reconciling(
+        &self,
+        context: &Context<'_>,
+        account: String,
+        currency: Option<String>,
+        statement_date: Option<DateScalar>,
+        ending_balance: Option<super::scalars::DecimalScalar>,
+        leave_out: Option<Vec<super::reconciliation::StatementLineInput>>,
+    ) -> async_graphql::Result<super::reconciliation::Reconciling> {
+        super::reconciliation::reconciling(
+            context,
+            account,
+            currency,
+            statement_date,
+            ending_balance,
+            leave_out.unwrap_or_default(),
+        )
+        .await
+    }
+
     /// `register`'s page and how many rows its filters match before `limit`
     /// and `offset` (011 unit 13), from one read of the books, so the total
     /// always matches the page. Weighed like `journal`. Any key.
