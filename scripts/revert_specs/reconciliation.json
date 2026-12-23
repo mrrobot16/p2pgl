@@ -1,0 +1,316 @@
+{
+  "RC-R1-the-last-reconciliation-to-arrive-is-the-one-a-line-is-reconciled-by": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "                held.order > order || (held.order == order && held.reconciliation <= reconciliation)",
+    "new": "                held.order == u64::MAX && reconciliation.is_empty()",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_reconciliation_holds_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R2-an-unmark-of-a-higher-order-takes-reconciled-off": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "                    Some(name) if self.reconciled.contains_key(name) => LineStatus::Reconciled,",
+    "new": "                    Some(name) if self.reconciled.contains_key(name) && self.latest.get(name).is_none_or(|latest| latest.cleared) => LineStatus::Reconciled,",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_reconciliation_holds_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R3-a-voided-entrys-reconciled-line-read-as-reconciled": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "        if is_voided(entry) {",
+    "new": "        if is_voided(entry) && entry.postings.is_empty() {",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_line_is_reconciled_by_the_one_rule"]
+    ]
+  },
+  "RC-R4-an-expense-line-a-reconciliation-names-read-as-reconciled": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "                    .filter(|_| is_clearable_account(&posting.account));",
+    "new": "                    .filter(|_| !posting.account.is_empty());",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_line_is_reconciled_by_the_one_rule"],
+      ["-p", "gl-node", "--bin", "gl-node", "a_reconciliation_typed_into_the_file_is_taken"]
+    ]
+  },
+  "RC-R5-a-banks-reconciled-line-read-as-cleared": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "                *status = (*status).max(LineStatus::Cleared);",
+    "new": "                *status = LineStatus::Cleared;",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_line_is_reconciled_by_the_one_rule"]
+    ]
+  },
+  "RC-R6-every-name-of-a-reconciliations-record-taken-however-many": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "        for name in names.split_whitespace().take(MAXIMUM_LINES) {",
+    "new": "        for name in names.split_whitespace().take(usize::MAX) {",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_line_is_reconciled_by_the_one_rule"]
+    ]
+  },
+  "RC-R7-a-statement-finished-whatever-its-lines-come-to": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if !adds_up {",
+    "new": "    if !adds_up && account.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_reconciles_december_and_then_january"]
+    ]
+  },
+  "RC-R8-a-statement-dated-on-or-before-the-last-one-taken": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "        if statement_date.0 <= last.date {",
+    "new": "        if statement_date.0 <= last.date && account.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_reconciles_december_and_then_january"]
+    ]
+  },
+  "RC-R9-a-reconciliations-record-not-taken-into-what-the-node-reads": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                self.cleared.take_reconciled(event);",
+    "new": "                let _ = &self.cleared;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_reconciles_december_and_then_january"]
+    ]
+  },
+  "RC-R10-setcleared-marks-and-unmarks-a-reconciled-line": {
+    "file": "crates/gl-node/src/graphql/cleared.rs",
+    "old": "    if now == LineStatus::Reconciled {",
+    "new": "    if now == LineStatus::Reconciled && name.is_none() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_reconciles_december_and_then_january"]
+    ]
+  },
+  "RC-R11-a-reconciled-line-shown-as-cleared": {
+    "file": "crates/gl-node/src/graphql/types.rs",
+    "old": "            LineStatus::Reconciled => ClearedStatus::Reconciled,",
+    "new": "            LineStatus::Reconciled => ClearedStatus::Cleared,",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_reconciles_december_and_then_january"]
+    ]
+  },
+  "RC-R12-a-reconciliations-record-that-doesnt-say-who-made-it": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    fields.insert(\"by\".to_owned(), by);",
+    "new": "    let _ = by;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_reconciles_december_and_then_january"]
+    ]
+  },
+  "RC-R13-the-lines-reconciled-before-left-out-of-what-the-next-statement-comes-to": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    statement.reconciled.add(number);",
+    "new": "                    let _ = number;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_reconciles_december_and_then_january"]
+    ]
+  },
+  "RC-R14-a-line-taken-whatever-its-entrys-date": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    || shown_by > statement_date",
+    "new": "                    || (shown_by > statement_date && bank_date(posting).is_some())",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statement_takes_the_lines_the_bank_had_shown_by_its_date"]
+    ]
+  },
+  "RC-R15-a-banks-line-taken-whatever-the-banks-date": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                let shown_by = bank_date(posting).map_or(entry.transaction.date, |shown| {",
+    "new": "                let shown_by = bank_date(posting).filter(|_| false).map_or(entry.transaction.date, |shown| {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statement_takes_the_lines_the_bank_had_shown_by_its_date"]
+    ]
+  },
+  "RC-R16-the-lines-a-call-leaves-out-taken-all-the-same": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    || leave_out.contains(&(identifier, place))",
+    "new": "                    || (leave_out.contains(&(identifier, place)) && place == usize::MAX)",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statement_takes_the_lines_the_bank_had_shown_by_its_date"]
+    ]
+  },
+  "RC-R17-a-line-that-isnt-cleared-reconciled": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                if status != LineStatus::Cleared",
+    "new": "                if status == LineStatus::Reconciled",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statement_takes_the_lines_the_bank_had_shown_by_its_date"]
+    ]
+  },
+  "RC-R18-a-line-in-another-currency-added-to-the-statements": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                let amount = amount.filter(|amount| amount.currency == currency);",
+    "new": "                let amount = amount.filter(|amount| !amount.currency.is_empty() || currency.is_empty());",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statement_takes_the_lines_the_bank_had_shown_by_its_date"]
+    ]
+  },
+  "RC-R19-a-line-reconciled-by-where-it-is-in-its-entry": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "    format!(\"{number}:{}:{account}\", amount.currency)",
+    "new": "    format!(\"{}:{}:{account}\", number.is_zero(), amount.currency)",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_reconciled_line_follows_its_entry"]
+    ]
+  },
+  "RC-R20-an-expense-account-reconciled": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if !is_clearable_account(account) {",
+    "new": "    if !is_clearable_account(account) && currency.is_none() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_call_is_refused_for_its_account_its_currency_and_its_size"]
+    ]
+  },
+  "RC-R21-a-call-that-leaves-out-any-number-of-lines-taken": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if leave_out.len() > MAXIMUM_LINES {",
+    "new": "    if leave_out.len() > MAXIMUM_LINES && leave_out.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_call_is_refused_for_its_account_its_currency_and_its_size"]
+    ]
+  },
+  "RC-R22-a-statement-of-any-number-of-lines-finished": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if statement.names.len() > MAXIMUM_STATEMENT_LINES {",
+    "new": "    if statement.names.len() > MAXIMUM_STATEMENT_LINES && account.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_reconciliation_of_many_lines_is_written_as_parts"]
+    ]
+  },
+  "RC-R23-a-reconciliation-written-as-one-record-however-many-its-lines": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "    lines.div_ceil(MAXIMUM_LINES).max(1)",
+    "new": "    lines.div_ceil(MAXIMUM_STATEMENT_LINES).max(1)",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_record_says_its_statement"],
+      ["-p", "gl-node", "--bin", "gl-node", "a_reconciliation_of_many_lines_is_written_as_parts"]
+    ]
+  },
+  "RC-R24-the-parts-written-before-the-one-that-failed-kept": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "                    self.discard_staged_writes();",
+    "new": "                    let _ = &self.dag;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_reconciliation_of_many_lines_is_written_as_parts"]
+    ]
+  },
+  "RC-R25-the-books-write-a-reconciliation-of-any-number-of-lines": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        if names.len() > MAXIMUM_STATEMENT_LINES",
+    "new": "        if names.len() > usize::MAX - MAXIMUM_STATEMENT_LINES",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_reconciliation_of_many_lines_is_written_as_parts"]
+    ]
+  },
+  "RC-R26-a-new-reconciliation-given-the-clocks-order-alone": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        let after = after.reconciled_order_after(names.iter());\n        let order = self.next_stamp()?.max(after);",
+    "new": "        let after = after.reconciled_order_after(names.iter());\n        let order = self.next_stamp()?.max(after.min(0));",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_reconciliation_typed_into_the_file_is_taken"]
+    ]
+  },
+  "RC-R27-an-accounts-last-statement-not-kept": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                self.statements.take(event);",
+    "new": "                let _ = &self.statements;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_reconciles_december_and_then_january"]
+    ]
+  },
+  "RC-R28-the-statement-taken-last-is-an-accounts-last": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "            return rank(self) > rank(other);",
+    "new": "            return rank(self) != rank(other);",
+    "runs": [
+      ["-p", "ledger", "--lib", "the_last_statement_is_the_same_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R29-an-ending-balance-read-with-whatever-follows-its-currency": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "        if said.next().is_some() {",
+    "new": "        if said.next().is_some() && account.is_empty() {",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_record_says_its_statement"]
+    ]
+  },
+  "RC-R30-a-reconciliations-parts-staged-without-asking-whether-they-fit": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        fits(&sized.collect::<Vec<_>>())?;",
+    "new": "        let _ = (sized.count(), &fits);",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_reconciliation_of_many_lines_is_written_as_parts"]
+    ]
+  },
+  "RC-R31-a-line-on-another-account-of-an-entry-on-this-one-taken": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                let (Some(name), Some(amount)) = (name, amount) else {\n                    continue;\n                };\n                if posting.account != account {",
+    "new": "                let (Some(name), Some(amount)) = (name, amount) else {\n                    continue;\n                };\n                if posting.account != account && account.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statement_takes_the_lines_the_bank_had_shown_by_its_date"]
+    ]
+  },
+  "RC-R32-a-banks-line-taken-by-the-banks-date-whatever-its-entrys": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                    shown.max(entry.transaction.date)",
+    "new": "                    shown.max(shown)",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statement_takes_the_lines_the_bank_had_shown_by_its_date"]
+    ]
+  },
+  "RC-R33-an-account-the-books-dont-have-reconciled": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if held.is_empty() && !service.accounts().is_known(account) {",
+    "new": "    if held.is_empty() && !service.accounts().is_known(account) && currency.is_none() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_call_is_refused_for_its_account_its_currency_and_its_size"]
+    ]
+  },
+  "RC-R34-a-currency-the-account-has-no-line-in-taken": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if !held.is_empty() && !held.contains(currency) && reconciled_before().is_none() {",
+    "new": "    if !held.is_empty() && !held.contains(currency) && reconciled_before().is_none() && account.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_call_is_refused_for_its_account_its_currency_and_its_size"]
+    ]
+  },
+  "RC-R35-a-statement-dated-years-ahead-taken": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "        .is_some_and(|tomorrow| statement_date.0 > tomorrow)",
+    "new": "        .is_some_and(|tomorrow| statement_date.0 > tomorrow && account.is_empty())",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_call_is_refused_for_its_account_its_currency_and_its_size"]
+    ]
+  },
+  "RC-R36-a-currency-written-any-way-taken": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if let Err(message) = ledger::parse::validate_currency(currency) {",
+    "new": "    if let Err(message) = ledger::parse::validate_currency(\"USD\") {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_call_is_refused_for_its_account_its_currency_and_its_size"]
+    ]
+  },
+  "RC-R37-of-two-statements-alike-but-for-their-ids-the-one-taken-last": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "            return self.reconciliation < other.reconciliation;",
+    "new": "            return self.reconciliation != other.reconciliation;",
+    "runs": [
+      ["-p", "ledger", "--lib", "the_last_statement_is_the_same_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R38-the-books-write-a-reconciliation-in-a-currency-written-any-way": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "            || crate::parse::validate_currency(&ending_balance.currency).is_err()",
+    "new": "            || ending_balance.currency.is_empty()",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_reconciliation_of_many_lines_is_written_as_parts"]
+    ]
+  },
+  "RC-R39-of-two-statements-alike-but-for-how-the-balance-is-written-the-one-taken-first": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "            (number, number.scale())",
+    "new": "            (number, 0)",
+    "runs": [
+      ["-p", "ledger", "--lib", "the_last_statement_is_the_same_in_every_order_of_arrival"]
+    ]
+  }
+}

@@ -163,4 +163,4 @@
     by hand, and by `release.sh --previous`.
   - What units 1 and 2 left, but for what this unit measured.
 - **Departures from the plan:** none.
-- **Commit:** d832936 (on 5f644f2)
+- **Commit:** 17f8160 (on 5f644f2)

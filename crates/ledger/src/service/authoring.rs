@@ -942,6 +942,115 @@ impl LedgerService {
         )
     }
 
+    /// Record a reconciliation (`crate::reconciliation_record`, 020) into
+    /// **memory only**: `account` reconciled to a statement dated `date` of
+    /// `ending_balance`, the lines `names` (each a
+    /// [`crate::cleared_record::line_name`]) reconciled by it. One record
+    /// for each 1,000 lines, all with the id `reconciliation` and one order,
+    /// which is past every reconciliation held that names one of the lines.
+    /// All of them are staged, or none: `fits` is asked once for them all
+    /// before the first, and a part that can't be staged takes the others
+    /// back out. `fields` say who made it and when; `nonce` gives each
+    /// record its fresh [`crate::access_record::ACCESS_RECORD_NONCE`].
+    /// Which lines a statement takes, whether they add up, and whether the
+    /// caller may, is decided before this is called. Returns the records'
+    /// ids, the parts in order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_reconciliation_staged(
+        &mut self,
+        date: NaiveDate,
+        reconciliation: &str,
+        account: &str,
+        ending_balance: &Amount,
+        names: &[String],
+        fields: &Metadata,
+        nonce: &mut dyn FnMut() -> String,
+        fits: &mut dyn FnMut(&[Directive]) -> Result<(), ServiceError>,
+        sign: &dyn Fn(&str, &str, &str) -> Option<String>,
+    ) -> Result<Vec<String>, ServiceError> {
+        use crate::cleared_record::{is_clearable_account, MARK_ORDER, MAXIMUM_LINES};
+        use crate::reconciliation_record::{
+            body, parts, MAXIMUM_STATEMENT_LINES, RECONCILED_EVENT_TYPE,
+        };
+        let spaced = |text: &str| text.is_empty() || text.contains(char::is_whitespace);
+        if names.len() > MAXIMUM_STATEMENT_LINES
+            || names.iter().any(|name| spaced(name))
+            || spaced(account)
+            || spaced(reconciliation)
+            || crate::parse::validate_currency(&ending_balance.currency).is_err()
+            || !is_clearable_account(account)
+        {
+            return Err(ServiceError::InvalidInput {
+                message: format!(
+                    "a reconciliation is of an Assets: or a Liabilities: account, in a currency written as one, and names at most {MAXIMUM_STATEMENT_LINES} lines, with no space in a name or in its id; this one, of {account}, names {}",
+                    names.len()
+                ),
+            });
+        }
+        let lines = names.len();
+        let parts = parts(lines);
+        let mut chunks = names.chunks(MAXIMUM_LINES);
+        let mut records = Vec::with_capacity(parts);
+        for part in 1..=parts {
+            let names = chunks.next().unwrap_or_default();
+            let place = (part, parts);
+            let (description, said) =
+                body(reconciliation, place, account, ending_balance, names, lines);
+            let mut fields = fields.clone();
+            fields.extend(said);
+            fields.insert(
+                crate::access_record::ACCESS_RECORD_NONCE.to_owned(),
+                nonce(),
+            );
+            records.push((description, fields));
+        }
+        // T77 / L-71: sized as they will be written, with the longest order
+        // a record can have, and before the clock is read.
+        let sized = records.iter().map(|(description, fields)| {
+            let mut fields = fields.clone();
+            fields.insert(MARK_ORDER.to_owned(), u64::MAX.to_string());
+            Directive::Event(Event {
+                date,
+                event_type: RECONCILED_EVENT_TYPE.to_owned(),
+                description: description.clone(),
+                metadata: fields,
+            })
+        });
+        fits(&sized.collect::<Vec<_>>())?;
+        // After every reconciliation held that names one of these lines, as
+        // a mark's record is after every mark's.
+        let after = self.read_model.cleared_marks();
+        let after = after.reconciled_order_after(names.iter());
+        let order = self.next_stamp()?.max(after);
+        if order > crate::cleared_record::MAXIMUM_ORDER {
+            return Err(ServiceError::InvalidInput {
+                message: format!(
+                    "a reconciliation in these books names one of these lines with the highest `{MARK_ORDER}` there is, so no later record can follow it; correct that record in the ledger file"
+                ),
+            });
+        }
+        let mut written = Vec::with_capacity(parts);
+        for (description, mut fields) in records {
+            fields.insert(MARK_ORDER.to_owned(), order.to_string());
+            let staged = self.record_node_event_staged(
+                date,
+                RECONCILED_EVENT_TYPE,
+                &description,
+                fields,
+                sign,
+                "reconciliation",
+            );
+            match staged {
+                Ok(identifier) => written.push(identifier),
+                Err(error) => {
+                    self.discard_staged_writes();
+                    return Err(error);
+                }
+            }
+        }
+        Ok(written)
+    }
+
     /// An `event` of `event_type` this node writes for its own records
     /// (access, label, account, the UI's): `what` names it in a refusal.
     fn record_node_event_staged(

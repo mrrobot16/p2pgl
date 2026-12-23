@@ -168,6 +168,12 @@ pub const BANK_PAYEE: &str = "bank-payee";
 /// stay.
 pub const BANK_LINE_KEYS: [&str; 4] = [BANK_ROW, BANK_DATE, BANK_DESCRIPTION, BANK_PAYEE];
 
+/// The bank's own date for the row matched to the line `posting` (018), if
+/// a row was and its date reads as one.
+pub fn bank_date(posting: &Posting) -> Option<chrono::NaiveDate> {
+    posting.metadata.get(BANK_DATE)?.parse().ok()
+}
+
 /// Whether `metadata`, a line's, holds one of [`BANK_LINE_KEYS`].
 pub fn has_bank_line_key(metadata: &Metadata) -> bool {
     BANK_LINE_KEYS.iter().any(|key| metadata.contains_key(*key))

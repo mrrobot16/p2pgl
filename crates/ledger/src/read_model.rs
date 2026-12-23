@@ -28,12 +28,14 @@ use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::access_record::entered_at;
+use crate::cleared_record::LineStatus;
 use crate::corrections::{
-    is_batch_identifier, Change, ChangeKind, Corrections, History, BATCH, CORRECTED_AT,
+    bank_date, is_batch_identifier, Change, ChangeKind, Corrections, History, BATCH, CORRECTED_AT,
     REPLACED_BY, REPLACES, RESTORES, REVERSES, UNDOES_BATCH,
 };
 use crate::hash::{compute_content_identifier, hexadecimal, own_digest, untimed_digest};
 use crate::model::*;
+use crate::reconciliation_record::Statement;
 use crate::validate::amount_within_cap;
 use crate::wide::I256;
 
@@ -275,6 +277,81 @@ pub struct DeletedEntry<'a> {
     pub version: &'a IndexedTransaction,
     /// The delete.
     pub change: Change<'a>,
+}
+
+/// Some of an account's lines on a statement (020): how many, and what they
+/// come to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinesTotal {
+    pub count: usize,
+    pub total: Decimal,
+}
+
+/// Where an account stands in one currency against the bank's statements,
+/// and what a statement of a date takes (020,
+/// [`ReadModel::statement_lines`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatementLines {
+    /// What the account's reconciled lines come to, added up exactly as a
+    /// balance is (T76), so that no order of adding changes it.
+    reconciled: ExactSum,
+    /// The lines the statement takes that lower the account's balance: how
+    /// many, and what they come to.
+    payments: (usize, ExactSum),
+    /// Those that don't.
+    deposits: (usize, ExactSum),
+    /// The name of each line taken ([`crate::cleared_record::line_name`]).
+    pub names: Vec<String>,
+}
+
+impl StatementLines {
+    /// What the account's reconciled lines come to: where the next
+    /// statement begins.
+    pub fn reconciled(&self) -> Result<Decimal, OutOfRange> {
+        Ok(self.reconciled.exact().reported()?.value)
+    }
+
+    /// The lines taken that lower the account's balance.
+    pub fn payments(&self) -> Result<LinesTotal, OutOfRange> {
+        let (count, total) = &self.payments;
+        let total = total.exact().reported()?.value;
+        Ok(LinesTotal {
+            count: *count,
+            total,
+        })
+    }
+
+    /// The lines taken that don't.
+    pub fn deposits(&self) -> Result<LinesTotal, OutOfRange> {
+        let (count, total) = &self.deposits;
+        let total = total.exact().reported()?.value;
+        Ok(LinesTotal {
+            count: *count,
+            total,
+        })
+    }
+
+    /// The reconciled lines and the lines taken, together, exactly: what the
+    /// statement's ending balance is held against.
+    fn cleared(&self) -> ExactAmount {
+        let mut cleared = self.reconciled.clone();
+        cleared.merge(&self.payments.1);
+        cleared.merge(&self.deposits.1);
+        cleared.exact()
+    }
+
+    /// The reconciled lines and the lines taken, together.
+    pub fn cleared_balance(&self) -> Result<Decimal, OutOfRange> {
+        Ok(self.cleared().reported()?.value)
+    }
+
+    /// `ending_balance` less [`Self::cleared_balance`], and whether it is
+    /// exactly nothing: the statement adds up.
+    pub fn difference(&self, ending_balance: Decimal) -> Result<(Decimal, bool), OutOfRange> {
+        let ending = ExactAmount::from_decimal(ending_balance);
+        let difference = ending.plus(self.cleared().negated());
+        Ok((difference.reported()?.value, difference.is_zero()))
+    }
 }
 
 /// One line of an account in its register (011 unit 6): the entry, the
@@ -1140,6 +1217,8 @@ pub struct ReadModel {
     /// The cleared marks the records held add up to (019): taken as each
     /// record is indexed, and the same in whatever order.
     cleared: crate::cleared_record::ClearedMarks,
+    /// Each account's last statement (020), from the reconciliations held.
+    statements: crate::reconciliation_record::Statements,
 }
 
 impl ReadModel {
@@ -1160,6 +1239,7 @@ impl ReadModel {
             over_cap_postings: 0,
             corrections: Corrections::default(),
             cleared: crate::cleared_record::ClearedMarks::default(),
+            statements: crate::reconciliation_record::Statements::default(),
         };
 
         // Sort directives by canonical order for consistent processing.
@@ -1266,21 +1346,112 @@ impl ReadModel {
             .next()
     }
 
-    /// Which lines of the record `transaction_identifier` are cleared (019),
-    /// by the one rule ([`crate::cleared_record::ClearedMarks::lines`]): a
-    /// line of an entry's current version that a bank row is on, or that the
-    /// latest record naming it marks. None of an older version's, a deleted
-    /// entry's or a reversal's; empty for a txid that isn't held.
-    pub fn cleared_lines(&self, transaction_identifier: &str) -> Vec<bool> {
+    /// What each line of the record `transaction_identifier` is (019, 020),
+    /// by the one rule ([`crate::cleared_record::ClearedMarks::named_lines`]):
+    /// a line of an entry's current version is reconciled when a
+    /// reconciliation names it, and cleared when a bank row is on it or the
+    /// latest mark naming it marks it. Not cleared: every line of an older
+    /// version, a deleted entry or a reversal. Empty for a txid that isn't
+    /// held.
+    pub fn cleared_lines(&self, transaction_identifier: &str) -> Vec<LineStatus> {
         let Some(indexed) = self.transaction(transaction_identifier) else {
             return Vec::new();
         };
         let entry = &indexed.transaction;
         if !indexed.counted {
-            return vec![false; entry.postings.len()];
+            return vec![LineStatus::NotCleared; entry.postings.len()];
         }
         let entry_identifier = self.entry_identifier(transaction_identifier);
         self.cleared.lines(entry_identifier, entry)
+    }
+
+    /// The last statement `account` was reconciled to in `currency` (020).
+    pub fn last_statement(&self, account: &str, currency: &str) -> Option<&Statement> {
+        self.statements.last(account, currency)
+    }
+
+    /// The currencies `account` has lines in, in the books as they are now:
+    /// a voided entry's lines aside.
+    pub fn currencies_with_lines(&self, account: &str) -> BTreeSet<&str> {
+        let entries = self.entries_with_lines_on(account);
+        let lines = entries.flat_map(|entry| &entry.transaction.postings);
+        let lines = lines.filter(|posting| posting.account == account);
+        let amounts = lines.filter_map(|posting| posting.amount.as_ref());
+        amounts.map(|amount| amount.currency.as_str()).collect()
+    }
+
+    /// The entries in the books as they are now, a voided one aside, with a
+    /// line on `account`, each once, in no order.
+    fn entries_with_lines_on(&self, account: &str) -> impl Iterator<Item = &IndexedTransaction> {
+        let identifiers = self.account_postings.get(account);
+        let mut seen = HashSet::new();
+        let identifiers = identifiers.into_iter().flatten();
+        let identifiers = identifiers.filter(move |identifier| seen.insert(identifier.as_str()));
+        let entries = identifiers.filter_map(|identifier| self.transaction(identifier));
+        entries.filter(|entry| entry.counted && !entry.voided)
+    }
+
+    /// Where `account` stands in `currency` against the bank's statements
+    /// (020), and what a statement dated `statement_date` takes: the lines
+    /// on the account itself, in that currency, that are cleared and not
+    /// reconciled, of entries dated on or before the statement, but for
+    /// those the bank says it showed later ([`bank_date`]) and those in
+    /// `leave_out` (an entry's current txid and the line's place).
+    ///
+    /// The one rule for "these lines are on this statement": the sums a
+    /// person is shown and the call that finishes go by it.
+    pub fn statement_lines(
+        &self,
+        account: &str,
+        currency: &str,
+        statement_date: Option<NaiveDate>,
+        leave_out: &HashSet<(&str, usize)>,
+    ) -> StatementLines {
+        let mut statement = StatementLines::default();
+        for entry in self.entries_with_lines_on(account) {
+            let identifier = entry.transaction_identifier.as_str();
+            let entry_identifier = self.entry_identifier(identifier);
+            let lines = self
+                .cleared
+                .named_lines(entry_identifier, &entry.transaction);
+            let lines = lines.into_iter().zip(&entry.transaction.postings);
+            for (place, ((name, status), posting)) in lines.enumerate() {
+                let amount = posting.amount.as_ref();
+                let amount = amount.filter(|amount| amount.currency == currency);
+                let (Some(name), Some(amount)) = (name, amount) else {
+                    continue;
+                };
+                if posting.account != account {
+                    continue;
+                }
+                let number = amount.number;
+                if status == LineStatus::Reconciled {
+                    statement.reconciled.add(number);
+                    continue;
+                }
+                let Some(statement_date) = statement_date else {
+                    continue;
+                };
+                let shown_by = bank_date(posting).map_or(entry.transaction.date, |shown| {
+                    shown.max(entry.transaction.date)
+                });
+                if status != LineStatus::Cleared
+                    || shown_by > statement_date
+                    || leave_out.contains(&(identifier, place))
+                {
+                    continue;
+                }
+                let (count, total) = if number.is_sign_negative() && !number.is_zero() {
+                    &mut statement.payments
+                } else {
+                    &mut statement.deposits
+                };
+                *count += 1;
+                total.add(number);
+                statement.names.push(name);
+            }
+        }
+        statement
     }
 
     /// The cleared marks the records held add up to (019).
@@ -1563,6 +1734,10 @@ impl ReadModel {
         if let Directive::Event(event) = directive {
             if crate::cleared_record::is_cleared_record(directive) {
                 self.cleared.take(event);
+            }
+            if crate::reconciliation_record::is_reconciliation_record(directive) {
+                self.cleared.take_reconciled(event);
+                self.statements.take(event);
             }
         }
         if let Directive::Transaction(transaction) = directive {

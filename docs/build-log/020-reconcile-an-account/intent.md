@@ -1,6 +1,6 @@
 # Intent: reconcile an account
 
-Status: draft.
+Status: approved (2026-12-23).
 
 ## Problem
 A bookkeeper who has ticked an account's lines against the bank's statement
@@ -54,7 +54,7 @@ Online does:
    date and ending balance stay in the browser until the statement is
    finished. A draft kept by the server can be added later.
 
-Proposed, for the maintainer to approve with this intent:
+Approved with this intent (maintainer, 2026-12-23):
 
 5. **No `balance` line is written.** The note on where data lives
    (`011/notes/data-placement.md`) said a reconciliation writes a
@@ -70,7 +70,10 @@ Proposed, for the maintainer to approve with this intent:
    once for each.
 8. **Which lines:** lines of the account that are cleared and not
    reconciled yet, of entries that count (not voided, not deleted), dated
-   on or before the statement's date.
+   on or before the statement's date. A line a bank row was matched to
+   goes by the bank's own date too: a cheque of 30 December that the bank
+   paid on 2 January is not on December's statement. The person can
+   leave out other lines.
 9. **Statements in order:** a reconciliation's statement date is after
    the account's last one.
 10. **Two servers:** of two reconciliations of one account made while
@@ -120,8 +123,5 @@ every server of the company the reconciled lines are the same, after a
 restart, and with a 0.11.0 server between two on this release.
 
 ## Open questions
-- For the UI session: whether the session saves each tick as a cleared
-  mark, what the start and the summary strip need, how a line the
-  statement doesn't show is left out, and how many lines one statement
-  can have.
-- How a reconciliation of more lines than one record holds is written.
+None left. The UI session's answers, and how a reconciliation of more
+lines than one record holds is written, are in `plan.md`.

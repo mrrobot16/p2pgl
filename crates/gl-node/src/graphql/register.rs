@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use async_graphql::{Context, ErrorExtensions, Result};
+use ledger::cleared_record::LineStatus;
 use ledger::read_model::RegisterLine;
 
 use super::query::{
@@ -53,7 +54,7 @@ fn carries(line: &RegisterLine<'_>, matches: &[MetadataMatch]) -> bool {
 fn other_lines(
     account: &str,
     transaction: &ledger::model::Transaction,
-    cleared: &[bool],
+    cleared: &[LineStatus],
 ) -> Vec<Posting> {
     // Each line that is a bank's is marked, and each that is cleared, as
     // `Transaction.postings` has it.
@@ -70,8 +71,8 @@ fn is_bank_line(line: &RegisterLine<'_>) -> bool {
     lines.iter().any(|bank| bank.place == line.posting_index)
 }
 
-/// Which lines of the entries a register reads are cleared (019), by the
-/// books' one rule, worked out once for an entry however many of its lines
+/// Which lines of the entries a register reads are cleared (019) or
+/// reconciled (020), by the books' one rule, worked out once for an entry however many of its lines
 /// are on the account: a register lists an entry's lines one after another,
 /// so the last entry asked for is the one kept.
 struct ClearedLines<'a> {
@@ -79,8 +80,8 @@ struct ClearedLines<'a> {
     last: RefCell<Option<OfEntry<'a>>>,
 }
 
-/// An entry's txid, and which of its lines are cleared.
-type OfEntry<'a> = (&'a str, Rc<[bool]>);
+/// An entry's txid, and what each of its lines is.
+type OfEntry<'a> = (&'a str, Rc<[LineStatus]>);
 
 impl<'a> ClearedLines<'a> {
     fn new(read_model: &'a ledger::read_model::ReadModel) -> Self {
@@ -88,8 +89,8 @@ impl<'a> ClearedLines<'a> {
         Self { read_model, last }
     }
 
-    /// Which lines of `line`'s entry are cleared.
-    fn of_entry(&self, line: &RegisterLine<'a>) -> Rc<[bool]> {
+    /// What each line of `line`'s entry is.
+    fn of_entry(&self, line: &RegisterLine<'a>) -> Rc<[LineStatus]> {
         let mut last = self.last.borrow_mut();
         if let Some((_, cleared)) = last
             .as_ref()
@@ -97,7 +98,7 @@ impl<'a> ClearedLines<'a> {
         {
             return Rc::clone(cleared);
         }
-        let cleared: Rc<[bool]> = self
+        let cleared: Rc<[LineStatus]> = self
             .read_model
             .cleared_lines(line.transaction_identifier)
             .into();
@@ -105,9 +106,11 @@ impl<'a> ClearedLines<'a> {
         cleared
     }
 
-    /// Whether `line` is cleared.
-    fn is_cleared(&self, line: &RegisterLine<'a>) -> bool {
-        self.of_entry(line).get(line.posting_index) == Some(&true)
+    /// What `line` is: cleared, reconciled, or neither.
+    fn status(&self, line: &RegisterLine<'a>) -> ClearedStatus {
+        let lines = self.of_entry(line);
+        let status = lines.get(line.posting_index).copied();
+        ClearedStatus::of(status.unwrap_or(LineStatus::NotCleared))
     }
 
     /// Whether `line` is one of `wanted`, the statuses a register was asked
@@ -117,7 +120,7 @@ impl<'a> ClearedLines<'a> {
         let Some(wanted) = wanted.filter(|wanted| !wanted.is_empty()) else {
             return true;
         };
-        wanted.contains(&ClearedStatus::of(self.is_cleared(line)))
+        wanted.contains(&self.status(line))
     }
 }
 
@@ -177,7 +180,7 @@ fn row<'a>(
         },
         line: line.posting_index,
         bank_line: is_bank_line(line),
-        cleared: ClearedStatus::of(cleared_lines.is_cleared(line)),
+        cleared: cleared_lines.status(line),
         entry_metadata: shown_metadata(&transaction.metadata),
         line_metadata: shown_metadata(&posting.metadata),
         voided: ledger::corrections::is_voided(transaction),

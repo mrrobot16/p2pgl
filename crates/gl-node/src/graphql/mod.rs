@@ -39,6 +39,9 @@ mod possible_duplicates;
 #[cfg(test)]
 mod published_schema;
 pub mod query;
+mod reconciliation;
+#[cfg(test)]
+mod reconciliation_tests;
 pub mod record;
 pub mod register;
 #[cfg(test)]

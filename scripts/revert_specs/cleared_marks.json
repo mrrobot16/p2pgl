@@ -41,8 +41,8 @@
   },
   "CM-R6-a-banks-line-not-cleared-by-itself": {
     "file": "crates/ledger/src/cleared_record.rs",
-    "old": "                *is_cleared = true;",
-    "new": "                let _ = is_cleared;",
+    "old": "                *status = (*status).max(LineStatus::Cleared);",
+    "new": "                let _ = status;",
     "runs": [
       ["-p", "ledger", "--lib", "a_line_is_cleared_by_the_one_rule"],
       ["-p", "gl-node", "--bin", "gl-node", "a_mark_follows_its_line_through_what_happens_to_its_entry"]
@@ -59,8 +59,8 @@
   },
   "CM-R8-a-call-that-changes-nothing-writes-a-record": {
     "file": "crates/gl-node/src/graphql/cleared.rs",
-    "old": "    if now == asked.cleared {",
-    "new": "    if now == asked.cleared && name.is_empty() {",
+    "old": "    if now.is_cleared() == asked.cleared {",
+    "new": "    if now.is_cleared() == asked.cleared && name.is_empty() {",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
     ]
@@ -83,16 +83,16 @@
   },
   "CM-R11-a-record-of-marks-written-without-its-order": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "        fields.insert(MARK_ORDER.to_owned(), order.to_string());",
-    "new": "        let _ = order;",
+    "old": "        fields.insert(MARK_ORDER.to_owned(), order.to_string());\n        let (description, named) = crate::cleared_record::body(marked, unmarked);",
+    "new": "        let _ = order;\n        let (description, named) = crate::cleared_record::body(marked, unmarked);",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
     ]
   },
   "CM-R12-a-lines-status-never-given": {
     "file": "crates/gl-node/src/graphql/query.rs",
-    "old": "        shown.cleared = ClearedStatus::of(*is_cleared);",
-    "new": "        shown.cleared = ClearedStatus::of(*is_cleared && shown.account.is_empty());",
+    "old": "        shown.cleared = ClearedStatus::of(*status);",
+    "new": "        shown.cleared = [ClearedStatus::NotCleared, ClearedStatus::of(*status)][0];",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
     ]
@@ -180,8 +180,8 @@
   },
   "CM-R23-an-order-no-record-can-follow-taken-as-it-reads": {
     "file": "crates/ledger/src/cleared_record.rs",
-    "old": "        let order = order.filter(|order| *order <= MAXIMUM_ORDER).unwrap_or(0);",
-    "new": "        let order = order.unwrap_or(0);",
+    "old": "    order.filter(|order| *order <= MAXIMUM_ORDER).unwrap_or(0)",
+    "new": "    order.unwrap_or(0)",
     "runs": [
       ["-p", "ledger", "--lib", "a_record_from_outside_is_held_to_the_limits"]
     ]
@@ -196,16 +196,16 @@
   },
   "CM-R25-a-new-record-given-the-clocks-order-alone": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "        let order = self.next_stamp()?.max(after);",
-    "new": "        let order = self.next_stamp()?.max(after.min(0));",
+    "old": "        let after = after.order_after(marked.iter().chain(unmarked));\n        let order = self.next_stamp()?.max(after);",
+    "new": "        let after = after.order_after(marked.iter().chain(unmarked));\n        let order = self.next_stamp()?.max(after.min(0));",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_record_typed_into_the_file_is_taken"]
     ]
   },
   "CM-R26-a-register-rows-own-status-never-given": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "        cleared: ClearedStatus::of(cleared_lines.is_cleared(line)),",
-    "new": "        cleared: ClearedStatus::of(cleared_lines.is_cleared(line) && account.is_empty()),",
+    "old": "        cleared: cleared_lines.status(line),",
+    "new": "        cleared: [ClearedStatus::NotCleared, cleared_lines.status(line)][0],",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "the_register_says_which_rows_are_cleared_and_lists_them"]
     ]
@@ -228,8 +228,8 @@
   },
   "CM-R29-the-register-asked-for-a-status-gives-every-row": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "        wanted.contains(&ClearedStatus::of(self.is_cleared(line)))",
-    "new": "        wanted.contains(&ClearedStatus::of(self.is_cleared(line))) || !wanted.is_empty()",
+    "old": "        wanted.contains(&self.status(line))",
+    "new": "        wanted.contains(&self.status(line)) || !wanted.is_empty()",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "the_register_says_which_rows_are_cleared_and_lists_them"]
     ]

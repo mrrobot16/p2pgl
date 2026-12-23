@@ -45,22 +45,27 @@ pub struct Posting {
     pub cleared: ClearedStatus,
 }
 
-/// Whether a line is cleared (019).
+/// Whether a line is cleared (019), or reconciled (020).
 #[derive(async_graphql::Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClearedStatus {
     /// Not shown by the bank yet, or not a line that can be.
     NotCleared,
     /// Shown by the bank: a bank row is on it, or `setCleared` marked it.
     Cleared,
+    /// On a statement its account was reconciled to (`reconcileAccount`).
+    /// `setCleared` refuses such a line. A line whose account or amount an
+    /// edit changes is no longer reconciled, and is again if edited back.
+    Reconciled,
 }
 
 impl ClearedStatus {
-    /// The status of a line that is cleared, or isn't.
-    pub fn of(cleared: bool) -> Self {
-        if cleared {
-            ClearedStatus::Cleared
-        } else {
-            ClearedStatus::NotCleared
+    /// What the books say of a line, as the API shows it.
+    pub fn of(status: ledger::cleared_record::LineStatus) -> Self {
+        use ledger::cleared_record::LineStatus;
+        match status {
+            LineStatus::NotCleared => ClearedStatus::NotCleared,
+            LineStatus::Cleared => ClearedStatus::Cleared,
+            LineStatus::Reconciled => ClearedStatus::Reconciled,
         }
     }
 }

@@ -1327,16 +1327,17 @@ pub(super) fn shown_metadata(metadata: &ledger::model::Metadata) -> Vec<Metadata
 /// The lines of `transaction` as the API shows them, each one that is a
 /// bank's marked (014 unit 4a, 018): by the books' one rule,
 /// [`ledger::corrections::bank_lines`]. `cleared` says which are cleared
-/// (019), as [`ledger::read_model::ReadModel::cleared_lines`] gives them; a
-/// line it doesn't reach isn't.
+/// (019) or reconciled (020), as
+/// [`ledger::read_model::ReadModel::cleared_lines`] gives them; a line it
+/// doesn't reach is neither.
 pub(super) fn postings_to_graphql(
     transaction: &ledger::model::Transaction,
-    cleared: &[bool],
+    cleared: &[ledger::cleared_record::LineStatus],
 ) -> Vec<Posting> {
     let postings = transaction.postings.iter().map(posting_to_graphql);
     let mut postings: Vec<Posting> = postings.collect();
-    for (shown, is_cleared) in postings.iter_mut().zip(cleared) {
-        shown.cleared = ClearedStatus::of(*is_cleared);
+    for (shown, status) in postings.iter_mut().zip(cleared) {
+        shown.cleared = ClearedStatus::of(*status);
     }
     for line in ledger::corrections::bank_lines(transaction) {
         if let Some(shown) = postings.get_mut(line.place) {

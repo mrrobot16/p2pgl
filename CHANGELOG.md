@@ -24,6 +24,25 @@ break compatibility.
 
 ### Added
 
+- **Reconciling an account** (020 unit 1): `reconcileAccount(account,
+  currency, statementDate, endingBalance, leaveOut)` finishes a statement
+  of the bank's. The account's cleared lines up to the statement's date,
+  with the lines reconciled before, must come to the ending balance; they
+  are then `RECONCILED`, a third value of `ClearedStatus`, on
+  `Posting.cleared`, on `RegisterRow.cleared` and in the register's
+  `cleared` filter. A line a bank row was matched to is taken only if the
+  bank's own date for it is on or before the statement's too, and
+  `leaveOut` names other lines the statement doesn't show. A
+  reconciliation is a record of its own (`event "openledger-reconciled"`,
+  no `balance` line), in parts of 1,000 lines for up to 20,000; no entry
+  changes. Refusals: `DIFFERENCE_NOT_ZERO` (with `difference`),
+  `STATEMENT_NOT_AFTER_LAST` (with `lastStatementDate`),
+  `STATEMENT_IN_THE_FUTURE` (dated after tomorrow), `NO_SUCH_ACCOUNT`, `NOT_A_CLEARABLE_ACCOUNT`, `CURRENCY_NEEDED`,
+  `CURRENCY_NOT_HELD`, `TOO_MANY_LINES`. `setCleared` refuses a
+  reconciled line (`RECONCILED`). An entry with a reconciled line can
+  still be edited, voided or deleted; the line is then no longer
+  reconciled. A server still on 0.11.0 keeps the records and shows no
+  status. README, *Reconciling an account*.
 - **Cleared marks between servers, and measured** (019 unit 3): three
   servers of a company agree on marks made while they were apart, on a
   mark made on one while another edited the entry, and on a mark taken

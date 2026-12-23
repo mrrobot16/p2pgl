@@ -841,6 +841,49 @@ impl MutationRoot {
         super::cleared::set_cleared(context, lines).await
     }
 
+    /// Reconcile an account to a statement of the bank's (020): `account`,
+    /// an `Assets:` or a `Liabilities:` account, the statement's date and
+    /// its ending balance, in Beancount's sign. The statement takes the
+    /// account's lines, in `currency`, that are cleared and not reconciled
+    /// yet, of entries dated on or before `statementDate`; a line a bank
+    /// row was matched to only if the bank's own date for it (`bank-date`)
+    /// is on or before it too; and none of those in `leaveOut` (up to
+    /// 1,000, each the entry's current `txid` and the line counted from 0).
+    /// When the account's reconciled lines and these come to
+    /// `endingBalance`, they are reconciled (`RECONCILED`), in a record of
+    /// its own on any server of the company: no entry changes, and none
+    /// gets a new txid or a line in its history. Otherwise nothing is written and the
+    /// error says why in `code`: `DIFFERENCE_NOT_ZERO` (with `difference`,
+    /// the ending balance less what the lines come to);
+    /// `STATEMENT_NOT_AFTER_LAST` (with `lastStatementDate`);
+    /// `STATEMENT_IN_THE_FUTURE` (dated after tomorrow);
+    /// `NO_SUCH_ACCOUNT`; `NOT_A_CLEARABLE_ACCOUNT`; `CURRENCY_NEEDED` (the
+    /// account has lines in more than one currency, or none, and the call
+    /// names no `currency`); `CURRENCY_NOT_HELD`; `TOO_MANY_LINES` (more
+    /// than 20,000: reconcile to an earlier statement first);
+    /// `INVALID_INPUT`. A statement no line is on is reconciled like any
+    /// other. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn reconcile_account(
+        &self,
+        context: &Context<'_>,
+        account: String,
+        currency: Option<String>,
+        statement_date: DateScalar,
+        ending_balance: super::scalars::DecimalScalar,
+        leave_out: Option<Vec<super::reconciliation::StatementLineInput>>,
+    ) -> Result<super::reconciliation::Reconciliation> {
+        super::reconciliation::reconcile_account(
+            context,
+            account,
+            currency,
+            statement_date,
+            ending_balance,
+            leave_out.unwrap_or_default(),
+        )
+        .await
+    }
+
     /// Ignore transactions waiting in the bank inbox (008), up to 200 a call
     /// — a transfer already entered by hand, a duplicate: each leaves the
     /// inbox with the reason, is never booked and never fetched again. A

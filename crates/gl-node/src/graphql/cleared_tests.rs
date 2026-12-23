@@ -4,24 +4,24 @@ use serde_json::{json, Value};
 
 use crate::graphql::access::test_node::{node, TestNode, OPERATOR};
 
-async fn send_as(node: &TestNode, key: &str, query: &str, variables: Value) -> Value {
+pub(super) async fn send_as(node: &TestNode, key: &str, query: &str, variables: Value) -> Value {
     node.post(key, json!({ "query": query, "variables": variables }))
         .await
         .1
 }
 
-const BANK: &str = "Assets:Bank";
+pub(super) const BANK: &str = "Assets:Bank";
 
 const SET: &str = "mutation($lines: [ClearedLineInput!]!) { setCleared(lines: $lines) \
     { txid line ok cleared code } }";
 
-const APPEND: &str =
+pub(super) const APPEND: &str =
     "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }";
 
 const SHOWN: &str =
     "query($txid: TxId!) { transaction(txid: $txid) { postings { cleared bankLine } } }";
 
-async fn open(node: &TestNode, accounts: &[&str]) {
+pub(super) async fn open(node: &TestNode, accounts: &[&str]) {
     let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
     for account in accounts {
         let body = send_as(node, OPERATOR, open, json!({ "name": account })).await;
@@ -30,13 +30,13 @@ async fn open(node: &TestNode, accounts: &[&str]) {
 }
 
 /// An entry of `number` out of `account` for rent, as `TransactionInput`.
-fn payment(account: &str, narration: &str, number: &str) -> Value {
+pub(super) fn payment(account: &str, narration: &str, number: &str) -> Value {
     json!({ "date": "2026-03-01", "payee": "Landlord", "narration": narration, "postings": [
         { "account": "Expenses:Rent", "amount": { "number": number, "currency": "USD" } },
         { "account": account, "amount": { "number": format!("-{number}"), "currency": "USD" } } ] })
 }
 
-async fn entered(node: &TestNode, entry: Value) -> Value {
+pub(super) async fn entered(node: &TestNode, entry: Value) -> Value {
     let body = send_as(node, OPERATOR, APPEND, json!({ "input": entry })).await;
     let entered = body["data"]["appendTransaction"]["txid"].clone();
     assert!(entered.is_string(), "{body}");
@@ -44,7 +44,7 @@ async fn entered(node: &TestNode, entry: Value) -> Value {
 }
 
 /// `setCleared` for `lines`, each `(txid, line, cleared)`: its answers.
-async fn set(node: &TestNode, key: &str, lines: &[(&Value, usize, bool)]) -> Value {
+pub(super) async fn set(node: &TestNode, key: &str, lines: &[(&Value, usize, bool)]) -> Value {
     let lines: Vec<Value> = lines
         .iter()
         .map(|(entry, line, cleared)| json!({ "txid": entry, "line": line, "cleared": cleared }))
@@ -61,8 +61,16 @@ async fn cleared(node: &TestNode, entry: &Value) -> Vec<bool> {
     cleared.collect()
 }
 
+/// Whether the bank has shown each line of the record `entry`, as
+/// `read_model` says.
+pub(super) fn are_cleared(read_model: &ledger::read_model::ReadModel, entry: &str) -> Vec<bool> {
+    use ledger::cleared_record::LineStatus;
+    let lines = read_model.cleared_lines(entry);
+    lines.into_iter().map(LineStatus::is_cleared).collect()
+}
+
 /// How many records the node's books hold.
-async fn records(node: &TestNode) -> usize {
+pub(super) async fn records(node: &TestNode) -> usize {
     node.ledger.read().await.dag().length()
 }
 
@@ -413,9 +421,9 @@ async fn a_mark_follows_its_line_through_what_happens_to_its_entry() {
     let booted =
         ledger::service::LedgerService::boot(&path, "test-node".to_owned()).expect("booted");
     let read_model = booted.read_model();
-    assert_eq!(read_model.cleared_lines(restored), [false, true]);
-    assert_eq!(read_model.cleared_lines(free), [false, true]);
-    assert_eq!(read_model.cleared_lines(dearer), [false, false]);
+    assert_eq!(are_cleared(read_model, restored), [false, true]);
+    assert_eq!(are_cleared(read_model, free), [false, true]);
+    assert_eq!(are_cleared(read_model, dearer), [false, false]);
     let live = node.ledger.read().await;
     assert_eq!(
         read_model.cleared_marks().named(),
@@ -476,7 +484,7 @@ async fn a_call_marks_a_thousand_lines_in_one_record() {
         ledger::service::LedgerService::boot(&path, "test-node".to_owned()).expect("booted");
     assert_eq!(booted.read_model().cleared_marks().named(), 1_000);
     let last = entries[9].as_str().expect("a txid");
-    assert_eq!(booted.read_model().cleared_lines(last), expected);
+    assert_eq!(are_cleared(booted.read_model(), last), expected);
 
     // The books' own limits, whoever calls: a record names 1 to 1,000
     // lines, none with a space in its name.
@@ -530,7 +538,7 @@ async fn a_record_typed_into_the_file_is_taken() {
     std::fs::write(&path, file).expect("written");
     let booted =
         ledger::service::LedgerService::boot(&path, "test-node".to_owned()).expect("booted");
-    assert_eq!(booted.read_model().cleared_lines(cheque), [false, true]);
+    assert_eq!(are_cleared(booted.read_model(), cheque), [false, true]);
     assert_eq!(booted.read_model().cleared_marks().named(), 2);
 
     // Typed with an order far past the clock: a record written after it
@@ -543,14 +551,14 @@ async fn a_record_typed_into_the_file_is_taken() {
     std::fs::write(&path, file).expect("written");
     let mut booted =
         ledger::service::LedgerService::boot(&path, "test-node".to_owned()).expect("booted");
-    assert_eq!(booted.read_model().cleared_lines(cheque), [false, true]);
+    assert_eq!(are_cleared(booted.read_model(), cheque), [false, true]);
     let name = format!("{cheque}:1:-900:USD:Assets:Bank");
     let nonce = ledger::access_record::ACCESS_RECORD_NONCE.to_owned();
     let fields = ledger::model::Metadata::from([(nonce, crate::access_list::new_record_nonce())]);
     let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 25).expect("a date");
     let written = booted.record_cleared_event_staged(date, &[], &[name], fields, |_, _, _| None);
     assert!(written.is_ok(), "{written:?}");
-    assert_eq!(booted.read_model().cleared_lines(cheque), [false, false]);
+    assert_eq!(are_cleared(booted.read_model(), cheque), [false, false]);
 }
 
 /// 019 unit 2: an account's register says of each row which of its entry's

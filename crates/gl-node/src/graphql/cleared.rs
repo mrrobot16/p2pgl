@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_graphql::{Context, InputObject, Result, SimpleObject};
-use ledger::cleared_record::{is_clearable_account, line_names, MARKED_AT, MAXIMUM_LINES};
+use ledger::cleared_record::{
+    is_clearable_account, line_names, LineStatus, MARKED_AT, MAXIMUM_LINES,
+};
 use ledger::corrections::{bank_lines, is_voided};
 use ledger::model::Metadata;
 use ledger::read_model::ReadModel;
@@ -55,7 +57,9 @@ pub struct ClearedLine {
     /// entry again); `NO_SUCH_LINE`; `VOIDED`; `NOT_A_CLEARABLE_ACCOUNT`
     /// (the line isn't on an `Assets:` or a `Liabilities:` account);
     /// `BANK_LINE` (a bank row is on the line, which is cleared for as long
-    /// as it is); `GIVEN_TWICE` (the call names the line more than once).
+    /// as it is); `RECONCILED` (the line is on a statement its account was
+    /// reconciled to, 020: it can be neither marked nor unmarked);
+    /// `GIVEN_TWICE` (the call names the line more than once).
     pub code: Option<String>,
     pub message: Option<String>,
 }
@@ -63,19 +67,22 @@ pub struct ClearedLine {
 /// What to do with one line asked for.
 enum Decided {
     /// As asked already: nothing to write.
-    AsAsked(bool),
+    AsAsked(LineStatus),
     /// The line named is to be marked, or unmarked.
     Write(String, bool),
     /// Not done: the code, why, and what the line is now if there is one.
-    Refused(&'static str, String, Option<bool>),
+    Refused(&'static str, String, Option<LineStatus>),
 }
 
-/// What `asked` comes to, by the books `read_model` has now. `names` holds
-/// the lines' names of the entries this call has named so far.
+/// The name of each line of an entry, and what the line is.
+type Lines = Vec<(Option<String>, LineStatus)>;
+
+/// What `asked` comes to, by the books `read_model` has now. `lines` holds
+/// the lines of the entries this call has named so far.
 fn decide<'a>(
     read_model: &ReadModel,
     asked: &'a ClearedLineInput,
-    names: &mut HashMap<&'a str, Vec<Option<String>>>,
+    lines: &mut HashMap<&'a str, Lines>,
 ) -> Decided {
     let identifier = asked.entry_identifier.0.as_str();
     let Some(indexed) = read_model.transaction(identifier) else {
@@ -99,42 +106,67 @@ fn decide<'a>(
     };
     if is_voided(entry) {
         let message = "a voided entry has no cleared lines".to_owned();
-        return Decided::Refused("VOIDED", message, Some(false));
+        return Decided::Refused("VOIDED", message, Some(LineStatus::NotCleared));
+    }
+    // An entry's names, and what each line is, are worked out once a call,
+    // however many of its lines the call names.
+    let lines = lines.entry(identifier).or_insert_with(|| {
+        let entry_identifier = read_model.entry_identifier(identifier);
+        let names = line_names(entry_identifier, entry);
+        let statuses = read_model.cleared_lines(identifier);
+        names.into_iter().zip(statuses).collect()
+    });
+    let line = lines.get(asked.line).cloned();
+    let (name, now) = line.unwrap_or((None, LineStatus::NotCleared));
+    if now == LineStatus::Reconciled {
+        let message = "this line is on a statement its account was reconciled to; it can be \
+            neither marked nor unmarked"
+            .to_owned();
+        return Decided::Refused("RECONCILED", message, Some(now));
     }
     if bank_lines(entry)
         .iter()
         .any(|line| line.place == asked.line)
     {
         if asked.cleared {
-            return Decided::AsAsked(true);
+            return Decided::AsAsked(LineStatus::Cleared);
         }
         let message = "a bank row is on this line, which is cleared for as long as it is; \
             take the match off, or delete the entry, to end it"
             .to_owned();
-        return Decided::Refused("BANK_LINE", message, Some(true));
+        return Decided::Refused("BANK_LINE", message, Some(LineStatus::Cleared));
     }
     if !is_clearable_account(&posting.account) {
         let message = format!(
             "only a line on an Assets: or a Liabilities: account can be marked; this one is on {}",
             posting.account
         );
-        return Decided::Refused("NOT_A_CLEARABLE_ACCOUNT", message, Some(false));
+        return Decided::Refused(
+            "NOT_A_CLEARABLE_ACCOUNT",
+            message,
+            Some(LineStatus::NotCleared),
+        );
     }
-    // An entry's names are worked out once a call, however many of its
-    // lines the call names.
-    let names = names.entry(identifier).or_insert_with(|| {
-        let entry_identifier = read_model.entry_identifier(identifier);
-        line_names(entry_identifier, entry)
-    });
-    let Some(name) = names.get(asked.line).cloned().flatten() else {
+    let Some(name) = name else {
         let message = "the line has no amount".to_owned();
-        return Decided::Refused("NO_SUCH_LINE", message, Some(false));
+        return Decided::Refused("NO_SUCH_LINE", message, Some(LineStatus::NotCleared));
     };
-    let now = read_model.cleared_marks().marks(&name);
-    if now == asked.cleared {
+    if now.is_cleared() == asked.cleared {
         return Decided::AsAsked(now);
     }
     Decided::Write(name, asked.cleared)
+}
+
+/// Who is calling, as a record's `by` says it.
+pub(super) fn caller_name(context: &Context<'_>) -> Result<String> {
+    match context.data::<Caller>().map(|caller| &caller.who) {
+        Ok(CallerIdentifier::User(user_identifier)) => Ok(user_identifier.clone()),
+        Ok(CallerIdentifier::Operator) => Ok("operator".to_owned()),
+        Err(_) => {
+            let message = "no authenticated caller for this request".to_owned();
+            Err(refused("FORBIDDEN", message))
+        }
+    }
 }
 
 /// `setCleared`: each of `lines` marked or unmarked, or refused, on its own;
@@ -152,14 +184,7 @@ pub(super) async fn set_cleared(
         return Err(refused("INVALID_INPUT", message));
     }
     let ledger = ledger(context)?;
-    let by = match context.data::<Caller>().map(|caller| &caller.who) {
-        Ok(CallerIdentifier::User(user_identifier)) => user_identifier.clone(),
-        Ok(CallerIdentifier::Operator) => "operator".to_owned(),
-        Err(_) => {
-            let message = "no authenticated caller for this request".to_owned();
-            return Err(refused("FORBIDDEN", message));
-        }
-    };
+    let by = caller_name(context)?;
     let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
 
     let permit = acquire_write_permit(ledger).await;
@@ -167,14 +192,14 @@ pub(super) async fn set_cleared(
     let mut answers = Vec::with_capacity(lines.len());
     let (mut marked, mut unmarked) = (Vec::new(), Vec::new());
     // Each line named so far, with what it is once this call is done.
-    let mut given: HashMap<(&str, usize), Option<bool>> = HashMap::new();
-    let mut names = HashMap::new();
+    let mut given: HashMap<(&str, usize), Option<ClearedStatus>> = HashMap::new();
+    let mut entries = HashMap::new();
     for asked in &lines {
-        let answer = |ok: bool, cleared: Option<bool>| ClearedLine {
+        let answer = |ok: bool, cleared: Option<ClearedStatus>| ClearedLine {
             entry_identifier: asked.entry_identifier.clone(),
             line: asked.line,
             ok,
-            cleared: cleared.map(ClearedStatus::of),
+            cleared,
             code: None,
             message: None,
         };
@@ -187,21 +212,25 @@ pub(super) async fn set_cleared(
             });
             continue;
         }
-        let answered = match decide(service.read_model(), asked, &mut names) {
-            Decided::AsAsked(now) => answer(true, Some(now)),
+        let answered = match decide(service.read_model(), asked, &mut entries) {
+            Decided::AsAsked(now) => answer(true, Some(ClearedStatus::of(now))),
             Decided::Write(name, cleared) => {
                 let written = if cleared { &mut marked } else { &mut unmarked };
                 written.push(name);
-                answer(true, Some(cleared))
+                let now = if cleared {
+                    ClearedStatus::Cleared
+                } else {
+                    ClearedStatus::NotCleared
+                };
+                answer(true, Some(now))
             }
             Decided::Refused(code, message, now) => ClearedLine {
                 code: Some(code.to_owned()),
                 message: Some(message),
-                ..answer(false, now)
+                ..answer(false, now.map(ClearedStatus::of))
             },
         };
-        let now = answered.cleared.map(|now| now == ClearedStatus::Cleared);
-        given.insert(line, now);
+        given.insert(line, answered.cleared);
         answers.push(answered);
     }
     if marked.is_empty() && unmarked.is_empty() {

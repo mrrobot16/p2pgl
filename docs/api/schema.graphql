@@ -874,7 +874,9 @@ type ClearedLine {
 	entry again); `NO_SUCH_LINE`; `VOIDED`; `NOT_A_CLEARABLE_ACCOUNT`
 	(the line isn't on an `Assets:` or a `Liabilities:` account);
 	`BANK_LINE` (a bank row is on the line, which is cleared for as long
-	as it is); `GIVEN_TWICE` (the call names the line more than once).
+	as it is); `RECONCILED` (the line is on a statement its account was
+	reconciled to, 020: it can be neither marked nor unmarked);
+	`GIVEN_TWICE` (the call names the line more than once).
 	"""
 	code: String
 	message: String
@@ -900,7 +902,7 @@ input ClearedLineInput {
 }
 
 """
-Whether a line is cleared (019).
+Whether a line is cleared (019), or reconciled (020).
 """
 enum ClearedStatus {
 	"""
@@ -911,6 +913,12 @@ enum ClearedStatus {
 	Shown by the bank: a bank row is on it, or `setCleared` marked it.
 	"""
 	CLEARED
+	"""
+	On a statement its account was reconciled to (`reconcileAccount`).
+	`setCleared` refuses such a line. A line whose account or amount an
+	edit changes is no longer reconciled, and is again if edited back.
+	"""
+	RECONCILED
 }
 
 """
@@ -2029,6 +2037,31 @@ type MutationRoot {
 	"""
 	setCleared(lines: [ClearedLineInput!]!): [ClearedLine!]!
 	"""
+	Reconcile an account to a statement of the bank's (020): `account`,
+	an `Assets:` or a `Liabilities:` account, the statement's date and
+	its ending balance, in Beancount's sign. The statement takes the
+	account's lines, in `currency`, that are cleared and not reconciled
+	yet, of entries dated on or before `statementDate`; a line a bank
+	row was matched to only if the bank's own date for it (`bank-date`)
+	is on or before it too; and none of those in `leaveOut` (up to
+	1,000, each the entry's current `txid` and the line counted from 0).
+	When the account's reconciled lines and these come to
+	`endingBalance`, they are reconciled (`RECONCILED`), in a record of
+	its own on any server of the company: no entry changes, and none
+	gets a new txid or a line in its history. Otherwise nothing is written and the
+	error says why in `code`: `DIFFERENCE_NOT_ZERO` (with `difference`,
+	the ending balance less what the lines come to);
+	`STATEMENT_NOT_AFTER_LAST` (with `lastStatementDate`);
+	`STATEMENT_IN_THE_FUTURE` (dated after tomorrow);
+	`NO_SUCH_ACCOUNT`; `NOT_A_CLEARABLE_ACCOUNT`; `CURRENCY_NEEDED` (the
+	account has lines in more than one currency, or none, and the call
+	names no `currency`); `CURRENCY_NOT_HELD`; `TOO_MANY_LINES` (more
+	than 20,000: reconcile to an earlier statement first);
+	`INVALID_INPUT`. A statement no line is on is reconciled like any
+	other. A write key.
+	"""
+	reconcileAccount(account: String!, currency: String, statementDate: Date!, endingBalance: Decimal!, leaveOut: [StatementLine!]): Reconciliation!
+	"""
 	Ignore transactions waiting in the bank inbox (008), up to 200 a call
 	— a transfer already entered by hand, a duplicate: each leaves the
 	inbox with the reason, is never booked and never fetched again. A
@@ -2509,6 +2542,29 @@ type QueryRoot {
 }
 
 """
+A reconciliation `reconcileAccount` made.
+"""
+type Reconciliation {
+	"""
+	The reconciliation's id.
+	"""
+	id: String!
+	account: String!
+	"""
+	The statement's date.
+	"""
+	statementDate: Date!
+	"""
+	The statement's ending balance.
+	"""
+	endingBalance: Amount!
+	"""
+	How many lines it reconciled.
+	"""
+	lines: Int!
+}
+
+"""
 What keeps an `openAccounts` from being made.
 """
 type RefusedAccount {
@@ -2884,6 +2940,21 @@ type StagedTransaction {
 	links: [String!]!
 	postings: [Posting!]!
 	metadata: [Metadata!]!
+}
+
+"""
+One line of the books: an entry's current version and which of its lines.
+"""
+input StatementLine {
+	"""
+	The entry's current version.
+	"""
+	txid: TxId!
+	"""
+	Which of its lines, counted from 0, as `Transaction.postings` lists
+	them.
+	"""
+	line: Int!
 }
 
 """

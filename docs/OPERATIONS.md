@@ -445,6 +445,16 @@ binary, on one machine (`docs/RELEASE.md`).
 - **Going back to 0.11.0 without the backup, the marks stay in the file**
   unread, and are there again once the server is upgraded. Rehearsed from
   0.11.0's binary with a mark in the books.
+- **Reconciliations are records of their own** in the `.bean` too
+  (`event "openledger-reconciled"`, dated the statement's date), written
+  by `reconcileAccount`: one record for each 1,000 lines of a statement.
+  A server still on 0.11.0 keeps them in its file and shows no line as
+  reconciled; going back to 0.11.0 without the backup they stay in the
+  file unread, and are there again once the server is upgraded. Rehearsed
+  from 0.11.0's binary with a reconciliation in the books. No entry and
+  no balance differs, and no `balance` line is written. Upgrade every
+  server before people reconcile: on a server still on 0.11.0 the lines
+  read as before and nothing says the account was reconciled.
 
 ### To 0.11.0, the release with starting over (from 0.10.0)
 

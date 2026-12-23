@@ -2575,8 +2575,10 @@ mutation {
   call takes a mark back: it isn't part of `changeTransactions` or of a
   batch's undo.
 - **`Posting.cleared`** is `CLEARED` or `NOT_CLEARED`, wherever an entry's
-  lines are given. Only a line of an entry's current version is cleared:
-  none of an older version's, a deleted entry's or a voided one's.
+  lines are given, or `RECONCILED` once its account is reconciled to a
+  statement that shows it (*Reconciling an account*). Only a line of an
+  entry's current version is cleared: none of an older version's, a
+  deleted entry's or a voided one's.
 - **An account's register** says it of each row (`RegisterRow.cleared`,
   with the row's `line` and `bankLine`), and lists only the rows of the
   statuses asked for: `register(account: "Assets:Bank", cleared:
@@ -2600,9 +2602,10 @@ mutation {
   `NO_SUCH_TRANSACTION`; `NOT_CURRENT` (an older version, a deleted entry
   or a reversal: read the entry again); `NO_SUCH_LINE`; `VOIDED`;
   `NOT_A_CLEARABLE_ACCOUNT` (the line isn't on an `Assets:` or a
-  `Liabilities:` account); `BANK_LINE`; `GIVEN_TWICE` (the call names the
-  line more than once). A line already as asked, and marking a bank's
-  line, answer `ok`.
+  `Liabilities:` account); `BANK_LINE`; `RECONCILED` (the line is on a
+  statement its account was reconciled to: it is neither marked nor
+  unmarked); `GIVEN_TWICE` (the call names the line more than once). A
+  line already as asked, and marking a bank's line, answer `ok`.
 - **Between servers,** the records add up to the same marks whatever
   order they arrive in: marks made on different lines while servers were
   apart all stand; of a mark and an unmark of one line, the later wins;
@@ -2622,6 +2625,115 @@ mutation {
 - **Starting over** leaves the marks in the archive with their entries,
   and a `.bean` import brings none: an `event` in an imported file is left
   out.
+
+#### Reconciling an account
+
+A bookkeeper who has ticked an account's lines against the bank's
+statement finishes the statement (020, since 0.12.0). The account's
+cleared lines up to the statement's date, with the lines reconciled
+before, must come to the statement's ending balance; they are then
+reconciled:
+
+```graphql
+mutation {
+  reconcileAccount(
+    account: "Assets:Bank:Checking"
+    statementDate: "2026-12-31"
+    endingBalance: "4210.55"
+    leaveOut: [{ txid: "…", line: 1 }]
+  ) { id account statementDate endingBalance { number currency } lines }
+}
+{ registerPage(account: "Assets:Bank:Checking", cleared: [RECONCILED]) { total } }
+```
+
+- **Which lines a statement takes:** the lines on the account itself (not
+  its sub-accounts), in the statement's currency, that are `CLEARED` and
+  not reconciled yet, of entries dated on or before `statementDate`. A
+  line a bank row was matched to goes by the bank's own date for it too
+  (the line's `bank-date`): a cheque dated 30 December that the bank paid
+  on 2 January is not on December's statement, with nothing said. An
+  entry dated after the statement that the bank paid before it isn't
+  taken: move the entry's date, which keeps its tick. `leaveOut` names up
+  to 1,000 other lines the statement doesn't show, each the entry's
+  current `txid` and the line counted from 0; a line named there that the
+  statement wouldn't take anyway is no error.
+- **The ending balance** is in Beancount's sign, as the account's balance
+  is: a card that owes 40.00 has `endingBalance: "-40.00"`. What it is
+  held against is what the account's reconciled lines come to now and the
+  lines taken, so the first statement begins at zero and takes the
+  opening balance's line with the rest, and each later one begins where
+  the last ended.
+- **`currency`** says which currency the statement is in. It can be left
+  out for an account whose lines are all in one. An account that holds
+  two currencies is reconciled once for each.
+- **A reconciliation is not an edit.** No entry changes, and none gets a
+  new `txid` or a line in its history. It is a record of its own, an
+  `event "openledger-reconciled"` dated the statement's date, signed and
+  sent to every server as an entry is, that names the account, the
+  ending balance and the lines; it moves no money, and plain Beancount
+  reads the file as before. No `balance` line is written: the books'
+  balance on the statement's date is the statement's plus what hasn't
+  cleared. A record names up to 1,000 lines; a reconciliation of more is
+  written as parts, one record for each 1,000 lines, all in one commit. A
+  statement takes up to 20,000 lines.
+- **`RECONCILED`** is the lines' status from then on, wherever
+  `Posting.cleared` and `RegisterRow.cleared` are given, and a value of
+  the register's `cleared` filter: `[RECONCILED]` lists them,
+  `[NOT_CLEARED, CLEARED]` what is still to reconcile. `setCleared`
+  refuses a reconciled line, to mark it and to unmark it (`RECONCILED`).
+- **An entry with a reconciled line can still be changed.** gl-node takes
+  the edit, the void or the delete; a client that wants to warn first
+  reads the row's status. A line is known by what it is, as a mark's is:
+  with its amount or its account changed it is no longer reconciled, and
+  edited back it is again; so is a voided or a deleted entry restored.
+  While such a line isn't reconciled, the account's reconciled lines come
+  to less or more than its last statement said, and the next statement
+  doesn't add up until the entry is as it was or the difference is
+  entered.
+- **Refused, with nothing written** (the error's `code`):
+  `DIFFERENCE_NOT_ZERO`, with `difference` beside it, the ending balance
+  less what the lines come to; `STATEMENT_NOT_AFTER_LAST`, with
+  `lastStatementDate`: a statement is dated after the account's last one;
+  `STATEMENT_IN_THE_FUTURE` (dated after tomorrow, by the server's clock
+  in UTC: a date typed years ahead would be the account's last statement,
+  and keep every one before it from being finished); `NO_SUCH_ACCOUNT`
+  (never opened, and no line on it; a closed account is reconciled like
+  any other); `NOT_A_CLEARABLE_ACCOUNT` (only an `Assets:` or a
+  `Liabilities:` account is reconciled); `CURRENCY_NEEDED` (the account
+  has lines in more than one currency, or no line yet, and the call names
+  none); `CURRENCY_NOT_HELD` (the account has lines, none in that
+  currency, and was never reconciled in it); `TOO_MANY_LINES` (more than
+  20,000: reconcile to an earlier statement first); `INVALID_INPUT` (more
+  than 1,000 lines in `leaveOut`, or a currency that isn't written as
+  one). A statement no line is on, a quiet month
+  whose ending balance is the beginning's, is finished like any other.
+  To close a small difference, enter it as an ordinary entry, tick its
+  line and finish. A write key, on any server of the company.
+- **Between servers,** the records add up to the same reconciled lines
+  whatever order they arrive in. A mark or an unmark never takes
+  `RECONCILED` off, so one made on a server that hadn't heard of the
+  reconciliation changes nothing that shows. Of two reconciliations of
+  one account made while servers were apart, both stand, and a line both
+  name is reconciled once. The parts of a large reconciliation travel as
+  records do, one by one: a server that holds some of them has those
+  lines reconciled until the rest arrive. A server still on 0.11.0 keeps
+  the records and shows no status (OPERATIONS, *To 0.12.0*).
+- **A record typed into the `.bean`** by the operator is taken when the
+  node starts, as a mark typed there is. It is held to two of the call's
+  limits: a line it names on an income or an expense account stays as it
+  is, and only its first 1,000 names count. It is not held to the others:
+  the lines it names are reconciled whether or not they were ticked,
+  whatever their dates and whatever they come to, and its date is the
+  account's last statement if no other is later. A record typed with a
+  date far ahead keeps `reconcileAccount` from finishing any statement of
+  that account and currency before it (`STATEMENT_NOT_AFTER_LAST`), and
+  taking the line out of one server's file doesn't take the record back
+  from the others; undoing a reconciliation comes with the next piece of
+  work.
+- **Starting over** leaves the reconciliations in the archive with their
+  entries, and a `.bean` import brings none.
+- **Not yet:** the list of an account's reconciliations, undoing one,
+  setting one line back, and what changed since.
 
 #### Importing transactions
 

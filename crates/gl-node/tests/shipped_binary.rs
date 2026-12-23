@@ -2998,6 +2998,26 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     ));
     let done = json!({ "ok": true, "cleared": "CLEARED" });
     assert_eq!(marked["data"]["setCleared"][0], done, "{marked}");
+    // 020: the bank account reconciled to a statement of that day, of what
+    // its cleared lines come to, which the first call says. A
+    // reconciliation is a record of its own too.
+    let reconcile = |ending: &str| {
+        node.graphql(&format!(
+            r#"mutation {{ reconcileAccount(account: "Assets:Bank", statementDate: "2024-03-31",
+                endingBalance: "{ending}") {{ lines }} }}"#
+        ))
+    };
+    let off = reconcile("0");
+    let refusal = &off["errors"][0]["extensions"];
+    assert_eq!(refusal["code"], "DIFFERENCE_NOT_ZERO", "{off}");
+    let difference = refusal["difference"].as_str().expect("a difference");
+    let ending = match difference.strip_prefix('-') {
+        Some(ending) => ending.to_owned(),
+        None => format!("-{difference}"),
+    };
+    let reconciled = reconcile(&ending);
+    let lines = reconciled["data"]["reconcileAccount"]["lines"].as_u64();
+    assert!(lines.is_some_and(|lines| lines > 0), "{reconciled}");
     let beside_the_books = format!(
         r#"{{ stagedImports {{ waiting approved }} bankInbox {{ total }}
         statementUploads {{ name }} journalPage(fromBank: true) {{ total }}
@@ -3016,10 +3036,10 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
             { "account": "Expenses:Rent", "bankLine": false, "metadata": [] },
             { "account": "Assets:Bank", "bankLine": true, "metadata": keys }] },
         "ticked": { "current": true, "postings": [
-            { "cleared": "NOT_CLEARED" }, { "cleared": "CLEARED" }] } });
+            { "cleared": "NOT_CLEARED" }, { "cleared": "RECONCILED" }] } });
     assert_eq!(
         as_left, both,
-        "the import, the statement, the match and the mark"
+        "the import, the statement, the match, the mark and the reconciliation"
     );
     let of_the_bank = r#"{ account(name: "Assets:Bank") { balances { number currency } } }"#;
     let bank_as_left = node.graphql(of_the_bank)["data"].clone();
@@ -3114,8 +3134,9 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         bank_as_left,
         "the previous release keeps the bank account's balance"
     );
-    // 019: it started on books with a record of cleared marks, which it
-    // doesn't read, verified them above, and has the ticked entry as it is.
+    // 019, 020: it started on books with a record of cleared marks and a
+    // reconciliation, which it doesn't read, verified them above, and has
+    // the ticked entry as it is.
     let unread = node.graphql(&format!(
         r#"{{ transaction(txid: "{ticked}") {{ current narration }} }}"#
     ));
@@ -3126,6 +3147,10 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     assert!(
         file.contains(r#"event "openledger-cleared""#),
         "the previous release kept the record of marks in the file"
+    );
+    assert!(
+        file.contains(r#"event "openledger-reconciled""#),
+        "the previous release kept the reconciliation in the file"
     );
     // 2c. And forward again (017): the previous release left the review list
     //     and the statements' rows alone, and this one has them as it left
