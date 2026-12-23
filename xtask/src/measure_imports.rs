@@ -1,6 +1,8 @@
 //! Measure a large import and a large bank statement inbox on a gl-node
 //! (`docs/build-log/017-imports`, unit 6), and Pending's suggested matches
-//! on large books (`docs/build-log/018-match-bank-transactions`, unit 5).
+//! on large books (`docs/build-log/018-match-bank-transactions`, unit 5),
+//! and cleared marks and the register's filter by them
+//! (`docs/build-log/019-cleared-marks`, unit 3).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,9 +38,15 @@ reports one JSON line:
              its suggested matches (200 rows, and 1,000), of the rows that
              have a suggestion, of a row's candidates with and without a
              search, and of 200 rows matched in one call
+  cleared    N lines of the bank account's register marked cleared, 1,000 a
+             call (--existing), and an entry of 999 lines on the account
+             marked in one call: the seconds of a call, of a page of the
+             register with each row's status (100 rows, and 1,000), of the
+             register asked for the cleared rows and for the others, and of
+             the page of that one entry's rows
 
 Usage:
-  cargo xtask measure-imports [--entries N] [--padding N] [--existing N] [--statement-rows N] [--pending-rows N] [--binary PATH]
+  cargo xtask measure-imports [--entries N] [--padding N] [--existing N] [--statement-rows N] [--pending-rows N] [--cleared-lines N] [--binary PATH]
 
 --entries N (default 50000; 0 for none) is the import's size, and --padding N
 lengthens each entry's narration by N characters (520 brings 50,000 entries
@@ -46,7 +54,9 @@ near the 32 MiB an import may be). --existing N
 types N entries into the books before the node starts. --statement-rows N
 (default 0: none) is how many statement rows are uploaded and booked.
 --pending-rows N (default 0: none) is how many are uploaded and left waiting
-for the suggested matches, which needs --existing. The
+for the suggested matches, which needs --existing. --cleared-lines N
+(default 0: none) is how many lines of the bank account are marked cleared,
+which needs as many --existing. The
 default binary is target/release/gl-node (build it with
 `cargo build --release -p gl-node`). Everything stays on loopback. On a
 failure the work directory and its node.log are kept, and their path printed.";
@@ -56,6 +66,7 @@ struct Options {
     existing: usize,
     statement_rows: usize,
     pending_rows: usize,
+    cleared_lines: usize,
     padding: usize,
     binary: PathBuf,
 }
@@ -66,6 +77,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
         existing: 0,
         statement_rows: 0,
         pending_rows: 0,
+        cleared_lines: 0,
         padding: 0,
         binary: crate::repository_root().join("target/release/gl-node"),
     };
@@ -87,6 +99,9 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
             }
             "--pending-rows" => {
                 options.pending_rows = count("--pending-rows", value("--pending-rows")?)?;
+            }
+            "--cleared-lines" => {
+                options.cleared_lines = count("--cleared-lines", value("--cleared-lines")?)?;
             }
             "--padding" => options.padding = count("--padding", value("--padding")?)?,
             "--binary" => options.binary = PathBuf::from(value("--binary")?),
@@ -660,6 +675,140 @@ fn measure_pending(server: &Server, rows: usize) -> Result<Vec<(String, Value)>,
     ])
 }
 
+/// An entry of many lines: 999 on the bank account, each of its own amount,
+/// and one beside.
+fn many_lines_entry() -> Value {
+    let mut lines: Vec<Value> = (1..=999)
+        .map(|index| {
+            let number = format!("-{}.{:02}", index / 100, index % 100);
+            json!({ "account": "Assets:Bank", "amount": { "number": number, "currency": "USD" } })
+        })
+        .collect();
+    // 1 + 2 + … + 999 hundredths.
+    lines.push(json!({ "account": "Expenses:Supplies",
+        "amount": { "number": "4995.00", "currency": "USD" } }));
+    json!({ "date": "2025-12-30", "narration": "Many lines", "postings": lines })
+}
+
+/// Cleared marks (019 unit 3): `lines` of the bank account's register marked
+/// 1,000 a call, an entry of 999 lines on the account marked in one call,
+/// and what the register takes with the marks and with its filter.
+fn measure_cleared(server: &Server, lines: usize) -> Result<Vec<(String, Value)>, String> {
+    const ROWS: &str = "query($offset: Int!) { register(account: \"Assets:Bank\", oldestFirst: true, limit: 1000, offset: $offset) { txid line } }";
+    const SET: &str = "mutation($lines: [ClearedLineInput!]!) { setCleared(lines: $lines) { ok } }";
+    const PLAIN: &str = "query($limit: Int!) { registerPage(account: \"Assets:Bank\", limit: $limit) { total rows { id date amount { number currency } balance { number currency } } } }";
+    const MARKED: &str = "query($limit: Int!, $cleared: [ClearedStatus!], $from: Date, $to: Date) { registerPage(account: \"Assets:Bank\", limit: $limit, cleared: $cleared, from: $from, to: $to) { total rows { id txid date amount { number currency } balance { number currency } line bankLine cleared } } }";
+    let (_, plain) = asked_thrice(server, PLAIN, &json!({ "limit": 100 }))?;
+    let (_, plain_1000) = asked_thrice(server, PLAIN, &json!({ "limit": 1_000 }))?;
+    // How many of `answer`'s lines a `setCleared` call did.
+    let done_of = |answer: &Value| {
+        answer["setCleared"].as_array().map_or(0, |done| {
+            let done = done.iter();
+            done.filter(|line| line["ok"] == json!(true)).count()
+        })
+    };
+
+    // Tick `lines` rows, the oldest first, a page of the register a call.
+    // The calls of a full 1,000 lines are the ones timed.
+    let mut calls = Vec::new();
+    let mut marked = 0;
+    while marked < lines {
+        let rows = server.ask(ROWS, json!({ "offset": marked }))?;
+        let rows = rows["register"].as_array().cloned().unwrap_or_default();
+        let wanted: Vec<Value> = rows
+            .iter()
+            .take(lines - marked)
+            .map(|row| json!({ "txid": row["txid"], "line": row["line"], "cleared": true }))
+            .collect();
+        if wanted.is_empty() {
+            return Err(format!(
+                "the bank account has {marked} lines, fewer than the {lines} to mark: give more with --existing"
+            ));
+        }
+        let (done, took) = server.timed(SET, json!({ "lines": wanted }))?;
+        let done = done_of(&done);
+        if done != wanted.len() {
+            return Err(format!("{done} of {} lines were marked", wanted.len()));
+        }
+        marked += wanted.len();
+        if wanted.len() == 1_000 {
+            calls.push(took);
+        }
+    }
+    let page = |limit: usize, cleared: Value| {
+        asked_thrice(
+            server,
+            MARKED,
+            &json!({ "limit": limit, "cleared": cleared }),
+        )
+    };
+    let (_, of_100) = page(100, Value::Null)?;
+    let (_, of_1000) = page(1_000, Value::Null)?;
+    let (ticked, only_ticked) = page(100, json!(["CLEARED"]))?;
+    let (unticked, only_unticked) = page(100, json!(["NOT_CLEARED"]))?;
+
+    // One entry with 999 lines on the account: marked in one call, and read
+    // as a page of its own.
+    let entry = server.ask(APPEND, json!({ "input": many_lines_entry() }))?;
+    let entry = entry["appendTransaction"]["txid"].clone();
+    let its_lines: Vec<Value> = (0..999)
+        .map(|line| json!({ "txid": entry, "line": line, "cleared": true }))
+        .collect();
+    let (done, one_entry) = server.timed(SET, json!({ "lines": its_lines }))?;
+    let done = done_of(&done);
+    if done != 999 {
+        return Err(format!("{done} of the 999 lines of one entry were marked"));
+    }
+    let on_its_day = json!({ "limit": 1_000, "cleared": null, "from": "2025-12-30",
+        "to": "2025-12-30" });
+    let (its_page, its_rows) = asked_thrice(server, MARKED, &on_its_day)?;
+    let (ticked_after, only_ticked_after) = page(100, json!(["CLEARED"]))?;
+    Ok(vec![
+        ("cleared_lines".to_owned(), json!(marked)),
+        ("register_page_100_plain_seconds".to_owned(), json!(plain)),
+        (
+            "register_page_1000_plain_seconds".to_owned(),
+            json!(plain_1000),
+        ),
+        (
+            "cleared_call_1000_seconds".to_owned(),
+            json!(median(&calls)),
+        ),
+        ("register_page_100_seconds".to_owned(), json!(of_100)),
+        ("register_page_1000_seconds".to_owned(), json!(of_1000)),
+        (
+            "register_cleared_total".to_owned(),
+            ticked["registerPage"]["total"].clone(),
+        ),
+        ("register_cleared_seconds".to_owned(), json!(only_ticked)),
+        (
+            "register_not_cleared_total".to_owned(),
+            unticked["registerPage"]["total"].clone(),
+        ),
+        (
+            "register_not_cleared_seconds".to_owned(),
+            json!(only_unticked),
+        ),
+        (
+            "cleared_call_one_entry_seconds".to_owned(),
+            json!(round(one_entry)),
+        ),
+        (
+            "register_one_entry_rows".to_owned(),
+            its_page["registerPage"]["total"].clone(),
+        ),
+        ("register_one_entry_seconds".to_owned(), json!(its_rows)),
+        (
+            "register_cleared_total_after".to_owned(),
+            ticked_after["registerPage"]["total"].clone(),
+        ),
+        (
+            "register_cleared_after_seconds".to_owned(),
+            json!(only_ticked_after),
+        ),
+    ])
+}
+
 fn run(options: &Options) -> Result<(), String> {
     in_work_directory("gl-node-measure-imports-", |work| {
         let port = free_stream_port()?;
@@ -743,6 +892,12 @@ fn run(options: &Options) -> Result<(), String> {
                     let highest = peak.load(Ordering::Relaxed);
                     fields.push(("pending_rss_mib_peak".to_owned(), json!(mebibytes(highest))));
                 }
+                if options.cleared_lines > 0 {
+                    peak.store(0, Ordering::Relaxed);
+                    fields.extend(measure_cleared(&server, options.cleared_lines)?);
+                    let highest = peak.load(Ordering::Relaxed);
+                    fields.push(("cleared_rss_mib_peak".to_owned(), json!(mebibytes(highest))));
+                }
                 Ok(fields)
             })();
             over.store(true, Ordering::Relaxed);
@@ -814,7 +969,8 @@ mod tests {
     /// Bug-catch: an option read as another, or a default changed unsaid.
     #[test]
     fn options_parse_as_the_usage_says() {
-        let given = "--entries 7 --existing 3 --statement-rows 9 --pending-rows 5";
+        let given =
+            "--entries 7 --existing 3 --statement-rows 9 --pending-rows 5 --cleared-lines 4";
         let given: Vec<String> = given.split(' ').map(str::to_owned).collect();
         let options = parse(&given).expect("options");
         assert_eq!(
@@ -822,6 +978,8 @@ mod tests {
             (7, 3, 9)
         );
         assert_eq!(options.pending_rows, 5);
+        assert_eq!(options.cleared_lines, 4);
+        assert_eq!(parse(&[]).expect("defaults").cleared_lines, 0);
         assert_eq!(parse(&[]).expect("defaults").pending_rows, 0);
         let defaults = parse(&[]).expect("defaults");
         assert_eq!(
@@ -853,5 +1011,29 @@ mod tests {
         assert!(book(22).contains(
             "2025-10-22 * \"Supplier 21\" \"Invoice 21\"\n  Expenses:Supplies  22.21 USD"
         ));
+    }
+
+    /// Bug-catch: an entry of many lines that doesn't balance, which the node
+    /// would refuse, or one past the thousand lines an entry may have, or on a
+    /// day the typed books have entries on, whose rows would be read with it.
+    #[test]
+    fn the_entry_of_many_lines_is_one_the_node_takes() {
+        let many = many_lines_entry();
+        let lines = many["postings"].as_array().expect("lines");
+        assert_eq!(lines.len(), 1_000);
+        let hundredths: i64 = lines[..999]
+            .iter()
+            .filter_map(|line| line["amount"]["number"].as_str())
+            .map(|number| {
+                number
+                    .replace(['-', '.'], "")
+                    .parse::<i64>()
+                    .expect("a number")
+            })
+            .sum();
+        assert_eq!(hundredths, 499_500);
+        assert_eq!(lines[999]["amount"]["number"], "4995.00");
+        assert_eq!(many["date"], "2025-12-30");
+        assert!(!book(400).contains("2025-12-30"));
     }
 }

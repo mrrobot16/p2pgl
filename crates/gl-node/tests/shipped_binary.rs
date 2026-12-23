@@ -1222,14 +1222,18 @@ fn three_directories() -> Vec<tempfile::TempDir> {
 
 /// A server in each of `directories`, started and serving no company yet.
 fn servers_in(directories: &[tempfile::TempDir]) -> Vec<Node> {
+    let binaries = [this_binary(), this_binary(), this_binary()];
+    servers_of(directories, binaries)
+}
+
+/// [`servers_in`], each server running the binary of `binaries` in its place.
+fn servers_of(directories: &[tempfile::TempDir], binaries: [PathBuf; 3]) -> Vec<Node> {
     directories
         .iter()
         .zip(["a", "b", "c"])
-        .map(|(directory, label)| {
-            let mut node = Node::new(
-                this_binary(),
-                &directory.path().canonicalize().expect("canonical"),
-            );
+        .zip(binaries)
+        .map(|((directory, label), binary)| {
+            let mut node = Node::new(binary, &directory.path().canonicalize().expect("canonical"));
             node.start(label)
                 .unwrap_or_else(|log| panic!("boot {label}: {log}"));
             node
@@ -1280,7 +1284,11 @@ fn join_acme(node: &Node, invitation: &str, port: u16) -> String {
 /// invites C, C joins, and A and B both accept C's reply (A taking it on
 /// stdin).
 fn three_servers_in_acme(directories: &[tempfile::TempDir]) -> Vec<Node> {
-    let nodes = servers_in(directories);
+    joined_in_acme(servers_in(directories))
+}
+
+/// [`three_servers_in_acme`], for three servers already started.
+fn joined_in_acme(nodes: Vec<Node>) -> Vec<Node> {
     let (node_a, node_b, node_c) = (&nodes[0], &nodes[1], &nodes[2]);
     let run = |node: &Node, arguments: &[&str]| run_gl_node(node, arguments, None);
     let ports = free_datagram_ports(3);
@@ -2477,6 +2485,289 @@ fn a_match_is_the_companys_on_every_server() {
         .unwrap_or_else(|log| panic!("boot b again: {log}"));
     assert_eq!(acme(&nodes[1], &books)["data"], on_all, "B after a restart");
     for node in nodes.iter_mut() {
+        assert_eq!(node.stop().code(), Some(0));
+    }
+}
+
+/// `setCleared` for `lines`, each `(txid, line, cleared)`, on `node`: every
+/// one must be done.
+fn set_cleared(node: &Node, lines: &[(&str, usize, bool)]) {
+    let lines: Vec<Value> = lines
+        .iter()
+        .map(|(entry, line, cleared)| json!({ "txid": entry, "line": line, "cleared": cleared }))
+        .collect();
+    let answer = acme_data(
+        node,
+        "mutation($lines: [ClearedLineInput!]!) { setCleared(lines: $lines) { ok code } }",
+        json!({ "lines": lines }),
+    );
+    let done = answer["setCleared"].as_array().expect("answers");
+    assert!(done.iter().all(|line| line["ok"] == true), "{answer}");
+}
+
+/// The entries of a `journal { narration postings { cleared } }` answer whose
+/// second line is cleared, by narration, sorted.
+fn ticked(answer: &Value) -> Vec<String> {
+    let journal = answer["data"]["journal"].as_array();
+    let entries = journal.map(|entries| entries.iter()).into_iter().flatten();
+    let ticked = entries.filter(|entry| entry["postings"][1]["cleared"] == "CLEARED");
+    let narrations = ticked.filter_map(|entry| entry["narration"].as_str());
+    let mut narrations: Vec<String> = narrations.map(str::to_owned).collect();
+    narrations.sort();
+    narrations
+}
+
+/// 019 unit 3: cleared marks are the company's on every server, on the
+/// shipped binary. A tick made on A shows on B and C. Then A alone ticks two
+/// cheques and unticks the first, and B alone ticks a third, unticks and
+/// ticks the first again, rewords one A ticked and changes the amount of the
+/// other, while C is away: together again all three have the first ticked
+/// (B's tick is the later), the reworded one ticked (a mark is its line's,
+/// not a version's), the third ticked, and the one whose amount changed not
+/// ticked. C, back from being away, unticks the third for all. B puts the
+/// amount back and the tick is there again. Every server verifies, and B has
+/// the same after a restart.
+///
+/// Bug-catch: CM-R32 (a peer's record of marks not taken into what a server
+/// reads): the tick made on A never shows on B.
+#[test]
+fn cleared_marks_are_the_companys_on_every_server() {
+    let directories = three_directories();
+    let mut nodes = three_servers_in_acme(&directories);
+    let chart: Vec<Value> = ["Assets:Bank", "Expenses:Rent"]
+        .iter()
+        .map(|name| json!({ "name": name, "date": "2026-01-01" }))
+        .collect();
+    acme_data(
+        &nodes[0],
+        "mutation($accounts: [AccountToOpen!]!) { openAccounts(accounts: $accounts) { opened } }",
+        json!({ "accounts": chart }),
+    );
+    let accounts = |answer: &Value| answer["data"]["accounts"].as_array().map(Vec::len) == Some(2);
+    alike_on(&nodes, "{ accounts { name } }", &accounts);
+
+    let cheque = |narration: &str, number: &str| {
+        json!({ "date": "2026-03-01", "narration": narration, "postings": [
+            { "account": "Expenses:Rent", "amount": { "number": number, "currency": "USD" } },
+            { "account": "Assets:Bank",
+                "amount": { "number": format!("-{number}"), "currency": "USD" } } ] })
+    };
+    let entered = |node: &Node, narration: &str, number: &str| {
+        let answer = acme_data(
+            node,
+            "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }",
+            json!({ "input": cheque(narration, number) }),
+        );
+        let entered = answer["appendTransaction"]["txid"].as_str();
+        entered.expect("a txid").to_owned()
+    };
+    let edited = |node: &Node, from: &str, narration: &str, number: &str| {
+        let answer = acme_data(
+            node,
+            "mutation($txid: TxId!, $input: TransactionInput!) {
+                editTransaction(txid: $txid, input: $input) { txid } }",
+            json!({ "txid": from, "input": cheque(narration, number) }),
+        );
+        let edited = answer["editTransaction"]["txid"].as_str();
+        edited.expect("a txid").to_owned()
+    };
+    let first = entered(&nodes[1], "Cheque 101", "900.00");
+    let second = entered(&nodes[1], "Cheque 102", "75.00");
+    let third = entered(&nodes[1], "Cheque 103", "12.00");
+    let fourth = entered(&nodes[1], "Cheque 104", "40.00");
+    let books = "{ journal { narration txid postings { amount { number } cleared } }
+        verify { ok quarantined } }";
+    // Once every server has `entries` entries, these of them ticked.
+    let says = |entries: usize, ticks: &[&str]| {
+        let ticks: Vec<String> = ticks.iter().map(|tick| (*tick).to_owned()).collect();
+        move |answer: &Value| {
+            let held = answer["data"]["journal"].as_array().map(Vec::len);
+            held == Some(entries) && ticked(answer) == ticks
+        }
+    };
+    alike_on(&nodes, books, &says(4, &[]));
+
+    // A tick made on A shows on every server.
+    set_cleared(&nodes[0], &[(&first, 1, true)]);
+    alike_on(&nodes, books, &says(4, &["Cheque 101"]));
+
+    // Apart. A alone: two ticked, the first unticked.
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    assert_eq!(nodes[2].stop().code(), Some(0));
+    set_cleared(
+        &nodes[0],
+        &[(&second, 1, true), (&fourth, 1, true), (&first, 1, false)],
+    );
+    assert_eq!(nodes[0].stop().code(), Some(0));
+    // B alone: the third ticked; the first unticked and ticked, twice over,
+    // so that its tick is later than A's untick; one of A's reworded, the
+    // other given another amount.
+    nodes[1]
+        .start("b-alone")
+        .unwrap_or_else(|log| panic!("boot b alone: {log}"));
+    set_cleared(&nodes[1], &[(&third, 1, true)]);
+    for on in [false, true, false, true] {
+        set_cleared(&nodes[1], &[(&first, 1, on)]);
+    }
+    edited(&nodes[1], &second, "Cheque 102, March", "75.00");
+    let dearer = edited(&nodes[1], &fourth, "Cheque 104", "45.00");
+    for (index, label) in [(0, "a-again"), (2, "c-again")] {
+        nodes[index]
+            .start(label)
+            .unwrap_or_else(|log| panic!("boot {label}: {log}"));
+    }
+    let together = ["Cheque 101", "Cheque 102, March", "Cheque 103"];
+    let on_all = alike_on(&nodes, books, &says(4, &together));
+    let amounts = on_all["journal"].as_array().expect("the journal").iter();
+    let amounts = amounts.map(|entry| entry["postings"][1]["amount"]["number"].clone());
+    let amounts: Vec<Value> = amounts.collect();
+    assert!(amounts.contains(&json!("-45.00")), "{on_all}");
+
+    // C, away all the while, unticks the third for everyone.
+    set_cleared(&nodes[2], &[(&third, 1, false)]);
+    alike_on(
+        &nodes,
+        books,
+        &says(4, &["Cheque 101", "Cheque 102, March"]),
+    );
+    // The amount put back on B: A's tick is on the line again.
+    edited(&nodes[1], &dearer, "Cheque 104", "40.00");
+    let all_but_the_third = ["Cheque 101", "Cheque 102, March", "Cheque 104"];
+    let on_all = alike_on(&nodes, books, &says(4, &all_but_the_third));
+    assert_eq!(
+        on_all["verify"],
+        json!({ "ok": true, "quarantined": [] }),
+        "{on_all}"
+    );
+
+    // B after a restart has the same.
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    nodes[1]
+        .start("b-restarted")
+        .unwrap_or_else(|log| panic!("boot b again: {log}"));
+    assert_eq!(acme(&nodes[1], books)["data"], on_all, "B after a restart");
+    for node in nodes.iter_mut() {
+        assert_eq!(node.stop().code(), Some(0));
+    }
+}
+
+/// 019 unit 3: a server still on the previous release
+/// (`GL_NODE_PREVIOUS_BINARY`) keeps a record of cleared marks it doesn't
+/// read, and passes it on. Of three servers B runs the previous release. A
+/// ticks a cheque while C is stopped, B's file comes to hold the record, A
+/// stops, and C, started with only B to hear from, shows the tick. B
+/// verifies its books throughout, and shows the ticks itself once it runs
+/// this release. Skipped when the variable is unset.
+///
+/// Bug-catch: a record of marks the previous release refuses, drops or
+/// doesn't serve to a peer: C never shows the tick.
+#[test]
+fn the_previous_release_keeps_cleared_marks_and_passes_them_on() {
+    let Some(previous) = std::env::var_os(PREVIOUS_BINARY_VARIABLE)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    else {
+        eprintln!(
+            "skipped: set {PREVIOUS_BINARY_VARIABLE} to the previous release's gl-node binary"
+        );
+        return;
+    };
+    assert!(
+        previous.is_file(),
+        "{PREVIOUS_BINARY_VARIABLE}: no binary at {}",
+        previous.display()
+    );
+    let directories = three_directories();
+    let binaries = [this_binary(), previous, this_binary()];
+    let mut nodes = joined_in_acme(servers_of(&directories, binaries));
+    let chart: Vec<Value> = ["Assets:Bank", "Expenses:Rent"]
+        .iter()
+        .map(|name| json!({ "name": name, "date": "2026-01-01" }))
+        .collect();
+    acme_data(
+        &nodes[0],
+        "mutation($accounts: [AccountToOpen!]!) { openAccounts(accounts: $accounts) { opened } }",
+        json!({ "accounts": chart }),
+    );
+    let entered = |node: &Node, narration: &str, number: &str| {
+        let entry = json!({ "date": "2026-03-01", "narration": narration, "postings": [
+            { "account": "Expenses:Rent", "amount": { "number": number, "currency": "USD" } },
+            { "account": "Assets:Bank",
+                "amount": { "number": format!("-{number}"), "currency": "USD" } } ] });
+        let answer = acme_data(
+            node,
+            "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }",
+            json!({ "input": entry }),
+        );
+        let entered = answer["appendTransaction"]["txid"].as_str();
+        entered.expect("a txid").to_owned()
+    };
+    let marks = "{ journal { narration postings { cleared } } verify { ok } }";
+    // What the previous release can answer: it has no `cleared` to give.
+    let plain = "{ journal { narration } verify { ok } }";
+    let holds = |entries: usize| {
+        move |answer: &Value| {
+            let held = answer["data"]["journal"].as_array().map(Vec::len);
+            held == Some(entries) && answer["data"]["verify"]["ok"] == true
+        }
+    };
+    let says = |entries: usize, ticks: &[&str]| {
+        let ticks: Vec<String> = ticks.iter().map(|tick| (*tick).to_owned()).collect();
+        let holds = holds(entries);
+        move |answer: &Value| holds(answer) && ticked(answer) == ticks
+    };
+    // B's file of the company's books, and how many records of marks it has.
+    let file = directories[1]
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("data/ledgers/acme/ledger.bean");
+    let records_on_the_previous_release = |wanted: usize| {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let held = text.matches("event \"openledger-cleared\"").count();
+            if held == wanted {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the previous release's file has {held} records of marks, not {wanted}"
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    };
+
+    // With all three up: a tick on A shows on C, and B keeps the record.
+    let first = entered(&nodes[0], "Cheque 101", "900.00");
+    set_cleared(&nodes[0], &[(&first, 1, true)]);
+    once(&nodes[2], marks, says(1, &["Cheque 101"]));
+    once(&nodes[1], plain, holds(1));
+    records_on_the_previous_release(1);
+
+    // C stopped: a second tick on A reaches B alone. Then A stops, and C
+    // has only B to hear it from.
+    assert_eq!(nodes[2].stop().code(), Some(0));
+    let second = entered(&nodes[0], "Cheque 102", "75.00");
+    set_cleared(&nodes[0], &[(&second, 1, true)]);
+    once(&nodes[1], plain, holds(2));
+    records_on_the_previous_release(2);
+    assert_eq!(nodes[0].stop().code(), Some(0));
+    nodes[2]
+        .start("c-with-b-alone")
+        .unwrap_or_else(|log| panic!("boot c with b alone: {log}"));
+    let both = ["Cheque 101", "Cheque 102"];
+    let on_c = once(&nodes[2], marks, says(2, &both))["data"].clone();
+    once(&nodes[1], plain, holds(2));
+
+    // B on this release reads the marks it kept.
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    nodes[1].binary = this_binary();
+    nodes[1]
+        .start("b-upgraded")
+        .unwrap_or_else(|log| panic!("boot b on this release: {log}"));
+    assert_eq!(once(&nodes[1], marks, says(2, &both))["data"], on_c);
+    for node in nodes.iter_mut().skip(1) {
         assert_eq!(node.stop().code(), Some(0));
     }
 }

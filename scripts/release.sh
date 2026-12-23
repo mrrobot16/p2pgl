@@ -16,7 +16,8 @@
 #      toolchain is installed;
 #   5. the release binary, and the shipped-binary tests run against that build
 #      (crates/gl-node/tests/shipped_binary.rs: `cargo test --release`);
-#   6. with --previous, the same tests' upgrade rehearsal from OLD_BINARY;
+#   6. with --previous, the same tests' upgrade rehearsal from OLD_BINARY,
+#      and their test of a server on OLD_BINARY between two on this build;
 #   7. the Docker image openledger/gl-node:X.Y.Z, and the Linux binary copied
 #      out of it; the other Linux architecture cross-compiled (Dockerfile.cross)
 #      and, where the Docker host emulates it, booted to a passing health check;

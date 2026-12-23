@@ -2606,7 +2606,12 @@ mutation {
 - **Between servers,** the records add up to the same marks whatever
   order they arrive in: marks made on different lines while servers were
   apart all stand; of a mark and an unmark of one line, the later wins;
-  made at the same moment by the servers' clocks, the unmark does.
+  made at the same moment by the servers' clocks, the unmark does. A
+  mark made on one server while another edits the entry stands on the
+  edited entry, as long as the line's account and amount are the same:
+  it is the line's, not a version's. A server still on 0.11.0 keeps the
+  records and passes them on, and shows no marks (OPERATIONS, *To
+  0.12.0*).
 - **A record typed into the `.bean`** by the operator is taken when the
   node starts, as a company label typed there is. It marks only what
   `setCleared` could: a line it names on an income or an expense account

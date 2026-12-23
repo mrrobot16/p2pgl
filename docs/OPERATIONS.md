@@ -437,8 +437,11 @@ binary, on one machine (`docs/RELEASE.md`).
   until the node next starts.
 - **Cleared marks are records of their own** in the `.bean`
   (`event "openledger-cleared"`), written by `setCleared`. A server still
-  on 0.11.0 keeps them in its file and shows no marks: upgrade every
-  server before people tick lines. No entry and no balance differs.
+  on 0.11.0 keeps them in its file, passes them on to the company's
+  other servers, and shows no marks itself: upgrade every server before
+  people tick lines, or the ticks show on the upgraded servers only. No
+  entry and no balance differs. Shown for this release with 0.11.0's
+  binary between two servers on this one.
 - **Going back to 0.11.0 without the backup, the marks stay in the file**
   unread, and are there again once the server is upgraded. Rehearsed from
   0.11.0's binary with a mark in the books.
@@ -1125,6 +1128,18 @@ statement each answer in 0.2 s or less (014 unit 5, `--edits 1000`).
   took 0.9 s: 106 were matched, each an edit written to disk on its own,
   and 94 refused, their entry having gone to a row alike. The node's
   memory rose by 30 MiB over the 467 MiB it booted with.
+- **Cleared marks** (019, `cargo xtask measure-imports --entries 0
+  --existing 50000 --cleared-lines 20000`, one build on one machine, 10
+  cores): on books of 50,000 entries, a call of `setCleared` that marks
+  1,000 lines answers in 0.01 s, and so does one that marks the 999 lines
+  one entry has on the account. A page of the bank account's register
+  answers in 0.03 s for 100 rows and 0.04 s for 1,000, with each row's
+  status or without it; a page of 100 of the cleared rows with their
+  total (20,000 of the 50,000), or of the others, in 0.06 s; and the 999
+  rows of the one entry in 0.04 s. The node's memory was 467 MiB at boot
+  and 707 MiB at its highest. A run that marked 1,000 lines in place of
+  20,000 reached 612 MiB, so most of the rise is there with few marks
+  too; the runs don't say what it is due to.
 - **Open files:** allow at least 4,096 (`ulimit -n`; systemd `LimitNOFILE`).
   A ledger with P2P uses about 5, and every HTTP connection one more.
 - **Boot:** the config file's ledger starts first, then the others in

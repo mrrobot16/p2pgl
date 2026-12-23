@@ -106,4 +106,61 @@
 - **Also in this commit:** in 018's log and the index, the commits of its
   units 4, 5 and 6 as they are since a commit message was changed
   (205653b, 3114d8e), and in this log unit 1's (f851eb4).
-- **Commit:**
+- **Commit:** 5f644f2 (on f851eb4)
+
+## 2026-12-23 — Unit 3: between servers, the previous release, measured
+
+- **What changed:** no code of the node's. Cleared marks are shown to be
+  the company's between three real servers, kept and passed on by a
+  server on 0.11.0, and measured on large books (`plan.md`, *Unit 3, as
+  built*). Files: `crates/gl-node/tests/shipped_binary.rs`
+  (`cleared_marks_are_the_companys_on_every_server`,
+  `the_previous_release_keeps_cleared_marks_and_passes_them_on`, and the
+  three servers' set-up taking a binary for each);
+  `xtask/src/measure_imports.rs` (`--cleared-lines`); README, CHANGELOG,
+  OPERATIONS (*To 0.12.0*, *Sizing*), RELEASE.md, `scripts/release.sh`
+  (a comment), CLAUDE.md.
+- **Measured** (`cargo xtask measure-imports --entries 0 --existing 50000
+  --cleared-lines 20000`, the release build, 10 cores, one run): booted
+  in 1.7 s with 467 MiB; a call of 1,000 lines 0.01 s, and of the 999
+  lines one entry has on the account 0.01 s; a page of the register 0.03 s
+  for 100 rows and 0.04 s for 1,000, plain or with each row's status; a
+  page of 100 of the cleared rows with their total, 20,000 of 50,000,
+  0.06 s, and of the others 0.06 s; the 999 rows of the one entry 0.04 s;
+  memory at its highest 707 MiB. A run that marked 1,000 lines reached
+  612 MiB.
+- **Gate:** passed, 2,081 tests, on the first run, and again after the
+  review's changes to the measuring tool. With 0.11.0's binary
+  (`GL_NODE_PREVIOUS_BINARY`): the upgrade rehearsal passed, and the
+  test of 0.11.0 between two servers on this version passed; the gate
+  runs neither with it.
+- **Revert checks:** 2 of 2 bite: CM-R32 (a peer's record of marks not
+  taken into what a server reads), new, by the three servers' test, and
+  CM-R13 beside it.
+- **Review:** an independent read of the diff found nothing important:
+  the later tick wins by the records' own orders, with a margin of five,
+  whatever the clocks; the third server can have heard the second record
+  from the 0.11.0 server alone. Taken from it:
+  - The docs gave a time for a plain page of 1,000 rows that wasn't
+    measured: it is measured now, and is what they said.
+  - The docs said the rise in memory was the register's reads and not the
+    marks, which two runs don't show: they give the two peaks now, and no
+    cause.
+  - The tool took the one entry's call as done without reading its
+    answer; it reads it now, times only the calls of a full 1,000 lines,
+    and the entry of many lines has a test of its own.
+  No second read was made of these.
+- **Known and left:**
+  - What the memory rises with over a run isn't found: 240 MiB over boot
+    with 20,000 lines marked, 143 MiB with 1,000. The tool had never read
+    a register of 50,000 lines before, so there is nothing to set it
+    against.
+  - A mark that arrives before its entry has no test of its own between
+    servers; the fold's test in `ledger` takes every order.
+  - Two records of one order, a tick against an untick, are shown by the
+    fold's test, not between servers, where the clocks can't be set.
+  - The test with 0.11.0's binary runs only where the binary is given:
+    by hand, and by `release.sh --previous`.
+  - What units 1 and 2 left, but for what this unit measured.
+- **Departures from the plan:** none.
+- **Commit:** d832936 (on 5f644f2)

@@ -211,6 +211,34 @@ setCleared(lines: [ClearedLineInput!]!): [ClearedLine!]!
   in unit 3, with an entry of many lines on the account among the cases.
 - **Its weight:** `register` offers 52 fields and `registerPage` 54.
 
+## Unit 3, as built (2026-12-23)
+- **Three servers, on the shipped binary:** a tick made on one shows on
+  the others; made apart, ticks on different lines all stand, and of an
+  untick on one server and a later tick on another the tick stands; a
+  tick made on one server while another rewords the entry is on the
+  reworded entry, and one made while another changes the line's amount
+  isn't, until the amount is put back; a server away all the while has
+  the same, and its untick is everyone's. Every server verifies, and one
+  has the same after a restart.
+- **0.11.0 between two servers on this release** keeps each record in its
+  file and passes it on: a tick made while the third server was stopped
+  reaches it from the 0.11.0 server alone, the first being stopped by
+  then. Upgraded, that server shows the ticks. Run with
+  `GL_NODE_PREVIOUS_BINARY`, as the rehearsal is, and by `release.sh
+  --previous`; skipped without.
+- **A mark that arrives before its entry** has no test of its own between
+  servers, where the order can't be set: the server that was away takes
+  the entries and the marks together, in whatever order they come, and
+  the fold's test in `ledger` takes every order.
+- **Measured** (`cargo xtask measure-imports --entries 0 --existing 50000
+  --cleared-lines 20000`, the release build): a call of 1,000 lines in
+  0.01 s, and one of the 999 lines one entry has on the account in
+  0.01 s; a page of the register in 0.03 s for 100 rows and 0.04 s for
+  1,000, with the statuses or without; a page of 100 of the cleared rows
+  with their total (20,000 of 50,000), or of the others, in 0.06 s; the
+  999 rows of the one entry in 0.04 s. Memory: 467 MiB at boot, 707 MiB
+  at its highest; 612 MiB in a run that marked 1,000 lines.
+
 ## What the UI session said (2026-12-23)
 The shape suits. Taken, all in unit 2:
 

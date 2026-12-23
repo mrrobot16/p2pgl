@@ -24,6 +24,14 @@ break compatibility.
 
 ### Added
 
+- **Cleared marks between servers, and measured** (019 unit 3): three
+  servers of a company agree on marks made while they were apart, on a
+  mark made on one while another edited the entry, and on a mark taken
+  off by a server that was away, on the shipped binary; and a server on
+  0.11.0 between two on this release keeps the records and passes them
+  on. `cargo xtask measure-imports --cleared-lines N` measures the marks
+  and the register's filter (OPERATIONS, *Sizing a node with several
+  ledgers*).
 - **The register's cleared column and filter** (019 unit 2): a
   `RegisterRow` says which of its entry's lines it is (`line`, counted
   from 0: with `txid`, what `setCleared` takes), whether that line is a

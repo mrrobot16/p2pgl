@@ -16,7 +16,8 @@ tools:
   revert-check     revert checks: undo a mechanism in a scratch copy and run the
                    tests that must catch it (run with no arguments for details)
   measure-ledgers  measure a gl-node serving many ledgers (--help for details)
-  measure-imports  measure a large import, a large bank statement inbox (017) and Pending's suggestions (018)
+  measure-imports  measure a large import, a large bank statement inbox (017), Pending's suggestions (018)
+                   and cleared marks (019)
   names            refuse a defined name that holds an abbreviation (012)
   schema           rewrite the published GraphQL schemas in docs/api from the code";
 
