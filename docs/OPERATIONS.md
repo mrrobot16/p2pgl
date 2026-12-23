@@ -435,6 +435,13 @@ binary, on one machine (`docs/RELEASE.md`).
   as sent until its next restart. Nothing in the files changes. A line
   typed into the `.bean` with them out of order is answered as typed
   until the node next starts.
+- **Cleared marks are records of their own** in the `.bean`
+  (`event "openledger-cleared"`), written by `setCleared`. A server still
+  on 0.11.0 keeps them in its file and shows no marks: upgrade every
+  server before people tick lines. No entry and no balance differs.
+- **Going back to 0.11.0 without the backup, the marks stay in the file**
+  unread, and are there again once the server is upgraded. Rehearsed from
+  0.11.0's binary with a mark in the books.
 
 ### To 0.11.0, the release with starting over (from 0.10.0)
 

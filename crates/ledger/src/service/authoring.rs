@@ -888,6 +888,60 @@ impl LedgerService {
         )
     }
 
+    /// Record cleared marks (`crate::cleared_record`) into **memory only**,
+    /// as [`Self::record_label_event_staged`] records a label (019): one
+    /// record that marks the lines named in `marked` and takes the mark off
+    /// those in `unmarked`, each a [`crate::cleared_record::line_name`].
+    /// `fields` say who made it and when, with a fresh
+    /// [`crate::access_record::ACCESS_RECORD_NONCE`]; its place among the
+    /// other records of marks is stamped here, from the clock an edit's
+    /// order is from. Which lines may be marked, and whether the caller may,
+    /// is decided before this is called.
+    pub fn record_cleared_event_staged(
+        &mut self,
+        date: NaiveDate,
+        marked: &[String],
+        unmarked: &[String],
+        mut fields: Metadata,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Result<String, ServiceError> {
+        use crate::cleared_record::{CLEARED_EVENT_TYPE, MARK_ORDER, MAXIMUM_LINES};
+        let lines = marked.len() + unmarked.len();
+        let spaced = marked.iter().chain(unmarked);
+        let spaced = spaced.filter(|name| name.is_empty() || name.contains(char::is_whitespace));
+        if lines == 0 || lines > MAXIMUM_LINES || spaced.count() > 0 {
+            return Err(ServiceError::InvalidInput {
+                message: format!(
+                    "a record of cleared marks names 1 to {MAXIMUM_LINES} lines, none with a space in its name; this one names {lines}"
+                ),
+            });
+        }
+        // After every record held that names one of these lines, so that
+        // this one says: a record typed into the `.bean` can have an order
+        // the clock hasn't reached.
+        let after = self.read_model.cleared_marks();
+        let after = after.order_after(marked.iter().chain(unmarked));
+        let order = self.next_stamp()?.max(after);
+        if order > crate::cleared_record::MAXIMUM_ORDER {
+            return Err(ServiceError::InvalidInput {
+                message: format!(
+                    "a record in these books names one of these lines with the highest `{MARK_ORDER}` there is, so no later record can follow it; correct that record in the ledger file"
+                ),
+            });
+        }
+        fields.insert(MARK_ORDER.to_owned(), order.to_string());
+        let (description, named) = crate::cleared_record::body(marked, unmarked);
+        fields.extend(named);
+        self.record_node_event_staged(
+            date,
+            CLEARED_EVENT_TYPE,
+            &description,
+            fields,
+            sign,
+            "record of cleared marks",
+        )
+    }
+
     /// An `event` of `event_type` this node writes for its own records
     /// (access, label, account, the UI's): `what` names it in a refusal.
     fn record_node_event_staged(

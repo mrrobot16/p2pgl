@@ -854,6 +854,66 @@ input ClassifyInput {
 }
 
 """
+What `setCleared` did with one line.
+"""
+type ClearedLine {
+	txid: TxId!
+	line: Int!
+	"""
+	The line is as asked: marked or unmarked by this call, or already so.
+	"""
+	ok: Boolean!
+	"""
+	What the line is once the call is done. Null where there is no such
+	line.
+	"""
+	cleared: ClearedStatus
+	"""
+	Why not, when `ok` is false: `NO_SUCH_TRANSACTION`; `NOT_CURRENT`
+	(an entry's older version, a deleted entry, or a reversal: read the
+	entry again); `NO_SUCH_LINE`; `VOIDED`; `NOT_A_CLEARABLE_ACCOUNT`
+	(the line isn't on an `Assets:` or a `Liabilities:` account);
+	`BANK_LINE` (a bank row is on the line, which is cleared for as long
+	as it is); `GIVEN_TWICE` (the call names the line more than once).
+	"""
+	code: String
+	message: String
+}
+
+"""
+One line to mark, or to take the mark off.
+"""
+input ClearedLineInput {
+	"""
+	The entry's current version.
+	"""
+	txid: TxId!
+	"""
+	Which of its lines, counted from 0, as `Transaction.postings` lists
+	them.
+	"""
+	line: Int!
+	"""
+	Cleared, or not.
+	"""
+	cleared: Boolean!
+}
+
+"""
+Whether a line is cleared (019).
+"""
+enum ClearedStatus {
+	"""
+	Not shown by the bank yet, or not a line that can be.
+	"""
+	NOT_CLEARED
+	"""
+	Shown by the bank: a bank row is on it, or `setCleared` marked it.
+	"""
+	CLEARED
+}
+
+"""
 A bank connected through Plaid: its accounts as Plaid names them, with
 only the last digits Plaid shows. Never a token or a full number.
 """
@@ -1954,6 +2014,21 @@ type MutationRoot {
 	"""
 	unmatchBankTransactions(items: [UnmatchInput!]!): [BankUnmatch!]!
 	"""
+	Mark lines of the books as cleared, shown by the bank, the card or
+	the lender, or take the mark off (019): up to 1,000 lines a call,
+	each the entry's current `txid` and the line counted from 0, as
+	`Transaction.postings` lists them. A mark isn't an edit: the entry
+	keeps its txid and its history, and the lines that change are
+	written as one record of marks, on any server of the company. Each
+	line is answered on its own (`ok`, `code`): `NO_SUCH_TRANSACTION`,
+	`NOT_CURRENT`, `NO_SUCH_LINE`, `VOIDED`, `NOT_A_CLEARABLE_ACCOUNT`
+	(only `Assets:` and `Liabilities:` lines are marked), `BANK_LINE` (a
+	line a bank row is on is always cleared), `GIVEN_TWICE`. A line
+	already as asked, and marking a bank's line, answer `ok` with
+	nothing written. A write key.
+	"""
+	setCleared(lines: [ClearedLineInput!]!): [ClearedLine!]!
+	"""
 	Ignore transactions waiting in the bank inbox (008), up to 200 a call
 	— a transfer already entered by hand, a duplicate: each leaves the
 	inbox with the reason, is never booked and never fetched again. A
@@ -2124,6 +2199,16 @@ type Posting {
 	the person booking gave others.
 	"""
 	bankLine: Boolean!
+	"""
+	Whether the bank, the card or the lender has shown the line (019):
+	one a bank row is on (`bankLine`), which is always cleared, or one
+	`setCleared` marked, which marks only lines on `Assets:` and
+	`Liabilities:` accounts. Only a line of an entry's current version
+	is cleared; none of a voided or a deleted entry's. A line whose
+	account or amount an edit changes loses its mark, and has it again
+	if edited back.
+	"""
+	cleared: ClearedStatus!
 }
 
 """

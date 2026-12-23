@@ -24,6 +24,16 @@ break compatibility.
 
 ### Added
 
+- **Cleared marks** (019 unit 1): `setCleared(lines)` marks lines of the
+  books as shown by the bank, the card or the lender, and takes the mark
+  off, up to 1,000 lines a call, each answered on its own; and
+  `Posting.cleared` (`CLEARED`, `NOT_CLEARED`) says it wherever an entry's
+  lines are given. A mark isn't an edit: the entry keeps its txid and its
+  history, and the lines that change are one record of their own
+  (`event "openledger-cleared"`). Only `Assets:` and `Liabilities:` lines
+  are marked; a line a bank row is on is always cleared; a line whose
+  amount or account an edit changes loses its mark. A server on 0.11.0
+  keeps the records and shows no marks. README, *Cleared marks*.
 - **Matching between servers, and measured** (018 unit 5): three servers
   of a company agree on a match, an edit of the matched entry, a match
   taken off, a match that lost to another server's edit (its row back in

@@ -820,6 +820,27 @@ impl MutationRoot {
         super::bank_matching::unmatch_bank_transactions(context, items).await
     }
 
+    /// Mark lines of the books as cleared, shown by the bank, the card or
+    /// the lender, or take the mark off (019): up to 1,000 lines a call,
+    /// each the entry's current `txid` and the line counted from 0, as
+    /// `Transaction.postings` lists them. A mark isn't an edit: the entry
+    /// keeps its txid and its history, and the lines that change are
+    /// written as one record of marks, on any server of the company. Each
+    /// line is answered on its own (`ok`, `code`): `NO_SUCH_TRANSACTION`,
+    /// `NOT_CURRENT`, `NO_SUCH_LINE`, `VOIDED`, `NOT_A_CLEARABLE_ACCOUNT`
+    /// (only `Assets:` and `Liabilities:` lines are marked), `BANK_LINE` (a
+    /// line a bank row is on is always cleared), `GIVEN_TWICE`. A line
+    /// already as asked, and marking a bank's line, answer `ok` with
+    /// nothing written. A write key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn set_cleared(
+        &self,
+        context: &Context<'_>,
+        lines: Vec<super::cleared::ClearedLineInput>,
+    ) -> Result<Vec<super::cleared::ClearedLine>> {
+        super::cleared::set_cleared(context, lines).await
+    }
+
     /// Ignore transactions waiting in the bank inbox (008), up to 200 a call
     /// — a transfer already entered by hand, a duplicate: each leaves the
     /// inbox with the reason, is never booked and never fetched again. A

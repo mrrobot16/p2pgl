@@ -480,7 +480,10 @@ pub(super) fn shown(
     let shown = candidates.iter().filter_map(|candidate| {
         let entry = &read_model.transaction(&candidate.identifier)?.transaction;
         let postings = if with_postings {
-            super::query::postings_to_graphql(entry)
+            super::query::postings_to_graphql(
+                entry,
+                &read_model.cleared_lines(&candidate.identifier),
+            )
         } else {
             Vec::new()
         };

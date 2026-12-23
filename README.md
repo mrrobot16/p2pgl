@@ -806,8 +806,8 @@ curl -s -X POST http://127.0.0.1:4000/graphql \
 - **`otherLines`** (011 unit 28, since 0.11.0): the entry's lines on
   accounts other than the row's, in the entry's order, each as
   `Transaction.postings` shows a line (`account`, `amount`, `cost`,
-  `price`, `totalPrice`, `metadata`, `bankLine`). A project is on the
-  expense's line, not the bank's, so a bank register reads it here:
+  `price`, `totalPrice`, `metadata`, `bankLine`, `cleared`). A project is
+  on the expense's line, not the bank's, so a bank register reads it here:
   `otherLines { account amount { number currency } metadata { key value } }`.
   A second line on the row's own account is left out, as `otherAccounts`
   leaves it out; a voided entry's are at zero. The node works them out
@@ -2532,6 +2532,73 @@ the inbox's, on the server that has them.
   `bankChange` what the bank did since to one of them: of those it
   changed, the one whose link sorts first. Deleted, each row goes back as
   the bank has it now.
+
+#### Cleared marks
+
+A bookkeeper holding the bank's statement ticks the lines the bank shows
+(019, since 0.12.0). A line of an entry, on an asset or a liability
+account, is marked cleared, and the mark can be taken off:
+
+```graphql
+mutation {
+  setCleared(lines: [
+    { txid: "…", line: 1, cleared: true }
+    { txid: "…", line: 1, cleared: false }
+  ]) { txid line ok cleared code message }
+}
+{ transaction(txid: "…") { postings { account cleared bankLine } } }
+```
+
+- **`setCleared`** takes up to 1,000 lines a call, each the entry's current
+  `txid` and the line counted from 0, as `postings` lists them. Each is
+  answered on its own, a line the call names twice with what it is once
+  the call is done. A write key, on any server of the company. The lines
+  go in one record, which is held to the megabyte any record may be: a
+  call of very many lines on accounts with very long names is refused
+  whole, and is sent again in parts.
+- **A mark is not an edit.** The entry keeps its `txid`, its version and
+  its history. The lines that change are written as one record of their
+  own, an `event "openledger-cleared"`, signed and sent to every server as
+  an entry is; it moves no money, and plain Beancount reads the file as
+  before. A call that changes nothing writes nothing, and the opposite
+  call takes a mark back: it isn't part of `changeTransactions` or of a
+  batch's undo.
+- **`Posting.cleared`** is `CLEARED` or `NOT_CLEARED`, wherever an entry's
+  lines are given. Only a line of an entry's current version is cleared:
+  none of an older version's, a deleted entry's or a voided one's.
+- **A bank's line is always cleared.** A line with a bank row on it
+  (`bankLine`), of an entry booked from Pending or matched to a row, is
+  cleared with nothing written, and its mark can't be taken off
+  (`BANK_LINE`): taking the match off, or deleting the entry, ends it.
+- **A line is known by what it is:** its entry, its account, its amount,
+  and which of the entry's lines alike it is. An edit of the entry's date,
+  words or other lines keeps the mark. An edit that changes the line's
+  amount or account takes it off, since what the bank showed was the old
+  line; edited back, the line is cleared again. A voided entry restored,
+  and a deleted one restored, have their marks again. Of two lines of one
+  entry on the same account for the same amount, the first and the second
+  are told apart by their order only.
+- **Refused, each line by itself** (`ok: false`, `code`):
+  `NO_SUCH_TRANSACTION`; `NOT_CURRENT` (an older version, a deleted entry
+  or a reversal: read the entry again); `NO_SUCH_LINE`; `VOIDED`;
+  `NOT_A_CLEARABLE_ACCOUNT` (the line isn't on an `Assets:` or a
+  `Liabilities:` account); `BANK_LINE`; `GIVEN_TWICE` (the call names the
+  line more than once). A line already as asked, and marking a bank's
+  line, answer `ok`.
+- **Between servers,** the records add up to the same marks whatever
+  order they arrive in: marks made on different lines while servers were
+  apart all stand; of a mark and an unmark of one line, the later wins;
+  made at the same moment by the servers' clocks, the unmark does.
+- **A record typed into the `.bean`** by the operator is taken when the
+  node starts, as a company label typed there is. It marks only what
+  `setCleared` could: a line it names on an income or an expense account
+  stays unmarked, and only its first 1,000 names count. Typed without a
+  `mark-order` it stands before every record `setCleared` wrote, so it
+  can't take off a mark made through the API; and a later `setCleared`
+  says, even after a typed record whose order the clock hasn't reached.
+- **Starting over** leaves the marks in the archive with their entries,
+  and a `.bean` import brings none: an `event` in an imported file is left
+  out.
 
 #### Importing transactions
 

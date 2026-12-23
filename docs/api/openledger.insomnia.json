@@ -2154,6 +2154,32 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_entries_set_cleared",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Mark lines as cleared",
+      "description": "019 unit 1. setCleared: up to 1,000 lines a call, each the entry's current txid and the line counted from 0; cleared true marks it, false takes the mark off. A mark is a record of its own, not an edit: the entry keeps its txid. Each line is answered on its own: NO_SUCH_TRANSACTION, NOT_CURRENT, NO_SUCH_LINE, VOIDED, NOT_A_CLEARABLE_ACCOUNT (only Assets: and Liabilities: lines), BANK_LINE (a line a bank row is on is always cleared), GIVEN_TWICE. Posting.cleared says CLEARED or NOT_CLEARED. A write key.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation SetCleared($lines: [ClearedLineInput!]!) { setCleared(lines: $lines) { txid line ok cleared code message } }\",\"variables\":{\"lines\":[{\"txid\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"line\":1,\"cleared\":true}]},\"operationName\":\"SetCleared\"}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_inbox_split",
       "_type": "request",
       "parentId": "fld_inbox",

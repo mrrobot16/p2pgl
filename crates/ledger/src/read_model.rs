@@ -1137,6 +1137,9 @@ pub struct ReadModel {
     over_cap_postings: usize,
     /// What names an older version of an entry (014).
     corrections: Corrections,
+    /// The cleared marks the records held add up to (019): taken as each
+    /// record is indexed, and the same in whatever order.
+    cleared: crate::cleared_record::ClearedMarks,
 }
 
 impl ReadModel {
@@ -1156,6 +1159,7 @@ impl ReadModel {
             posting_dates: HashMap::new(),
             over_cap_postings: 0,
             corrections: Corrections::default(),
+            cleared: crate::cleared_record::ClearedMarks::default(),
         };
 
         // Sort directives by canonical order for consistent processing.
@@ -1260,6 +1264,28 @@ impl ReadModel {
         self.corrections
             .live_versions(transaction_identifier)
             .next()
+    }
+
+    /// Which lines of the record `transaction_identifier` are cleared (019),
+    /// by the one rule ([`crate::cleared_record::ClearedMarks::lines`]): a
+    /// line of an entry's current version that a bank row is on, or that the
+    /// latest record naming it marks. None of an older version's, a deleted
+    /// entry's or a reversal's; empty for a txid that isn't held.
+    pub fn cleared_lines(&self, transaction_identifier: &str) -> Vec<bool> {
+        let Some(indexed) = self.transaction(transaction_identifier) else {
+            return Vec::new();
+        };
+        let entry = &indexed.transaction;
+        if !indexed.counted {
+            return vec![false; entry.postings.len()];
+        }
+        let entry_identifier = self.entry_identifier(transaction_identifier);
+        self.cleared.lines(entry_identifier, entry)
+    }
+
+    /// The cleared marks the records held add up to (019).
+    pub fn cleared_marks(&self) -> &crate::cleared_record::ClearedMarks {
+        &self.cleared
     }
 
     /// The other live versions of the entry whose current version this is
@@ -1534,6 +1560,11 @@ impl ReadModel {
 
     /// Index a single directive into the read model (for incremental updates).
     pub fn index_directive(&mut self, directive: &Directive) {
+        if let Directive::Event(event) = directive {
+            if crate::cleared_record::is_cleared_record(directive) {
+                self.cleared.take(event);
+            }
+        }
         if let Directive::Transaction(transaction) = directive {
             let transaction_identifier = compute_content_identifier(directive);
 

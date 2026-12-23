@@ -2216,8 +2216,8 @@
   },
   "WU-R154-row-given-the-account-asked-for": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "        .map(|(name, line)| row(name, line, with_other_lines))\n",
-    "new": "        .map(|(_, line)| row(&account, line, with_other_lines))\n",
+    "old": "        .map(|(name, line)| row(read_model, name, line, with_other_lines))\n",
+    "new": "        .map(|(_, line)| row(read_model, &account, line, with_other_lines))\n",
     "runs": [
       [
         "-p",
@@ -4612,8 +4612,8 @@
   },
   "WU-R328-the-banks-line-not-marked": {
     "file": "crates/gl-node/src/graphql/register.rs",
-    "old": "    let shown = super::query::postings_to_graphql(transaction);",
-    "new": "    let shown = transaction.postings.iter();\n    let shown = shown.map(super::query::posting_to_graphql);",
+    "old": "    let shown = super::query::postings_to_graphql(transaction, cleared);",
+    "new": "    let _ = cleared;\n    let shown = transaction.postings.iter();\n    let shown = shown.map(super::query::posting_to_graphql);",
     "runs": [
       [
         "-p",

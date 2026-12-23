@@ -1,0 +1,205 @@
+{
+  "CM-R1-an-amount-named-as-written": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "    let number = amount.number.normalize();",
+    "new": "    let number = amount.number;",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_line_is_named_by_what_it_is"]
+    ]
+  },
+  "CM-R2-two-lines-alike-given-one-name": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "        *alike += 1;",
+    "new": "        *alike = 1;",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_line_is_named_by_what_it_is"]
+    ]
+  },
+  "CM-R3-the-last-record-to-arrive-wins": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "                    Some(held) if held.order > order => continue,",
+    "new": "                    Some(held) if held.order > order && held.order == 0 => continue,",
+    "runs": [
+      ["-p", "ledger", "--lib", "the_latest_record_wins_in_every_order_of_arrival"]
+    ]
+  },
+  "CM-R4-two-records-of-one-order-settled-by-which-arrived-last": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "                    Some(held) if held.order == order => held.cleared && cleared,",
+    "new": "                    Some(held) if held.order == order && held.order == u64::MAX => held.cleared && cleared,",
+    "runs": [
+      ["-p", "ledger", "--lib", "the_latest_record_wins_in_every_order_of_arrival"]
+    ]
+  },
+  "CM-R5-a-voided-entrys-marked-line-read-as-cleared": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "        if is_voided(entry) {",
+    "new": "        if is_voided(entry) && entry.postings.is_empty() {",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_line_is_cleared_by_the_one_rule"]
+    ]
+  },
+  "CM-R6-a-banks-line-not-cleared-by-itself": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "                *is_cleared = true;",
+    "new": "                let _ = is_cleared;",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_line_is_cleared_by_the_one_rule"],
+      ["-p", "gl-node", "--bin", "gl-node", "a_mark_follows_its_line_through_what_happens_to_its_entry"]
+    ]
+  },
+  "CM-R7-an-expense-line-a-record-names-read-as-cleared": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "                .filter(|_| is_clearable_account(&posting.account));",
+    "new": "                .filter(|_| !posting.account.is_empty());",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_line_is_cleared_by_the_one_rule"],
+      ["-p", "gl-node", "--bin", "gl-node", "a_record_typed_into_the_file_is_taken"]
+    ]
+  },
+  "CM-R8-a-call-that-changes-nothing-writes-a-record": {
+    "file": "crates/gl-node/src/graphql/cleared.rs",
+    "old": "    if now == asked.cleared {",
+    "new": "    if now == asked.cleared && name.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
+    ]
+  },
+  "CM-R9-an-expense-line-marked": {
+    "file": "crates/gl-node/src/graphql/cleared.rs",
+    "old": "    if !is_clearable_account(&posting.account) {",
+    "new": "    if !is_clearable_account(&posting.account) && posting.account.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
+    ]
+  },
+  "CM-R10-a-line-a-call-names-twice-taken-both-times": {
+    "file": "crates/gl-node/src/graphql/cleared.rs",
+    "old": "        if let Some(now) = given.get(&line) {",
+    "new": "        if let Some(now) = given.get(&line).filter(|_| lines.is_empty()) {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
+    ]
+  },
+  "CM-R11-a-record-of-marks-written-without-its-order": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        fields.insert(MARK_ORDER.to_owned(), order.to_string());",
+    "new": "        let _ = order;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
+    ]
+  },
+  "CM-R12-a-lines-status-never-given": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "        shown.cleared = ClearedStatus::of(*is_cleared);",
+    "new": "        shown.cleared = ClearedStatus::of(*is_cleared && shown.account.is_empty());",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
+    ]
+  },
+  "CM-R13-a-record-of-marks-not-taken-into-what-the-node-reads": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                self.cleared.take(event);",
+    "new": "                let _ = event;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"],
+      ["-p", "gl-node", "--bin", "gl-node", "a_record_typed_into_the_file_is_taken"]
+    ]
+  },
+  "CM-R14-an-older-versions-line-read-as-cleared": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "        if !indexed.counted {",
+    "new": "        if !indexed.counted && entry.postings.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_mark_follows_its_line_through_what_happens_to_its_entry"]
+    ]
+  },
+  "CM-R15-a-version-that-isnt-the-entry-now-takes-a-mark": {
+    "file": "crates/gl-node/src/graphql/cleared.rs",
+    "old": "    if !read_model.counts(identifier) {",
+    "new": "    if !read_model.counts(identifier) && identifier.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_mark_follows_its_line_through_what_happens_to_its_entry"]
+    ]
+  },
+  "CM-R16-a-voided-entry-takes-a-mark": {
+    "file": "crates/gl-node/src/graphql/cleared.rs",
+    "old": "    if is_voided(entry) {",
+    "new": "    if is_voided(entry) && identifier.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_mark_follows_its_line_through_what_happens_to_its_entry"]
+    ]
+  },
+  "CM-R17-a-banks-line-unmarked": {
+    "file": "crates/gl-node/src/graphql/cleared.rs",
+    "old": "        .any(|line| line.place == asked.line)",
+    "new": "        .any(|line| line.place == asked.line && identifier.is_empty())",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_mark_follows_its_line_through_what_happens_to_its_entry"]
+    ]
+  },
+  "CM-R18-a-call-of-more-than-a-thousand-lines-taken": {
+    "file": "crates/gl-node/src/graphql/cleared.rs",
+    "old": "    if lines.len() > MAXIMUM_LINES {",
+    "new": "    if lines.len() > MAXIMUM_LINES && lines.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_call_marks_a_thousand_lines_in_one_record"]
+    ]
+  },
+  "CM-R19-the-books-write-a-record-of-any-number-of-lines": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        if lines == 0 || lines > MAXIMUM_LINES || spaced.count() > 0 {",
+    "new": "        if lines == 0 || spaced.count() > 0 {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_call_marks_a_thousand_lines_in_one_record"]
+    ]
+  },
+  "CM-R20-a-register-rows-other-lines-never-said-cleared": {
+    "file": "crates/gl-node/src/graphql/register.rs",
+    "old": "            let cleared = read_model.cleared_lines(line.transaction_identifier);",
+    "new": "            let cleared = vec![false; read_model.cleared_lines(line.transaction_identifier).len()];",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
+    ]
+  },
+  "CM-R21-a-suggested-entrys-lines-never-said-cleared": {
+    "file": "crates/gl-node/src/graphql/bank_matching.rs",
+    "old": "                &read_model.cleared_lines(&candidate.identifier),",
+    "new": "                &vec![false; read_model.cleared_lines(&candidate.identifier).len()],",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_mark_follows_its_line_through_what_happens_to_its_entry"]
+    ]
+  },
+  "CM-R22-a-record-of-marks-that-doesnt-say-who-made-it": {
+    "file": "crates/gl-node/src/graphql/cleared.rs",
+    "old": "    fields.insert(\"by\".to_owned(), by);",
+    "new": "    let _ = by;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
+    ]
+  },
+  "CM-R23-an-order-no-record-can-follow-taken-as-it-reads": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "        let order = order.filter(|order| *order <= MAXIMUM_ORDER).unwrap_or(0);",
+    "new": "        let order = order.unwrap_or(0);",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_record_from_outside_is_held_to_the_limits"]
+    ]
+  },
+  "CM-R24-every-name-of-a-record-taken-however-many": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "            for name in names.split_whitespace().take(left) {",
+    "new": "            for name in names.split_whitespace() {",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_record_from_outside_is_held_to_the_limits"]
+    ]
+  },
+  "CM-R25-a-new-record-given-the-clocks-order-alone": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        let order = self.next_stamp()?.max(after);",
+    "new": "        let order = self.next_stamp()?.max(after.min(0));",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_record_typed_into_the_file_is_taken"]
+    ]
+  }
+}

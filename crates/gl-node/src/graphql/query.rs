@@ -9,8 +9,8 @@ use super::inputs::PeriodInput;
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
 use super::types::{
     Account, AccountBalance, Amount, BalanceAssertionFailure, BalanceAssertionReport, BalanceSheet,
-    CashFlowStatement, HealthStatus, IncomeStatement, MetadataEntry, Peer, Posting, Transaction,
-    TrialBalance, TrialBalanceRow, VerifyResult,
+    CashFlowStatement, ClearedStatus, HealthStatus, IncomeStatement, MetadataEntry, Peer, Posting,
+    Transaction, TrialBalance, TrialBalanceRow, VerifyResult,
 };
 use super::SharedLedger;
 
@@ -1237,6 +1237,11 @@ pub fn transaction_to_graphql(
     with_postings: bool,
 ) -> Transaction {
     let entry_identifier = read_model.entry_identifier(&transaction_identifier);
+    let cleared = if with_postings {
+        read_model.cleared_lines(&transaction_identifier)
+    } else {
+        Vec::new()
+    };
     Transaction {
         entry_identifier: TransactionIdentifier(entry_identifier.to_owned()),
         current: read_model.counts(&transaction_identifier),
@@ -1253,7 +1258,7 @@ pub fn transaction_to_graphql(
         tags: transaction.tags.clone(),
         links: transaction.links.clone(),
         postings: if with_postings {
-            postings_to_graphql(transaction)
+            postings_to_graphql(transaction, &cleared)
         } else {
             Vec::new()
         },
@@ -1315,10 +1320,18 @@ pub(super) fn shown_metadata(metadata: &ledger::model::Metadata) -> Vec<Metadata
 
 /// The lines of `transaction` as the API shows them, each one that is a
 /// bank's marked (014 unit 4a, 018): by the books' one rule,
-/// [`ledger::corrections::bank_lines`].
-pub(super) fn postings_to_graphql(transaction: &ledger::model::Transaction) -> Vec<Posting> {
+/// [`ledger::corrections::bank_lines`]. `cleared` says which are cleared
+/// (019), as [`ledger::read_model::ReadModel::cleared_lines`] gives them; a
+/// line it doesn't reach isn't.
+pub(super) fn postings_to_graphql(
+    transaction: &ledger::model::Transaction,
+    cleared: &[bool],
+) -> Vec<Posting> {
     let postings = transaction.postings.iter().map(posting_to_graphql);
     let mut postings: Vec<Posting> = postings.collect();
+    for (shown, is_cleared) in postings.iter_mut().zip(cleared) {
+        shown.cleared = ClearedStatus::of(*is_cleared);
+    }
     for line in ledger::corrections::bank_lines(transaction) {
         if let Some(shown) = postings.get_mut(line.place) {
             shown.bank_line = true;
@@ -1357,6 +1370,7 @@ pub(super) fn posting_to_graphql(posting: &ledger::model::Posting) -> Posting {
             }),
         metadata: shown_metadata(&posting.metadata),
         bank_line: false,
+        cleared: ClearedStatus::NotCleared,
         total_price: matches!(
             posting.price,
             Some(ledger::model::PriceSpecification::Total(_))

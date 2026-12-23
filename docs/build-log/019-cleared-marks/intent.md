@@ -1,6 +1,6 @@
 # Intent: cleared marks
 
-Status: draft.
+Status: approved (2026-12-23).
 
 ## Problem
 A bookkeeper who holds the bank's statement beside an account's register
@@ -39,7 +39,7 @@ Decided (maintainer, 2026-12-22):
 4. **Assets and liabilities.** A line on an income, an expense or an
    equity account can't be marked.
 
-Proposed with this intent:
+Approved with this intent (maintainer, 2026-12-23):
 
 5. **Who and where:** every write and admin key, on any server of the
    company. A mark needs nothing only one server has.
@@ -85,9 +85,9 @@ the marks are the same, after marks made on two servers while apart, and
 after a restart.
 
 ## Open questions
-- For the UI session: what the register's ✓ column and its filter need
-  from a line, whether a line should say who marked it and when, and what
-  the batch action sends.
+- Asked of the UI session, and answered (`plan.md`, *What the UI session
+  said*): what the register's ✓ column and its filter need, who marked a
+  line and when (not shown), and what the batch action sends.
 - Whether a server still on 0.11.0 takes the new record and passes it
   on, and starts on books that have one: the plan says how unit 1 shows
   it.

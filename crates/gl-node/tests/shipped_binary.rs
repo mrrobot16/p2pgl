@@ -2488,12 +2488,14 @@ fn a_match_is_the_companys_on_every_server() {
 /// upgrade and deletes the one made after (014), restores that one, voids it
 /// by a batch, and undoes the batch and then that undo (016), imports a file
 /// and books a row of a bank statement (017), matches another of its rows to
-/// an entry typed before (018), and starts a
+/// an entry typed before (018), marks a line of another as cleared (019),
+/// and starts a
 /// company over (015); the previous version, started on those files as they are, keeps the
 /// balance, shows the corrections as this one does, takes the matched entry
-/// for one from the bank, and serves the company on
+/// for one from the bank, keeps the record of marks it doesn't know, and
+/// serves the company on
 /// its new books, and this version then finds its review list, its
-/// statements' rows and its match as it left them; the previous version starts on the restored backup with the
+/// statements' rows, its match and its mark as it left them; the previous version starts on the restored backup with the
 /// pre-upgrade balance; and this version upgrades from there again. Skipped
 /// when the variable is unset — `release.sh --previous` sets it.
 ///
@@ -2689,11 +2691,28 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         booked["data"]["classifyBankTransactions"][0]["ok"], true,
         "{booked}"
     );
+    // 019: a cheque the bank hasn't shown as a row, ticked as cleared. The
+    // mark is a record of its own, which the previous release doesn't know.
+    let ticked = node.mutate(
+        r#"mutation { appendTransaction(input: { date: "2024-03-31", narration: "Cheque 8",
+            postings: [{ account: "Expenses:Rent", amount: { number: "25.00", currency: "USD" } },
+            { account: "Assets:Bank", amount: { number: "-25.00", currency: "USD" } }] })
+            { txid } }"#,
+    );
+    let ticked = ticked["data"]["appendTransaction"]["txid"].clone();
+    let ticked = ticked.as_str().expect("a txid").to_owned();
+    let marked = node.mutate(&format!(
+        r#"mutation {{ setCleared(lines: [{{ txid: "{ticked}", line: 1, cleared: true }}])
+            {{ ok cleared }} }}"#
+    ));
+    let done = json!({ "ok": true, "cleared": "CLEARED" });
+    assert_eq!(marked["data"]["setCleared"][0], done, "{marked}");
     let beside_the_books = format!(
         r#"{{ stagedImports {{ waiting approved }} bankInbox {{ total }}
         statementUploads {{ name }} journalPage(fromBank: true) {{ total }}
         transaction(txid: "{matched}") {{ date current
-            postings {{ account bankLine metadata {{ key }} }} }} }}"#
+            postings {{ account bankLine metadata {{ key }} }} }}
+        ticked: transaction(txid: "{ticked}") {{ current postings {{ cleared }} }} }}"#
     );
     let beside_the_books = beside_the_books.as_str();
     let as_left = node.graphql(beside_the_books)["data"].clone();
@@ -2704,8 +2723,13 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         "journalPage": { "total": 2 },
         "transaction": { "date": "2024-03-30", "current": true, "postings": [
             { "account": "Expenses:Rent", "bankLine": false, "metadata": [] },
-            { "account": "Assets:Bank", "bankLine": true, "metadata": keys }] } });
-    assert_eq!(as_left, both, "the import, the statement and the match");
+            { "account": "Assets:Bank", "bankLine": true, "metadata": keys }] },
+        "ticked": { "current": true, "postings": [
+            { "cleared": "NOT_CLEARED" }, { "cleared": "CLEARED" }] } });
+    assert_eq!(
+        as_left, both,
+        "the import, the statement, the match and the mark"
+    );
     let of_the_bank = r#"{ account(name: "Assets:Bank") { balances { number currency } } }"#;
     let bank_as_left = node.graphql(of_the_bank)["data"].clone();
     assert!(bank_as_left["account"]["balances"][0]["number"].is_string());
@@ -2781,8 +2805,8 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     let journal = node.graphql("{ journal { narration } }");
     assert_eq!(
         journal["data"]["journal"].as_array().map(Vec::len),
-        Some(5),
-        "one entry, edited; another voided, at zero; the imported one, the statement's and the matched one: {journal}"
+        Some(6),
+        "one entry, edited; another voided, at zero; the imported one, the statement's, the matched one and the ticked one: {journal}"
     );
     // 018: the previous release reads the matched entry, and takes it for
     // one from the bank (OPERATIONS, *To 0.12.0*): the books are the same.
@@ -2799,7 +2823,19 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         bank_as_left,
         "the previous release keeps the bank account's balance"
     );
+    // 019: it started on books with a record of cleared marks, which it
+    // doesn't read, verified them above, and has the ticked entry as it is.
+    let unread = node.graphql(&format!(
+        r#"{{ transaction(txid: "{ticked}") {{ current narration }} }}"#
+    ));
+    let kept = json!({ "transaction": { "current": true, "narration": "Cheque 8" } });
+    assert_eq!(unread["data"], kept, "{unread}");
     assert_eq!(node.stop().code(), Some(0));
+    let file = std::fs::read_to_string(directory.join("ledger.bean")).expect("the ledger file");
+    assert!(
+        file.contains(r#"event "openledger-cleared""#),
+        "the previous release kept the record of marks in the file"
+    );
     // 2c. And forward again (017): the previous release left the review list
     //     and the statements' rows alone, and this one has them as it left
     //     them.
@@ -2809,7 +2845,7 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     assert_eq!(
         node.graphql(beside_the_books)["data"],
         as_left,
-        "the review list, the statements' rows and the match after the previous release ran"
+        "the review list, the statements' rows, the match and the mark after the previous release ran"
     );
     assert_eq!(node.stop().code(), Some(0));
     let archives: Vec<_> = std::fs::read_dir(directory.join("data/ledgers/acme/archives"))

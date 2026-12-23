@@ -35,6 +35,34 @@ pub struct Posting {
     /// entry's date is the bank's, and its narration and payee too unless
     /// the person booking gave others.
     pub bank_line: bool,
+    /// Whether the bank, the card or the lender has shown the line (019):
+    /// one a bank row is on (`bankLine`), which is always cleared, or one
+    /// `setCleared` marked, which marks only lines on `Assets:` and
+    /// `Liabilities:` accounts. Only a line of an entry's current version
+    /// is cleared; none of a voided or a deleted entry's. A line whose
+    /// account or amount an edit changes loses its mark, and has it again
+    /// if edited back.
+    pub cleared: ClearedStatus,
+}
+
+/// Whether a line is cleared (019).
+#[derive(async_graphql::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClearedStatus {
+    /// Not shown by the bank yet, or not a line that can be.
+    NotCleared,
+    /// Shown by the bank: a bank row is on it, or `setCleared` marked it.
+    Cleared,
+}
+
+impl ClearedStatus {
+    /// The status of a line that is cleared, or isn't.
+    pub fn of(cleared: bool) -> Self {
+        if cleared {
+            ClearedStatus::Cleared
+        } else {
+            ClearedStatus::NotCleared
+        }
+    }
 }
 
 /// A complete journal entry with DAG metadata.

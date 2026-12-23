@@ -48,9 +48,14 @@ fn carries(line: &RegisterLine<'_>, matches: &[MetadataMatch]) -> bool {
 
 /// The lines of `transaction` on accounts other than `account`, in the
 /// entry's order, each as `Transaction.postings` shows it.
-fn other_lines(account: &str, transaction: &ledger::model::Transaction) -> Vec<Posting> {
-    // Each line that is a bank's is marked, as `Transaction.postings` has it.
-    let shown = super::query::postings_to_graphql(transaction);
+fn other_lines(
+    account: &str,
+    transaction: &ledger::model::Transaction,
+    cleared: &[bool],
+) -> Vec<Posting> {
+    // Each line that is a bank's is marked, and each that is cleared, as
+    // `Transaction.postings` has it.
+    let shown = super::query::postings_to_graphql(transaction, cleared);
     let lines = transaction.postings.iter().zip(shown);
     let others = lines.filter(|(other, _)| other.account != account);
     others.map(|(_, shown)| shown).collect()
@@ -58,7 +63,13 @@ fn other_lines(account: &str, transaction: &ledger::model::Transaction) -> Vec<P
 
 /// `line` as the API shows a register row; its entry's other lines too with
 /// `with_other_lines`, which a request that doesn't select them leaves off.
-fn row(account: &str, line: &RegisterLine<'_>, with_other_lines: bool) -> RegisterRow {
+/// `read_model` is the one the line is from: it says which lines are cleared.
+fn row(
+    read_model: &ledger::read_model::ReadModel,
+    account: &str,
+    line: &RegisterLine<'_>,
+    with_other_lines: bool,
+) -> RegisterRow {
     let transaction = line.transaction;
     let posting = &transaction.postings[line.posting_index];
     let entry = transaction
@@ -98,7 +109,8 @@ fn row(account: &str, line: &RegisterLine<'_>, with_other_lines: bool) -> Regist
         exact: line.exact,
         other_accounts: other_accounts.into_iter().map(str::to_owned).collect(),
         other_lines: if with_other_lines {
-            other_lines(account, transaction)
+            let cleared = read_model.cleared_lines(line.transaction_identifier);
+            other_lines(account, transaction, &cleared)
         } else {
             Vec::new()
         },
@@ -222,7 +234,7 @@ pub(super) async fn register_page(
     }
     let rows = page
         .into_iter()
-        .map(|(name, line)| row(name, line, with_other_lines))
+        .map(|(name, line)| row(read_model, name, line, with_other_lines))
         .collect();
     Ok(RegisterPage { rows, total })
 }
@@ -1085,10 +1097,12 @@ mod tests {
         let read_model = service.read_model();
         let lines = read_model.try_register_lines_from("Assets:Bank", None);
         let lines = lines.expect("the bank's lines");
-        let unasked = super::row("Assets:Bank", &lines[0], false);
+        let unasked = super::row(read_model, "Assets:Bank", &lines[0], false);
         assert!(unasked.other_lines.is_empty());
         assert_eq!(
-            super::row("Assets:Bank", &lines[0], true).other_lines.len(),
+            super::row(read_model, "Assets:Bank", &lines[0], true)
+                .other_lines
+                .len(),
             2
         );
     }

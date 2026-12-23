@@ -1,6 +1,6 @@
 # Plan: cleared marks (from intent.md, 2026-12-23)
 
-Status: draft.
+Status: approved (2026-12-23).
 
 ## The record
 A mark is an `event` of the node's own type, as the company label is:
@@ -24,9 +24,12 @@ A mark is an `event` of the node's own type, as the company label is:
   an edit changes no longer has the name that was marked, and a line
   edited back has it again. An edit of anything else changes no name.
 - **The later wins:** of the records naming one line, the one with the
-  highest `mark-order` (then the highest id) says whether it is cleared.
+  highest `mark-order` says whether it is cleared; of two with one order,
+  which two servers apart can write, the one that takes the mark off.
   `mark-order` is in the record's body, from the clock 014's `edit-order`
-  uses: the envelope's Lamport time isn't covered by a v1 id.
+  uses. Nothing of the envelope or the id is read: a record typed into a
+  `.bean` can have another Lamport time, and so another v2 id, on the
+  server that stamped it.
 - **One record a call**, naming what was marked and what was unmarked.
   A call that changes nothing writes none.
 - **Not a `ui-` record:** `writeRecord` writes only `ui-` types, so no
@@ -46,10 +49,10 @@ expense line, typed into the `.bean` or sent by a peer, marks nothing.
 enum ClearedStatus { NOT_CLEARED CLEARED }   # RECONCILED joins with reconciling
 
 type Posting     { … cleared: ClearedStatus! }   # with bankLine: can't be unticked
-type RegisterRow { … cleared: ClearedStatus! }   # the row's own line
+type RegisterRow { … line: Int!  bankLine: Boolean!  cleared: ClearedStatus! }   # the row's own line
 
-register(…, cleared: ClearedStatus): [RegisterRow!]!       # null: every line
-registerPage(…, cleared: ClearedStatus): RegisterPage!     # total counts those asked
+register(…, cleared: [ClearedStatus!]): [RegisterRow!]!     # null or empty: every line
+registerPage(…, cleared: [ClearedStatus!]): RegisterPage!   # total counts those asked
 
 input ClearedLineInput { txid: TxId!  line: Int!  cleared: Boolean! }
 type ClearedLine { txid: TxId!  line: Int!  ok: Boolean!  cleared: ClearedStatus
@@ -68,9 +71,14 @@ setCleared(lines: [ClearedLineInput!]!): [ClearedLine!]!
 - **Answered as done, with nothing written:** a line already as asked, and
   marking a bank's line.
 - **Weight:** one field on `Posting` takes every field that gives lines up
-  by one: `approveImport`, the largest, to 62 of the 63 allowed. `register`
-  goes to 50 and `registerPage` to 52. Reconciling adds a value to the
-  enum, not a field.
+  by one: `approveImport`, the largest, to 62 of the 63 allowed. With the
+  row's three fields `register` goes to 52 and `registerPage` to 54.
+  Reconciling adds a value to the enum, not a field.
+- **`RegisterRow.line`** is the row's line counted from 0, what
+  `setCleared` takes; until now it was only the end of `id`.
+- **The filter is a list** so that it keeps its type when `RECONCILED`
+  joins: the old register's *No reconciled* is then `[NOT_CLEARED,
+  CLEARED]`.
 
 ## Files that change
 - `crates/ledger/src/cleared_record.rs` (new): the type, a line's name
@@ -90,8 +98,9 @@ setCleared(lines: [ClearedLineInput!]!): [ClearedLine!]!
    Through edits, a void and its restore, a delete and its restore, a
    match and its unmatch, and a restart. The upgrade rehearsal runs with a
    mark in the books: 0.11.0 must start on them and keep the record.
-2. **The register:** `RegisterRow.cleared`, the `cleared` filter on
-   `register` and `registerPage`, and the page's total of those asked.
+2. **The register:** `RegisterRow.line`, `bankLine` and `cleared`, the
+   `cleared` filter on `register` and `registerPage`, and the page's total
+   of those asked.
 3. **Between servers, and measured:** three servers on the shipped binary
    (marks on different lines while apart all stand; a mark and an unmark
    of one line, the later wins on all three; a mark that arrives before
@@ -153,7 +162,56 @@ setCleared(lines: [ClearedLineInput!]!): [ClearedLine!]!
 - A revert check for each rule above (`CM-R…`), each biting.
 - README (*Cleared marks*), CHANGELOG (*Added*), OPERATIONS (*To 0.12.0*).
 
-## Asked of the UI session (2026-12-23)
-What the register's ✓ column and its filter need, whether a line should
-say who marked it and when, and what the batch action sends. Its answers
-go here before unit 2.
+## Unit 1, as built (2026-12-23)
+- **The record** is as planned, with `at` beside `by`. One function in
+  `ledger` (`cleared_record::body`) says what it holds, so the node sizes
+  a record before writing it by the same words it is written with.
+- **The fold is in the read model** (`ReadModel::cleared_lines`), taken as
+  each record is indexed: at boot, from a local write, from a peer. The
+  DAG holds no index of its own for these records.
+- **Two records of one order:** the one that takes the mark off says.
+  The plan had the higher id decide; an id can differ between servers for
+  a record typed into a `.bean`, and the fold now reads nothing but the
+  record's body.
+- **Which version:** only a line of the version that is the entry now is
+  cleared. `setCleared` answers `NOT_CURRENT` for any other, a deleted
+  entry and a reversal among them.
+- **`GIVEN_TWICE`** is the code for a line a call names more than once.
+- **The ledger's own limit:** `record_cleared_event_staged` refuses a
+  record of no lines, of more than 1,000, or with a space in a name,
+  whoever calls it.
+- **0.11.0:** the rehearsal ran with a mark in the books. 0.11.0 started
+  on them, verified them, kept the record in the file, and this version
+  read the mark again after it.
+- **A record from outside is held to limits** (from the review): an order
+  past the clock's ceiling counts as none, only a record's first 1,000
+  names count, and a record `setCleared` writes takes an order one past
+  the highest held for its lines, so a typed record with an order the
+  clock hasn't reached doesn't hold a line for good.
+- **A call works out an entry's names once,** however many of its lines
+  it names, and a line named twice is answered with what it is once the
+  call is done.
+- **Not in this unit:** a record passed on between servers, by 0.11.0
+  too, is unit 3's. The README says how the records add up between
+  servers, which the fold's test shows for every order of arrival; real
+  servers show it in unit 3.
+
+## What the UI session said (2026-12-23)
+The shape suits. Taken, all in unit 2:
+
+- **`RegisterRow.line`** and **`RegisterRow.bankLine`**: the place
+  `setCleared` takes without reading it out of `id`, and what says a ✓ is
+  the bank's and can't be unticked.
+- **The filter as a list,** `cleared: [ClearedStatus!]`, null or empty for
+  every line: the old register's *Reconcile status* has All, Reconciled,
+  Clear, No status and No reconciled.
+- **Who marked a line and when** isn't shown: it stays in the record, and
+  a query waits until a screen asks.
+- **No other screen** filters by cleared before reconciling.
+
+How the UI will call it: a batch that changes fields and marks is
+`changeTransactions`, then `setCleared` on the versions it made
+(`BatchChange.to`), and its *Undo* sends the opposite `setCleared` too. A
+new or edited entry saved with its ✓ ticked is the same two calls. A
+voided row shows no ✓; `VOIDED` and `NOT_CURRENT` are shown for the line,
+the row read again on `NOT_CURRENT`.
