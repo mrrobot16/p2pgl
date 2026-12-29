@@ -25,7 +25,7 @@ async fn reconcile(node: &TestNode, key: &str, date: &str, ending: &str) -> Valu
 }
 
 /// `undoReconciliation` as `key`: the whole answer.
-async fn undo(node: &TestNode, key: &str, identifier: &str, expected: &[&str]) -> Value {
+pub(super) async fn undo(node: &TestNode, key: &str, identifier: &str, expected: &[&str]) -> Value {
     let query = format!(
         "mutation($id: String!, $expected: [String!]!) {{ undoReconciliation(id: $id, \
          expected: $expected) {{ {FIELDS} }} }}"
@@ -35,7 +35,7 @@ async fn undo(node: &TestNode, key: &str, identifier: &str, expected: &[&str]) -
 }
 
 /// A key of `role` for a person named `name`: the key and their user id.
-async fn granted(node: &TestNode, name: &str, role: &str) -> (String, String) {
+pub(super) async fn granted(node: &TestNode, name: &str, role: &str) -> (String, String) {
     let grant =
         format!("mutation {{ grantAccess(name: \"{name}\", role: {role}) {{ userId key }} }}");
     let body = send_as(node, OPERATOR, &grant, json!({})).await;

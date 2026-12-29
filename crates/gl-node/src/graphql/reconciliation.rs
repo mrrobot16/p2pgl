@@ -88,6 +88,9 @@ pub struct Reconciliation {
     /// The user id of who undid it; null: a node's operator key, or while
     /// it stands.
     pub undone_by: Option<String>,
+    /// `changedSince`, when it was worked out with the rest.
+    #[graphql(skip)]
+    pub changed_since_worked_out: Option<Amount>,
 }
 
 #[ComplexObject]
@@ -97,25 +100,92 @@ impl Reconciliation {
         name_of(context, self.finished_by.as_ref()?).await
     }
 
+    /// What its lines' changes since it was finished move the account's
+    /// next beginning balance by (022 unit 2): each line set back, edited
+    /// away, voided or deleted takes its amount off; one another
+    /// reconciliation holds moves nothing. The changes are its report's
+    /// (`reconciliation(id) { changes }`). Zero when nothing changed. Of an
+    /// undone reconciliation, what was done to its lines all the same: its
+    /// lines no longer count, so it is no part of where the account's next
+    /// statement begins.
+    async fn changed_since(&self, context: &Context<'_>) -> Result<Amount> {
+        if let Some(changed) = &self.changed_since_worked_out {
+            return Ok(changed.clone());
+        }
+        let ledger = ledger(context)?;
+        let service = ledger.read().await;
+        let read_model = service.read_model();
+        let held = read_model.statements().held(&self.identifier);
+        let lines = held.map(|held| read_model.reconciliation_report(held));
+        let currency = &self.ending_balance.currency;
+        let scale = self.ending_balance.number.0.scale();
+        changed_since_of(&lines.unwrap_or_default(), currency, scale, "changedSince")
+    }
+
     /// The name of the person in `undoneBy`, as `Transaction.enteredByName`.
     async fn undone_by_name(&self, context: &Context<'_>) -> Option<String> {
         name_of(context, self.undone_by.as_ref()?).await
     }
 }
 
+/// `number` written with at least `scale` decimals (022): a line's name
+/// writes its amount without trailing zeros (`-900`), and the API writes
+/// it as the statement's ending balance does (`-900.00`).
+pub(super) fn at_scale(mut number: rust_decimal::Decimal, scale: u32) -> rust_decimal::Decimal {
+    if number.scale() < scale {
+        number.rescale(scale);
+    }
+    number
+}
+
 /// The user id a record's `by` says: none for a node's operator key.
-fn user_of(by: Option<&String>) -> Option<String> {
+pub(super) fn user_of(by: Option<&String>) -> Option<String> {
     by.filter(|by| by.as_str() != "operator").cloned()
 }
 
+/// What the changes of a reconciliation's `lines` add up to, in `currency`
+/// with at least `scale` decimals (`changedSince`).
+pub(super) fn changed_since_of(
+    lines: &[ledger::reconciliation_report::ReportLine<'_>],
+    currency: &str,
+    scale: u32,
+    field: &'static str,
+) -> Result<Amount> {
+    let changed = ledger::reconciliation_report::changed_since(lines);
+    let changed = changed.map_err(|error| out_of_range_error(field, error))?;
+    Ok(Amount {
+        number: DecimalScalar(at_scale(changed, scale)),
+        currency: currency.to_owned(),
+    })
+}
+
+/// Whether a request reads `changedSince` of the reconciliations the field
+/// `context` is of answers (022): `path` names the fields between, as
+/// `reconciling`'s `lastReconciliation`.
+pub(super) fn reads_changed_since(context: &Context<'_>, path: &[&str]) -> bool {
+    let ahead = context.look_ahead();
+    let ahead = path.iter().fold(ahead, |ahead, field| ahead.field(field));
+    ahead.field("changedSince").exists()
+}
+
 /// The reconciliation `held`, as the API says it: `field` names the call in
-/// an error.
+/// an error. With `with_changes`, its `changedSince` worked out now, from
+/// the books as they are under the same read as the rest, so each
+/// reconciliation's report is read once a request.
 pub(super) fn reconciliation_of(
     read_model: &ReadModel,
     held: &Held,
     field: &'static str,
+    with_changes: bool,
 ) -> Result<Reconciliation> {
     let statement = &held.statement;
+    let changed_since_worked_out = with_changes.then(|| {
+        let lines = read_model.reconciliation_report(held);
+        let currency = &statement.ending_balance.currency;
+        let scale = statement.ending_balance.number.scale();
+        changed_since_of(&lines, currency, scale, field)
+    });
+    let changed_since_worked_out = changed_since_worked_out.transpose()?;
     let finished = read_model.as_finished(held);
     let finished = finished.map_err(|error| out_of_range_error(field, error))?;
     let currency = &statement.ending_balance.currency;
@@ -143,6 +213,7 @@ pub(super) fn reconciliation_of(
         undone: undo.is_some(),
         undone_at: undo.and_then(|undo| undo.at.clone()),
         undone_by: undo.and_then(|undo| user_of(undo.by.as_ref())),
+        changed_since_worked_out,
     })
 }
 
@@ -167,6 +238,10 @@ pub struct Reconciling {
     pub last_statement_date: Option<DateScalar>,
     /// That statement's ending balance.
     pub last_ending_balance: Option<Amount>,
+    /// The last reconciliation of the account in this currency, whole
+    /// (022 unit 2): undone ones passed over. Null: never, or every one
+    /// undone.
+    pub last_reconciliation: Option<Reconciliation>,
     /// What the account's reconciled lines come to now: where the next
     /// statement begins. Zero for an account never reconciled.
     pub beginning_balance: Amount,
@@ -218,6 +293,11 @@ pub(super) async fn reconciling(
         currency: currency.clone(),
     };
     let last = read_model.last_statement(&account, &currency);
+    let last_held = read_model.statements().last_held(&account, &currency);
+    let with_changes = reads_changed_since(context, &["lastReconciliation"]);
+    let last_reconciliation =
+        last_held.map(|held| reconciliation_of(read_model, held, "reconciling", with_changes));
+    let last_reconciliation = last_reconciliation.transpose()?;
     let off = last.map(|last| statement.reconciled_less(last.ending_balance.number));
     let off = off.transpose().map_err(out_of_range)?;
     let total = |lines: ledger::read_model::LinesTotal| StatementLinesTotal {
@@ -241,6 +321,7 @@ pub(super) async fn reconciling(
     Ok(Reconciling {
         last_statement_date: last.map(|last| DateScalar(last.date)),
         last_ending_balance: last.map(|last| amount(last.ending_balance.number)),
+        last_reconciliation,
         beginning_balance: amount(statement.reconciled().map_err(out_of_range)?),
         beginning_balance_off: off.map(amount),
         payments,
@@ -449,7 +530,8 @@ pub(super) async fn reconcile_account(
     let held = read_model.statements().held(&identifier);
     let held =
         held.ok_or_else(|| refused("INTERNAL", "the reconciliation isn't held".to_owned()))?;
-    reconciliation_of(read_model, held, "reconcileAccount")
+    let with_changes = reads_changed_since(context, &[]);
+    reconciliation_of(read_model, held, "reconcileAccount", with_changes)
 }
 
 /// `undoReconciliation` (022): the reconciliation `identifier` undone, with
@@ -579,10 +661,12 @@ pub(super) async fn undo_reconciliation(
     // L-18: gossip after the lock is dropped, as every mutation does.
     gossip_after_unlock(context, written).await;
     let service = ledger.read().await;
+    let with_changes = reads_changed_since(context, &[]);
     let read_model = service.read_model();
     let undone = undone
         .iter()
         .filter_map(|taken| read_model.statements().held(taken));
-    let undone = undone.map(|held| reconciliation_of(read_model, held, "undoReconciliation"));
+    let undone =
+        undone.map(|held| reconciliation_of(read_model, held, "undoReconciliation", with_changes));
     undone.collect()
 }

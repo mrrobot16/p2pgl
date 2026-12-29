@@ -20,6 +20,7 @@ pub mod model;
 pub mod parse;
 pub mod read_model;
 pub mod reconciliation_record;
+pub mod reconciliation_report;
 pub mod serialize;
 pub mod service;
 pub mod ui_record;

@@ -69,3 +69,71 @@
     stands for the id, while the lines either names read as reconciled
     by that id. Every server says the same of them; only a record typed
     by hand gets there.
+- **Commit:** 957a464 (on 2e7fd80)
+
+## 2026-12-29 — Unit 2: history and reports
+
+- **What changed:** an account's reconciliations, every account's last
+  statement, and one reconciliation's report with its lines as the books
+  have them now and what changed of them since, all read from the
+  records when asked (`plan.md`, *Unit 2, as built*). Files:
+  `crates/ledger/src/reconciliation_report.rs` (new: the report's lines
+  and changes); `cleared_record.rs` (a set-back's who and when kept with
+  its order; `set_back_after`); `reconciliation_record.rs` (an account's
+  reconciliations, the last as a whole, each account's last);
+  `read_model.rs` (`reconciliation_report`, `exact_total`); `lib.rs`;
+  `crates/gl-node/src/graphql/reconciliation_history.rs` (new:
+  `reconciliations`, `lastStatements`, `reconciliation(id)`),
+  `reconciliation.rs` (`changedSince`, `Reconciling.lastReconciliation`),
+  `query.rs`, `mod.rs`; `reconciliation_history_tests.rs` (new),
+  `reconciliation_undo_tests.rs` (two helpers shared);
+  `scripts/revert_specs/reconciliation.json`; README (*Reconciling an
+  account*), CHANGELOG, the schema, Insomnia. With it, unit 1's hash in
+  this log and the index (957a464).
+- **Gate:** passed, 2,107 tests, on the code as fixed after both reads. A
+  run before it failed on one abbreviated name in a test (`without_id`),
+  renamed; its tests had passed.
+- **Revert checks:** 22 of 22 bite (`reconciliation.json`: RC-R73 to
+  RC-R94), each by a failing test. RC-R86 and RC-R74's ledger run first
+  named the ledger test by an old name and so ran nothing ("does not
+  bite"); RC-R75 and RC-R76 were first anchored on the fallback the
+  review's fix made of their code. Both fixed, all bite. Anchored again
+  and biting: RC-R59, RC-R63 (unit 1's set-back rule, on the set of
+  set-backs). Every anchor occurs once (`--check-all`). Not pinned:
+  `changedSince` read once a request; a revert gives the same answers,
+  only slower.
+- **Review:** an independent read of the diff found nothing that splits
+  servers or misstates the books. Taken from it:
+  - `changedSince` weighed nothing and read the whole report each time it
+    resolved: aliased, a read key could ask about 240 reports a request,
+    each under its own read. It is worked out with the rest of the answer
+    now, under the same read, when the request selects it.
+  - A line edited away by Wes, its entry then deleted by Ana, read
+    `DELETED` by Wes. The kind is now the change's that took the line
+    away: `EDITED` by Wes.
+  - A report named a line's last set-back, not the one that took it from
+    that reconciliation: the fold keeps every set-back now.
+  - A correction typed without its time answered `at: ""`: null now
+    (RC-R93).
+  - `exact_total` had split `ExactSum` from its doc.
+  - Four mechanisms had no check: how amounts are written (RC-R90), an
+    id listed once (RC-R88), lines of entries not held last (RC-R91,
+    with a test), who a line reconciled again is by (RC-R92: November
+    is now finished again by someone else).
+  - An undone reconciliation's `changedSince` read as part of a sum:
+    the README and the field say to leave it out.
+  - A second read of the fixes found the first try at "one id, one
+    reconciliation" took a last statement from every account but one
+    where records were typed without an id; it counts each account apart
+    now (RC-R94). Otherwise the fixes held.
+- **Known and left:**
+  - A reconciliation id typed into two accounts: `reconciliation(id)`
+    answers one of them, as unit 1's `undoReconciliation` does; each
+    account's history lists its own. Only a record typed by hand gets
+    there.
+  - The report's selection offers 63 fields, the most a heavy field may:
+    a field added to `Reconciliation`, a report line or a change needs
+    one taken off, or the report split.
+  - Measured in unit 3: a report of 20,000 lines, a history of 120
+    reconciliations with `changedSince`, `lastStatements` over 100
+    accounts, and memory with them.

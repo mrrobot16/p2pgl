@@ -2690,6 +2690,13 @@ mutation {
 }
 { registerPage(account: "Assets:Bank:Checking", cleared: [RECONCILED]) { total } }
 mutation { undoReconciliation(id: "…", expected: ["…", "…"]) { id undone undoneByName } }
+{ reconciliations(account: "Assets:Bank:Checking") { id statementDate endingBalance { number }
+    finishedByName changedSince { number } undone } }
+{ lastStatements { account statementDate endingBalance { number currency } } }
+{ reconciliation(id: "…") { id
+    lines(limit: 1000, offset: 0) { total rows { entryId txid line date payee narration
+      amount { number } cleared } }
+    changes { total rows { kind entryId txid amount { number } enteredByName at } } } }
 ```
 
 ```graphql
@@ -2861,9 +2868,38 @@ mutation { undoReconciliation(id: "…", expected: ["…", "…"]) { id undone u
   from the others; an admin undoes it (`undoReconciliation`).
 - **Starting over** leaves the reconciliations in the archive with their
   entries, and a `.bean` import brings none.
-- **Not yet:** the list of an account's reconciliations, one
-  reconciliation's report and what changed since, and every account's
-  last statement in one call (022 unit 2).
+- **History** (022): `reconciliations(account, currency)` lists an
+  account's reconciliations, in one currency or, with none named, in
+  each, the latest first, undone ones too (`undone`). `lastStatements`
+  gives each account's last in each currency in one call, undone ones
+  passed over, as `reconciling { lastReconciliation }` does for one.
+  `changedSince` on a reconciliation is what its lines' changes since
+  move the next beginning balance by; an undone one says what was done to
+  its lines all the same, but its lines no longer count, so leave it out
+  of any sum. Any key reads them; an account never reconciled lists none.
+- **A reconciliation's report** (022): `reconciliation(id)` answers the
+  reconciliation (`id`, `reconciliation`), each line it named as the books
+  have it now (`lines`), and what changed of them since (`changes`), in
+  pages of up to 1,000 with a `total`; null for an id this server doesn't
+  hold. A line says its entry (`entryId`, the current `txid` and its place
+  `line`, null when it isn't there now), the entry's date, payee,
+  narration and keys, its amount when reconciled and what it is now
+  (`cleared`); one whose entry isn't on this server yet says its amount
+  alone (`held: false`). Each line has at most one change, the first of:
+  `SET_BACK` (unmarked after the reconciliation: the first set-back after
+  it says who and when); `DELETED`, `VOIDED` or `EDITED` (its entry's
+  current version no longer has the line, and the latest change that took
+  it away deleted the entry, voided it, or changed the line's account or
+  amount: a line edited away by one person whose entry another deleted
+  later reads `EDITED`, by the first); `RECONCILED_AGAIN` (another
+  reconciliation holds it, finished on a server apart or after an undo:
+  who and when are that one's). A change says what it moves the next
+  beginning balance by (the line's amount less, nothing for
+  `RECONCILED_AGAIN`), who made it (`enteredBy`, null for the operator
+  key) and when (`at`, null for a record typed without it). A deleted
+  entry's line shows the last version that had it. Lines and changes come
+  by the entry's date, then the entry, those not on this server last.
+  Nothing of it is stored: it is read from the records when asked.
 
 #### Importing transactions
 

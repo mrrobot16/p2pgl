@@ -369,8 +369,61 @@ impl Statements {
     /// The last statement `account` was reconciled to in `currency`: of
     /// its reconciliations that aren't undone (022), the latest (020).
     pub fn last(&self, account: &str, currency: &str) -> Option<&Statement> {
-        let statements = self.standing(account, currency).map(|held| &held.statement);
-        statements.reduce(|one, other| if other.is_after(one) { other } else { one })
+        self.last_held(account, currency)
+            .map(|held| &held.statement)
+    }
+
+    /// The last reconciliation of `account` in `currency` (022), as
+    /// [`Self::last`] says its statement.
+    pub fn last_held(&self, account: &str, currency: &str) -> Option<&Held> {
+        let standing = self.standing(account, currency);
+        standing.reduce(|one, other| {
+            if other.statement.is_after(&one.statement) {
+                other
+            } else {
+                one
+            }
+        })
+    }
+
+    /// Whether `held` is the one its id names in its account and currency
+    /// (022): of two statements of one account typed with one id, the one
+    /// that would be the account's last, as [`Self::last`] says it. Each
+    /// account counts apart, as 020's last statement does: every record
+    /// typed without an id has the id "", in whatever account.
+    fn names_itself(&self, held: &Held) -> bool {
+        let statement = &held.statement;
+        let places = self.by_identifier.get(&statement.reconciliation);
+        let alike = places.into_iter().flatten().map(|place| &self.held[*place]);
+        let mut alike = alike.filter(|other| {
+            let other = &other.statement;
+            other.account == statement.account
+                && other.ending_balance.currency == statement.ending_balance.currency
+        });
+        !alike.any(|other| other.statement.is_after(statement))
+    }
+
+    /// The reconciliations of `account` (022) in `currency`, or in every
+    /// currency: undone ones too, the latest first, by the rule that says
+    /// an account's last.
+    pub fn of_account(&self, account: &str, currency: Option<&str>) -> Vec<&Held> {
+        let places = self.by_account.iter().filter(|((named, held), _)| {
+            named == account && currency.is_none_or(|currency| currency == held)
+        });
+        let held = places.flat_map(|(_, places)| places.iter().map(|place| &self.held[*place]));
+        let mut held: Vec<&Held> = held.filter(|held| self.names_itself(held)).collect();
+        held.sort_by(|one, other| latest_first(&one.statement, &other.statement));
+        held
+    }
+
+    /// Each account's last reconciliation in each currency (022), undone
+    /// ones passed over: by account, then currency.
+    pub fn last_of_each(&self) -> Vec<&Held> {
+        let mut accounts: Vec<&(String, String)> = self.by_account.keys().collect();
+        accounts.sort();
+        let last = accounts.into_iter();
+        let last = last.filter_map(|(account, currency)| self.last_held(account, currency));
+        last.collect()
     }
 
     /// What undoing the reconciliation `reconciliation` takes (022): it,
@@ -404,6 +457,18 @@ impl Statements {
         let mut takes = vec![chosen];
         takes.extend(later);
         takes
+    }
+}
+
+/// `one` before `other` when it is the later statement (022): the order
+/// history lists an account's reconciliations in.
+fn latest_first(one: &Statement, other: &Statement) -> std::cmp::Ordering {
+    if one.is_after(other) {
+        std::cmp::Ordering::Less
+    } else if other.is_after(one) {
+        std::cmp::Ordering::Greater
+    } else {
+        std::cmp::Ordering::Equal
     }
 }
 
@@ -595,12 +660,15 @@ mod tests {
     /// server, whatever the order they arrive in. Two records claiming one
     /// part of a reconciliation both name its lines, as they do for the
     /// lines' marks; of two reconciliations alike but for who finished
-    /// them, the same one is the reconciliation and the account's last;
+    /// them, the same one is the reconciliation, the account's last and,
+    /// in history, the one listed (unit 2), each account counting apart;
     /// and a line named with an amount past the cap is no amount to add up.
     ///
     /// Bug-catch: RC-R67 (a second record of one part left unread), RC-R68
     /// (of two statements alike but for who finished them, the one taken
-    /// first), RC-R69 (a line named past the amount cap added up).
+    /// first), RC-R69 (a line named past the amount cap added up), RC-R88
+    /// (two statements typed with one id both listed), RC-R94 (statements
+    /// of two accounts typed with one id counted as one).
     #[test]
     fn records_typed_alike_read_alike_in_every_order_of_arrival() {
         let typed = |reconciliation: &str, place: (usize, usize), name: &str, by: &str| {
@@ -655,6 +723,37 @@ mod tests {
             assert_eq!(held.statement.by.as_deref(), Some("ana"));
             let last = statements.last("Assets:Bank", "USD").expect("a statement");
             assert_eq!(last.by.as_deref(), Some("ana"));
+            // Listed once: the one the id names.
+            let listed = statements.of_account("Assets:Bank", None);
+            let listed: Vec<Option<&str>> = listed
+                .iter()
+                .map(|held| held.statement.by.as_deref())
+                .collect();
+            assert_eq!(listed, [Some("ana")]);
+        }
+
+        // Typed without an id, one statement in each of two accounts: each
+        // is its account's, listed, and its last.
+        let without_identifier = |account: &str| {
+            let mut event = record((2026, 12, 31), 0, "", "10.00");
+            event.metadata.remove(RECONCILIATION);
+            event
+                .metadata
+                .insert(ACCOUNT.to_owned(), account.to_owned());
+            event
+        };
+        let (bank, card) = (
+            without_identifier("Assets:Bank"),
+            without_identifier("Liabilities:Card"),
+        );
+        for order in [[&bank, &card], [&card, &bank]] {
+            let mut statements = Statements::default();
+            order.into_iter().for_each(|event| statements.take(event));
+            for account in ["Assets:Bank", "Liabilities:Card"] {
+                assert_eq!(statements.of_account(account, None).len(), 1, "{account}");
+                assert!(statements.last(account, "USD").is_some(), "{account}");
+            }
+            assert_eq!(statements.last_of_each().len(), 2);
         }
 
         let past_the_cap = "aa:1:2000000000000000000000:USD:Assets:Bank";

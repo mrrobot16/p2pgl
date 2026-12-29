@@ -40,6 +40,9 @@ mod possible_duplicates;
 mod published_schema;
 pub mod query;
 mod reconciliation;
+mod reconciliation_history;
+#[cfg(test)]
+mod reconciliation_history_tests;
 #[cfg(test)]
 mod reconciliation_tests;
 #[cfg(test)]

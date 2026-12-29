@@ -293,6 +293,62 @@ extend type Mutation {
   not a check. Re-anchored: RC-R1, RC-R2, RC-R6, RC-R10 (now "marking a
   reconciled line sets it back"), CM-R11, CM-R17, CM-R25.
 
+## Unit 2, as built (2026-12-29)
+- **The report** is worked out in `crates/ledger/src/reconciliation_report.rs`
+  from the read model's public reads: each name is found again in its
+  entry's current version (each entry looked up once a call), and its
+  change is the first of the rule above. Who and when of a set-back come
+  from the fold, which now keeps every set-back of a line with its `by`
+  and `at` (`SetBack`, by order, then when and who, in any order of
+  arrival): a report names the first after its reconciliation, the one
+  that took the line from it. Of an edit, a void or a delete: the latest
+  applied change of the entry from a version with the line to one
+  without, its record's `entered-by`, and the kind is that change's, so
+  a line edited away by Wes and its entry deleted by Ana reads `EDITED`
+  by Wes; a deleted entry's line shows the version that change was made
+  to. Of a reconciliation again: that reconciliation's `by` and `at`.
+  A change's `at` written empty reads as null. A name with an amount past the cap is no line, as it is
+  no amount in unit 1's totals.
+- **Order:** lines, and changes in the same order, by the date of the
+  version shown, then the entry and the name; lines of entries this
+  server doesn't hold last.
+- **`reconciliations`:** with `currency` null, every currency of the
+  account; no refusals: an account never reconciled, or not one at all,
+  lists none. Of two statements typed with one id, only the one the id
+  names is listed. `lastStatements` is by account, then currency, and
+  leaves out an account whose every reconciliation is undone.
+- **`changedSince`** is worked out with the rest of the answer, under
+  the same read, when the request selects it (`look_ahead`): once a
+  reconciliation, however many aliases ask, and a list that doesn't ask
+  reads no line. The report works it out from the lines it reads anyway.
+  An undone reconciliation says what was done to its lines all the same.
+- **One id, one account:** of two statements of one account typed with
+  one id, history lists the one that would be the account's last; each
+  account counts apart, as 020's last statement does, since every record
+  typed without an id has the id "". (A reviewer's read caught a first
+  try that counted ids across accounts, and took a last statement from
+  every account but one.)
+- **Departures from the API above:** `ReconciliationChange.at` is
+  nullable, for a record typed without `at`, as `finishedAt` is.
+  `ReconciliationReport` gains `id`: the test of what each root field
+  offers needs a field holding no other. Counted from the schema,
+  `Reconciliation` offers 31 fields, `Reconciling` 60 and
+  `ReconciliationReport` 63, the most a heavy field may: the report can
+  take no new field without one coming off.
+- **Tests:** two GraphQL tests (`reconciliation_history_tests.rs`): *History
+  by account* and its report through a set-back, edits away and back, an
+  edit and a delete, an edit by one person and a delete by another, a
+  void, a statement after the set-back, an undo and November finished
+  again by someone else; a typed reconciliation naming a line of an
+  entry not held. One ledger test of each reconciliation's set-back in
+  either order of arrival, and the typed test lists an id once.
+- **Revert checks:** RC-R73 to RC-R94 (22). Re-anchored: RC-R59, RC-R63,
+  RC-R74, RC-R78, RC-R86. Not pinned: `changedSince` read once a request
+  (a revert gives the same answers, only slower).
+  `lastStatements`' order by account is pinned by its reversal (RC-R87):
+  without the sort it would follow a hash map's, which a test catches
+  only some of the time.
+
 ## What the UI session said (2026-12-28)
 1. The shapes fit *History by account*, its report, its summary and the
    *Reconcile* page, with names beside ids (`finishedByName`, each change's

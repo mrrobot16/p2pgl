@@ -2492,6 +2492,27 @@ type QueryRoot {
 	"""
 	reconciling(account: String!, currency: String, statementDate: Date, endingBalance: Decimal, leaveOut: [StatementLine!]): Reconciling!
 	"""
+	The reconciliations of `account` (022 unit 2), in `currency`, or in
+	every currency when it is null: the latest first, by the rule that
+	says an account's last statement, undone ones too (`undone`). Empty
+	for an account never reconciled. Any key.
+	"""
+	reconciliations(account: String!, currency: String): [Reconciliation!]!
+	"""
+	Each account's last reconciliation in each currency (022 unit 2),
+	undone ones passed over, as `reconciling { lastReconciliation }` says
+	it: by account, then currency. An account whose every
+	reconciliation is undone isn't listed. Any key.
+	"""
+	lastStatements: [Reconciliation!]!
+	"""
+	One reconciliation's report (022 unit 2): the reconciliation, each
+	line it named as the books have it now, and what changed of them
+	since it was finished, undone or not. Null: this server holds no
+	reconciliation `id`. Any key.
+	"""
+	reconciliation(id: String!): ReconciliationReport
+	"""
 	`register`'s page and how many rows its filters match before `limit`
 	and `offset` (011 unit 13), from one read of the books, so the total
 	always matches the page. Weighed like `journal`. Any key.
@@ -2607,6 +2628,61 @@ type QueryRoot {
 }
 
 """
+A line a reconciliation named, as the books have it now.
+"""
+type ReconciledLine {
+	"""
+	The entry's id: its first version's txid, the same through every
+	edit.
+	"""
+	entryId: String!
+	"""
+	The entry's current version. Null: deleted, or not on this server.
+	"""
+	txid: TxId
+	"""
+	The line's place in that version, counted from 0 as
+	`Transaction.postings` lists them. Null: not there now.
+	"""
+	line: Int
+	"""
+	False when this server doesn't hold the entry yet: only `amount`
+	says anything.
+	"""
+	held: Boolean!
+	"""
+	The entry's date, payee, narration and keys: its current version's,
+	or a deleted entry's last version with the line.
+	"""
+	date: Date
+	payee: String
+	narration: String
+	"""
+	The entry's own keys, as `Transaction.metadata` gives them.
+	"""
+	metadata: [Metadata!]!
+	"""
+	The line's amount when it was reconciled.
+	"""
+	amount: Amount!
+	"""
+	What the line is now.
+	"""
+	cleared: ClearedStatus!
+}
+
+"""
+A page of a report's lines.
+"""
+type ReconciledLinePage {
+	rows: [ReconciledLine!]!
+	"""
+	Every line, before `limit` and `offset`.
+	"""
+	total: Int!
+}
+
+"""
 A reconciliation (020): what it said when it was finished, and whether
 it was undone (022).
 """
@@ -2679,9 +2755,121 @@ type Reconciliation {
 	"""
 	finishedByName: String
 	"""
+	What its lines' changes since it was finished move the account's
+	next beginning balance by (022 unit 2): each line set back, edited
+	away, voided or deleted takes its amount off; one another
+	reconciliation holds moves nothing. The changes are its report's
+	(`reconciliation(id) { changes }`). Zero when nothing changed. Of an
+	undone reconciliation, what was done to its lines all the same: its
+	lines no longer count, so it is no part of where the account's next
+	statement begins.
+	"""
+	changedSince: Amount!
+	"""
 	The name of the person in `undoneBy`, as `Transaction.enteredByName`.
 	"""
 	undoneByName: String
+}
+
+"""
+A change of a line since a reconciliation named it.
+"""
+type ReconciliationChange {
+	kind: ReconciliationChangeKind!
+	entryId: String!
+	"""
+	The entry's current version. Null: deleted.
+	"""
+	txid: TxId
+	"""
+	The line's place in that version. Null: not there now.
+	"""
+	line: Int
+	"""
+	What it moves the account's next beginning balance by: the line's
+	amount less, or nothing for `RECONCILED_AGAIN`.
+	"""
+	amount: Amount!
+	"""
+	The user id of who made it. Null: a node's operator key, or a record
+	that doesn't say.
+	"""
+	enteredBy: String
+	"""
+	When, in UTC, by the clock of the server it was made on. Null: a
+	record typed into the `.bean` without it.
+	"""
+	at: String
+	"""
+	The name of the person in `enteredBy`, as `Transaction.enteredByName`.
+	"""
+	enteredByName: String
+}
+
+"""
+What changed of a line since a reconciliation named it.
+"""
+enum ReconciliationChangeKind {
+	"""
+	Unmarked after the reconciliation (`setCleared`), which set it back.
+	"""
+	SET_BACK
+	"""
+	Its entry was edited, and the current version no longer has the
+	line: its account or its amount changed.
+	"""
+	EDITED
+	"""
+	Its entry was deleted.
+	"""
+	DELETED
+	"""
+	Its entry was voided.
+	"""
+	VOIDED
+	"""
+	Another reconciliation holds the line: one finished on a server
+	apart, or after this one was undone.
+	"""
+	RECONCILED_AGAIN
+}
+
+"""
+A page of a report's changes.
+"""
+type ReconciliationChangePage {
+	rows: [ReconciliationChange!]!
+	"""
+	Every change, before `limit` and `offset`.
+	"""
+	total: Int!
+}
+
+"""
+One reconciliation's report (`reconciliation(id)`).
+"""
+type ReconciliationReport {
+	"""
+	The reconciliation's id.
+	"""
+	id: String!
+	"""
+	The reconciliation, as `reconciliations` lists it.
+	"""
+	reconciliation: Reconciliation!
+	"""
+	Each line it named, as the books have it now: by the entry's date,
+	then the entry and the line, those of entries not on this server
+	last. Pages of up to 1,000.
+	"""
+	lines(limit: Int! = 1000, offset: Int! = 0): ReconciledLinePage!
+	"""
+	What changed of its lines since it was finished, at most one change
+	for each line, the first of: set back; its entry deleted, voided or
+	edited away; reconciled again. In the lines' order; pages of up to
+	1,000. `changedSince` is what they add up to.
+	"""
+	changes(limit: Int! = 1000, offset: Int! = 0): ReconciliationChangePage!
 }
 
 """
@@ -2703,6 +2891,12 @@ type Reconciling {
 	That statement's ending balance.
 	"""
 	lastEndingBalance: Amount
+	"""
+	The last reconciliation of the account in this currency, whole
+	(022 unit 2): undone ones passed over. Null: never, or every one
+	undone.
+	"""
+	lastReconciliation: Reconciliation
 	"""
 	What the account's reconciled lines come to now: where the next
 	statement begins. Zero for an account never reconciled.

@@ -2163,7 +2163,7 @@
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
         "mimeType": "application/graphql",
-        "text": "{\"query\":\"query Reconciling($account: String!, $currency: String, $statementDate: Date, $endingBalance: Decimal, $leaveOut: [StatementLine!]) { reconciling(account: $account, currency: $currency, statementDate: $statementDate, endingBalance: $endingBalance, leaveOut: $leaveOut) { account currency lastStatementDate lastEndingBalance { number currency } beginningBalance { number currency } beginningBalanceOff { number } payments { count total { number } } deposits { count total { number } } clearedBalance { number } difference { number } } }\",\"variables\":{\"account\":\"Assets:Bank:Checking\",\"statementDate\":\"2026-12-31\",\"endingBalance\":\"4210.55\",\"leaveOut\":[]},\"operationName\":\"Reconciling\"}"
+        "text": "{\"query\":\"query Reconciling($account: String!, $currency: String, $statementDate: Date, $endingBalance: Decimal, $leaveOut: [StatementLine!]) { reconciling(account: $account, currency: $currency, statementDate: $statementDate, endingBalance: $endingBalance, leaveOut: $leaveOut) { account currency lastStatementDate lastEndingBalance { number currency } lastReconciliation { id statementDate finishedByName changedSince { number } } beginningBalance { number currency } beginningBalanceOff { number } payments { count total { number } } deposits { count total { number } } clearedBalance { number } difference { number } } }\",\"variables\":{\"account\":\"Assets:Bank:Checking\",\"statementDate\":\"2026-12-31\",\"endingBalance\":\"4210.55\",\"leaveOut\":[]},\"operationName\":\"Reconciling\"}"
       },
       "headers": [
         {
@@ -2216,6 +2216,84 @@
       "body": {
         "mimeType": "application/graphql",
         "text": "{\"query\":\"mutation UndoReconciliation($id: String!, $expected: [String!]!) { undoReconciliation(id: $id, expected: $expected) { id account statementDate endingBalance { number currency } lines finishedAt finishedByName undone undoneAt undoneBy undoneByName } }\",\"variables\":{\"expected\":[\"…\"],\"id\":\"…\"}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_entries_reconciliations",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Reconciliation history of an account",
+      "description": "022 unit 2. reconciliations lists an account's reconciliations in currency, or in every currency when it is null, the latest first, undone ones too (undone, undoneAt, undoneByName). changedSince is what the lines' changes since move the next beginning balance by. Any key.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query Reconciliations($account: String!, $currency: String) { reconciliations(account: $account, currency: $currency) { id account statementDate endingBalance { number currency } lines finishedAt finishedByName beginningBalance { number } payments { count total { number } } deposits { count total { number } } changedSince { number } complete undone undoneAt undoneByName } }\",\"variables\":{\"account\":\"Assets:Bank\",\"currency\":null}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_entries_last_statements",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Every account's last statement",
+      "description": "022 unit 2. lastStatements: each account's last reconciliation in each currency, undone ones passed over, by account then currency. Any key.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query LastStatements { lastStatements { id account statementDate endingBalance { number currency } finishedAt finishedByName changedSince { number } } }\",\"variables\":{}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_entries_reconciliation_report",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "A reconciliation's report",
+      "description": "022 unit 2. reconciliation(id): the reconciliation, each line it named as the books have it now (entryId, the current txid and line, null when not there now; date, payee, narration, metadata; amount when reconciled; cleared now; held false for an entry not on this server yet), and what changed of them since: at most one change a line, the first of SET_BACK, DELETED, VOIDED, EDITED, RECONCILED_AGAIN, with what it moves the next beginning balance by, enteredBy, enteredByName and at. Pages of up to 1,000 with a total. Null for an id not held. Any key.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query Reconciliation($id: String!) { reconciliation(id: $id) { id reconciliation { statementDate endingBalance { number currency } changedSince { number } undone } lines(limit: 1000, offset: 0) { total rows { entryId txid line held date payee narration metadata { key value } amount { number currency } cleared } } changes(limit: 1000, offset: 0) { total rows { kind entryId txid line amount { number currency } enteredBy enteredByName at } } } }\",\"variables\":{\"id\":\"…\"}}"
       },
       "headers": [
         {

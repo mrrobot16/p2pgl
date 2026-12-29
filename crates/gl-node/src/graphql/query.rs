@@ -811,6 +811,45 @@ impl QueryRoot {
         .await
     }
 
+    /// The reconciliations of `account` (022 unit 2), in `currency`, or in
+    /// every currency when it is null: the latest first, by the rule that
+    /// says an account's last statement, undone ones too (`undone`). Empty
+    /// for an account never reconciled. Any key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn reconciliations(
+        &self,
+        context: &Context<'_>,
+        account: String,
+        currency: Option<String>,
+    ) -> async_graphql::Result<Vec<super::reconciliation::Reconciliation>> {
+        super::reconciliation_history::reconciliations(context, account, currency).await
+    }
+
+    /// Each account's last reconciliation in each currency (022 unit 2),
+    /// undone ones passed over, as `reconciling { lastReconciliation }` says
+    /// it: by account, then currency. An account whose every
+    /// reconciliation is undone isn't listed. Any key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn last_statements(
+        &self,
+        context: &Context<'_>,
+    ) -> async_graphql::Result<Vec<super::reconciliation::Reconciliation>> {
+        super::reconciliation_history::last_statements(context).await
+    }
+
+    /// One reconciliation's report (022 unit 2): the reconciliation, each
+    /// line it named as the books have it now, and what changed of them
+    /// since it was finished, undone or not. Null: this server holds no
+    /// reconciliation `id`. Any key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn reconciliation(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "id")] identifier: String,
+    ) -> async_graphql::Result<Option<super::reconciliation_history::ReconciliationReport>> {
+        super::reconciliation_history::reconciliation(context, identifier).await
+    }
+
     /// `register`'s page and how many rows its filters match before `limit`
     /// and `offset` (011 unit 13), from one read of the books, so the total
     /// always matches the page. Weighed like `journal`. Any key.

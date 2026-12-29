@@ -478,8 +478,8 @@
   },
   "RC-R59-a-line-set-back-never-reconciled-again": {
     "file": "crates/ledger/src/cleared_record.rs",
-    "old": "        let after_set_back = |by: &&ReconciledBy| held.set_back.is_none_or(|back| by.order > back);",
-    "new": "        let after_set_back = |_: &&ReconciledBy| held.set_back.is_none();",
+    "old": "        let after_set_back = |by: &&ReconciledBy| set_back.is_none_or(|back| by.order > back);",
+    "new": "        let after_set_back = |_: &&ReconciledBy| set_back.is_none();",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_sets_one_reconciled_line_back"],
       ["-p", "ledger", "--lib", "an_undo_and_a_set_back_hold_in_every_order_of_arrival"]
@@ -504,8 +504,8 @@
   },
   "RC-R63-the-order-a-new-reconciliation-needs-passing-a-set-back-over": {
     "file": "crates/ledger/src/cleared_record.rs",
-    "old": "            by.chain(held.set_back)",
-    "new": "            by.chain(held.set_back.filter(|_| false))",
+    "old": "            by.chain(held.last_set_back())",
+    "new": "            by.chain(held.last_set_back().filter(|_| false))",
     "runs": [
       ["-p", "ledger", "--lib", "an_undo_and_a_set_back_hold_in_every_order_of_arrival"]
     ]
@@ -581,6 +581,183 @@
     "new": "    by.cloned()",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_sets_one_reconciled_line_back"]
+    ]
+  },
+  "RC-R73-a-line-not-found-in-its-entrys-current-version": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "            .position(|(named, _)| named.as_deref() == Some(name.as_str()));",
+    "new": "            .position(|(named, _)| named.as_deref() == Some(name.as_str()) && false);",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R74-a-set-back-reported-on-a-reconciliation-made-after-it": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "        let mut after = held.set_backs.iter().filter(|back| back.order > order);",
+    "new": "        let mut after = held.set_backs.iter().filter(|back| back.order > order || order > 0);",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"],
+      ["-p","ledger","--lib","the_set_back_after_each_reconciliation_says_who_in_either_order_of_arrival"]
+    ]
+  },
+  "RC-R75-a-deleted-entrys-line-read-as-edited": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "        (None, _) => LineChangeKind::Deleted,",
+    "new": "        (None, _) => LineChangeKind::Edited,",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R76-a-voided-entrys-line-read-as-edited": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "        (Some(_), crate::corrections::ChangeKind::Voided) => LineChangeKind::Voided,",
+    "new": "        (Some(_), crate::corrections::ChangeKind::Voided) => LineChangeKind::Edited,",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R77-who-took-a-line-away-read-from-the-first-change": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "    let changes = history.changes.iter().rev().filter(|change| change.applied);",
+    "new": "    let changes = history.changes.iter().filter(|change| change.applied);",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R78-a-deleted-entry-shown-as-first-entered": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "            line.shown = read_model.transaction(away.from).or(line.shown);",
+    "new": "            let _ = &away.from;",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R79-a-line-reported-reconciled-again-by-its-own-reconciliation": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "    if by == reconciliation {\n        return None;\n    }",
+    "new": "    if by == reconciliation && by.is_empty() {\n        return None;\n    }",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R80-a-change-moving-the-next-beginning-balance-by-the-lines-amount": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "            Some(_) => -self.number,",
+    "new": "            Some(_) => self.number,",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R81-a-line-reconciled-again-moving-the-next-beginning-balance": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "            None | Some(LineChangeKind::ReconciledAgain) => Decimal::ZERO,",
+    "new": "            None => Decimal::ZERO,",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R82-an-accounts-reconciliations-listed-as-they-arrived": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "        held.sort_by(|one, other| latest_first(&one.statement, &other.statement));",
+    "new": "        let _ = latest_first;",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R83-a-lines-status-not-what-it-is-now": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "        let status = place.map_or(LineStatus::NotCleared, |place| now.lines[place].1);",
+    "new": "        let status = place.map_or(LineStatus::NotCleared, |_| LineStatus::NotCleared);",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R84-a-page-of-lines-from-the-first-whatever-the-offset": {
+    "file": "crates/gl-node/src/graphql/reconciliation_history.rs",
+    "old": "    rows.iter().skip(offset).take(limit).cloned().collect()",
+    "new": "    rows.iter().skip(offset.min(0)).take(limit).cloned().collect()",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R85-a-set-back-saying-no-one-made-it": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "            by: back.by.clone(),",
+    "new": "            by: None,",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R87-every-accounts-last-statement-by-account-the-wrong-way": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "        accounts.sort();",
+    "new": "        accounts.sort_by(|one, other| other.cmp(one));",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R86-a-report-naming-the-last-set-back-not-the-one-that-took-the-line": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "        after.next()",
+    "new": "        after.last()",
+    "runs": [
+      ["-p","ledger","--lib","the_set_back_after_each_reconciliation_says_who_in_either_order_of_arrival"]
+    ]
+  },
+  "RC-R93-a-change-written-without-its-time-read-as-at-an-empty-one": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "    let at = Some(change.at).filter(|at| !at.is_empty());",
+    "new": "    let at = Some(change.at);",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_line_of_an_entry_not_held_comes_last_with_its_amount_alone"]
+    ]
+  },
+  "RC-R94-statements-of-two-accounts-typed-with-one-id-counted-as-one": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "            other.account == statement.account\n                && other.ending_balance.currency == statement.ending_balance.currency",
+    "new": "            other.account == other.account\n                && other.ending_balance.currency == statement.ending_balance.currency",
+    "runs": [
+      ["-p", "ledger", "--lib", "records_typed_alike_read_alike_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R88-two-statements-typed-with-one-id-both-listed": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "        let mut held: Vec<&Held> = held.filter(|held| self.names_itself(held)).collect();",
+    "new": "        let mut held: Vec<&Held> = held.filter(|_| true).collect();",
+    "runs": [
+      ["-p","ledger","--lib","records_typed_alike_read_alike_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R89-a-change-read-from-what-the-entry-is-now": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "            kind: away.kind,",
+    "new": "            kind: if current.is_none() { LineChangeKind::Deleted } else { away.kind },",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R90-amounts-written-as-a-lines-name-writes-them": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if number.scale() < scale {",
+    "new": "    if number.scale() < scale && scale == 0 {",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
+    ]
+  },
+  "RC-R91-a-line-of-an-entry-not-held-listed-first": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "        let unheld = |line: &ReportLine<'_>| line.shown.is_none();",
+    "new": "        let unheld = |_: &ReportLine<'_>| false;",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","a_line_of_an_entry_not_held_comes_last_with_its_amount_alone"]
+    ]
+  },
+  "RC-R92-a-line-reconciled-again-said-to-be-by-who-finished-this-one": {
+    "file": "crates/ledger/src/reconciliation_report.rs",
+    "old": "        by: other.statement.by.clone(),",
+    "new": "        by: read_model.statements().held(reconciliation).and_then(|own| own.statement.by.clone()).or(other.statement.by.clone()),",
+    "runs": [
+      ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
     ]
   }
 }

@@ -420,6 +420,14 @@ struct Partial {
     sum: i128,
 }
 
+/// What `numbers` come to, added exactly as a balance is ([`ExactSum`]),
+/// and rounded once (022).
+pub(crate) fn exact_total(numbers: impl Iterator<Item = Decimal>) -> Result<Decimal, OutOfRange> {
+    let mut sum = ExactSum::default();
+    numbers.for_each(|number| sum.add(number));
+    Ok(sum.exact().reported()?.value)
+}
+
 /// An exact, order-independent running sum of one currency's amounts (H-17,
 /// T76).
 ///
@@ -1439,6 +1447,16 @@ impl ReadModel {
             payments: total(payments)?,
             deposits: total(deposits)?,
         })
+    }
+
+    /// What the reconciliation `held`'s lines are now, and what changed of
+    /// them since it was finished (022 unit 2,
+    /// [`crate::reconciliation_report`]).
+    pub fn reconciliation_report<'a>(
+        &'a self,
+        held: &'a crate::reconciliation_record::Held,
+    ) -> Vec<crate::reconciliation_report::ReportLine<'a>> {
+        crate::reconciliation_report::lines(self, held)
     }
 
     /// The currencies `account` has lines in, in the books as they are now:

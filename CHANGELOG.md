@@ -61,6 +61,17 @@ break compatibility.
   `beginningBalance`, `payments` and `deposits` as finished, `complete`,
   `undone`, `undoneAt`, `undoneBy` and `undoneByName`. README,
   *Reconciling an account*.
+- **Reconciliation history and reports** (022 unit 2):
+  `reconciliations(account, currency)` lists an account's
+  reconciliations, the latest first, undone ones too; `lastStatements`
+  each account's last in each currency; `reconciliation(id)` one
+  reconciliation's report: the reconciliation, each line it named as the
+  books have it now, and what changed of them since (`SET_BACK`,
+  `EDITED`, `DELETED`, `VOIDED`, `RECONCILED_AGAIN`, with what each moves
+  the next beginning balance by, who and when), in pages of up to 1,000.
+  `Reconciliation` gains `changedSince`, and `Reconciling` gains
+  `lastReconciliation`. Any key. Nothing new is written. README,
+  *Reconciling an account*.
 - **Reconciliations between servers, and measured** (020 unit 3): three
   servers of a company agree on a statement finished on one, on two
   statements of one account finished while they were apart, on a mark

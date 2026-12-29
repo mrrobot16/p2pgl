@@ -172,12 +172,31 @@ struct ReconciledBy {
     reconciliation: Arc<str>,
 }
 
+/// A record setting a line back (022): its order, and when and by whom,
+/// as it says.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SetBack {
+    pub order: u64,
+    /// When ([`MARKED_AT`]); none in a record typed without it.
+    pub at: Option<String>,
+    /// Who: a user id, or `operator` (`crate::reconciliation_record::BY`).
+    pub by: Option<String>,
+}
+
 /// What the records say of a reconciled line: every reconciliation naming
-/// it, and the highest order of a record setting it back (022).
+/// it, and every record setting it back (022), by order, then when and
+/// who, whatever the order the records come in.
 #[derive(Debug, Clone, Default)]
 struct Reconciled {
     by: BTreeSet<ReconciledBy>,
-    set_back: Option<u64>,
+    set_backs: BTreeSet<SetBack>,
+}
+
+impl Reconciled {
+    /// The order of the line's last set-back, if it has one.
+    fn last_set_back(&self) -> Option<u64> {
+        self.set_backs.last().map(|back| back.order)
+    }
 }
 
 /// A record's [`MARK_ORDER`]: none, as a record typed into the `.bean` has,
@@ -244,9 +263,17 @@ impl ClearedMarks {
         let Some(names) = event.metadata.get(UNRECONCILED) else {
             return;
         };
+        let set_back = SetBack {
+            order,
+            at: event.metadata.get(MARKED_AT).cloned(),
+            by: event
+                .metadata
+                .get(crate::reconciliation_record::BY)
+                .cloned(),
+        };
         for name in names.split_whitespace().take(MAXIMUM_LINES) {
             let held = self.reconciled.entry(name.to_owned()).or_default();
-            held.set_back = held.set_back.max(Some(order));
+            held.set_backs.insert(set_back.clone());
         }
     }
 
@@ -314,7 +341,8 @@ impl ClearedMarks {
     /// were taken in.
     pub fn reconciled_by(&self, name: &str) -> Option<&str> {
         let held = self.reconciled.get(name)?;
-        let after_set_back = |by: &&ReconciledBy| held.set_back.is_none_or(|back| by.order > back);
+        let set_back = held.last_set_back();
+        let after_set_back = |by: &&ReconciledBy| set_back.is_none_or(|back| by.order > back);
         let standing = held.by.iter().filter(after_set_back);
         let standing = standing.filter(|by| !self.undone.contains(&by.reconciliation));
         let latest = standing.max_by(|one, other| {
@@ -322,6 +350,21 @@ impl ClearedMarks {
             by_order.then_with(|| other.reconciliation.cmp(&one.reconciliation))
         });
         latest.map(|by| &*by.reconciliation)
+    }
+
+    /// The set-back that took the line `name` from the reconciliation
+    /// `reconciliation` (022): the first after it named the line, of the
+    /// lowest order higher than its own; of two of one order, the earlier
+    /// when, then who.
+    pub fn set_back_after(&self, name: &str, reconciliation: &str) -> Option<&SetBack> {
+        let held = self.reconciled.get(name)?;
+        let named = held
+            .by
+            .iter()
+            .filter(|by| &*by.reconciliation == reconciliation);
+        let order = named.map(|by| by.order).max()?;
+        let mut after = held.set_backs.iter().filter(|back| back.order > order);
+        after.next()
     }
 
     /// Whether an undo names the reconciliation `reconciliation` (022).
@@ -337,7 +380,7 @@ impl ClearedMarks {
         let held = names.filter_map(|name| self.reconciled.get(name));
         let orders = held.flat_map(|held| {
             let by = held.by.iter().map(|by| by.order);
-            by.chain(held.set_back)
+            by.chain(held.last_set_back())
         });
         let latest = orders.max();
         latest.map_or(0, |latest| latest.saturating_add(1))
@@ -638,6 +681,49 @@ mod tests {
         assert_eq!(marks.reconciled_by(&name), None);
         let lines = marks.lines(ENTRY, &rent("-900.00"));
         assert_eq!(lines, [LineStatus::NotCleared, LineStatus::NotCleared]);
+    }
+
+    /// 022 unit 2: a line set back from November by Wes, reconciled in
+    /// December and set back again by Ana: November's report says Wes set
+    /// it back, December's Ana, in either order of arrival; January,
+    /// finished after both, says none, and holds the line.
+    ///
+    /// Bug-catch: RC-R86 (a report naming the last set-back, not the one
+    /// that took the line from it), RC-R74 (a set-back reported on a
+    /// reconciliation made after it).
+    #[test]
+    fn the_set_back_after_each_reconciliation_says_who_in_either_order_of_arrival() {
+        let name = bank_line_name();
+        let by = |order: u64, who: &str| {
+            let mut event = set_back(order, &[name.as_str()]);
+            let metadata = &mut event.metadata;
+            metadata.insert(crate::reconciliation_record::BY.to_owned(), who.to_owned());
+            metadata.insert(MARKED_AT.to_owned(), format!("2026-12-2{order}T10:00:00Z"));
+            event
+        };
+        let (wes, ana) = (by(5, "wes"), by(7, "ana"));
+        let november = reconciliation(Some(4), "november", &[name.as_str()]);
+        let december = reconciliation(Some(6), "december", &[name.as_str()]);
+        let january = reconciliation(Some(8), "january", &[name.as_str()]);
+        for (first, second) in [(&wes, &ana), (&ana, &wes)] {
+            let mut marks = ClearedMarks::default();
+            for event in [&november, &december, &january] {
+                marks.take_reconciled(event);
+            }
+            marks.take(first);
+            marks.take(second);
+            let said = [("november", "wes", 5), ("december", "ana", 7)];
+            for (reconciliation, who, day) in said {
+                let back = marks.set_back_after(&name, reconciliation);
+                let back = back.expect("set back after it");
+                assert_eq!(back.by.as_deref(), Some(who));
+                let at = format!("2026-12-2{day}T10:00:00Z");
+                assert_eq!(back.at.as_deref(), Some(at.as_str()));
+            }
+            assert_eq!(marks.set_back_after(&name, "january"), None);
+            assert_eq!(marks.set_back_after(&name, "nobody"), None);
+            assert_eq!(marks.reconciled_by(&name), Some("january"));
+        }
     }
 
     /// 020 unit 1: the rule. A line a reconciliation names is reconciled;
