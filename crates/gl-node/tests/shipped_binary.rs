@@ -3144,6 +3144,423 @@ fn the_previous_release_keeps_reconciliations_and_passes_them_on() {
     }
 }
 
+/// `reconcileAccount` on `node`, for `account` in dollars, to a statement
+/// dated `date` of `ending`: the reconciliation's id.
+fn reconciled_as(node: &Node, account: &str, date: &str, ending: &str) -> String {
+    let answer = acme_data(
+        node,
+        "mutation($account: String!, $date: Date!, $ending: Decimal!) {
+            reconcileAccount(account: $account, currency: \"USD\", statementDate: $date,
+                endingBalance: $ending) { id } }",
+        json!({ "account": account, "date": date, "ending": ending }),
+    );
+    let identifier = answer["reconcileAccount"]["id"].as_str();
+    identifier.unwrap_or_else(|| panic!("{answer}")).to_owned()
+}
+
+/// `undoReconciliation` of `identifier` on `node`, `expected` being what
+/// the person was shown: the ids it undid, and whether each reads undone.
+fn undo_reconciliation(node: &Node, identifier: &str, expected: &[&str]) -> Value {
+    let answer = acme_data(
+        node,
+        "mutation($id: String!, $expected: [String!]!) {
+            undoReconciliation(id: $id, expected: $expected) { id undone } }",
+        json!({ "id": identifier, "expected": expected }),
+    );
+    answer["undoReconciliation"].clone()
+}
+
+/// 022 unit 3: undos and set-backs are the company's on every server, on
+/// the shipped binary. March finished on A and undone on B: no server has
+/// it reconciled, and each lists it undone. Finished again on C. Then A
+/// alone undoes it, and B alone, knowing nothing of that, finishes April
+/// with cheque 103 and sets back cheque 101, while C is away: together
+/// again all three have March undone twice, April standing (an undo names
+/// what it undoes, and April wasn't among them), cheque 101 unticked, the
+/// deposit and cheque 102 still ticked, and a beginning that is off by the
+/// same amount on each; March's report on each has the same set-back of
+/// cheque 101, by how much and when. (Who is null with the operator key;
+/// the GraphQL tests show it.) C sets back cheque 103, and April's report
+/// on each says so. A finishes May after the set-back, cheque 103 on it
+/// again: every line is reconciled and the beginning is right. Every
+/// server verifies, and B has the same after a restart.
+///
+/// Bug-catch: RC-R95 (a peer's undo not taken into what a server reads):
+/// the undo made on B never shows on A or C.
+#[test]
+fn undos_and_set_backs_are_the_companys_on_every_server() {
+    let directories = three_directories();
+    let mut nodes = three_servers_in_acme(&directories);
+    let chart: Vec<Value> = ["Assets:Bank", "Expenses:Rent"]
+        .iter()
+        .map(|name| json!({ "name": name, "date": "2026-01-01" }))
+        .collect();
+    acme_data(
+        &nodes[0],
+        "mutation($accounts: [AccountToOpen!]!) { openAccounts(accounts: $accounts) { opened } }",
+        json!({ "accounts": chart }),
+    );
+    let accounts = |answer: &Value| answer["data"]["accounts"].as_array().map(Vec::len) == Some(2);
+    alike_on(&nodes, "{ accounts { name } }", &accounts);
+
+    // An entry that moves `number` into the bank account, out when negative.
+    let entered = |node: &Node, date: &str, narration: &str, number: &str| {
+        let other = match number.strip_prefix('-') {
+            Some(number) => number.to_owned(),
+            None => format!("-{number}"),
+        };
+        let entry = json!({ "date": date, "narration": narration, "postings": [
+            { "account": "Expenses:Rent", "amount": { "number": other, "currency": "USD" } },
+            { "account": "Assets:Bank", "amount": { "number": number, "currency": "USD" } } ] });
+        let answer = acme_data(
+            node,
+            "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }",
+            json!({ "input": entry }),
+        );
+        let entered = answer["appendTransaction"]["txid"].as_str();
+        entered.expect("a txid").to_owned()
+    };
+    let deposit = entered(&nodes[1], "2026-03-01", "Sales", "2000.00");
+    let first = entered(&nodes[1], "2026-03-05", "Cheque 101", "-900.00");
+    let second = entered(&nodes[1], "2026-03-12", "Cheque 102", "-75.00");
+    let third = entered(&nodes[1], "2026-03-20", "Cheque 103", "-12.00");
+    let books = "{ journal { narration postings { cleared } }
+        reconciling(account: \"Assets:Bank\", currency: \"USD\") { lastStatementDate
+            lastEndingBalance { number } beginningBalance { number }
+            beginningBalanceOff { number } }
+        reconciliations(account: \"Assets:Bank\") { id undone undoneAt finishedAt }
+        lastStatements { id }
+        verify { ok quarantined } }";
+    // Once every server has these lines reconciled and these ticked, and
+    // lists the account's reconciliations, the latest first, undone or not
+    // as `undone` says.
+    let says = |reconciled: &[&str], ticked: &[&str], undone: &[bool]| {
+        let owned = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        let (reconciled, ticked, undone) = (owned(reconciled), owned(ticked), undone.to_vec());
+        move |answer: &Value| {
+            let listed = answer["data"]["reconciliations"].as_array();
+            let listed = listed.map(|listed| listed.iter());
+            let listed: Vec<bool> = listed
+                .into_iter()
+                .flatten()
+                .map(|listed| listed["undone"] == true)
+                .collect();
+            let held = answer["data"]["journal"].as_array().map(Vec::len);
+            held == Some(4)
+                && with_status(answer, "RECONCILED") == reconciled
+                && with_status(answer, "CLEARED") == ticked
+                && listed == undone
+        }
+    };
+    let number = |amount: &Value| {
+        let number = amount["number"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{amount}"));
+        number.parse::<rust_decimal::Decimal>().expect("a number")
+    };
+    let of = |text: &str| text.parse::<rust_decimal::Decimal>().expect("a number");
+    let identifiers = |answer: &Value, list: &str| -> Vec<String> {
+        let listed = answer[list].as_array().expect("a list").iter();
+        let listed = listed.map(|listed| listed["id"].as_str().expect("an id").to_owned());
+        listed.collect()
+    };
+    alike_on(&nodes, books, &says(&[], &[], &[]));
+
+    // March, finished on A and undone on B: its lines are ticked, and no
+    // more, everywhere.
+    let march_lines = ["Cheque 101", "Cheque 102", "Sales"];
+    set_cleared(
+        &nodes[0],
+        &[(&deposit, 1, true), (&first, 1, true), (&second, 1, true)],
+    );
+    let march = reconciled_as(&nodes[0], "Assets:Bank", "2026-03-31", "1025.00");
+    alike_on(&nodes, books, &says(&march_lines, &[], &[false]));
+    let undone = undo_reconciliation(&nodes[1], &march, &[&march]);
+    assert_eq!(undone, json!([{ "id": march, "undone": true }]));
+    let on_all = alike_on(&nodes, books, &says(&[], &march_lines, &[true]));
+    assert_eq!(on_all["lastStatements"], json!([]), "{on_all}");
+    assert_eq!(on_all["reconciling"]["lastStatementDate"], Value::Null);
+    assert!(
+        on_all["reconciliations"][0]["undoneAt"].is_string(),
+        "{on_all}"
+    );
+
+    // Finished again on C.
+    let march_again = reconciled_as(&nodes[2], "Assets:Bank", "2026-03-31", "1025.00");
+    alike_on(&nodes, books, &says(&march_lines, &[], &[false, true]));
+
+    // Apart. A alone: March undone again.
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    assert_eq!(nodes[2].stop().code(), Some(0));
+    let undone = undo_reconciliation(&nodes[0], &march_again, &[&march_again]);
+    assert_eq!(undone, json!([{ "id": march_again, "undone": true }]));
+    assert_eq!(nodes[0].stop().code(), Some(0));
+    // B alone, knowing nothing of that: April with cheque 103, and cheque
+    // 101 set back from March.
+    nodes[1]
+        .start("b-alone")
+        .unwrap_or_else(|log| panic!("boot b alone: {log}"));
+    set_cleared(&nodes[1], &[(&third, 1, true)]);
+    let april = reconciled_as(&nodes[1], "Assets:Bank", "2026-04-30", "1013.00");
+    set_cleared(&nodes[1], &[(&first, 1, false)]);
+    for (index, label) in [(0, "a-again"), (2, "c-again")] {
+        nodes[index]
+            .start(label)
+            .unwrap_or_else(|log| panic!("boot {label}: {log}"));
+    }
+    let ticked = ["Cheque 102", "Sales"];
+    let on_all = alike_on(
+        &nodes,
+        books,
+        &says(&["Cheque 103"], &ticked, &[false, true, true]),
+    );
+    assert_eq!(
+        identifiers(&on_all, "reconciliations"),
+        [april.clone(), march_again.clone(), march.clone()]
+    );
+    assert_eq!(
+        identifiers(&on_all, "lastStatements"),
+        std::slice::from_ref(&april)
+    );
+    // April stands on a beginning of nothing: its one line comes to -12.00,
+    // and the statement ended at 1,013.00.
+    let stands = &on_all["reconciling"];
+    assert_eq!(stands["lastStatementDate"], "2026-04-30", "{on_all}");
+    assert_eq!(number(&stands["lastEndingBalance"]), of("1013.00"));
+    assert_eq!(number(&stands["beginningBalance"]), of("-12.00"));
+    assert_eq!(number(&stands["beginningBalanceOff"]), of("-1025.00"));
+    // March's report, undone, says the same of cheque 101 on every server.
+    let report = |identifier: &str| {
+        format!(
+            "{{ reconciliation(id: \"{identifier}\") {{ reconciliation {{ undone changedSince
+                {{ number }} }} changes {{ total rows {{ kind entryId line amount {{ number }}
+                at }} }} }} }}"
+        )
+    };
+    let set_back_once = |answer: &Value| {
+        let changes = &answer["data"]["reconciliation"]["changes"];
+        changes["total"] == 1 && changes["rows"][0]["kind"] == "SET_BACK"
+    };
+    let march_report = alike_on(&nodes, &report(&march_again), &set_back_once);
+    let change = &march_report["reconciliation"]["changes"]["rows"][0];
+    assert_eq!(change["entryId"], json!(first), "{march_report}");
+    assert_eq!(number(&change["amount"]), of("900.00"), "{march_report}");
+    assert!(change["at"].is_string(), "{march_report}");
+
+    // C sets back cheque 103: April's report says so everywhere.
+    set_cleared(&nodes[2], &[(&third, 1, false)]);
+    alike_on(&nodes, books, &says(&[], &ticked, &[false, true, true]));
+    let april_report = alike_on(&nodes, &report(&april), &set_back_once);
+    let change = &april_report["reconciliation"]["changes"]["rows"][0];
+    assert_eq!(change["entryId"], json!(third), "{april_report}");
+    assert_eq!(number(&change["amount"]), of("12.00"), "{april_report}");
+
+    // May finished on A, after the set-back, with cheque 103 again: every
+    // line, and the beginning is right.
+    set_cleared(&nodes[0], &[(&first, 1, true), (&third, 1, true)]);
+    let every = ["Cheque 101", "Cheque 102", "Cheque 103", "Sales"];
+    let may = reconciled_as(&nodes[0], "Assets:Bank", "2026-05-31", "1013.00");
+    let on_all = alike_on(
+        &nodes,
+        books,
+        &says(&every, &[], &[false, false, true, true]),
+    );
+    assert_eq!(
+        identifiers(&on_all, "reconciliations"),
+        [
+            may.clone(),
+            april.clone(),
+            march_again.clone(),
+            march.clone()
+        ]
+    );
+    assert_eq!(
+        identifiers(&on_all, "lastStatements"),
+        std::slice::from_ref(&may)
+    );
+    let stands = &on_all["reconciling"];
+    assert_eq!(number(&stands["beginningBalance"]), of("1013.00"));
+    assert_eq!(number(&stands["beginningBalanceOff"]), of("0"));
+    assert_eq!(
+        on_all["verify"],
+        json!({ "ok": true, "quarantined": [] }),
+        "{on_all}"
+    );
+
+    // B after a restart has the same.
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    nodes[1]
+        .start("b-restarted")
+        .unwrap_or_else(|log| panic!("boot b again: {log}"));
+    assert_eq!(acme(&nodes[1], books)["data"], on_all, "B after a restart");
+    assert_eq!(
+        acme(&nodes[1], &report(&april))["data"],
+        april_report,
+        "April's report on B after a restart"
+    );
+    for node in nodes.iter_mut() {
+        assert_eq!(node.stop().code(), Some(0));
+    }
+}
+
+/// 022 unit 3: a server still on the previous release
+/// (`GL_NODE_PREVIOUS_BINARY`) keeps undos and set-backs it doesn't read,
+/// and passes them on. Of three servers B runs the previous release. A
+/// finishes March while all three are up. With C stopped, A sets back one
+/// of March's cheques, finishes April with another and undoes April; B's
+/// file comes to hold the set-back and the undo, A stops, and C, started
+/// with only B to hear from, has the cheque set back, April's cheque
+/// ticked and no more, and April listed undone. B verifies its books
+/// throughout, and reads the same once it runs this release. Skipped when
+/// the variable is unset.
+///
+/// Bug-catch: an undo or a set-back the previous release refuses, drops or
+/// doesn't serve to a peer: C never has April undone or cheque 102 set
+/// back.
+#[test]
+fn the_previous_release_keeps_undos_and_set_backs_and_passes_them_on() {
+    let Some(previous) = std::env::var_os(PREVIOUS_BINARY_VARIABLE)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    else {
+        eprintln!(
+            "skipped: set {PREVIOUS_BINARY_VARIABLE} to the previous release's gl-node binary"
+        );
+        return;
+    };
+    assert!(
+        previous.is_file(),
+        "{PREVIOUS_BINARY_VARIABLE}: no binary at {}",
+        previous.display()
+    );
+    let directories = three_directories();
+    let binaries = [this_binary(), previous, this_binary()];
+    let mut nodes = joined_in_acme(servers_of(&directories, binaries));
+    let chart: Vec<Value> = ["Assets:Bank", "Expenses:Rent"]
+        .iter()
+        .map(|name| json!({ "name": name, "date": "2026-01-01" }))
+        .collect();
+    acme_data(
+        &nodes[0],
+        "mutation($accounts: [AccountToOpen!]!) { openAccounts(accounts: $accounts) { opened } }",
+        json!({ "accounts": chart }),
+    );
+    let entered = |node: &Node, date: &str, narration: &str, number: &str| {
+        let entry = json!({ "date": date, "narration": narration, "postings": [
+            { "account": "Expenses:Rent", "amount": { "number": number, "currency": "USD" } },
+            { "account": "Assets:Bank",
+                "amount": { "number": format!("-{number}"), "currency": "USD" } } ] });
+        let answer = acme_data(
+            node,
+            "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }",
+            json!({ "input": entry }),
+        );
+        let entered = answer["appendTransaction"]["txid"].as_str();
+        entered.expect("a txid").to_owned()
+    };
+    let lines = "{ journal { narration postings { cleared } }
+        reconciliations(account: \"Assets:Bank\") { id undone } verify { ok } }";
+    // What the previous release can answer: it has no `cleared` to give.
+    let plain = "{ journal { narration } verify { ok } }";
+    let holds = |entries: usize| {
+        move |answer: &Value| {
+            let held = answer["data"]["journal"].as_array().map(Vec::len);
+            held == Some(entries) && answer["data"]["verify"]["ok"] == true
+        }
+    };
+    // Every entry held, these reconciled and these ticked, and as many
+    // reconciliations undone as `undone`.
+    let says = |reconciled: &[&str], ticked: &[&str], undone: usize| {
+        let owned = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        let (reconciled, ticked) = (owned(reconciled), owned(ticked));
+        let holds = holds(3);
+        move |answer: &Value| {
+            let listed = answer["data"]["reconciliations"].as_array();
+            let listed = listed.map(|listed| listed.iter());
+            let listed = listed.into_iter().flatten();
+            let undone_listed = listed.filter(|listed| listed["undone"] == true).count();
+            holds(answer)
+                && with_status(answer, "RECONCILED") == reconciled
+                && with_status(answer, "CLEARED") == ticked
+                && undone_listed == undone
+        }
+    };
+    // B's file of the company's books, and how many of `record` it holds.
+    let file = directories[1]
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("data/ledgers/acme/ledger.bean");
+    let on_the_previous_release = |record: &str, wanted: usize| {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let held = text.matches(record).count();
+            if held == wanted {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the previous release's file has {held} of {record}, not {wanted}"
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    };
+    let undo_record = "event \"openledger-reconciliation-undone\"";
+    let set_back_record = "\n  unreconciled: \"";
+
+    // With all three up: March, of two cheques, finished on A.
+    let first = entered(&nodes[0], "2026-03-05", "Cheque 101", "900.00");
+    let second = entered(&nodes[0], "2026-03-12", "Cheque 102", "75.00");
+    let third = entered(&nodes[0], "2026-04-05", "Cheque 103", "12.00");
+    set_cleared(&nodes[0], &[(&first, 1, true), (&second, 1, true)]);
+    let march = reconciled_as(&nodes[0], "Assets:Bank", "2026-03-31", "-975.00");
+    let both = ["Cheque 101", "Cheque 102"];
+    once(&nodes[2], lines, says(&both, &[], 0));
+    once(&nodes[1], plain, holds(3));
+
+    // C stopped: cheque 102 set back, and April finished and undone on A,
+    // reach B alone. Then A stops, and C has only B to hear them from.
+    assert_eq!(nodes[2].stop().code(), Some(0));
+    set_cleared(&nodes[0], &[(&second, 1, false), (&third, 1, true)]);
+    let april = reconciled_as(&nodes[0], "Assets:Bank", "2026-04-30", "-912.00");
+    let undone = undo_reconciliation(&nodes[0], &april, &[&april]);
+    assert_eq!(undone, json!([{ "id": april, "undone": true }]));
+    on_the_previous_release(set_back_record, 1);
+    on_the_previous_release(undo_record, 1);
+    once(&nodes[1], plain, holds(3));
+    assert_eq!(nodes[0].stop().code(), Some(0));
+    nodes[2]
+        .start("c-with-b-alone")
+        .unwrap_or_else(|log| panic!("boot c with b alone: {log}"));
+    let on_c = once(&nodes[2], lines, says(&["Cheque 101"], &["Cheque 103"], 1));
+    let on_c = on_c["data"].clone();
+    let listed: Vec<&Value> = on_c["reconciliations"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|listed| &listed["id"])
+        .collect();
+    assert_eq!(listed, [&json!(april), &json!(march)], "{on_c}");
+    once(&nodes[1], plain, holds(3));
+
+    // B on this release reads the undo and the set-back it kept.
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    nodes[1].binary = this_binary();
+    nodes[1]
+        .start("b-upgraded")
+        .unwrap_or_else(|log| panic!("boot b on this release: {log}"));
+    let on_b = once(&nodes[1], lines, says(&["Cheque 101"], &["Cheque 103"], 1));
+    assert_eq!(on_b["data"], on_c);
+    for node in nodes.iter_mut().skip(1) {
+        assert_eq!(node.stop().code(), Some(0));
+    }
+}
+
 /// The upgrade and rollback procedure of docs/OPERATIONS.md, from the previous
 /// release's binary (`GL_NODE_PREVIOUS_BINARY`) to this one: the previous
 /// version writes a ledger and a backup is taken; this version starts on those
@@ -3152,13 +3569,15 @@ fn the_previous_release_keeps_reconciliations_and_passes_them_on() {
 /// by a batch, and undoes the batch and then that undo (016), imports a file
 /// and books a row of a bank statement (017), matches another of its rows to
 /// an entry typed before (018), marks a line of another as cleared (019),
-/// and starts a
-/// company over (015); the previous version, started on those files as they are, keeps the
+/// reconciles the account (020), undoes that, reconciles it again and sets
+/// one of its lines back (022), and starts a company over (015); the
+/// previous version, started on those files as they are, keeps the
 /// balance, shows the corrections as this one does, takes the matched entry
-/// for one from the bank, keeps the record of marks it doesn't know, and
-/// serves the company on
-/// its new books, and this version then finds its review list, its
-/// statements' rows, its match and its mark as it left them; the previous version starts on the restored backup with the
+/// for one from the bank, keeps the records of marks, reconciliations and
+/// undos it doesn't know, and serves the company on its new books, and this
+/// version then finds its review list, its statements' rows, its match, its
+/// marks, its reconciliations with the undo, and the set-back as it left
+/// them; the previous version starts on the restored backup with the
 /// pre-upgrade balance; and this version upgrades from there again. Skipped
 /// when the variable is unset — `release.sh --previous` sets it.
 ///
@@ -3424,13 +3843,27 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     ));
     let done = json!({ "ok": true, "cleared": "CLEARED" });
     assert_eq!(marked["data"]["setCleared"][0], done, "{marked}");
+    // 022: another cheque ticked, to be set back once reconciled.
+    let set_back = node.mutate(
+        r#"mutation { appendTransaction(input: { date: "2024-03-31", narration: "Cheque 9",
+            postings: [{ account: "Expenses:Rent", amount: { number: "15.00", currency: "USD" } },
+            { account: "Assets:Bank", amount: { number: "-15.00", currency: "USD" } }] })
+            { txid } }"#,
+    );
+    let set_back = set_back["data"]["appendTransaction"]["txid"].clone();
+    let set_back = set_back.as_str().expect("a txid").to_owned();
+    let marked = node.mutate(&format!(
+        r#"mutation {{ setCleared(lines: [{{ txid: "{set_back}", line: 1, cleared: true }}])
+            {{ ok cleared }} }}"#
+    ));
+    assert_eq!(marked["data"]["setCleared"][0], done, "{marked}");
     // 020: the bank account reconciled to a statement of that day, of what
     // its cleared lines come to, which the first call says. A
     // reconciliation is a record of its own too.
     let reconcile = |ending: &str| {
         node.graphql(&format!(
             r#"mutation {{ reconcileAccount(account: "Assets:Bank", statementDate: "2024-03-31",
-                endingBalance: "{ending}") {{ lines }} }}"#
+                endingBalance: "{ending}") {{ lines id }} }}"#
         ))
     };
     let off = reconcile("0");
@@ -3444,12 +3877,36 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     let reconciled = reconcile(&ending);
     let lines = reconciled["data"]["reconcileAccount"]["lines"].as_u64();
     assert!(lines.is_some_and(|lines| lines > 0), "{reconciled}");
+    // 022: that reconciliation undone, in a record of its own, and finished
+    // again; then Cheque 9 set back from it, in a record of marks.
+    let first = reconciled["data"]["reconcileAccount"]["id"].clone();
+    let first = first.as_str().expect("an id").to_owned();
+    let undone = node.mutate(&format!(
+        r#"mutation {{ undoReconciliation(id: "{first}", expected: ["{first}"]) {{ undone }} }}"#
+    ));
+    let answer = &undone["data"]["undoReconciliation"];
+    assert_eq!(answer, &json!([{ "undone": true }]), "{undone}");
+    let again = reconcile(&ending);
+    let again_lines = again["data"]["reconcileAccount"]["lines"].as_u64();
+    assert_eq!(again_lines, lines, "{again}");
+    let again = again["data"]["reconcileAccount"]["id"].clone();
+    let again = again.as_str().expect("an id").to_owned();
+    let unmarked = node.mutate(&format!(
+        r#"mutation {{ setCleared(lines: [{{ txid: "{set_back}", line: 1, cleared: false }}])
+            {{ ok cleared }} }}"#
+    ));
+    let back = json!({ "ok": true, "cleared": "NOT_CLEARED" });
+    assert_eq!(unmarked["data"]["setCleared"][0], back, "{unmarked}");
     let beside_the_books = format!(
         r#"{{ stagedImports {{ waiting approved }} bankInbox {{ total }}
         statementUploads {{ name }} journalPage(fromBank: true) {{ total }}
         transaction(txid: "{matched}") {{ date current
             postings {{ account bankLine metadata {{ key }} }} }}
-        ticked: transaction(txid: "{ticked}") {{ current postings {{ cleared }} }} }}"#
+        ticked: transaction(txid: "{ticked}") {{ current postings {{ cleared }} }}
+        setBack: transaction(txid: "{set_back}") {{ current postings {{ cleared }} }}
+        reconciliations(account: "Assets:Bank") {{ id undone }}
+        lastStatements {{ id statementDate }}
+        reconciliation(id: "{again}") {{ changes {{ total rows {{ kind entryId }} }} }} }}"#
     );
     let beside_the_books = beside_the_books.as_str();
     let as_left = node.graphql(beside_the_books)["data"].clone();
@@ -3462,10 +3919,16 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
             { "account": "Expenses:Rent", "bankLine": false, "metadata": [] },
             { "account": "Assets:Bank", "bankLine": true, "metadata": keys }] },
         "ticked": { "current": true, "postings": [
-            { "cleared": "NOT_CLEARED" }, { "cleared": "RECONCILED" }] } });
+            { "cleared": "NOT_CLEARED" }, { "cleared": "RECONCILED" }] },
+        "setBack": { "current": true, "postings": [
+            { "cleared": "NOT_CLEARED" }, { "cleared": "NOT_CLEARED" }] },
+        "reconciliations": [{ "id": again, "undone": false }, { "id": first, "undone": true }],
+        "lastStatements": [{ "id": again, "statementDate": "2024-03-31" }],
+        "reconciliation": { "changes": { "total": 1,
+            "rows": [{ "kind": "SET_BACK", "entryId": set_back }] } } });
     assert_eq!(
         as_left, both,
-        "the import, the statement, the match, the mark and the reconciliation"
+        "the import, the statement, the match, the marks, the reconciliations and the set-back"
     );
     let of_the_bank = r#"{ account(name: "Assets:Bank") { balances { number currency } } }"#;
     let bank_as_left = node.graphql(of_the_bank)["data"].clone();
@@ -3542,8 +4005,8 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     let journal = node.graphql("{ journal { narration } }");
     assert_eq!(
         journal["data"]["journal"].as_array().map(Vec::len),
-        Some(6),
-        "one entry, edited; another voided, at zero; the imported one, the statement's, the matched one and the ticked one: {journal}"
+        Some(7),
+        "one entry, edited; another voided, at zero; the imported one, the statement's, the matched one and the two ticked: {journal}"
     );
     // 018: the previous release reads the matched entry, and takes it for
     // one from the bank (OPERATIONS, *To 0.12.0*): the books are the same.
@@ -3566,9 +4029,9 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     let read = json!({ "bankInbox": { "total": 1 },
         "statementUploads": [{ "name": "april.csv" }] });
     assert_eq!(statements["data"], read, "{statements}");
-    // 019, 020: it started on books with a record of cleared marks and a
-    // reconciliation, which it doesn't read, verified them above, and has
-    // the ticked entry as it is.
+    // 019, 020, 022: it started on books with records of cleared marks, of
+    // reconciliations and of an undo, which it doesn't read, verified them
+    // above, and has the ticked entry as it is.
     let unread = node.graphql(&format!(
         r#"{{ transaction(txid: "{ticked}") {{ current narration }} }}"#
     ));
@@ -3584,6 +4047,14 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         file.contains(r#"event "openledger-reconciled""#),
         "the previous release kept the reconciliation in the file"
     );
+    assert!(
+        file.contains(r#"event "openledger-reconciliation-undone""#),
+        "the previous release kept the undo in the file"
+    );
+    assert!(
+        file.contains("\n  unreconciled: \""),
+        "the previous release kept the set-back in the file"
+    );
     // 2c. And forward again (017): the previous release left the review list
     //     and the statements' rows alone, and this one has them as it left
     //     them.
@@ -3593,7 +4064,7 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     assert_eq!(
         node.graphql(beside_the_books)["data"],
         as_left,
-        "the review list, the statements' rows, the match and the mark after the previous release ran"
+        "the review list, the statements' rows, the match, the marks, the reconciliations and the set-back after the previous release ran"
     );
     // 021: the statement sent again over the rows both releases have had in
     // their file, booked, matched and waiting: every row is known.

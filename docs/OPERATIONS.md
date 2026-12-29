@@ -475,7 +475,9 @@ binary, on one machine (`docs/RELEASE.md`).
   read as before and nothing says the account was reconciled. An undo
   (`event "openledger-reconciliation-undone"`) and a line set back (a
   record of marks with an `unreconciled` key) are kept and passed on the
-  same way (022; rehearsed with 0.11.0's binary in its unit 3).
+  same way (022): rehearsed from 0.11.0's binary with a reconciliation
+  undone, finished again and one of its lines set back, and shown with
+  0.11.0's binary between two servers on this release.
 
 ### To 0.11.0, the release with starting over (from 0.10.0)
 
@@ -1189,6 +1191,24 @@ statement each answer in 0.2 s or less (014 unit 5, `--edits 1000`).
   books it was 504 MiB. The books' file was 15.1 MiB. Of four runs three
   gave these figures within a few MiB, and one peaked at 535 and 544 MiB
   with the same times; the runs don't say what the difference is due to.
+- **Undoing and history** (022, the same command with `--history`, one
+  build on one machine, 10 cores, on a day when 020's own build gave
+  times about twice those above, 0.11 s for `reconciling` and 0.17 s to
+  finish): after that statement of 20,000 lines, `undoReconciliation`
+  answers in 0.01 s and the statement is finished again in 0.17 s, its
+  lines then on two reconciliations. A call that sets back 1,000 lines
+  takes 0.03 s, and one that voids 100 entries 0.03 s. A page of 1,000
+  of a report's lines and of its changes, with `changedSince`, answers
+  in 0.15 s for the reconciliation standing (2,000 changes) and in
+  0.16 s for the one undone (20,000 changes, one for each line: 18,000
+  reconciled again, 1,000 set back, 1,000 voided), its last pages as
+  quickly. With 118 statements of a day each after them, the account's
+  120 reconciliations, each with `changedSince`, answer in 0.17 to
+  0.19 s, and in 0.01 s without it; `lastStatements` over 101 accounts
+  with `changedSince` in 0.01 s. Of three runs, the node's memory peaked
+  at 571 and 573 MiB in two while this ran and at 815 MiB in the other,
+  with the same times, and was 558 to 577 MiB at its end; the earlier
+  phases' peaks differed as much between the runs.
 - **Open files:** allow at least 4,096 (`ulimit -n`; systemd `LimitNOFILE`).
   A ledger with P2P uses about 5, and every HTTP connection one more.
 - **Boot:** the config file's ledger starts first, then the others in

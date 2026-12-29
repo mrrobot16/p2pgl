@@ -2852,9 +2852,17 @@ mutation { undoReconciliation(id: "…", expected: ["…", "…"]) { id undone u
   entries stands on the reworded entry; with the line's amount changed
   afterwards, the line is no longer reconciled on any server. The parts of a large reconciliation travel as records
   do, one by one: a server that holds some of them has those lines
-  reconciled until the rest arrive. A server still on 0.11.0 keeps the
-  records, passes them on to the company's other servers, and shows no
-  status (OPERATIONS, *To 0.12.0*).
+  reconciled until the rest arrive. Undos and set-backs are the company's
+  too (022): an undo made on one server, and a statement finished again
+  on another, show on every server, with each one's report and history
+  alike. Of an undo made on one server while another, apart, finishes a
+  later statement of the account and sets a line back, the later
+  statement stands when they meet, the set-back line is neither
+  reconciled nor ticked, and every server says the same of the
+  beginning balance and lists the same history. A server still on
+  0.11.0 keeps the records, undos and set-backs too, passes them on to
+  the company's other servers, and shows no status (OPERATIONS, *To
+  0.12.0*).
 - **A record typed into the `.bean`** by the operator is taken when the
   node starts, as a mark typed there is. It is held to two of the call's
   limits: a line it names on an income or an expense account stays as it

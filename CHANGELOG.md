@@ -72,6 +72,18 @@ break compatibility.
   `Reconciliation` gains `changedSince`, and `Reconciling` gains
   `lastReconciliation`. Any key. Nothing new is written. README,
   *Reconciling an account*.
+- **Undos and set-backs between servers, and measured** (022 unit 3):
+  three servers of a company agree on an undo made on one and a
+  statement finished again on another, and on an undo made on one while
+  another, apart, finishes a later statement and sets a line back, with
+  each reconciliation's report alike, on the shipped binary; a server on
+  0.11.0 between two on this release keeps the undo and the set-back and
+  passes them on; the upgrade rehearsal from 0.11.0 has a reconciliation
+  undone, finished again and a line of it set back. `cargo xtask
+  measure-imports --cleared-lines N --reconcile --history` measures it:
+  on books of 50,000 entries a page of the report of a statement of
+  20,000 lines answers in 0.16 s at most, and an account's 120
+  reconciliations with `changedSince` in 0.19 s (OPERATIONS, *Sizing*).
 - **Reconciliations between servers, and measured** (020 unit 3): three
   servers of a company agree on a statement finished on one, on two
   statements of one account finished while they were apart, on a mark

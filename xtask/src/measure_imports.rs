@@ -3,7 +3,9 @@
 //! on large books (`docs/build-log/018-match-bank-transactions`, unit 5),
 //! cleared marks and the register's filter by them
 //! (`docs/build-log/019-cleared-marks`, unit 3), and reconciling a statement
-//! of the lines marked (`docs/build-log/020-reconcile-an-account`, unit 3).
+//! of the lines marked (`docs/build-log/020-reconcile-an-account`, unit 3),
+//! and undoing it and the account's history
+//! (`docs/build-log/022-reconciliation-history-and-undo`, unit 3).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,9 +53,17 @@ reports one JSON line:
              account stands and with the statement's sums, of the call that
              finishes it, and of the register asked for the reconciled rows
              and for the others, and how many records the file then holds
+  history    with --history, after the statement: it undone and finished
+             again, 1,000 of its lines set back and the entries of 1,000
+             voided, and 118 statements of a day each after it, then 100
+             accounts more reconciled: the seconds of the undo, of finishing
+             it again, of the set-back and of a void call, of the first and
+             last pages of each one's report, of the account's 120
+             reconciliations with and without what changed since each, and
+             of every account's last statement, and the node's memory
 
 Usage:
-  cargo xtask measure-imports [--entries N] [--padding N] [--existing N] [--statement-rows N] [--pending-rows N] [--cleared-lines N] [--reconcile] [--binary PATH]
+  cargo xtask measure-imports [--entries N] [--padding N] [--existing N] [--statement-rows N] [--pending-rows N] [--cleared-lines N] [--reconcile] [--history] [--binary PATH]
 
 --entries N (default 50000; 0 for none) is the import's size, and --padding N
 lengthens each entry's narration by N characters (520 brings 50,000 entries
@@ -65,7 +75,8 @@ for the suggested matches, which needs --existing. --cleared-lines N
 (default 0: none) is how many lines of the bank account are marked cleared,
 which needs as many --existing. --reconcile then reconciles the bank account
 to a statement that takes those lines (020; up to 20,000), and needs
---cleared-lines. The
+--cleared-lines. --history (022) undoes it and goes on, and needs
+--reconcile and at least 2,000 --cleared-lines. The
 default binary is target/release/gl-node (build it with
 `cargo build --release -p gl-node`). Everything stays on loopback. On a
 failure the work directory and its node.log are kept, and their path printed.";
@@ -77,6 +88,7 @@ struct Options {
     pending_rows: usize,
     cleared_lines: usize,
     reconcile: bool,
+    history: bool,
     padding: usize,
     binary: PathBuf,
 }
@@ -89,6 +101,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
         pending_rows: 0,
         cleared_lines: 0,
         reconcile: false,
+        history: false,
         padding: 0,
         binary: crate::repository_root().join("target/release/gl-node"),
     };
@@ -115,6 +128,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
                 options.cleared_lines = count("--cleared-lines", value("--cleared-lines")?)?;
             }
             "--reconcile" => options.reconcile = true,
+            "--history" => options.history = true,
             "--padding" => options.padding = count("--padding", value("--padding")?)?,
             "--binary" => options.binary = PathBuf::from(value("--binary")?),
             _ => return Err(USAGE.to_owned()),
@@ -122,6 +136,14 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
     }
     if options.reconcile && options.cleared_lines == 0 {
         return Err(format!("--reconcile needs --cleared-lines\n\n{USAGE}"));
+    }
+    if options.history && !options.reconcile {
+        return Err(format!("--history needs --reconcile\n\n{USAGE}"));
+    }
+    if options.history && options.cleared_lines < 2_000 {
+        return Err(format!(
+            "--history needs at least 2000 --cleared-lines: 1,000 to set back and 1,000 to void\n\n{USAGE}"
+        ));
     }
     if options.reconcile && options.cleared_lines > 20_000 {
         return Err(format!(
@@ -900,6 +922,248 @@ fn measure_reconciled(server: &Server) -> Result<Vec<(String, Value)>, String> {
     ])
 }
 
+/// How many of a `setCleared` or `voidTransactions` answer's items are done.
+fn done_in(answer: &Value, field: &str) -> usize {
+    answer[field].as_array().map_or(0, |done| {
+        let done = done.iter();
+        done.filter(|item| item["ok"] == json!(true)).count()
+    })
+}
+
+/// Undoing and history (022 unit 3), after [`measure_reconciled`]: the
+/// year's statement undone and finished again, so that its lines are each
+/// on two reconciliations; 1,000 of them set back and the entries of 1,000
+/// others voided; the report of each, a page of its lines and of what
+/// changed, at the start and at the end; 118 statements after it, a day
+/// each, of one cheque each, so that the account has 120; the account's
+/// history with what changed since each and without; and 100 accounts more
+/// reconciled, and every account's last statement.
+fn measure_history(server: &Server) -> Result<Vec<(String, Value)>, String> {
+    const LISTED: &str = "{ reconciliations(account: \"Assets:Bank\") { id lines } }";
+    const UNDO: &str =
+        "mutation($id: String!) { undoReconciliation(id: $id, expected: [$id]) { undone } }";
+    const STANDS: &str = "query($date: Date!) { reconciling(account: \"Assets:Bank\", statementDate: $date) { clearedBalance { number } } }";
+    const FINISH: &str = "mutation($account: String!, $date: Date!, $ending: Decimal!) { reconcileAccount(account: $account, statementDate: $date, endingBalance: $ending) { id lines } }";
+    const RECONCILED: &str = "{ registerPage(account: \"Assets:Bank\", limit: 1000, cleared: [RECONCILED]) { rows { txid line } } }";
+    const SET: &str = "mutation($lines: [ClearedLineInput!]!) { setCleared(lines: $lines) { ok } }";
+    const VOID: &str = "mutation($txids: [TxId!]!) { voidTransactions(txids: $txids) { ok } }";
+    const REPORT: &str = "query($id: String!, $linesOffset: Int!, $changesOffset: Int!) { reconciliation(id: $id) { id reconciliation { id undone lines changedSince { number currency } } lines(limit: 1000, offset: $linesOffset) { total rows { entryId txid line held date payee narration amount { number currency } cleared } } changes(limit: 1000, offset: $changesOffset) { total rows { kind entryId txid line amount { number currency } enteredBy enteredByName at } } } }";
+    const HISTORY: &str = "{ reconciliations(account: \"Assets:Bank\") { id account statementDate endingBalance { number currency } lines finishedAt finishedBy finishedByName beginningBalance { number } payments { count total { number } } deposits { count total { number } } complete undone undoneAt undoneBy undoneByName changedSince { number currency } } }";
+    const HISTORY_PLAIN: &str = "{ reconciliations(account: \"Assets:Bank\") { id account statementDate endingBalance { number currency } lines finishedAt finishedBy finishedByName beginningBalance { number } payments { count total { number } } deposits { count total { number } } complete undone undoneAt undoneBy undoneByName } }";
+    const LAST: &str = "{ lastStatements { id account statementDate endingBalance { number currency } lines finishedAt undone changedSince { number currency } } }";
+    const ONE_DAY: &str = "{ register(account: \"Assets:Bank\", from: \"2025-12-30\", to: \"2025-12-30\", limit: 1000) { txid line } }";
+    const OPEN: &str =
+        "mutation($accounts: [AccountToOpen!]!) { openAccounts(accounts: $accounts) { opened } }";
+
+    // The year's statement undone, and finished again of the same lines.
+    let listed = server.ask(LISTED, json!({}))?;
+    let year = listed["reconciliations"][0].clone();
+    let first = year["id"]
+        .as_str()
+        .ok_or("no reconciliation to undo")?
+        .to_owned();
+    let (undone, undo_call) = server.timed(UNDO, json!({ "id": first }))?;
+    if undone["undoReconciliation"] != json!([{ "undone": true }]) {
+        return Err(format!("the undo answered {undone}"));
+    }
+    let finish = |account: &str, date: &str| -> Result<(Value, Duration), String> {
+        let stands = server.ask(STANDS, json!({ "date": date }))?;
+        let ending = stands["reconciling"]["clearedBalance"]["number"].clone();
+        let finished = json!({ "account": account, "date": date, "ending": ending });
+        server.timed(FINISH, finished)
+    };
+    // The entry of many lines, which the statement left out, unticked, so
+    // that finishing it again takes the same lines.
+    let many: Vec<Value> = server.ask(ONE_DAY, json!({}))?["register"]
+        .as_array()
+        .map(|rows| rows.iter())
+        .into_iter()
+        .flatten()
+        .map(|row| json!({ "txid": row["txid"], "line": row["line"], "cleared": false }))
+        .collect();
+    server.ask(SET, json!({ "lines": many }))?;
+    let (again, again_call) = finish("Assets:Bank", "2025-12-31")?;
+    let again = &again["reconcileAccount"];
+    if again["lines"] != year["lines"] {
+        return Err(format!(
+            "finished again of {}, not {}",
+            again["lines"], year["lines"]
+        ));
+    }
+    let second = again["id"].as_str().ok_or("no id")?.to_owned();
+
+    // 1,000 lines set back in one call; then the entries of 1,000 others
+    // voided, 100 a call.
+    let rows = server.ask(RECONCILED, json!({}))?;
+    let rows = rows["registerPage"]["rows"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let back: Vec<Value> = rows
+        .iter()
+        .map(|row| json!({ "txid": row["txid"], "line": row["line"], "cleared": false }))
+        .collect();
+    let (done, set_back_call) = server.timed(SET, json!({ "lines": back }))?;
+    if done_in(&done, "setCleared") != 1_000 {
+        return Err(format!(
+            "{} of 1,000 lines were set back",
+            done_in(&done, "setCleared")
+        ));
+    }
+    let rows = server.ask(RECONCILED, json!({}))?;
+    let rows = rows["registerPage"]["rows"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if rows.len() != 1_000 {
+        return Err(format!(
+            "{} lines reconciled to void, not 1,000",
+            rows.len()
+        ));
+    }
+    let mut void_calls = Vec::new();
+    for batch in rows.chunks(100) {
+        let voided: Vec<Value> = batch.iter().map(|row| row["txid"].clone()).collect();
+        let (done, took) = server.timed(VOID, json!({ "txids": voided }))?;
+        if done_in(&done, "voidTransactions") != batch.len() {
+            return Err(format!("a void call answered {done}"));
+        }
+        void_calls.push(took);
+    }
+
+    // Each report's first pages, and its last: the last page of its lines
+    // with the last of its changes.
+    let report = |identifier: &str, lines_offset: u64, changes_offset: u64| {
+        let asked = json!({ "id": identifier, "linesOffset": lines_offset,
+            "changesOffset": changes_offset });
+        asked_thrice(server, REPORT, &asked)
+    };
+    let last_offset = |answer: &Value, list: &str| {
+        let total = answer["reconciliation"][list]["total"]
+            .as_u64()
+            .unwrap_or(0);
+        total.saturating_sub(1) / 1_000 * 1_000
+    };
+    let (standing, standing_first) = report(&second, 0, 0)?;
+    let (_, standing_last) = report(
+        &second,
+        last_offset(&standing, "lines"),
+        last_offset(&standing, "changes"),
+    )?;
+    let standing = &standing["reconciliation"];
+    let lines_total = standing["lines"]["total"].as_u64().unwrap_or(0);
+    let (undone_report, undone_first) = report(&first, 0, 0)?;
+    let (_, undone_last_page) = report(
+        &first,
+        last_offset(&undone_report, "lines"),
+        last_offset(&undone_report, "changes"),
+    )?;
+    let undone_report = &undone_report["reconciliation"];
+    let undone_changes = undone_report["changes"]["total"].as_u64().unwrap_or(0);
+
+    // 118 statements more, a day each from 2026-01-01, of one cheque
+    // ticked that day.
+    let days = [(1, 31), (2, 28), (3, 31), (4, 30)]
+        .into_iter()
+        .flat_map(|(month, length)| {
+            (1..=length).map(move |day| format!("2026-{month:02}-{day:02}"))
+        });
+    let mut daily_calls = Vec::new();
+    for (index, date) in days.take(118).enumerate() {
+        let cheque = json!({ "date": date, "narration": format!("Cheque {index}"), "postings": [
+            { "account": "Expenses:Supplies", "amount": { "number": "1.00", "currency": "USD" } },
+            { "account": "Assets:Bank", "amount": { "number": "-1.00", "currency": "USD" } } ] });
+        let entered = server.ask(APPEND, json!({ "input": cheque }))?;
+        let written = entered["appendTransaction"]["txid"].clone();
+        let tick = json!([{ "txid": written, "line": 1, "cleared": true }]);
+        server.ask(SET, json!({ "lines": tick }))?;
+        let (finished, took) = finish("Assets:Bank", &date)?;
+        if finished["reconcileAccount"]["lines"] != json!(1) {
+            return Err(format!("the statement of {date} answered {finished}"));
+        }
+        daily_calls.push(took);
+    }
+    let (history, history_seconds) = asked_thrice(server, HISTORY, &json!({}))?;
+    let reconciliations = history["reconciliations"].as_array().map_or(0, Vec::len);
+    let (_, history_plain) = asked_thrice(server, HISTORY_PLAIN, &json!({}))?;
+
+    // 100 accounts more, each with a line of one entry, ticked in one call
+    // and reconciled a call each.
+    let branches: Vec<String> = (1..=100)
+        .map(|index| format!("Assets:Branch{index:03}"))
+        .collect();
+    let chart: Vec<Value> = branches
+        .iter()
+        .map(|name| json!({ "name": name, "date": "2025-01-01" }))
+        .collect();
+    server.ask(OPEN, json!({ "accounts": chart }))?;
+    let mut postings: Vec<Value> = branches
+        .iter()
+        .map(|name| json!({ "account": name, "amount": { "number": "1.00", "currency": "USD" } }))
+        .collect();
+    postings.push(json!({ "account": "Expenses:Supplies",
+        "amount": { "number": "-100.00", "currency": "USD" } }));
+    let entry = json!({ "date": "2026-01-15", "narration": "Branch floats", "postings": postings });
+    let entered = server.ask(APPEND, json!({ "input": entry }))?;
+    let written = entered["appendTransaction"]["txid"].clone();
+    let ticks: Vec<Value> = (0..100)
+        .map(|line| json!({ "txid": written, "line": line, "cleared": true }))
+        .collect();
+    server.ask(SET, json!({ "lines": ticks }))?;
+    for branch in &branches {
+        let ending = json!({ "account": branch, "date": "2026-01-31", "ending": "1.00" });
+        server.ask(FINISH, ending)?;
+    }
+    let (last, last_seconds) = asked_thrice(server, LAST, &json!({}))?;
+    let accounts = last["lastStatements"].as_array().map_or(0, Vec::len);
+    Ok(vec![
+        ("undo_call_seconds".to_owned(), json!(round(undo_call))),
+        (
+            "reconcile_again_call_seconds".to_owned(),
+            json!(round(again_call)),
+        ),
+        (
+            "set_back_call_1000_seconds".to_owned(),
+            json!(round(set_back_call)),
+        ),
+        (
+            "void_call_100_seconds".to_owned(),
+            json!(median(&void_calls)),
+        ),
+        ("report_lines".to_owned(), json!(lines_total)),
+        (
+            "report_changes".to_owned(),
+            standing["changes"]["total"].clone(),
+        ),
+        (
+            "report_first_page_seconds".to_owned(),
+            json!(standing_first),
+        ),
+        ("report_last_page_seconds".to_owned(), json!(standing_last)),
+        ("undone_report_changes".to_owned(), json!(undone_changes)),
+        (
+            "undone_report_first_page_seconds".to_owned(),
+            json!(undone_first),
+        ),
+        (
+            "undone_report_last_page_seconds".to_owned(),
+            json!(undone_last_page),
+        ),
+        (
+            "daily_reconcile_call_seconds".to_owned(),
+            json!(median(&daily_calls)),
+        ),
+        ("history_reconciliations".to_owned(), json!(reconciliations)),
+        ("history_seconds".to_owned(), json!(history_seconds)),
+        (
+            "history_without_changed_since_seconds".to_owned(),
+            json!(history_plain),
+        ),
+        ("last_statements_accounts".to_owned(), json!(accounts)),
+        ("last_statements_seconds".to_owned(), json!(last_seconds)),
+    ])
+}
+
 fn run(options: &Options) -> Result<(), String> {
     in_work_directory("gl-node-measure-imports-", |work| {
         let port = free_stream_port()?;
@@ -998,6 +1262,16 @@ fn run(options: &Options) -> Result<(), String> {
                         json!(mebibytes(highest)),
                     ));
                 }
+                if options.history {
+                    peak.store(0, Ordering::Relaxed);
+                    fields.extend(measure_history(&server)?);
+                    let highest = peak.load(Ordering::Relaxed);
+                    fields.push(("history_rss_mib_peak".to_owned(), json!(mebibytes(highest))));
+                    fields.push((
+                        "rss_mib_after_history".to_owned(),
+                        json!(mebibytes(resident_kibibytes(process_identifier))),
+                    ));
+                }
                 Ok(fields)
             })();
             over.store(true, Ordering::Relaxed);
@@ -1022,6 +1296,10 @@ fn run(options: &Options) -> Result<(), String> {
             let written = fs::read_to_string(&books).map_err(|error| error.to_string())?;
             let records = written.matches("event \"openledger-reconciled\"").count();
             fields.push(("reconciliation_records".to_owned(), json!(records)));
+            let undos = written
+                .matches("event \"openledger-reconciliation-undone\"")
+                .count();
+            fields.push(("undo_records".to_owned(), json!(undos)));
         }
         if code == 0 {
             let restarted = Instant::now();
@@ -1091,6 +1369,16 @@ mod tests {
         reconciling.push("--reconcile".to_owned());
         assert!(parse(&reconciling).expect("options").reconcile);
         assert!(parse(&["--reconcile".to_owned()]).is_err());
+        assert!(!parse(&reconciling).expect("options").history);
+        let mut with_history = reconciling.clone();
+        with_history.push("--history".to_owned());
+        assert!(parse(&with_history).is_err(), "fewer than 2,000 lines");
+        let enough = "--cleared-lines 2000 --reconcile --history";
+        let enough: Vec<String> = enough.split(' ').map(str::to_owned).collect();
+        assert!(parse(&enough).expect("options").history);
+        let mut history_alone = given.clone();
+        history_alone.push("--history".to_owned());
+        assert!(parse(&history_alone).is_err());
         let too_many = "--cleared-lines 20001 --reconcile";
         let too_many: Vec<String> = too_many.split(' ').map(str::to_owned).collect();
         assert!(parse(&too_many).is_err());

@@ -759,5 +759,13 @@
     "runs": [
       ["-p","gl-node","--bin","gl-node","history_lists_each_reconciliation_and_what_changed_since"]
     ]
+  },
+  "RC-R95-a-peers-undo-not-taken-into-what-a-server-reads": {
+    "file": "crates/ledger/src/service/remote.rs",
+    "old": "                // All other directive types: insert directly.\n                match self.dag.insert(directive.clone(), false)? {\n                    InsertResult::Inserted { content_identifier } => {\n                        self.read_model.index_directive(&directive);",
+    "new": "                // All other directive types: insert directly.\n                match self.dag.insert(directive.clone(), false)? {\n                    InsertResult::Inserted { content_identifier } => {\n                        if !matches!(&directive, Directive::Event(event) if event.event_type == crate::reconciliation_record::UNDONE_EVENT_TYPE) { self.read_model.index_directive(&directive); }",
+    "runs": [
+      ["-p", "gl-node", "--test", "shipped_binary", "undos_and_set_backs_are_the_companys_on_every_server"]
+    ]
   }
 }

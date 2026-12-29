@@ -137,3 +137,75 @@
   - Measured in unit 3: a report of 20,000 lines, a history of 120
     reconciliations with `changedSince`, `lastStatements` over 100
     accounts, and memory with them.
+- **Commit:** fe3a8d3 (on 957a464)
+
+## 2026-12-29 — Unit 3: between servers, the previous release, measured
+
+- **What changed:** no product code. Undos and set-backs are shown
+  between three servers on the shipped binary, with a server on 0.11.0
+  between two on this release, and in the upgrade rehearsal, and
+  measured on large books (`plan.md`, *Unit 3, as built*). Files:
+  `crates/gl-node/tests/shipped_binary.rs`
+  (`undos_and_set_backs_are_the_companys_on_every_server`,
+  `the_previous_release_keeps_undos_and_set_backs_and_passes_them_on`,
+  `reconciled_as`, `undo_reconciliation`, and the upgrade rehearsal);
+  `xtask/src/measure_imports.rs` (`--history`, `measure_history`) and
+  `main.rs`; `scripts/revert_specs/reconciliation.json` (RC-R95);
+  README (*Between servers*), CHANGELOG, OPERATIONS (*To 0.12.0*,
+  *Sizing*), RELEASE, CLAUDE.md. With it, unit 2's hash in this log, and
+  the index.
+- **Gate:** passed, 2,109 tests, on the code as fixed after the review
+  (and before it).
+- **Revert checks:** 1 of 1 bites (RC-R95: a peer's undo not taken into
+  what a server reads; the undo made on B never shows on A or C). Every
+  anchor occurs once (`--check-all`, in the gate).
+- **With 0.11.0's binary:** the upgrade rehearsal, now with a
+  reconciliation undone, finished again and a line of it set back, and
+  the new mixed-version test pass: the server on 0.11.0 keeps the undo
+  and the set-back, and the third server, with only that one to hear
+  from, has April undone and the cheque set back.
+- **Measured** (`cargo xtask measure-imports --entries 0 --existing 50000
+  --cleared-lines 20000 --reconcile --history`, release build, three
+  runs): undo 0.01 s; the statement of 20,000 lines finished again
+  0.17 s; 1,000 lines set back 0.03 s; 100 entries voided 0.02 to 0.03 s;
+  a page of a report's lines and changes 0.15 s for the one standing
+  (2,000 changes) and 0.16 s for the one undone (20,000 changes), first
+  and last pages alike; 120 reconciliations with `changedSince` 0.17 to
+  0.19 s, 0.01 s without; `lastStatements` of 101 accounts 0.01 s; a
+  daily statement 0.12 to 0.13 s; 258 reconciliation records and one
+  undo in the file. Memory: peaks of 571, 573 and 815 MiB while this
+  ran, 558 to 577 MiB after. The phases 020 measured took about twice
+  020's figures on every run (`reconciling` 0.10 to 0.11 s against
+  0.05 s, the register's page 0.07 s against 0.03 s). 020's commit
+  (689585a), built apart and run the same day, gave the same times: the
+  machine, not the code.
+- **Review:** an independent read found nothing that blocks. It checked
+  that each test's predicates hold only once the record under test has
+  arrived, and the tests' arithmetic. Taken from it:
+  - The three-server test's comment said March's report "says who" set
+    the cheque back. The test never reads who, which is null with the
+    operator key. The comment now says what it checks.
+  - The standing report's "last page" read the last page of lines with
+    the same offset for its changes, past their end. Lines and changes
+    now each have their own offset, and the figures above are from the
+    run after.
+  - `--history` with fewer than 2,000 cleared lines would have voided
+    fewer entries than it said. It is refused now, and the void step
+    checks it has 1,000.
+  - OPERATIONS said the undone report's 20,000 changes were all
+    "reconciled again". It says now that 1,000 are set-backs and 1,000
+    voids.
+  - Two names: `undone_last` is gone, and the daily loop's counter is
+    `index`.
+  No second read was made of these.
+- **Known and left:**
+  - Everything runs on one machine, on loopback, and "apart" is a server
+    stopped (RELEASE).
+  - Who made a set-back is not shown between servers: the shipped binary
+    is driven with the operator key, for which it is null. The GraphQL
+    tests of unit 2 show it with people's keys.
+  - The test with 0.11.0's binary runs only where the binary is given:
+    by hand, and by `release.sh --previous`.
+  - What the memory peaks are due to, and why one run in three was some
+    240 MiB higher, the runs don't say (019 and 020 logged the same).
+- **Departures from the plan:** none.

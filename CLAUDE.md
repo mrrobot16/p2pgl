@@ -20,8 +20,10 @@ HTTP, iroh P2P, config), `security` (signing). Design and audit history live in
   `cargo xtask measure-imports` measures a large import and a large bank
   statement inbox (017 unit 6), with `--pending-rows` Pending's
   suggested matches (018 unit 5), with `--cleared-lines` cleared marks
-  and the register's filter (019 unit 3), and with `--reconcile` after
-  them a statement of those lines (020 unit 3).
+  and the register's filter (019 unit 3), with `--reconcile` after
+  them a statement of those lines (020 unit 3), and with `--history`
+  after that its undo, set-backs and voids, reports, 120 reconciliations
+  and 100 accounts' last statements (022 unit 3).
 - The project's tools are Rust (`xtask/`) and shell — no Python. The git guard
   is `.claude/hooks/guard_git.sh`; its cases are `guard_git_cases.jsonl`, run by
   `test_guard_git.sh` in the gate. In a command, write text that mentions

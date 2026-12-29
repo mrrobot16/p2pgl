@@ -17,7 +17,7 @@ tools:
                    tests that must catch it (run with no arguments for details)
   measure-ledgers  measure a gl-node serving many ledgers (--help for details)
   measure-imports  measure a large import, a large bank statement inbox (017), Pending's suggestions (018),
-                   cleared marks (019) and reconciling (020)
+                   cleared marks (019), reconciling (020) and its undo and history (022)
   names            refuse a defined name that holds an abbreviation (012)
   schema           rewrite the published GraphQL schemas in docs/api from the code";
 

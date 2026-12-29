@@ -349,6 +349,46 @@ extend type Mutation {
   without the sort it would follow a hash map's, which a test catches
   only some of the time.
 
+## Unit 3, as built (2026-12-29)
+- **No product code.** Undos and set-backs are shown between servers on
+  the shipped binary, with a server on 0.11.0 between two on this
+  release, and in the upgrade rehearsal, and measured.
+- **Three servers** (`undos_and_set_backs_are_the_companys_on_every_server`):
+  March finished on A and undone on B; finished again on C. Apart, A
+  undoes it again while B, knowing nothing of that, finishes April with
+  another cheque and sets back one of March's. Together: April stands
+  (the undo named only March), the set-back line is neither reconciled
+  nor ticked, March's other lines keep their ticks, and every server
+  says the beginning is off by -1,025.00 and lists the same three
+  reconciliations; March's report says the same set-back everywhere. A
+  set-back on C shows in April's report everywhere; May, finished on A
+  after it, takes the line again and the beginning is right. April
+  couldn't be finished again on its own date: the set-back leaves it
+  standing, so the next statement is dated after it
+  (`STATEMENT_NOT_AFTER_LAST`), which the test first tried and was
+  refused.
+- **With 0.11.0 between**
+  (`the_previous_release_keeps_undos_and_set_backs_and_passes_them_on`):
+  with C stopped A sets back one of March's cheques, finishes April and
+  undoes it; the server on 0.11.0 comes to hold the set-back and the
+  undo in its file, and C, with only it to hear from, has the cheque set
+  back, April's cheque ticked and no more, and April listed undone. The
+  server, upgraded, reads the same.
+- **The upgrade rehearsal** gains a second ticked cheque; the
+  reconciliation is undone, finished again, and that cheque set back
+  from it. 0.11.0 on those files verifies them and keeps the undo and
+  the set-back in its file, and this release afterwards lists the two
+  reconciliations, the last statement and the report's `SET_BACK` as it
+  left them.
+- **Revert check:** RC-R95, a peer's undo not taken into what a server
+  reads. The set-back between servers is a record of marks, whose peer
+  path RC-R47 and CM-R32 already pin.
+- **Measured** (`--history`, after `--reconcile`): OPERATIONS, *Sizing*.
+  The fold's two reconciliations on each of 20,000 lines, and a report of
+  20,000 changes, answer a page in 0.16 s at most. The times were about
+  twice 020's for the phases 020 measured too, and 020's own commit,
+  built and run the same day, gave the same: the machine, not the code.
+
 ## What the UI session said (2026-12-28)
 1. The shapes fit *History by account*, its report, its summary and the
    *Reconcile* page, with names beside ids (`finishedByName`, each change's
