@@ -44,8 +44,8 @@ pub struct StatementRowInput {
     pub description: Option<String>,
     pub payee: Option<String>,
     /// The bank's own id for the transaction, when the statement has one
-    /// (an OFX `FITID`): a later upload knows the row by it, whatever else
-    /// it says.
+    /// (an OFX `FITID`): a later upload knows the row by it where its
+    /// date, amount and currency are the same, whatever its words (021).
     #[graphql(name = "bankId")]
     pub bank_identifier: Option<String>,
 }
@@ -69,8 +69,9 @@ pub struct StatementUpload {
     /// Those it brought to the inbox.
     pub added: i32,
     /// Those the account's statements had already when they were sent: by
-    /// the bank's id, or with none the same date, amount, currency,
-    /// description and payee, copy for copy. Such a row is this upload's
+    /// the bank's id with the same date, amount and currency, or with no
+    /// id the same date, amount, currency, description and payee, copy for
+    /// copy. Such a row is this upload's
     /// too.
     pub skipped: i32,
     /// Its rows still waiting in the inbox now, not yet booked or ignored:

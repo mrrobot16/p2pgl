@@ -9,6 +9,15 @@ break compatibility.
 
 ### Breaking
 
+- **A statement's row with a `bankId` the account has is skipped only
+  where its date, amount and currency are that row's too** (021).
+  0.11.0 took any row of a known `bankId` for the row it had. A bank
+  whose ids are the day and the row's place in it gives an earlier
+  payment's id to another payment once a day is listed anew, and that
+  payment was skipped and lost. Such a row is now taken as a new row,
+  marked `possibleDuplicate` with the row it met. A client that relied on
+  `bankId` alone to drop a corrected row gets a second row, marked.
+
 - **Four metadata keys are the node's** (018 unit 1): `bank-row`,
   `bank-date`, `bank-description` and `bank-payee`. A client's entry or
   line with one is refused as any node key is, a line typed into the
@@ -24,6 +33,17 @@ break compatibility.
 
 ### Added
 
+- **A statement's row like another upload's row is marked** (021):
+  `possibleDuplicate` now names, for a statement's row, a row of another
+  upload of its account of the same date, amount and currency
+  (`transactionId`, each naming the other), or the entry booked from such
+  a row (`txid`); 0.11.0 compared a row only with rows of the other kind.
+  The same days uploaded as a CSV and as an OFX file are then marked row
+  for row. Rows of one upload alike stay as many payments. A line a bank
+  row was matched to is now compared by the bank's own date for that row,
+  not its entry's, for a bank feed's rows too. No field is added. The statements' file keeps what each row said (`date`, `amount`,
+  `currency`) and the row it met (`met`); 0.11.0 reads the file and drops
+  them. README, *Bank statements*.
 - **Reconciliations between servers, and measured** (020 unit 3): three
   servers of a company agree on a statement finished on one, on two
   statements of one account finished while they were apart, on a mark

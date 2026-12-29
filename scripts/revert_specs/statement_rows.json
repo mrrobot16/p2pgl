@@ -1,0 +1,149 @@
+{
+  "SR-R1-a-row-of-the-banks-id-skipped-whatever-it-says": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "            let the_same = of_the_identifier.find(|record| said(record) == Some(says));",
+    "new": "            let the_same = of_the_identifier.find(|record| said(record).is_some_and(|said| said.2 == says.2));",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_banks_identifier_names_a_row_only_where_it_says_the_same"],
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_like_another_uploads_row_is_marked"]
+    ]
+  },
+  "SR-R2-the-row-it-met-not-remembered": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "        let met = met.map(|record| records[*record].identifier.clone());",
+    "new": "        let met = met.filter(|_| false).map(|record| records[*record].identifier.clone());",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_banks_identifier_names_a_row_only_where_it_says_the_same"]
+    ]
+  },
+  "SR-R3-a-row-taken-before-the-date-was-kept-not-held-against-what-it-says": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "        if let Some(shown) = contents.waiting.get(&record.identifier).or(ignored) {",
+    "new": "        if let Some(shown) = contents.waiting.get(&record.identifier).or(ignored).filter(|_| false) {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_banks_identifier_names_a_row_only_where_it_says_the_same"]
+    ]
+  },
+  "SR-R4-what-a-row-said-not-kept": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "            date: Some(row.date),",
+    "new": "            date: None,",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_banks_identifier_names_a_row_only_where_it_says_the_same"]
+    ]
+  },
+  "SR-R5-rows-of-two-uploads-alike-not-marked": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "                    || (both_statements && another && row.is_apart_from(&other.uploads))",
+    "new": "                    || (both_statements && another && row.is_apart_from(&other.uploads) && row.uploads.is_empty())",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_like_another_uploads_row_is_marked"]
+    ]
+  },
+  "SR-R6-rows-of-one-upload-alike-marked": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "        !self.uploads.iter().any(|upload| uploads.contains(upload))",
+    "new": "        !self.uploads.iter().any(|upload| uploads.contains(upload) && upload.is_empty())",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_like_another_uploads_row_is_marked"]
+    ]
+  },
+  "SR-R7-an-entry-booked-from-another-uploads-row-not-named": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "                    theirs.all(|uploads| uploads.is_none_or(|uploads| row.is_apart_from(uploads)))",
+    "new": "                    theirs.all(|uploads| uploads.is_none_or(|uploads| row.is_apart_from(uploads) && uploads.is_empty()))",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_like_another_uploads_row_is_marked"]
+    ]
+  },
+  "SR-R8-the-row-met-not-named-while-it-waits": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "        let other = other.or_else(|| met.filter(still_waits).map(str::to_owned));",
+    "new": "        let other = other.or_else(|| met.filter(still_waits).filter(|_| false).map(str::to_owned));",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_like_another_uploads_row_is_marked"]
+    ]
+  },
+  "SR-R9-the-row-met-not-named-once-booked": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "        let entry = entry.or_else(its_entry);",
+    "new": "        let entry = entry.or_else(|| its_entry().filter(|_| false));",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_like_another_uploads_row_is_marked"],
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_is_held_against_the_banks_lines_of_the_books"]
+    ]
+  },
+  "SR-R10-a-rows-uploads-never-given-to-the-rule": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                    waiting.uploads.clone_from(&record.uploads);",
+    "new": "                    let _ = &record.uploads;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_like_another_uploads_row_is_marked"]
+    ]
+  },
+  "SR-R11-the-row-a-row-met-never-given-to-the-rule": {
+    "file": "crates/gl-node/src/graphql/bank_inbox.rs",
+    "old": "                    waiting.met.clone_from(&record.met);",
+    "new": "                    let _ = &record.met;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_like_another_uploads_row_is_marked"]
+    ]
+  },
+  "SR-R12-two-of-a-bank-feeds-rows-alike-marked-for-each-other": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "                let both_statements = row.statement && other.statement;",
+    "new": "                let both_statements = row.statement == other.statement;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bank_feeds_rows_are_marked_as_before"]
+    ]
+  },
+  "SR-R13-a-matched-line-compared-by-its-entrys-date": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "            let date = its_row.map_or(transaction.date, |row| row.date);",
+    "new": "            let date = its_row.map_or(transaction.date, |_| transaction.date);",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_is_held_against_the_banks_lines_of_the_books"],
+      ["-p", "gl-node", "--bin", "gl-node", "a_transfer_takes_a_row_from_each_account"]
+    ]
+  },
+  "SR-R14-the-books-read-for-the-days-of-the-pages-rows-alone": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "            read(entry, true);",
+    "new": "            let _ = entry;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_is_held_against_the_banks_lines_of_the_books"]
+    ]
+  },
+  "SR-R15-a-voided-entry-named-for-the-row-a-row-met": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "            if ledger::corrections::is_voided(&entry.transaction) {",
+    "new": "            if ledger::corrections::is_voided(&entry.transaction) && links.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_is_held_against_the_banks_lines_of_the_books"]
+    ]
+  },
+  "SR-R16-a-row-of-which-nothing-is-known-taken-before-the-one-that-says-the-same": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "            the_same.or_else(|| alike.iter().copied().find(unknown))",
+    "new": "            alike.iter().copied().find(unknown).or(the_same)",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_banks_identifier_names_a_row_only_where_it_says_the_same"]
+    ]
+  },
+  "SR-R17-a-row-ignored-not-asked-what-it-said": {
+    "file": "crates/gl-node/src/statement_inbox.rs",
+    "old": "        if let Some(shown) = contents.waiting.get(&record.identifier).or(ignored) {",
+    "new": "        if let Some(shown) = contents.waiting.get(&record.identifier).or(ignored.filter(|_| false)) {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_banks_identifier_names_a_row_only_where_it_says_the_same"]
+    ]
+  },
+  "SR-R18-a-row-marked-with-what-is-alike-and-with-the-row-it-met": {
+    "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
+    "old": "            .filter(|_| entry.is_none() && other.is_none());",
+    "new": "            .filter(|_| entry.is_none() || other.is_none());",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_statements_row_is_held_against_the_banks_lines_of_the_books"]
+    ]
+  }
+}

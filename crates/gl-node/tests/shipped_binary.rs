@@ -3203,6 +3203,16 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         .expect("txid")
         .to_owned();
     assert_eq!(node.cash(), usd("1000"));
+    // 021: a statement's row with the bank's id, taken by the previous
+    // release, whose file keeps the id and not what the row said.
+    let taken = node.mutate(
+        r#"mutation { uploadBankStatement(ledgerAccount: "Assets:Cash", name: "feb.qfx", rows: [
+            { date: "2024-02-10", amount: "-20.00", currency: "USD", description: "CARD",
+              bankId: "202402100" }]) { id added } }"#,
+    );
+    let taken = &taken["data"]["uploadBankStatement"];
+    assert_eq!(taken["added"], 1, "{taken}");
+    let by_the_previous_release = taken["id"].clone();
     assert_eq!(node.stop().code(), Some(0));
     std::fs::create_dir(&backup).expect("backup dir");
     for name in ledger_files {
@@ -3217,6 +3227,50 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         .unwrap_or_else(|log| panic!("upgraded boot: {log}"));
     assert_eq!(node.cash(), usd("1000"), "the upgrade keeps the balance");
     node.assert_verified("after the upgrade");
+    // 021: the bank lists that day anew, a payment more at its head, so the
+    // id the previous release took names another payment. Both rows are
+    // taken: the one with the known id is marked with the row it met, read
+    // from the previous release's file, and the card payment under its
+    // new id with the row alike. Sent again, the file adds nothing.
+    let relisted = r#"mutation { uploadBankStatement(ledgerAccount: "Assets:Cash", name: "feb.qfx",
+        rows: [{ date: "2024-02-10", amount: "-25.00", currency: "USD", description: "SHOP",
+                 bankId: "202402100" },
+               { date: "2024-02-10", amount: "-20.00", currency: "USD", description: "CARD",
+                 bankId: "202402101" }]) { id added skipped } }"#;
+    let first = node.mutate(relisted)["data"]["uploadBankStatement"].clone();
+    assert_eq!((&first["added"], &first["skipped"]), (&json!(2), &json!(0)));
+    let again = node.mutate(relisted)["data"]["uploadBankStatement"].clone();
+    assert_eq!((&again["added"], &again["skipped"]), (&json!(0), &json!(2)));
+    let of_cash = node.graphql(
+        r#"{ bankInbox(ledgerAccount: "Assets:Cash") { transactions { transactionId uploadId
+            description possibleDuplicate { txid transactionId } } } }"#,
+    );
+    let rows = of_cash["data"]["bankInbox"]["transactions"].as_array();
+    let rows = rows.unwrap_or_else(|| panic!("{of_cash}"));
+    assert_eq!(rows.len(), 3, "{of_cash}");
+    let old = |row: &&Value| row["uploadId"] == by_the_previous_release;
+    let old_row = rows.iter().find(old).expect("the previous release's row");
+    let met = json!({ "txid": null, "transactionId": old_row["transactionId"] });
+    for row in rows.iter().filter(|row| !old(row)) {
+        assert_eq!(row["possibleDuplicate"], met, "{of_cash}");
+    }
+    assert!(old_row["possibleDuplicate"]["transactionId"].is_string());
+    // Put away, so that what follows finds the inbox as it was.
+    for row in rows {
+        let ignored = node.mutate(&format!(
+            r#"mutation {{ ignoreBankTransactions(items: [{{ transactionId: {} }}]) {{ ok }} }}"#,
+            row["transactionId"]
+        ));
+        assert_eq!(ignored["data"]["ignoreBankTransactions"][0]["ok"], true);
+    }
+    for upload in [&by_the_previous_release, &first["id"], &again["id"]] {
+        node.mutate(&format!(
+            "mutation {{ removeStatementUpload(id: {upload}) }}"
+        ));
+    }
+    let tidy = node.graphql("{ bankInbox { total } statementUploads { id } }");
+    let empty = json!({ "bankInbox": { "total": 0 }, "statementUploads": [] });
+    assert_eq!(tidy["data"], empty, "{tidy}");
     let after_upgrade = post(&node, "2024-03-01", "After the upgrade", "500")["data"]
         ["appendTransaction"]["txid"]
         .as_str()
@@ -3506,6 +3560,12 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         bank_as_left,
         "the previous release keeps the bank account's balance"
     );
+    // 021: it reads the statements' file this release wrote, whose rows
+    // carry what they said, which it has no use for.
+    let statements = node.graphql("{ bankInbox { total } statementUploads { name } }");
+    let read = json!({ "bankInbox": { "total": 1 },
+        "statementUploads": [{ "name": "april.csv" }] });
+    assert_eq!(statements["data"], read, "{statements}");
     // 019, 020: it started on books with a record of cleared marks and a
     // reconciliation, which it doesn't read, verified them above, and has
     // the ticked entry as it is.
@@ -3535,6 +3595,17 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         as_left,
         "the review list, the statements' rows, the match and the mark after the previous release ran"
     );
+    // 021: the statement sent again over the rows both releases have had in
+    // their file, booked, matched and waiting: every row is known.
+    let again = node.mutate(
+        r#"mutation { uploadBankStatement(ledgerAccount: "Assets:Bank", name: "april.csv", rows: [
+            { date: "2024-04-02", amount: "-900.00", currency: "USD", description: "RENT" },
+            { date: "2024-04-03", amount: "-4.50", currency: "USD", description: "COFFEE" },
+            { date: "2024-04-05", amount: "-60.00", currency: "USD", description: "CHECK 7" }])
+            { added skipped } }"#,
+    );
+    let known = json!({ "added": 0, "skipped": 3 });
+    assert_eq!(again["data"]["uploadBankStatement"], known, "{again}");
     assert_eq!(node.stop().code(), Some(0));
     let archives: Vec<_> = std::fs::read_dir(directory.join("data/ledgers/acme/archives"))
         .expect("the archives")

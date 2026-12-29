@@ -199,4 +199,4 @@
     some 230 MiB lower, the runs don't say (019's log has the same).
   - What units 1 and 2 left, but for what this unit measured.
 - **Departures from the plan:** none.
-- **Commit:**
+- **Commit:** 689585a (on 492c600)

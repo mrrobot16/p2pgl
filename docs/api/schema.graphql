@@ -2077,8 +2077,11 @@ type MutationRoot {
 	Give each call of a statement its `part`, a number of your own: a
 	call sent again under a number the upload has had takes nothing, so
 	a retry after a lost answer is safe. A
-	row another upload of the account has is skipped: by its `bankId`;
-	or, with none, the same date, amount, currency, description and
+	row another upload of the account has is skipped: by its `bankId`,
+	where its date, amount and currency are that row's too (021: a row
+	with a `bankId` the account has under another date or amount is
+	taken as new, and waits with `possibleDuplicate` naming the row it
+	met); or, with none, the same date, amount, currency, description and
 	payee, copy for copy, so two rows alike in one statement are two
 	payments. Kept on the server it is sent to. `NO_SUCH_UPLOAD`,
 	`ACCOUNT_NOT_OPEN`, `BANK_INBOX_FULL`; a row that can't be taken
@@ -2175,12 +2178,16 @@ type PlaidLinkToken {
 What a row waiting in the bank inbox looks like (017 unit 5c): the same
 ledger account, date and amount. It may be the same payment; a person
 decides, and nothing is done to the row. A sure duplicate never reaches
-the inbox.
+the inbox. Since 021 a statement's row is also marked with a row of
+another upload of its account, alike, and with the row whose `bankId`
+it has while it says another date or amount.
 """
 type PossibleDuplicate {
 	"""
 	An entry in the books with a line on the row's ledger account, of
-	its amount, on its date: entered by hand, brought by an import,
+	its amount, on its date (for a line a row was matched to, the
+	bank's own date for that row, `bank-date`, since 021): entered by
+	hand, brought by an import,
 	booked from the other kind of row (a bank feed's for a statement's
 	row, a statement's for a bank feed's), or a transfer booked from
 	the other account's row. Not where that line is the bank's line of
@@ -2188,11 +2195,24 @@ type PossibleDuplicate {
 	payments on the account. An entry booked from a statement's row
 	this server's statements don't have is named (017 unit 6): another
 	server of the company booked it, perhaps from the statement
-	uploaded here too, or this server no longer has the row.
+	uploaded here too, or this server no longer has the row. For a
+	statement's row (021), also an entry booked from, or matched to, a
+	statement's row of another upload: the same payment sent in two
+	files. Rows of one upload alike stay as many payments. And where
+	nothing is alike, entry or row, the entry booked from the row whose
+	`bankId` this row has while it says another date or amount.
 	"""
 	txid: TxId
 	"""
-	Another row waiting, of the other kind, alike: its `transactionId`.
+	Another row waiting, alike: its `transactionId`. Of the other kind
+	(a bank feed's for a statement's row, a statement's for a bank
+	feed's); or, for a statement's row (021), a statement's row too, of
+	another upload of the account; that row is marked too. Rows with an
+	upload in common are never marked as alike. Where nothing is alike,
+	entry or row: the row, still waiting, whose `bankId` this row has
+	while it says another date or amount, which may be of this row's
+	own upload. A
+	row of zero is never marked.
 	"""
 	transactionId: String
 }
@@ -3065,8 +3085,8 @@ input StatementRow {
 	payee: String
 	"""
 	The bank's own id for the transaction, when the statement has one
-	(an OFX `FITID`): a later upload knows the row by it, whatever else
-	it says.
+	(an OFX `FITID`): a later upload knows the row by it where its
+	date, amount and currency are the same, whatever its words (021).
 	"""
 	bankId: String
 }
@@ -3100,8 +3120,9 @@ type StatementUpload {
 	added: Int!
 	"""
 	Those the account's statements had already when they were sent: by
-	the bank's id, or with none the same date, amount, currency,
-	description and payee, copy for copy. Such a row is this upload's
+	the bank's id with the same date, amount and currency, or with no
+	id the same date, amount, currency, description and payee, copy for
+	copy. Such a row is this upload's
 	too.
 	"""
 	skipped: Int!

@@ -114,11 +114,15 @@ pub struct InboxEntry {
 /// What a row waiting in the bank inbox looks like (017 unit 5c): the same
 /// ledger account, date and amount. It may be the same payment; a person
 /// decides, and nothing is done to the row. A sure duplicate never reaches
-/// the inbox.
+/// the inbox. Since 021 a statement's row is also marked with a row of
+/// another upload of its account, alike, and with the row whose `bankId`
+/// it has while it says another date or amount.
 #[derive(SimpleObject, Debug, Clone, PartialEq, Eq)]
 pub struct PossibleDuplicate {
     /// An entry in the books with a line on the row's ledger account, of
-    /// its amount, on its date: entered by hand, brought by an import,
+    /// its amount, on its date (for a line a row was matched to, the
+    /// bank's own date for that row, `bank-date`, since 021): entered by
+    /// hand, brought by an import,
     /// booked from the other kind of row (a bank feed's for a statement's
     /// row, a statement's for a bank feed's), or a transfer booked from
     /// the other account's row. Not where that line is the bank's line of
@@ -126,10 +130,23 @@ pub struct PossibleDuplicate {
     /// payments on the account. An entry booked from a statement's row
     /// this server's statements don't have is named (017 unit 6): another
     /// server of the company booked it, perhaps from the statement
-    /// uploaded here too, or this server no longer has the row.
+    /// uploaded here too, or this server no longer has the row. For a
+    /// statement's row (021), also an entry booked from, or matched to, a
+    /// statement's row of another upload: the same payment sent in two
+    /// files. Rows of one upload alike stay as many payments. And where
+    /// nothing is alike, entry or row, the entry booked from the row whose
+    /// `bankId` this row has while it says another date or amount.
     #[graphql(name = "txid")]
     pub entry_identifier: Option<TransactionIdentifier>,
-    /// Another row waiting, of the other kind, alike: its `transactionId`.
+    /// Another row waiting, alike: its `transactionId`. Of the other kind
+    /// (a bank feed's for a statement's row, a statement's for a bank
+    /// feed's); or, for a statement's row (021), a statement's row too, of
+    /// another upload of the account; that row is marked too. Rows with an
+    /// upload in common are never marked as alike. Where nothing is alike,
+    /// entry or row: the row, still waiting, whose `bankId` this row has
+    /// while it says another date or amount, which may be of this row's
+    /// own upload. A
+    /// row of zero is never marked.
     #[graphql(name = "transactionId")]
     pub transaction_identifier: Option<String>,
 }
@@ -541,7 +558,7 @@ pub(super) async fn bank_inbox(
     let with_matches = matches.exists();
     let with_rows = with_duplicates || with_matches || suggested;
     let mut known: Vec<Waiting> = Vec::new();
-    let mut remembered: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut remembered: HashMap<String, Vec<String>> = HashMap::new();
     let feed = if let Some(plaid) = plaid {
         let mut open = plaid.open_inbox().await.map_err(failed)?;
         super::bank_returns::put_back_into(plaid, ledger(context)?, &mut open.inbox).await;
@@ -622,15 +639,30 @@ pub(super) async fn bank_inbox(
         let on_the_page = listed && account_identifier.is_none();
         if with_duplicates && on_the_page && source != Some(InboxSource::Feed) {
             let rows = open.inbox.contents().statement_rows.iter();
-            remembered = rows.map(|row| row.identifier.clone()).collect();
+            remembered = rows
+                .map(|row| (row.identifier.clone(), row.uploads.clone()))
+                .collect();
         }
+        // Each row as the statements remember it: its uploads, and the row
+        // it met (021).
+        let records = open.inbox.contents().statement_rows.iter();
+        let records: HashMap<&str, &crate::bank_inbox::StatementRowRecord> = records
+            .filter(|_| with_rows)
+            .map(|record| (record.identifier.as_str(), record))
+            .collect();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for row in open.inbox.contents().waiting.values() {
             let Some(of) = row.ledger_account.as_deref() else {
                 continue;
             };
             if with_rows {
-                known.push(waiting_row(row, of, true));
+                let mut waiting = waiting_row(row, of, true);
+                let identifier = &row.transaction_identifier;
+                if let Some(record) = records.get(identifier.as_str()) {
+                    waiting.uploads.clone_from(&record.uploads);
+                    waiting.met.clone_from(&record.met);
+                }
+                known.push(waiting);
             }
             if !listed {
                 continue;
@@ -782,6 +814,8 @@ pub(super) fn waiting_row(
         date: row.date,
         amount: row.amount,
         currency: row.currency.clone(),
+        uploads: Vec::new(),
+        met: None,
     }
 }
 

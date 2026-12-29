@@ -1595,8 +1595,8 @@
   },
   "IM-R117-a-row-marked-for-an-entry-booked-from-its-own-kind": {
     "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
-    "old": "                    if row.statement {\n                        !statement\n                    } else {\n                        !feed\n                    }",
-    "new": "                    let _ = (feed, statement);\n                    true",
+    "old": "                if row.statement {\n                    // Another payment only where the line is a row's here,\n                    // of an upload this row is of too.\n                    let mut theirs = line.statements.iter();\n                    theirs.all(|uploads| uploads.is_none_or(|uploads| row.is_apart_from(uploads)))\n                } else {\n                    !line.feed\n                }",
+    "new": "                let _ = (row.statement, line.feed, &line.statements);\n                true",
     "runs": [
       [
         "-p",
@@ -1623,8 +1623,8 @@
   },
   "IM-R121-rows-of-the-two-kinds-alike-not-marked": {
     "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
-    "old": "            let other = others.find(|other| other.statement != row.statement);",
-    "new": "            let other = others.find(|other| false && other.statement != row.statement);",
+    "old": "                other.statement != row.statement\n                    || (both_statements && another && row.is_apart_from(&other.uploads))",
+    "new": "                false && other.statement != row.statement\n                    || (both_statements && another && row.is_apart_from(&other.uploads))",
     "runs": [
       [
         "-p",
@@ -1637,8 +1637,8 @@
   },
   "IM-R122-two-rows-of-one-kind-marked-for-each-other": {
     "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
-    "old": "            let other = others.find(|other| other.statement != row.statement);",
-    "new": "            let other = others.find(|other| other.identifier != row.identifier);",
+    "old": "                other.statement != row.statement\n                    || (both_statements && another && row.is_apart_from(&other.uploads))",
+    "new": "                let _ = both_statements;\n                another",
     "runs": [
       [
         "-p",
@@ -1665,15 +1665,15 @@
   },
   "IM-R125-a-transfers-other-side-not-marked": {
     "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
-    "old": "                let kinds = (of(place, BANK_LINK_PREFIX), of_a_row_here(place));",
-    "new": "                let kinds = (of(0, BANK_LINK_PREFIX), of_a_row_here(0));",
+    "old": "                feed: of(place, BANK_LINK_PREFIX),",
+    "new": "                feed: of(0, BANK_LINK_PREFIX),",
     "runs": [
       [
         "-p",
         "gl-node",
         "--bin",
         "gl-node",
-        "a_transfers_other_side_is_marked_and_what_differs_is_not"
+        "a_bank_feeds_rows_are_marked_as_before"
       ]
     ]
   },
@@ -1693,8 +1693,8 @@
   },
   "IM-R127-an-entry-of-the-other-kind-not-counted": {
     "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
-    "old": "                    if row.statement {\n                        !statement\n                    } else {\n                        !feed\n                    }",
-    "new": "                    let _ = row.statement;\n                    !statement && !feed",
+    "old": "                if row.statement {\n                    // Another payment only where the line is a row's here,\n                    // of an upload this row is of too.\n                    let mut theirs = line.statements.iter();\n                    theirs.all(|uploads| uploads.is_none_or(|uploads| row.is_apart_from(uploads)))\n                } else {\n                    !line.feed\n                }",
+    "new": "                let _ = row.statement;\n                line.statements.is_empty() && !line.feed",
     "runs": [
       [
         "-p",
@@ -1707,8 +1707,8 @@
   },
   "IM-R128-a-banks-transaction-marked-for-another-of-the-banks": {
     "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
-    "old": "                    if row.statement {\n                        !statement\n                    } else {\n                        !feed\n                    }",
-    "new": "                    let _ = (row.statement, feed, statement);\n                    true",
+    "old": "                if row.statement {\n                    // Another payment only where the line is a row's here,\n                    // of an upload this row is of too.\n                    let mut theirs = line.statements.iter();\n                    theirs.all(|uploads| uploads.is_none_or(|uploads| row.is_apart_from(uploads)))\n                } else {\n                    !line.feed\n                }",
+    "new": "                let _ = (row.statement, line.feed);\n                true",
     "runs": [
       [
         "-p",
@@ -1735,8 +1735,8 @@
   },
   "IM-R130-a-statements-entry-booked-elsewhere-not-what-a-row-looks-like": {
     "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
-    "old": "                    row.is_some_and(|row| remembered.contains(row))",
-    "new": "                    row.is_some()",
+    "old": "                    theirs.all(|uploads| uploads.is_none_or(|uploads| row.is_apart_from(uploads)))",
+    "new": "                    theirs.all(|uploads| uploads.is_some_and(|uploads| row.is_apart_from(uploads)))",
     "runs": [
       [
         "-p",

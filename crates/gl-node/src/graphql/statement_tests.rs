@@ -151,8 +151,9 @@ async fn a_bookkeeper_uploads_a_bank_statement() {
     assert!(body["data"].is_null(), "a read key: {body}");
 
     // The next statement overlaps: of three coffees one is new, and the
-    // bank's id is known whatever the row says. It goes on in a second call.
-    let other_rent = row("2026-03-02", "-901.00", "RENT AGAIN", Some("F1"));
+    // bank's id is known whatever the row's words, where its date and
+    // amount are the same (021). It goes on in a second call.
+    let other_rent = row("2026-03-01", "-900.0", "RENT AGAIN", Some("F1"));
     let second = json!([coffee(), coffee(), coffee(), other_rent]);
     let body = send_as(&node, ana, UPLOAD, sent(&second)).await;
     let upload = &body["data"]["uploadBankStatement"];
@@ -678,10 +679,13 @@ async fn a_row_that_looks_like_an_entry_is_marked() {
 /// entry booked from a statement's row this server never had, on another
 /// server of the company, marks a row here (unit 6).
 ///
-/// Bug-catch: IM-R125 (a transfer's other side not marked), IM-R126 (a row
+/// Bug-catch: IM-R126 (a row
 /// at zero marked), IM-R127 (an entry of the other kind not counted),
 /// IM-R130 (a statement's entry booked on another server not what a row
-/// here looks like).
+/// here looks like). Since 021 a statement's row of another account is of
+/// another upload, so the transfer's other side is marked whichever of
+/// the entry's lines is the bank's: IM-R125 is held by the bank feed's
+/// rows (`possible_duplicates::tests`).
 #[tokio::test]
 async fn a_transfers_other_side_is_marked_and_what_differs_is_not() {
     const BANK: &str = "Assets:Bank";
@@ -773,4 +777,196 @@ async fn a_transfers_other_side_is_marked_and_what_differs_is_not() {
         like(&booked["txid"]),
         "{of_savings}"
     );
+}
+
+/// 021: a statement's row like another upload's row is marked. The same
+/// days are uploaded as a file with no bank ids and then as one with them,
+/// each payment worded differently in each: every row of a payment both
+/// have is marked with its like in the other upload, each way; two rows
+/// alike in one upload are still as many payments, unmarked until another
+/// upload has theirs; a row only one upload has is unmarked. The first file
+/// sent again adds nothing. Once a row is booked, its like in the other
+/// upload is marked with the entry, and the row beside it in its own upload
+/// is not. A row with the bank's id of another row that says another
+/// amount, or another date, is taken as new and marked with the row it met:
+/// that row while it waits, and the entry booked from it afterwards.
+///
+/// Bug-catch: SR-R5 (rows of two uploads alike not marked), SR-R6 (rows of
+/// one upload alike marked), SR-R7 (an entry booked from another upload's
+/// row not named), SR-R8 (the row met not named while it waits), SR-R9 (the
+/// row met not named once booked), SR-R10 (a row's uploads never given to
+/// the rule), SR-R11 (the row a row met never given to the rule).
+#[tokio::test]
+async fn a_statements_row_like_another_uploads_row_is_marked() {
+    const BANK: &str = "Assets:Bank";
+    let node = node(true, None);
+    let open = "mutation($name: String!) { openAccount(name: $name, date: \"2026-01-01\") }";
+    for account in [BANK, "Expenses:Food"] {
+        let body = send_as(&node, OPERATOR, open, json!({ "name": account })).await;
+        assert_eq!(body["data"]["openAccount"], true, "{body}");
+    }
+    let uploaded = async |rows: Value| {
+        let sent = json!({ "account": BANK, "rows": rows });
+        let body = send_as(&node, OPERATOR, UPLOAD, sent).await;
+        let upload = body["data"]["uploadBankStatement"].clone();
+        assert!(upload["id"].is_string(), "{body}");
+        upload
+    };
+    let inbox = "{ bankInbox(first: 50) { transactions { transactionId uploadId description \
+        possibleDuplicate { txid transactionId } } } }";
+    // The rows waiting: each `(id, upload, description, entry, row)`.
+    let waiting = async || {
+        let body = send_as(&node, OPERATOR, inbox, json!({})).await;
+        let rows = body["data"]["bankInbox"]["transactions"]
+            .as_array()
+            .cloned();
+        rows.unwrap_or_else(|| panic!("{body}"))
+    };
+    // The row of `upload` described `description`.
+    let of = |rows: &[Value], upload: &Value, description: &str| {
+        let mut rows = rows.iter();
+        let found =
+            rows.find(|row| row["uploadId"] == upload["id"] && row["description"] == description);
+        found.unwrap_or_else(|| panic!("{description}")).clone()
+    };
+    let unmarked = |row: &Value| row["possibleDuplicate"].is_null();
+
+    // The bank's CSV: no ids, its own wording.
+    let csv = json!([
+        row("2026-03-02", "-900.00", "RENT MARCH 03/02", None),
+        row("2026-03-03", "-4.50", "COFFEE ONE 03/03", None),
+        row("2026-03-03", "-4.50", "COFFEE TWO 03/03", None),
+        row("2026-03-05", "-7.00", "BOOKS", None),
+    ]);
+    let first = uploaded(csv.clone()).await;
+    assert_eq!(first["added"], 4, "{first}");
+    let rows = waiting().await;
+    assert!(rows.iter().all(unmarked), "{rows:?}");
+
+    // Its QFX of the same days: ids, and other words.
+    let qfx = json!([
+        row("2026-03-02", "-900.00", "RENT", Some("202603020")),
+        row("2026-03-03", "-4.50", "COFFEE", Some("202603030")),
+        row("2026-03-03", "-4.5", "COFFEE", Some("202603031")),
+        row("2026-03-09", "-1.00", "FEE", Some("202603090")),
+    ]);
+    let second = uploaded(qfx).await;
+    assert_eq!(second["added"], 4, "{second}");
+    let rows = waiting().await;
+    assert_eq!(rows.len(), 8);
+    let (rent_csv, rent_qfx) = (
+        of(&rows, &first, "RENT MARCH 03/02"),
+        of(&rows, &second, "RENT"),
+    );
+    let named = |row: &Value| row["possibleDuplicate"]["transactionId"].clone();
+    assert_eq!(named(&rent_csv), rent_qfx["transactionId"], "{rows:?}");
+    assert_eq!(named(&rent_qfx), rent_csv["transactionId"], "{rows:?}");
+    assert!(rent_csv["possibleDuplicate"]["txid"].is_null(), "{rows:?}");
+    // Each coffee is marked with one of the other upload's.
+    let coffees = |upload: &Value| -> Vec<Value> {
+        let of_it = rows.iter().filter(|row| row["uploadId"] == upload["id"]);
+        let coffees = of_it.filter(|row| named(row).is_string());
+        let coffees = coffees.filter(|row| {
+            let description = row["description"].as_str().unwrap_or_default();
+            description.starts_with("COFFEE")
+        });
+        coffees.cloned().collect()
+    };
+    let (of_the_csv, of_the_qfx) = (coffees(&first), coffees(&second));
+    assert_eq!((of_the_csv.len(), of_the_qfx.len()), (2, 2), "{rows:?}");
+    let identifiers = |rows: &[Value]| -> Vec<Value> {
+        rows.iter()
+            .map(|row| row["transactionId"].clone())
+            .collect()
+    };
+    for coffee in &of_the_csv {
+        assert!(
+            identifiers(&of_the_qfx).contains(&named(coffee)),
+            "{rows:?}"
+        );
+    }
+    for coffee in &of_the_qfx {
+        assert!(
+            identifiers(&of_the_csv).contains(&named(coffee)),
+            "{rows:?}"
+        );
+    }
+    assert!(unmarked(&of(&rows, &first, "BOOKS")), "{rows:?}");
+    assert!(unmarked(&of(&rows, &second, "FEE")), "{rows:?}");
+
+    // The CSV again: nothing new, and the marks as they were.
+    let again = uploaded(csv).await;
+    assert_eq!(
+        (again["added"].clone(), again["skipped"].clone()),
+        (json!(0), json!(4))
+    );
+    let as_before: Vec<Value> = rows
+        .iter()
+        .map(|row| row["possibleDuplicate"].clone())
+        .collect();
+    let now = waiting().await;
+    let marks: Vec<Value> = now
+        .iter()
+        .map(|row| row["possibleDuplicate"].clone())
+        .collect();
+    assert_eq!(marks, as_before);
+
+    // The CSV's rent and its first coffee booked: the QFX's rent is marked
+    // with the entry; the CSV's other coffee is another payment to it.
+    let classify = "mutation($items: [ClassifyInput!]!) { classifyBankTransactions(items: $items) \
+        { transactionId ok txid } }";
+    let booked = async |row: &Value| {
+        let items = json!({ "items": [
+            { "transactionId": row["transactionId"], "account": "Expenses:Food" } ] });
+        let body = send_as(&node, OPERATOR, classify, items).await;
+        let booked = &body["data"]["classifyBankTransactions"][0];
+        assert_eq!(booked["ok"], true, "{body}");
+        booked["txid"].clone()
+    };
+    let rent_entry = booked(&rent_csv).await;
+    let coffee_entry = booked(&of_the_csv[0]).await;
+    let rows = waiting().await;
+    assert_eq!(rows.len(), 6);
+    let rent_qfx = of(&rows, &second, "RENT");
+    let marked = json!({ "txid": rent_entry, "transactionId": null });
+    assert_eq!(rent_qfx["possibleDuplicate"], marked, "{rows:?}");
+    let other_coffee = &of_the_csv[1]["description"];
+    let other_coffee = of(&rows, &first, other_coffee.as_str().expect("a description"));
+    assert!(
+        other_coffee["possibleDuplicate"]["txid"].is_null(),
+        "{rows:?}"
+    );
+    for coffee in rows.iter().filter(|row| row["description"] == "COFFEE") {
+        assert_eq!(
+            coffee["possibleDuplicate"]["txid"], coffee_entry,
+            "{rows:?}"
+        );
+    }
+
+    // The bank's ids of the fee and of the QFX's rent, on rows that say
+    // another date and another amount: new rows, marked with those they met.
+    let relisted = json!([
+        row("2026-03-10", "-1.00", "FEE", Some("202603090")),
+        row("2026-03-02", "-905.00", "RENT", Some("202603020")),
+        row("2026-03-09", "-1.00", "FEE", Some("202603090")),
+    ]);
+    let third = uploaded(relisted).await;
+    assert_eq!(
+        (third["added"].clone(), third["skipped"].clone()),
+        (json!(2), json!(1))
+    );
+    let rows = waiting().await;
+    let fee = of(&rows, &second, "FEE");
+    let fee_again = of(&rows, &third, "FEE");
+    let met = json!({ "txid": null, "transactionId": fee["transactionId"] });
+    assert_eq!(fee_again["possibleDuplicate"], met, "{rows:?}");
+    let rent_again = of(&rows, &third, "RENT");
+    let met = json!({ "txid": null, "transactionId": rent_qfx["transactionId"] });
+    assert_eq!(rent_again["possibleDuplicate"], met, "{rows:?}");
+    // The fee it met is booked: the mark names its entry.
+    let fee_entry = booked(&fee).await;
+    let rows = waiting().await;
+    let fee_again = of(&rows, &third, "FEE");
+    let met = json!({ "txid": fee_entry, "transactionId": null });
+    assert_eq!(fee_again["possibleDuplicate"], met, "{rows:?}");
 }

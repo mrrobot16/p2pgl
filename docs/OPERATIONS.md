@@ -445,6 +445,22 @@ binary, on one machine (`docs/RELEASE.md`).
 - **Going back to 0.11.0 without the backup, the marks stay in the file**
   unread, and are there again once the server is upgraded. Rehearsed from
   0.11.0's binary with a mark in the books.
+- **Statement uploads know a row by more** (021). The statements' file
+  beside the books (`statement-inbox.json`) keeps each new row's date,
+  amount and currency, and for a row whose `bankId` met another row, that
+  row. A server on 0.11.0 reads the file and drops those keys when it
+  next writes it; nothing else of the file changes. Rows uploaded before
+  the upgrade are read as they are: the account's first upload after it
+  keeps what each said, where the row still waits or is ignored; one
+  booked before that upload is known by its `bankId` alone, as on
+  0.11.0. Going back to 0.11.0 without the backup drops what the rows
+  said; after the next upgrade the rows that still wait are asked again,
+  and those booked meanwhile are known by their `bankId` alone. Expect more rows
+  marked as possible duplicates in Pending where statements of two kinds
+  overlap: that is the same payment sent twice, for a person to ignore.
+  The file grows by about 60 bytes more a row (*Sizing*).
+  Rehearsed from 0.11.0's binary: it reads the file this release wrote,
+  and the same statement sent again afterwards adds nothing.
 - **Reconciliations are records of their own** in the `.bean` too
   (`event "openledger-reconciled"`, dated the statement's date), written
   by `reconcileAccount`: one record for each 1,000 lines of a statement.
@@ -1128,7 +1144,12 @@ statement each answer in 0.2 s or less (014 unit 5, `--edits 1000`).
   of uploads (under 0.1 s each). The books fill first: at 64 MiB they held
   some 160,000 entries booked from statements, in 1.8 GiB of memory, and
   the next booking was refused (`RESOURCE_LIMIT_EXCEEDED`), its row left
-  waiting. The statements' own 64 MiB would be some 330,000 rows.
+  waiting. The statements' own 64 MiB would be some 330,000 rows. Since
+  0.12.0 the file keeps what each row said (021), about 60 bytes more a
+  row: at 25,000 rows it was 6.1 MiB where 0.11.0's was 4.7 MiB, so the
+  64 MiB would be some 260,000 rows. On the same run an upload of 5,000
+  rows took 0.21 s (0.20 s on 0.11.0), a booking call 0.91 s (0.88 s),
+  and a page of Pending with its possible duplicates 0.05 s (0.03 s).
 - **Suggested matches** (018, `cargo xtask measure-imports --entries 0
   --existing 50000 --pending-rows 5000`, one build on one machine, 10
   cores): on books of 50,000 entries with 5,000 rows waiting, each alike a

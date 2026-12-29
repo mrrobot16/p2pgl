@@ -160,8 +160,16 @@ pub(crate) struct Uploading<'a> {
 /// [`InboxContents::uploads`].
 ///
 /// A row the account's statements already have is not taken again: it is
-/// that row, and now this upload's too. With the bank's id for it, any row
-/// of that id is the one. Without, rows alike are as many payments: each row
+/// that row, and now this upload's too. With the bank's id for it, a row of
+/// that id is the one where it says the same date, amount and currency
+/// (021): a bank whose id is a day and a place in that day gives an earlier
+/// payment's id to another payment once the day is listed anew, and that
+/// other payment is a new row, which remembers the row it met
+/// ([`StatementRowRecord::met`]). A row taken before the date was kept has
+/// it kept by the account's next upload, read where the row still waits or
+/// is ignored; one booked before that is taken to agree with any row of its
+/// id, where no other row of the id says the same. Without the bank's id,
+/// rows alike are as many payments: each row
 /// of this upload is the next such row of the account that isn't this
 /// upload's yet, and a new one once there is none. So of three rows alike
 /// for an account that has one, two are new; the same statement again adds
@@ -205,6 +213,21 @@ pub(crate) fn take(
         contents.uploads[place].parts.push(part);
     }
     let upload = contents.uploads[place].identifier.clone();
+    // What a row taken before its date was kept says, kept from now on
+    // (021): read where the row still waits or is ignored. One booked
+    // before this can't be asked any more.
+    for record in &mut contents.statement_rows {
+        if record.ledger_account != uploading.ledger_account || record.date.is_some() {
+            continue;
+        }
+        let ignored = contents.ignored.get(&record.identifier);
+        let ignored = ignored.and_then(|ignored| ignored.transaction.as_ref());
+        if let Some(shown) = contents.waiting.get(&record.identifier).or(ignored) {
+            record.date = Some(shown.date);
+            record.amount = Some(shown.amount);
+            record.currency = Some(shown.currency.clone());
+        }
+    }
     // The account's rows by what each is known by, in the order they came.
     let mut known: HashMap<String, Vec<usize>> = HashMap::new();
     for (record, row) in contents.statement_rows.iter().enumerate() {
@@ -216,9 +239,23 @@ pub(crate) fn take(
         let known_by = row.known_by();
         let alike = known.entry(known_by.clone()).or_default();
         let records = &mut contents.statement_rows;
-        // The bank's id names one transaction, in this upload too.
+        // The bank's id names one transaction, in this upload too, where
+        // the row says what that transaction said.
         let had = if row.bank_identifier.is_some() {
-            alike.first().copied()
+            let said = |record: &usize| {
+                let held = &records[*record];
+                Some((held.date?, held.amount?, held.currency.as_deref()?))
+            };
+            let says = (row.date, row.amount, row.currency.as_str());
+            // The row that says the same; failing that, one booked before
+            // what it said was kept, which is taken to agree. The two can
+            // be one id's after the previous release ran on this file and
+            // dropped what its rows said: the row booked meanwhile stays
+            // unknown, and the one that waits is asked again.
+            let mut of_the_identifier = alike.iter().copied();
+            let the_same = of_the_identifier.find(|record| said(record) == Some(says));
+            let unknown = |record: &usize| said(record).is_none();
+            the_same.or_else(|| alike.iter().copied().find(unknown))
         } else {
             // Of the rows alike that aren't this upload's yet, one booked or
             // ignored before one that waits: the books, or a person, have
@@ -249,12 +286,19 @@ pub(crate) fn take(
         }
         contents.uploads[place].added += 1;
         let identifier = identifiers();
+        // A row of the bank's id that says something else: the one it met.
+        let met = row.bank_identifier.as_ref().and(alike.first());
+        let met = met.map(|record| records[*record].identifier.clone());
         alike.push(records.len());
         records.push(StatementRowRecord {
             identifier: identifier.clone(),
             ledger_account: uploading.ledger_account.to_owned(),
             known_by,
             uploads: vec![upload.clone()],
+            date: Some(row.date),
+            amount: Some(row.amount),
+            currency: Some(row.currency.clone()),
+            met,
         });
         contents.waiting.insert(
             identifier.clone(),
@@ -468,6 +512,174 @@ mod tests {
             upload(&mut contents, BANK, "f", None, sent_again),
             Ok((3, 1))
         );
+    }
+
+    /// 021: the bank's id names a row only where the row says the same
+    /// date, amount and currency. A bank whose id is the day and the row's
+    /// place in it lists a day anew with one payment more: each id then
+    /// names the payment after, and every row of that download is taken,
+    /// each remembering the row it met; the same download again adds
+    /// nothing. In one upload, two rows of one id that say the same are one
+    /// row and two that don't are two. A row whose date was kept is held
+    /// against it after it was booked. A row taken before the date was
+    /// kept, as 0.11.0 wrote it, has it kept by the account's next upload
+    /// while it still waits, and is held against it from then on, booked
+    /// or not; one booked before that upload is taken to agree.
+    ///
+    /// Bug-catch: SR-R1 (a row of the bank's id skipped whatever it says),
+    /// SR-R2 (the row it met not remembered), SR-R3 (a row taken before
+    /// the date was kept not held against what it says where it waits),
+    /// SR-R4 (what a row said not kept), SR-R16 (a row of which nothing is
+    /// known taken before the one that says the same), SR-R17 (a row
+    /// ignored not asked what it said).
+    #[test]
+    fn a_banks_identifier_names_a_row_only_where_it_says_the_same() {
+        const BANK: &str = "Assets:Bank";
+        let numbered = |bank: &str, day: u32, amount: rust_decimal::Decimal, text: &str| {
+            let bank_identifier = Some(bank.to_owned());
+            StatementRow {
+                bank_identifier,
+                ..row(day, amount, text)
+            }
+        };
+        let mut contents = InboxContents::default();
+        let monday = vec![
+            numbered("202603090", 9, dec!(-10), "RENT"),
+            numbered("202603091", 9, dec!(-4.50), "COFFEE"),
+        ];
+        assert_eq!(upload(&mut contents, BANK, "a", None, monday), Ok((2, 0)));
+        // The day listed anew, a payment more at its head.
+        let tuesday = || {
+            vec![
+                numbered("202603090", 9, dec!(-7), "BOOKS"),
+                numbered("202603091", 9, dec!(-10.0), "RENT"),
+                numbered("202603092", 9, dec!(-4.50), "COFFEE"),
+            ]
+        };
+        assert_eq!(
+            upload(&mut contents, BANK, "b", None, tuesday()),
+            Ok((3, 0))
+        );
+        assert_eq!(contents.waiting.len(), 5);
+        let met = |contents: &InboxContents| -> Vec<Option<String>> {
+            let rows = contents.statement_rows.iter();
+            rows.map(|row| row.met.clone()).collect()
+        };
+        let first = Some("a-1".to_owned());
+        let second = Some("a-2".to_owned());
+        assert_eq!(met(&contents), [None, None, first, second, None]);
+        let kept = &contents.statement_rows[2];
+        assert_eq!(kept.amount, Some(dec!(-7)));
+        assert_eq!(kept.currency.as_deref(), Some("USD"));
+        assert_eq!(
+            kept.date.map(|date| date.to_string()),
+            Some("2026-03-09".to_owned())
+        );
+        // The same download again: each id finds the row that says the same.
+        assert_eq!(
+            upload(&mut contents, BANK, "c", None, tuesday()),
+            Ok((0, 3))
+        );
+        assert_eq!(contents.waiting.len(), 5);
+
+        // In one upload; and another currency is another row.
+        let euros = StatementRow {
+            currency: "EUR".to_owned(),
+            ..numbered("X", 1, dec!(-1), "E")
+        };
+        let one = vec![
+            numbered("X", 1, dec!(-1), "A"),
+            numbered("X", 1, dec!(-1.00), "B"),
+            numbered("X", 2, dec!(-1), "C"),
+            numbered("X", 1, dec!(-2), "D"),
+            euros,
+        ];
+        let mut other = InboxContents::default();
+        assert_eq!(upload(&mut other, BANK, "d", None, one), Ok((4, 1)));
+
+        // Booked since: its date was kept, and another amount is new.
+        let mut booked = InboxContents::default();
+        let rent = || vec![numbered("F2", 9, dec!(-1), "A")];
+        assert_eq!(upload(&mut booked, BANK, "e", None, rent()), Ok((1, 0)));
+        booked.waiting.clear();
+        let dearer = vec![numbered("F2", 9, dec!(-2), "B")];
+        assert_eq!(upload(&mut booked, BANK, "f", None, dearer), Ok((1, 0)));
+        assert_eq!(upload(&mut booked, BANK, "g", None, rent()), Ok((0, 1)));
+
+        // As 0.11.0 wrote it: no date kept.
+        let as_before = |contents: &mut InboxContents| {
+            for row in &mut contents.statement_rows {
+                (row.date, row.amount, row.currency) = (None, None, None);
+            }
+        };
+        let mut old = InboxContents::default();
+        assert_eq!(upload(&mut old, BANK, "h", None, rent()), Ok((1, 0)));
+        as_before(&mut old);
+        let text = serde_json::to_string(&old.statement_rows[0]).expect("JSON");
+        assert!(!text.contains("date") && !text.contains("met"), "{text}");
+        let dearer = vec![numbered("F2", 9, dec!(-2), "B")];
+        assert_eq!(upload(&mut old, BANK, "i", None, dearer), Ok((1, 0)));
+        assert_eq!(upload(&mut old, BANK, "j", None, rent()), Ok((0, 1)));
+        let mut old = InboxContents::default();
+        assert_eq!(upload(&mut old, BANK, "k", None, rent()), Ok((1, 0)));
+        as_before(&mut old);
+        old.waiting.clear();
+        let other_day = vec![numbered("F2", 10, dec!(-5), "D")];
+        assert_eq!(upload(&mut old, BANK, "l", None, other_day), Ok((0, 1)));
+
+        // A row of 0.11.0's that still waited at the first upload after it
+        // has its date kept from then on: booked afterwards, it is still
+        // held against it, and a later row is the row that says the same.
+        let mut old = InboxContents::default();
+        let first = vec![numbered("F1", 9, dec!(-10), "RENT")];
+        assert_eq!(upload(&mut old, BANK, "m", None, first), Ok((1, 0)));
+        as_before(&mut old);
+        let books = || vec![numbered("F1", 9, dec!(-7), "BOOKS")];
+        assert_eq!(upload(&mut old, BANK, "n", None, books()), Ok((1, 0)));
+        assert_eq!(old.statement_rows[0].amount, Some(dec!(-10)));
+        old.waiting.remove("m-1");
+        assert_eq!(upload(&mut old, BANK, "o", None, books()), Ok((0, 1)));
+        let of = |record: usize| old.statement_rows[record].uploads.clone();
+        assert_eq!(
+            (of(0), of(1)),
+            (vec!["m".to_owned()], vec!["n".to_owned(), "o".to_owned()])
+        );
+        let coffee = vec![numbered("F1", 9, dec!(-3), "COFFEE")];
+        assert_eq!(upload(&mut old, BANK, "p", None, coffee), Ok((1, 0)));
+
+        // The previous release runs on this file again and drops what the
+        // rows said, the rent booked by then and the books still waiting.
+        // The books sent once more are the row that waits, asked again, not
+        // the rent, of which nothing is known.
+        let mut back = InboxContents::default();
+        let rent = vec![numbered("F1", 9, dec!(-10), "RENT")];
+        assert_eq!(upload(&mut back, BANK, "q", None, rent), Ok((1, 0)));
+        assert_eq!(upload(&mut back, BANK, "r", None, books()), Ok((1, 0)));
+        back.waiting.remove("q-1");
+        as_before(&mut back);
+        assert_eq!(upload(&mut back, BANK, "s", None, books()), Ok((0, 1)));
+        let of = |record: usize| back.statement_rows[record].uploads.clone();
+        assert_eq!(of(0), ["q"]);
+        assert_eq!(of(1), ["r", "s"]);
+        assert_eq!(back.statement_rows[0].date, None);
+
+        // A row ignored says what it said as one that waits does.
+        let mut put_aside = InboxContents::default();
+        let rent = || vec![numbered("F3", 9, dec!(-10), "RENT")];
+        assert_eq!(upload(&mut put_aside, BANK, "t", None, rent()), Ok((1, 0)));
+        as_before(&mut put_aside);
+        let transaction = put_aside.waiting.remove("t-1");
+        let ignored = crate::bank_inbox::IgnoredTransaction {
+            item_identifier: String::new(),
+            at: "2026-04-01T09:00:00Z".to_owned(),
+            by: "u_ana".to_owned(),
+            reason: None,
+            transaction,
+        };
+        put_aside.ignored.insert("t-1".to_owned(), ignored);
+        let dearer = vec![numbered("F3", 9, dec!(-11), "RENT")];
+        assert_eq!(upload(&mut put_aside, BANK, "u", None, dearer), Ok((1, 0)));
+        assert_eq!(upload(&mut put_aside, BANK, "v", None, rent()), Ok((0, 1)));
     }
 
     /// Of two rows alike, a later statement's one row is the one booked,

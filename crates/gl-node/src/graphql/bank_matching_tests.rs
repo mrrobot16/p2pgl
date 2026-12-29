@@ -378,8 +378,10 @@ async fn a_bookkeeper_takes_a_match_off_and_books_the_row_as_new() {
 
 /// 018 unit 3: a transfer between two bank accounts is one entry, and takes
 /// the row each account's bank shows. With one side matched, a row alike on
-/// that account looks like nothing the books lack a row for, and finds no
-/// line; the other side is matched by a call that names the entry as it was
+/// that account, of the statement the matched row came by, looks like
+/// nothing the books lack a row for, and finds no line; of another
+/// statement it is that payment sent again when it is of the bank's day
+/// for the row, and nothing when it is of the entry's own day (021); the other side is matched by a call that names the entry as it was
 /// sent, twice. Both lines are the bank's. Deleted, both rows wait again,
 /// and the delete says where each went; restored, both leave; deleted with
 /// `excludeFromInbox`, both are among the ignored.
@@ -451,9 +453,39 @@ async fn a_transfer_takes_a_row_from_each_account() {
     let made = matched(json!([{ "transactionId": savings_row, "txid": entered }])).await;
     assert_eq!(made[0]["ok"], true, "{made}");
     let one_side = made[0]["txid"].clone();
-    uploaded("Assets:Savings", row("2026-03-09", "500.00", "ALIKE")).await;
+    // Alike by the bank's own date for the row, the 11th, and of the
+    // statement the matched row came by (021).
+    let uploads = "{ statementUploads { id ledgerAccount } }";
+    let body = send_as(&node, OPERATOR, uploads, json!({})).await;
+    let listed = body["data"]["statementUploads"]
+        .as_array()
+        .expect("uploads");
+    let mut of_savings = listed.iter();
+    let of_savings = of_savings.find(|upload| upload["ledgerAccount"] == "Assets:Savings");
+    let of_savings = of_savings.unwrap_or_else(|| panic!("{body}"))["id"].clone();
+    let going_on = "mutation($rows: [StatementRow!]!, $upload: String) { uploadBankStatement(\
+        ledgerAccount: \"Assets:Savings\", name: \"march.csv\", rows: $rows, uploadId: $upload) \
+        { added } }";
+    let sent = json!({ "rows": row("2026-03-11", "500.00", "ALIKE"), "upload": of_savings });
+    let body = send_as(&node, OPERATOR, going_on, sent).await;
+    // The upload's second row.
+    assert_eq!(body["data"]["uploadBankStatement"]["added"], 2, "{body}");
     let alike = of(&waiting().await, "ALIKE");
     assert_eq!(alike["possibleDuplicate"], Value::Null, "{alike}");
+    // By another statement: a row of the entry's own day is no row of its,
+    // and one of the bank's day is the payment sent again.
+    uploaded(
+        "Assets:Savings",
+        row("2026-03-09", "500.00", "ON THE ENTRY'S DAY"),
+    )
+    .await;
+    uploaded("Assets:Savings", row("2026-03-11", "500.00", "SENT AGAIN")).await;
+    let page = waiting().await;
+    let on_its_day = of(&page, "ON THE ENTRY'S DAY");
+    assert_eq!(on_its_day["possibleDuplicate"], Value::Null, "{page}");
+    let sent_again = of(&page, "SENT AGAIN");
+    let marked = json!({ "txid": one_side });
+    assert_eq!(sent_again["possibleDuplicate"], marked, "{page}");
     let no_line = matched(json!([{ "transactionId": alike["transactionId"],
         "txid": one_side }]))
     .await;
@@ -519,7 +551,8 @@ async fn a_transfer_takes_a_row_from_each_account() {
     assert_eq!(entry["postings"], both, "{body}");
     assert_eq!(entry["date"], "2026-03-09", "{body}");
     assert_eq!(entry["links"].as_array().map(Vec::len), Some(2), "{body}");
-    assert_eq!(waiting().await["total"], 1);
+    // ALIKE and the two rows sent after it wait.
+    assert_eq!(waiting().await["total"], 3);
 
     // Deleted: both rows wait again, and the delete says where each went.
     let delete = "mutation($items: [DeleteInput!]!) { deleteTransactions(items: $items) \
@@ -550,7 +583,7 @@ async fn a_transfer_takes_a_row_from_each_account() {
     };
     let (outcome, rows) = deleted(&current, false).await;
     assert_eq!((outcome, rows), (json!("IN_INBOX"), each("IN_INBOX")));
-    assert_eq!(waiting().await["total"], 3);
+    assert_eq!(waiting().await["total"], 5);
 
     // Restored: both leave. Deleted and excluded: both among the ignored.
     let restore = "mutation($txids: [TxId!]!) { restoreTransactions(txids: $txids) \
@@ -558,10 +591,10 @@ async fn a_transfer_takes_a_row_from_each_account() {
     let body = send_as(&node, OPERATOR, restore, json!({ "txids": [current] })).await;
     let restored = body["data"]["restoreTransactions"][0]["currentTxid"].clone();
     assert!(restored.is_string(), "{body}");
-    assert_eq!(waiting().await["total"], 1);
+    assert_eq!(waiting().await["total"], 3);
     let (outcome, rows) = deleted(&restored, true).await;
     assert_eq!((outcome, rows), (json!("EXCLUDED"), each("EXCLUDED")));
-    assert_eq!(waiting().await["total"], 1);
+    assert_eq!(waiting().await["total"], 3);
     let ignored = "{ ignoredBankTransactions { total } }";
     let body = send_as(&node, OPERATOR, ignored, json!({})).await;
     assert_eq!(

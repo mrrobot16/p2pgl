@@ -2249,14 +2249,32 @@ mutation { removeStatementUpload(id: "…") }
   `INVALID_INPUT`, saying which row.
 - **A row the account's statements already have is skipped,** whatever
   became of it since (waiting, booked, ignored), and counted in `skipped`:
-  one with a `bankId` (an OFX `FITID`) that an upload of the account had;
+  one with a `bankId` (an OFX `FITID`) that an upload of the account had
+  under the same date, amount and currency (since 0.12.0, 021);
   or, with no `bankId`, one with the same date, amount, currency,
   description and payee as a row of an earlier upload, copy for copy. Two
   rows alike in one statement are two payments: both are taken into an
   account that had none, one into an account that had one. So statements
-  that overlap can be sent as they come, in as many calls as they take. A
-  row with a `bankId` is known by that alone: the same statement once as
-  OFX and once as CSV is two sets of rows.
+  that overlap can be sent as they come, in as many calls as they take.
+- **A `bankId` names a row only where the date and the amount agree**
+  (021, since 0.12.0). Some banks' ids are the day and the row's place in
+  that day, so a later download that lists a day with one payment more
+  gives an earlier payment's id to another payment. A row whose `bankId`
+  the account has under another date, amount or currency is therefore
+  taken as a new row, and waits with `possibleDuplicate` naming the row
+  it met; 0.11.0 skipped it, and the payment was lost without a word. The
+  same download sent again still adds nothing: each id finds the row that
+  says the same. A row uploaded before 0.12.0 has what it said kept by
+  the account's first upload after the upgrade, if it still waits or is
+  ignored then. One booked before that upload is still known by its id
+  alone: a later row of its id is taken for it, unless another row of the
+  id says the same. The same holds after going back to 0.11.0 without
+  the backup, which drops what the rows said, for the rows booked by
+  then.
+- **The same days as two kinds of file** (a CSV and an OFX) are two sets
+  of rows: the bank words each payment differently in each, and only one
+  has ids. Each row is then marked as a possible duplicate of its like in
+  the other upload (`possibleDuplicate`, below).
 - **In the inbox** a statement's row has `source: FILE`, its `uploadId` and
   its `ledgerAccount`, and no `itemId`, `accountId` or bank's name;
   `bankInbox(ledgerAccount:)` gives an account's rows, and
@@ -2298,10 +2316,27 @@ mutation { removeStatementUpload(id: "…") }
   the same ledger account, date and amount. `txid` is an entry in the
   books (entered by hand, brought by an import, or booked from the other
   kind of row), `transactionId` another row waiting, of the other kind.
+  Since 0.12.0 (021) a statement's row is also marked with a statement's
+  row of another upload of its account, alike in date, amount and
+  currency, each naming the other (`transactionId`), and with the entry
+  booked from, or matched to, such a row (`txid`); rows with an upload in
+  common are never marked as alike. A row names the first row alike, so
+  of three uploads alike the third may name the first while the first
+  names the second. A line a row was matched to is compared by the
+  bank's own date for the row, not its entry's, whatever the entry's
+  date. And a row taken as new because its `bankId` met a row that says
+  another date or amount names that row while it waits, or the entry
+  booked from it (not a voided one), where nothing at all is alike: the
+  two would be two payments. It is the first row the account
+  had under that id, which may be of its own upload; ignored or taken
+  back out, it is named no more. A row of zero is never marked. Nothing a day apart is marked: a recurring charge would be
+  marked against its neighbour. A payment that repeats on one day in two
+  uploads that share no row is marked though it is another payment.
   Null: nothing. Nothing is done to the row: a person looks, and books or
-  ignores it. Not marked: a row alike the bank's line of an entry booked
-  from its own kind, or alike another row of its own kind, which are as
-  many payments on that account (the bank feed gives each transaction
+  ignores it. Not marked: a bank feed's row alike the bank's line of an
+  entry booked from the feed, or alike another of the feed's rows; and a
+  statement's row alike one of an upload it is of too, waiting or booked;
+  which are as many payments on that account (the bank feed gives each transaction
   once, and a statement's sure duplicates were skipped when it was
   uploaded). A transfer is marked: booked from one account's row to the
   other account, it is the payment that account's own row is. So is a row
@@ -2312,7 +2347,9 @@ mutation { removeStatementUpload(id: "…") }
   server that lost its statements' file is shown what it booked before.
   Worked out
   when `bankInbox` is read, in one pass over the books for the page asked
-  for, and only when asked. So a company that imports
+  for, with the entries a row was matched to gone through beside (and
+  one more pass when a row of the page met a row since booked), and only
+  when asked. So a company that imports
   its history and then connects its bank, or starts over keeping its
   banks, is shown the payments it has, not given them twice.
 - **On the server it was sent to:** the rows are kept beside the books
@@ -2512,9 +2549,14 @@ waiting, the entries it could be matched to, and a search finds the others:
   `first` of them (50 unless said, at most 1000) from `offset`. Refused:
   `NOT_IN_INBOX` (no such row waits on this server), `ACCOUNT_NOT_MAPPED`.
   A write key.
-- **`possibleDuplicate` stays what it was.** An entry typed by hand on the
+- **`possibleDuplicate` beside a match.** An entry typed by hand on the
   row's date is both: what the row looks like, and what it may be matched
-  to. An entry whose line has a row already is only the first.
+  to. An entry whose line has a row already is only the first, and since
+  021 that line is held against other rows by the bank's own date for
+  its row (`bank-date`), not by the entry's: a cheque typed on the 9th
+  and matched to a row of the 11th is the payment of the 11th, for a
+  bank feed's rows and a statement's alike, however far apart the two
+  dates are.
 
 **Between servers** (018 unit 5). A match is the company's: every server
 has the matched entry among those from the bank and holds it to their

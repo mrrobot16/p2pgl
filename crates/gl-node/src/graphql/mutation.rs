@@ -905,8 +905,11 @@ impl MutationRoot {
     /// Give each call of a statement its `part`, a number of your own: a
     /// call sent again under a number the upload has had takes nothing, so
     /// a retry after a lost answer is safe. A
-    /// row another upload of the account has is skipped: by its `bankId`;
-    /// or, with none, the same date, amount, currency, description and
+    /// row another upload of the account has is skipped: by its `bankId`,
+    /// where its date, amount and currency are that row's too (021: a row
+    /// with a `bankId` the account has under another date or amount is
+    /// taken as new, and waits with `possibleDuplicate` naming the row it
+    /// met); or, with none, the same date, amount, currency, description and
     /// payee, copy for copy, so two rows alike in one statement are two
     /// payments. Kept on the server it is sent to. `NO_SUCH_UPLOAD`,
     /// `ACCOUNT_NOT_OPEN`, `BANK_INBOX_FULL`; a row that can't be taken

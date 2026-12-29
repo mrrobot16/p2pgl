@@ -677,8 +677,8 @@
   },
   "MB-R47-a-matched-line-that-isnt-first-taken-for-no-banks": {
     "file": "crates/gl-node/src/graphql/possible_duplicates.rs",
-    "old": "                let kinds = (of(place, BANK_LINK_PREFIX), of_a_row_here(place));",
-    "new": "                let kinds = (of(place, BANK_LINK_PREFIX), of_a_row_here(0));",
+    "old": "                statements: of_rows(place),",
+    "new": "                statements: of_rows(0),",
     "runs": [
       [
         "-p",

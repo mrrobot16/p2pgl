@@ -111,6 +111,21 @@ pub(crate) struct StatementRowRecord {
     /// had it was taken back out after it was booked or ignored; it still
     /// counts.
     pub uploads: Vec<String>,
+    /// What the row said (021): its date, its amount and its currency.
+    /// Kept so that a later row with the bank's id for it is held against
+    /// them after the row was booked. Not in a file an older node wrote,
+    /// which reads and drops them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<chrono::NaiveDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<rust_decimal::Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// The row whose bank id this one has while it says another date or
+    /// another amount (021): the possible duplicate it is shown with. Not
+    /// in a file an older node wrote, either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub met: Option<String>,
 }
 
 /// A bank statement a person uploaded for a ledger account (017 unit 5a).
