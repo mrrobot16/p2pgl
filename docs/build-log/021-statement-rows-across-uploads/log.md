@@ -88,4 +88,4 @@
 - **Departures from the plan:** a matched line compared by the bank's
   date; what a row of 0.11.0's said kept at the next upload; the row met
   named only where nothing is alike. Each is in *As built*.
-- **Commit:**
+- **Commit:** 2e7fd80 (on 689585a)

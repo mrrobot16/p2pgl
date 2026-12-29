@@ -15,6 +15,10 @@
 //! amount an edit changes no longer has the name that was marked; edited
 //! back, it has it again.
 //!
+//! A reconciled line (020) is set back (022) by a record that names it in
+//! [`UNRECONCILED`] too, after the reconciliation: it is then neither
+//! reconciled nor marked.
+//!
 //! Of the records that name one line, the latest says whether it is marked
 //! ([`ClearedMarks`]): the one with the highest [`MARK_ORDER`], and of two
 //! with one order, the one that takes the mark off. Every server folds them
@@ -22,7 +26,7 @@
 //! record's envelope or its id is read, which two servers can hold
 //! differently for one record typed into a `.bean`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::corrections::{bank_lines, is_voided};
@@ -48,6 +52,10 @@ pub const CLEARED: &str = "cleared";
 /// On a record of cleared marks: the names of the lines it takes the mark
 /// off, with a space between two.
 pub const UNCLEARED: &str = "uncleared";
+
+/// On a record of cleared marks (022): the names of the reconciled lines it
+/// sets back, with a space between two. Each is in [`UNCLEARED`] too.
+pub const UNRECONCILED: &str = "unreconciled";
 
 /// The most lines one record names.
 pub const MAXIMUM_LINES: usize = 1_000;
@@ -100,18 +108,43 @@ pub fn line_names(entry_identifier: &str, entry: &Transaction) -> Vec<Option<Str
     named.collect()
 }
 
-/// What a record that marks the lines named in `marked` and takes the mark
-/// off those in `unmarked` says of them: its description, and its two keys,
-/// one left out where it would name nothing.
-pub fn body(marked: &[String], unmarked: &[String]) -> (String, Metadata) {
+/// What a record that marks the lines named in `marked`, takes the mark
+/// off those in `unmarked` and sets back the reconciled ones in `set_back`
+/// (022, each in `unmarked` too) says of them: its description, and its
+/// keys, each left out where it would name nothing.
+pub fn body(marked: &[String], unmarked: &[String], set_back: &[String]) -> (String, Metadata) {
     let mut fields = Metadata::new();
-    for (key, names) in [(CLEARED, marked), (UNCLEARED, unmarked)] {
+    let keys = [
+        (CLEARED, marked),
+        (UNCLEARED, unmarked),
+        (UNRECONCILED, set_back),
+    ];
+    for (key, names) in keys {
         if !names.is_empty() {
             fields.insert(key.to_owned(), names.join(" "));
         }
     }
-    let description = format!("{} marked, {} unmarked", marked.len(), unmarked.len());
+    let mut description = format!("{} marked, {} unmarked", marked.len(), unmarked.len());
+    if !set_back.is_empty() {
+        description.push_str(&format!(", {} set back", set_back.len()));
+    }
     (description, fields)
+}
+
+/// The amount a line name ([`line_name`]) says: its number and its
+/// currency. None for a name not written by [`line_name`], or one past the
+/// amount cap (T76): no line the books take is, and capped amounts can't
+/// add up past what a total holds (022).
+pub fn amount_named(name: &str) -> Option<(rust_decimal::Decimal, &str)> {
+    let mut said = name.splitn(5, ':');
+    let (_entry, _alike) = (said.next()?, said.next()?);
+    let number = said.next()?.parse().ok()?;
+    if !crate::validate::amount_within_cap(number) {
+        return None;
+    }
+    let currency = said.next()?;
+    said.next()?;
+    Some((number, currency))
 }
 
 /// What the books say of a line (019, 020), the least first.
@@ -132,11 +165,19 @@ impl LineStatus {
     }
 }
 
-/// The reconciliation a line is reconciled by (020).
-#[derive(Debug, Clone)]
+/// A reconciliation that names a line (020).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ReconciledBy {
     order: u64,
     reconciliation: Arc<str>,
+}
+
+/// What the records say of a reconciled line: every reconciliation naming
+/// it, and the highest order of a record setting it back (022).
+#[derive(Debug, Clone, Default)]
+struct Reconciled {
+    by: BTreeSet<ReconciledBy>,
+    set_back: Option<u64>,
 }
 
 /// A record's [`MARK_ORDER`]: none, as a record typed into the `.bean` has,
@@ -161,9 +202,13 @@ struct Latest {
 #[derive(Debug, Clone, Default)]
 pub struct ClearedMarks {
     latest: HashMap<String, Latest>,
-    /// The lines some reconciliation names (020), each with the latest
-    /// naming it. Kept apart from the marks: neither changes the other.
-    reconciled: HashMap<String, ReconciledBy>,
+    /// The lines some reconciliation names (020), each with every
+    /// reconciliation naming it and its last set-back (022). Kept apart
+    /// from the marks: a mark or an unmark changes none of this.
+    reconciled: HashMap<String, Reconciled>,
+    /// The reconciliations an undo names (022). There is no redo, so once
+    /// here a reconciliation stays.
+    undone: HashSet<Arc<str>>,
 }
 
 impl ClearedMarks {
@@ -194,6 +239,28 @@ impl ClearedMarks {
                 self.latest.insert(name.to_owned(), latest);
             }
         }
+        // 022: a set-back takes the line from every reconciliation naming it
+        // with a lower order; a later one reconciles it again.
+        let Some(names) = event.metadata.get(UNRECONCILED) else {
+            return;
+        };
+        for name in names.split_whitespace().take(MAXIMUM_LINES) {
+            let held = self.reconciled.entry(name.to_owned()).or_default();
+            held.set_back = held.set_back.max(Some(order));
+        }
+    }
+
+    /// Take the undo `event` (022, `crate::reconciliation_record`): every
+    /// reconciliation it names is undone, whatever the order records come
+    /// in. Taking one again changes nothing. Only its first
+    /// [`MAXIMUM_LINES`] ids count: no undo this node writes has more.
+    pub fn take_undo(&mut self, event: &Event) {
+        let Some(undone) = event.metadata.get(crate::reconciliation_record::UNDONE) else {
+            return;
+        };
+        for reconciliation in undone.split_whitespace().take(MAXIMUM_LINES) {
+            self.undone.insert(reconciliation.into());
+        }
     }
 
     /// Whether the latest record naming the line `name` marks it.
@@ -216,13 +283,12 @@ impl ClearedMarks {
     }
 
     /// Take the reconciliation record `event` (020,
-    /// `crate::reconciliation_record`): each line it names is reconciled by
-    /// it, unless a record held with a higher [`MARK_ORDER`] names the line
-    /// too; of two with one order, the one with the lower
-    /// [`RECONCILIATION`] id. Taking one again changes nothing. The order
-    /// is read as a mark's is, and only the record's first
-    /// [`MAXIMUM_LINES`] names count. A mark or an unmark
-    /// ([`Self::take`]) changes none of this.
+    /// `crate::reconciliation_record`): each line it names is held as named
+    /// by it, with its [`MARK_ORDER`], read as a mark's is. Which of the
+    /// reconciliations naming a line the line is reconciled by is
+    /// [`Self::reconciled_by`]'s. Taking one again changes nothing, and only
+    /// the record's first [`MAXIMUM_LINES`] names count. A mark or an
+    /// unmark ([`Self::take`]) changes none of this.
     pub fn take_reconciled(&mut self, event: &Event) {
         let Some(names) = event.metadata.get(RECONCILED) else {
             return;
@@ -231,34 +297,49 @@ impl ClearedMarks {
         let reconciliation = event.metadata.get(RECONCILIATION);
         let reconciliation: Arc<str> = reconciliation.map_or("", String::as_str).into();
         for name in names.split_whitespace().take(MAXIMUM_LINES) {
-            let stands = self.reconciled.get(name).is_some_and(|held| {
-                held.order > order || (held.order == order && held.reconciliation <= reconciliation)
-            });
-            if stands {
-                continue;
-            }
-            let reconciliation = Arc::clone(&reconciliation);
             let by = ReconciledBy {
                 order,
-                reconciliation,
+                reconciliation: Arc::clone(&reconciliation),
             };
-            self.reconciled.insert(name.to_owned(), by);
+            let held = self.reconciled.entry(name.to_owned()).or_default();
+            held.by.insert(by);
         }
     }
 
     /// The id of the reconciliation the line `name` is reconciled by, if it
-    /// is.
+    /// is: of the reconciliations naming it that aren't undone (022) and
+    /// stand after its last set-back (022), the one with the highest
+    /// [`MARK_ORDER`]; of two with one order, the one with the lower
+    /// [`RECONCILIATION`] id (020). The same whatever the order the records
+    /// were taken in.
     pub fn reconciled_by(&self, name: &str) -> Option<&str> {
-        let by = self.reconciled.get(name)?;
-        Some(&by.reconciliation)
+        let held = self.reconciled.get(name)?;
+        let after_set_back = |by: &&ReconciledBy| held.set_back.is_none_or(|back| by.order > back);
+        let standing = held.by.iter().filter(after_set_back);
+        let standing = standing.filter(|by| !self.undone.contains(&by.reconciliation));
+        let latest = standing.max_by(|one, other| {
+            let by_order = one.order.cmp(&other.order);
+            by_order.then_with(|| other.reconciliation.cmp(&one.reconciliation))
+        });
+        latest.map(|by| &*by.reconciliation)
     }
 
-    /// The least order a reconciliation's record must have to say, after
-    /// every record held, that the lines `names` are reconciled by it: one
-    /// past the highest order any reconciliation naming one of them has.
+    /// Whether an undo names the reconciliation `reconciliation` (022).
+    pub fn is_undone(&self, reconciliation: &str) -> bool {
+        self.undone.contains(reconciliation)
+    }
+
+    /// The least order a reconciliation's record, or a set-back's (022),
+    /// must have to say, after every record held, what the lines `names`
+    /// are: one past the highest order any reconciliation or set-back
+    /// naming one of them has, undone ones included.
     pub fn reconciled_order_after<'a>(&self, names: impl Iterator<Item = &'a String>) -> u64 {
         let held = names.filter_map(|name| self.reconciled.get(name));
-        let latest = held.map(|held| held.order).max();
+        let orders = held.flat_map(|held| {
+            let by = held.by.iter().map(|by| by.order);
+            by.chain(held.set_back)
+        });
+        let latest = orders.max();
         latest.map_or(0, |latest| latest.saturating_add(1))
     }
 
@@ -291,7 +372,7 @@ impl ClearedMarks {
                     .as_ref()
                     .filter(|_| is_clearable_account(&posting.account));
                 let status = match known {
-                    Some(name) if self.reconciled.contains_key(name) => LineStatus::Reconciled,
+                    Some(name) if self.reconciled_by(name).is_some() => LineStatus::Reconciled,
                     Some(name) if self.marks(name) => LineStatus::Cleared,
                     _ => LineStatus::NotCleared,
                 };
@@ -475,6 +556,88 @@ mod tests {
         assert_eq!(marks.reconciled_by(&name), Some("november"));
         assert_eq!(marks.reconciled_by(other), None);
         assert_eq!(marks.named(), 0);
+    }
+
+    /// An undo of the reconciliations `undone`.
+    fn undo(undone: &[&str]) -> Event {
+        let mut metadata = Metadata::new();
+        metadata.insert(
+            crate::reconciliation_record::UNDONE.to_owned(),
+            undone.join(" "),
+        );
+        Event {
+            date: NaiveDate::from_ymd_opt(2026, 12, 28).expect("a date"),
+            event_type: crate::reconciliation_record::UNDONE_EVENT_TYPE.to_owned(),
+            description: "an undo".to_owned(),
+            metadata,
+        }
+    }
+
+    /// A record of `order` setting `names` back, and unmarking them.
+    fn set_back(order: u64, names: &[&str]) -> Event {
+        let mut event = record(Some(order), &[], names);
+        event
+            .metadata
+            .insert(UNRECONCILED.to_owned(), names.join(" "));
+        event
+    }
+
+    /// 022 unit 1: undos and set-backs fold to the same lines in every order
+    /// the records can arrive in. A line is reconciled by the reconciliation
+    /// of the highest order naming it that isn't undone and stands after its
+    /// last set-back: the undo of December leaves the line November's, a
+    /// set-back before November takes nothing, and one after November takes
+    /// the other line until January reconciles it again. The order a new
+    /// record needs counts set-backs and undone reconciliations too.
+    ///
+    /// Bug-catch: RC-R61 (an undone reconciliation still the one a line is
+    /// reconciled by), RC-R59 (a set-back that takes a line from a later
+    /// reconciliation too), RC-R63 (the order a new reconciliation needs
+    /// passing a set-back over).
+    #[test]
+    fn an_undo_and_a_set_back_hold_in_every_order_of_arrival() {
+        let name = bank_line_name();
+        let other = "bb22:1:-75:USD:Assets:Bank";
+        let take = |marks: &mut ClearedMarks, event: &Event| match event.event_type.as_str() {
+            CLEARED_EVENT_TYPE => marks.take(event),
+            crate::reconciliation_record::UNDONE_EVENT_TYPE => marks.take_undo(event),
+            _ => marks.take_reconciled(event),
+        };
+        let records = [
+            reconciliation(Some(4), "november", &[name.as_str(), other]),
+            reconciliation(Some(7), "december", &[name.as_str()]),
+            undo(&["december"]),
+            set_back(3, &[name.as_str()]),
+            set_back(5, &[other]),
+            reconciliation(Some(8), "january", &[other]),
+        ];
+        for order in every_order(records.len()) {
+            let mut marks = ClearedMarks::default();
+            for place in &order {
+                take(&mut marks, &records[*place]);
+            }
+            assert_eq!(marks.reconciled_by(&name), Some("november"), "{order:?}");
+            assert_eq!(marks.reconciled_by(other), Some("january"), "{order:?}");
+            assert!(marks.is_undone("december") && !marks.is_undone("november"));
+            assert!(!marks.marks(other), "{order:?}");
+            let names = [name.clone(), other.to_owned()];
+            assert_eq!(marks.reconciled_order_after(names.iter()), 9, "{order:?}");
+        }
+
+        // Without January the other line is set back; the next record of it
+        // follows the set-back, not only November.
+        let mut marks = ClearedMarks::default();
+        records[..5]
+            .iter()
+            .for_each(|event| take(&mut marks, event));
+        assert_eq!(marks.reconciled_by(other), None);
+        let others = [other.to_owned()];
+        assert_eq!(marks.reconciled_order_after(others.iter()), 6);
+        // Undone, November leaves the line with nothing.
+        take(&mut marks, &undo(&["november"]));
+        assert_eq!(marks.reconciled_by(&name), None);
+        let lines = marks.lines(ENTRY, &rent("-900.00"));
+        assert_eq!(lines, [LineStatus::NotCleared, LineStatus::NotCleared]);
     }
 
     /// 020 unit 1: the rule. A line a reconciliation names is reconciled;

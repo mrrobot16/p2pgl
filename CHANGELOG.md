@@ -44,6 +44,23 @@ break compatibility.
   not its entry's, for a bank feed's rows too. No field is added. The statements' file keeps what each row said (`date`, `amount`,
   `currency`) and the row it met (`met`); 0.11.0 reads the file and drops
   them. README, *Bank statements*.
+- **Undoing a reconciliation, and one line set back** (022 unit 1):
+  `undoReconciliation(id, expected)` undoes a reconciliation with every
+  later one of its account in its currency, all in one record or none
+  (`event "openledger-reconciliation-undone"`), as QuickBooks Online
+  does. Their lines are no longer reconciled and keep their ticks, so
+  they read `CLEARED`; the account's last statement is again the one
+  before; there is no redo. `expected` names the reconciliations the
+  person was shown: one more is `UNDO_TAKES_MORE`, with `undoes`. Other
+  refusals: `NO_SUCH_RECONCILIATION`, `ALREADY_UNDONE`, `INVALID_INPUT`.
+  An admin key. `setCleared` unmarking a `RECONCILED` line, which it
+  refused before this release was made, sets it back: neither reconciled
+  nor ticked, in one record of marks that names it in `unreconciled`
+  too; the reconciliation stands. Marking one answers `ok`.
+  `Reconciliation` gains `finishedAt`, `finishedBy`, `finishedByName`,
+  `beginningBalance`, `payments` and `deposits` as finished, `complete`,
+  `undone`, `undoneAt`, `undoneBy` and `undoneByName`. README,
+  *Reconciling an account*.
 - **Reconciliations between servers, and measured** (020 unit 3): three
   servers of a company agree on a statement finished on one, on two
   statements of one account finished while they were apart, on a mark
@@ -77,8 +94,9 @@ break compatibility.
   changes. Refusals: `DIFFERENCE_NOT_ZERO` (with `difference`),
   `STATEMENT_NOT_AFTER_LAST` (with `lastStatementDate`),
   `STATEMENT_IN_THE_FUTURE` (dated after tomorrow), `NO_SUCH_ACCOUNT`, `NOT_A_CLEARABLE_ACCOUNT`, `CURRENCY_NEEDED`,
-  `CURRENCY_NOT_HELD`, `TOO_MANY_LINES`. `setCleared` refuses a
-  reconciled line (`RECONCILED`). An entry with a reconciled line can
+  `CURRENCY_NOT_HELD`, `TOO_MANY_LINES`. `setCleared` marking a
+  reconciled line answers `ok` with nothing written, and unmarking one
+  sets it back (022 unit 1). An entry with a reconciled line can
   still be edited, voided or deleted; the line is then no longer
   reconciled. A server still on 0.11.0 keeps the records and shows no
   status. README, *Reconciling an account*.

@@ -874,9 +874,9 @@ type ClearedLine {
 	entry again); `NO_SUCH_LINE`; `VOIDED`; `NOT_A_CLEARABLE_ACCOUNT`
 	(the line isn't on an `Assets:` or a `Liabilities:` account);
 	`BANK_LINE` (a bank row is on the line, which is cleared for as long
-	as it is); `RECONCILED` (the line is on a statement its account was
-	reconciled to, 020: it can be neither marked nor unmarked);
-	`GIVEN_TWICE` (the call names the line more than once).
+	as it is); `GIVEN_TWICE` (the call names the line more than once).
+	A reconciled line (020) is never refused: marked, it stays
+	`RECONCILED` with nothing written; unmarked, it is set back (022).
 	"""
 	code: String
 	message: String
@@ -2032,8 +2032,11 @@ type MutationRoot {
 	`NOT_CURRENT`, `NO_SUCH_LINE`, `VOIDED`, `NOT_A_CLEARABLE_ACCOUNT`
 	(only `Assets:` and `Liabilities:` lines are marked), `BANK_LINE` (a
 	line a bank row is on is always cleared), `GIVEN_TWICE`. A line
-	already as asked, and marking a bank's line, answer `ok` with
-	nothing written. A write key.
+	already as asked, marking a bank's line, and marking a `RECONCILED`
+	one, answer `ok` with nothing written. Unmarking a `RECONCILED` line
+	sets it back (022): it is no longer reconciled and its mark goes too,
+	so it answers `NOT_CLEARED`, or `CLEARED` when a bank row is on it;
+	its reconciliation stands. A write key.
 	"""
 	setCleared(lines: [ClearedLineInput!]!): [ClearedLine!]!
 	"""
@@ -2061,6 +2064,24 @@ type MutationRoot {
 	other. A write key.
 	"""
 	reconcileAccount(account: String!, currency: String, statementDate: Date!, endingBalance: Decimal!, leaveOut: [StatementLine!]): Reconciliation!
+	"""
+	Undo a reconciliation (022): `id`, and every later reconciliation of
+	its account in its currency that isn't undone, all in one record or
+	none, as QuickBooks Online undoes one. Their lines are no longer
+	reconciled; their marks stay, so they read `CLEARED` and the
+	statement can be finished again. The account's last statement is
+	again the one before. There is no redo. `expected` names the
+	reconciliations the person was shown (up to 1,000): the chosen one
+	and every later one. Answers those it undid, the chosen one first,
+	then from the earliest. Refused, with nothing written:
+	`NO_SUCH_RECONCILIATION`; `ALREADY_UNDONE`; `UNDO_TAKES_MORE` (it
+	would undo one `expected` doesn't name, finished meanwhile perhaps on
+	another server: `undoes` lists every id it would undo);
+	`INVALID_INPUT` (`expected` names one it wouldn't take, unless that
+	one is undone already). A reconciliation finished on another server
+	that this one hadn't heard of stands. An admin key.
+	"""
+	undoReconciliation(id: String!, expected: [String!]!): [Reconciliation!]!
 	"""
 	Ignore transactions waiting in the bank inbox (008), up to 200 a call
 	— a transfer already entered by hand, a duplicate: each leaves the
@@ -2586,7 +2607,8 @@ type QueryRoot {
 }
 
 """
-A reconciliation `reconcileAccount` made.
+A reconciliation (020): what it said when it was finished, and whether
+it was undone (022).
 """
 type Reconciliation {
 	"""
@@ -2603,9 +2625,63 @@ type Reconciliation {
 	"""
 	endingBalance: Amount!
 	"""
-	How many lines it reconciled.
+	How many lines it reconciled: those its records on this server name,
+	all of them when `complete`.
 	"""
 	lines: Int!
+	"""
+	When it was finished, in UTC, by the clock of the server it was
+	finished on. Null: typed into the `.bean` without it.
+	"""
+	finishedAt: String
+	"""
+	The user id of who finished it; null: a node's operator key, or
+	typed into the `.bean` without it.
+	"""
+	finishedBy: String
+	"""
+	Where the statement began when it was finished: its ending balance
+	less what its lines come to.
+	"""
+	beginningBalance: Amount!
+	"""
+	Its lines that lowered the account's balance, in Beancount's sign,
+	as they were when it was finished.
+	"""
+	payments: StatementLines!
+	"""
+	Its other lines, as they were when it was finished.
+	"""
+	deposits: StatementLines!
+	"""
+	False while some of the records of a reconciliation of more than
+	1,000 lines are still on their way to this server: `lines`,
+	`payments` and `deposits` count those held.
+	"""
+	complete: Boolean!
+	"""
+	Undone (022): its lines are no longer reconciled by it, and the
+	account's last statement is the one before it.
+	"""
+	undone: Boolean!
+	"""
+	When it was undone, in UTC, by the clock of the server the undo was
+	made on. Null while it stands.
+	"""
+	undoneAt: String
+	"""
+	The user id of who undid it; null: a node's operator key, or while
+	it stands.
+	"""
+	undoneBy: String
+	"""
+	The name of the person in `finishedBy`, as `Transaction.enteredByName`.
+	"""
+	finishedByName: String
+	"""
+	The name of the person in `undoneBy`, as `Transaction.enteredByName`.
+	"""
+	undoneByName: String
 }
 
 """

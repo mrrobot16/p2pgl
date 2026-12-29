@@ -1,16 +1,16 @@
 {
   "RC-R1-the-last-reconciliation-to-arrive-is-the-one-a-line-is-reconciled-by": {
     "file": "crates/ledger/src/cleared_record.rs",
-    "old": "                held.order > order || (held.order == order && held.reconciliation <= reconciliation)",
-    "new": "                held.order == u64::MAX && reconciliation.is_empty()",
+    "old": "            by_order.then_with(|| other.reconciliation.cmp(&one.reconciliation))",
+    "new": "            by_order.min(std::cmp::Ordering::Equal).max(std::cmp::Ordering::Equal)",
     "runs": [
       ["-p", "ledger", "--lib", "a_reconciliation_holds_in_every_order_of_arrival"]
     ]
   },
   "RC-R2-an-unmark-of-a-higher-order-takes-reconciled-off": {
     "file": "crates/ledger/src/cleared_record.rs",
-    "old": "                    Some(name) if self.reconciled.contains_key(name) => LineStatus::Reconciled,",
-    "new": "                    Some(name) if self.reconciled.contains_key(name) && self.latest.get(name).is_none_or(|latest| latest.cleared) => LineStatus::Reconciled,",
+    "old": "                    Some(name) if self.reconciled_by(name).is_some() => LineStatus::Reconciled,",
+    "new": "                    Some(name) if self.reconciled_by(name).is_some() && self.latest.get(name).is_none_or(|latest| latest.cleared) => LineStatus::Reconciled,",
     "runs": [
       ["-p", "ledger", "--lib", "a_reconciliation_holds_in_every_order_of_arrival"]
     ]
@@ -42,8 +42,8 @@
   },
   "RC-R6-every-name-of-a-reconciliations-record-taken-however-many": {
     "file": "crates/ledger/src/cleared_record.rs",
-    "old": "        for name in names.split_whitespace().take(MAXIMUM_LINES) {",
-    "new": "        for name in names.split_whitespace().take(usize::MAX) {",
+    "old": "        let reconciliation: Arc<str> = reconciliation.map_or(\"\", String::as_str).into();\n        for name in names.split_whitespace().take(MAXIMUM_LINES) {",
+    "new": "        let reconciliation: Arc<str> = reconciliation.map_or(\"\", String::as_str).into();\n        for name in names.split_whitespace().take(usize::MAX) {",
     "runs": [
       ["-p", "ledger", "--lib", "a_line_is_reconciled_by_the_one_rule"]
     ]
@@ -72,10 +72,10 @@
       ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_reconciles_december_and_then_january"]
     ]
   },
-  "RC-R10-setcleared-marks-and-unmarks-a-reconciled-line": {
+  "RC-R10-marking-a-reconciled-line-sets-it-back": {
     "file": "crates/gl-node/src/graphql/cleared.rs",
-    "old": "    if now == LineStatus::Reconciled {",
-    "new": "    if now == LineStatus::Reconciled && name.is_none() {",
+    "old": "        if asked.cleared {\n            return Decided::AsAsked(now);\n        }",
+    "new": "        if asked.cleared && name.is_none() {\n            return Decided::AsAsked(now);\n        }",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_reconciles_december_and_then_january"]
     ]
@@ -375,6 +375,212 @@
     "new": "                // All other directive types: insert directly.\n                match self.dag.insert(directive.clone(), false)? {\n                    InsertResult::Inserted { content_identifier } => {\n                        let _ = &self.read_model;",
     "runs": [
       ["-p", "gl-node", "--test", "shipped_binary", "reconciliations_are_the_companys_on_every_server"]
+    ]
+  },
+  "RC-R48-an-undos-record-not-taken-into-which-lines-are-reconciled": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                self.cleared.take_undo(event);\n                self.statements.take_undo(event);",
+    "new": "                self.statements.take_undo(event);",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "an_admin_undoes_november_with_december_and_november_is_finished_again"]
+    ]
+  },
+  "RC-R49-an-undone-statement-still-an-accounts-last": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "        held.filter(|held| !self.undone.contains_key(&held.statement.reconciliation))",
+    "new": "        held.filter(|held| !held.statement.reconciliation.is_empty() || self.undone.is_empty())",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "an_admin_undoes_november_with_december_and_november_is_finished_again"],
+      ["-p", "ledger", "--lib", "an_undone_statement_is_passed_over_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R50-an-undo-that-takes-the-chosen-reconciliation-alone": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "        let mut takes = vec![chosen];\n        takes.extend(later);",
+    "new": "        let mut takes = vec![chosen];\n        takes.extend(later.into_iter().take(0));",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "an_admin_undoes_november_with_december_and_november_is_finished_again"],
+      ["-p", "ledger", "--lib", "an_undone_statement_is_passed_over_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R51-an-undo-that-takes-one-more-than-it-was-told": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if undone.iter().any(|taken| !shown.contains(taken)) {",
+    "new": "    if undone.iter().any(|taken| !shown.contains(taken)) && shown.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "an_admin_undoes_november_with_december_and_november_is_finished_again"]
+    ]
+  },
+  "RC-R52-a-write-key-undoes": {
+    "file": "crates/gl-node/src/access_control.rs",
+    "old": "    \"undoReconciliation\",\n",
+    "new": "",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "an_admin_undoes_november_with_december_and_november_is_finished_again"]
+    ]
+  },
+  "RC-R53-payments-and-deposits-as-finished-told-apart-by-the-wrong-sign": {
+    "file": "crates/ledger/src/read_model.rs",
+    "old": "                &mut payments\n            } else {\n                &mut deposits",
+    "new": "                &mut deposits\n            } else {\n                &mut payments",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "an_admin_undoes_november_with_december_and_november_is_finished_again"]
+    ]
+  },
+  "RC-R54-an-undo-that-doesnt-say-who-made-it": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    fields.insert(ledger::reconciliation_record::BY.to_owned(), by);",
+    "new": "    let _ = by;",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "an_admin_undoes_november_with_december_and_november_is_finished_again"]
+    ]
+  },
+  "RC-R55-an-undo-of-one-already-undone-written-again": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if statements.undone(&identifier).is_some() {",
+    "new": "    if statements.undone(&identifier).is_some() && identifier.is_empty() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "an_admin_undoes_november_with_december_and_november_is_finished_again"]
+    ]
+  },
+  "RC-R56-unmarking-a-reconciled-line-leaves-it-reconciled": {
+    "file": "crates/gl-node/src/graphql/cleared.rs",
+    "old": "        if let Some(name) = name {\n            return Decided::SetBack(name, then);",
+    "new": "        if let Some(name) = name.clone().filter(|_| false) {\n            return Decided::SetBack(name, then);",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_sets_one_reconciled_line_back"]
+    ]
+  },
+  "RC-R57-a-set-back-that-leaves-the-tick": {
+    "edits": [
+      {
+        "file": "crates/gl-node/src/graphql/cleared.rs",
+        "old": "                unmarked.push(name.clone());\n                set_back.push(name);",
+        "new": "                set_back.push(name);"
+      },
+      {
+        "file": "crates/ledger/src/service/authoring.rs",
+        "old": "        if set_back.iter().any(|name| !unmarked_names.contains(name)) {",
+        "new": "        if set_back.iter().any(|name| !unmarked_names.contains(name)) && set_back.is_empty() {"
+      }
+    ],
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_sets_one_reconciled_line_back"]
+    ]
+  },
+  "RC-R58-a-set-backs-order-not-past-the-reconciliations": {
+    "file": "crates/ledger/src/service/authoring.rs",
+    "old": "        let after = after.max(held.reconciled_order_after(set_back.iter()));",
+    "new": "        let after = after.max(held.reconciled_order_after(set_back.iter()).min(0));",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_set_back_follows_a_reconciliation_typed_past_the_clock"]
+    ]
+  },
+  "RC-R59-a-line-set-back-never-reconciled-again": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "        let after_set_back = |by: &&ReconciledBy| held.set_back.is_none_or(|back| by.order > back);",
+    "new": "        let after_set_back = |_: &&ReconciledBy| held.set_back.is_none();",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_sets_one_reconciled_line_back"],
+      ["-p", "ledger", "--lib", "an_undo_and_a_set_back_hold_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R60-a-set-back-of-a-banks-line-answering-not-cleared": {
+    "file": "crates/gl-node/src/graphql/cleared.rs",
+    "old": "        let then = if banked {\n            LineStatus::Cleared",
+    "new": "        let then = if banked {\n            LineStatus::NotCleared",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_sets_one_reconciled_line_back"]
+    ]
+  },
+  "RC-R61-an-undone-reconciliation-still-the-one-a-line-is-reconciled-by": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "        let standing = standing.filter(|by| !self.undone.contains(&by.reconciliation));",
+    "new": "        let standing = standing.filter(|by| !by.reconciliation.is_empty() || self.undone.is_empty());",
+    "runs": [
+      ["-p", "ledger", "--lib", "an_undo_and_a_set_back_hold_in_every_order_of_arrival"],
+      ["-p", "gl-node", "--bin", "gl-node", "an_admin_undoes_november_with_december_and_november_is_finished_again"]
+    ]
+  },
+  "RC-R63-the-order-a-new-reconciliation-needs-passing-a-set-back-over": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "            by.chain(held.set_back)",
+    "new": "            by.chain(held.set_back.filter(|_| false))",
+    "runs": [
+      ["-p", "ledger", "--lib", "an_undo_and_a_set_back_hold_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R65-the-undo-taken-last-says-who-undid": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "            if undo < *held {",
+    "new": "            if undo != *held {",
+    "runs": [
+      ["-p", "ledger", "--lib", "an_undone_statement_is_passed_over_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R66-an-undo-that-takes-the-later-ones-in-the-order-they-arrived": {
+    "edits": [
+      {
+        "file": "crates/ledger/src/reconciliation_record.rs",
+        "old": "            if one.is_after(other) {\n                std::cmp::Ordering::Greater",
+        "new": "            if one.is_after(other) {\n                std::cmp::Ordering::Equal"
+      },
+      {
+        "file": "crates/ledger/src/reconciliation_record.rs",
+        "old": "            } else if other.is_after(one) {\n                std::cmp::Ordering::Less",
+        "new": "            } else if other.is_after(one) {\n                std::cmp::Ordering::Equal"
+      }
+    ],
+    "runs": [
+      ["-p", "ledger", "--lib", "an_undone_statement_is_passed_over_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R67-a-second-record-of-one-part-left-unread": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "        held.parts_held.insert(part);\n        let names",
+    "new": "        if !held.parts_held.insert(part) {\n            return;\n        }\n        let names",
+    "runs": [
+      ["-p", "ledger", "--lib", "records_typed_alike_read_alike_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R68-of-two-statements-alike-but-for-who-finished-them-the-one-taken-first": {
+    "file": "crates/ledger/src/reconciliation_record.rs",
+    "old": "        (this, &self.by, &self.at) < (that, &other.by, &other.at)",
+    "new": "        false",
+    "runs": [
+      ["-p", "ledger", "--lib", "records_typed_alike_read_alike_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R69-a-line-named-past-the-amount-cap-added-up": {
+    "file": "crates/ledger/src/cleared_record.rs",
+    "old": "    if !crate::validate::amount_within_cap(number) {\n        return None;\n    }\n    let currency = said.next()?;",
+    "new": "    let currency = said.next()?;",
+    "runs": [
+      ["-p", "ledger", "--lib", "records_typed_alike_read_alike_in_every_order_of_arrival"]
+    ]
+  },
+  "RC-R70-an-expected-id-undone-meanwhile-refused": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "!taken.contains(named) && statements.undone(named).is_none()",
+    "new": "!taken.contains(named)",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "an_admin_undoes_november_with_december_and_november_is_finished_again"]
+    ]
+  },
+  "RC-R71-an-expected-id-an-undo-would-never-take-passed-over": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    if let Some(stray) = stray {",
+    "new": "    if let Some(stray) = stray.filter(|_| false) {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "an_admin_undoes_november_with_december_and_november_is_finished_again"]
+    ]
+  },
+  "RC-R72-the-operator-key-shown-as-a-user": {
+    "file": "crates/gl-node/src/graphql/reconciliation.rs",
+    "old": "    by.filter(|by| by.as_str() != \"operator\").cloned()",
+    "new": "    by.cloned()",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_sets_one_reconciled_line_back"]
     ]
   }
 }

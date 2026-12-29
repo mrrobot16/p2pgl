@@ -8,14 +8,17 @@
 //! a statement takes is the books' one rule
 //! (`ledger::read_model::ReadModel::statement_lines`), and which lines are
 //! reconciled is too (`ledger::cleared_record::ClearedMarks::named_lines`).
+//! `undoReconciliation` (022) undoes one with every later one of its
+//! account, in a record of its own too.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use async_graphql::{Context, ErrorExtensions, InputObject, Result, SimpleObject};
+use async_graphql::{ComplexObject, Context, ErrorExtensions, InputObject, Result, SimpleObject};
 use ledger::cleared_record::{is_clearable_account, MARKED_AT, MAXIMUM_LINES};
 use ledger::model::Metadata;
-use ledger::reconciliation_record::MAXIMUM_STATEMENT_LINES;
+use ledger::read_model::ReadModel;
+use ledger::reconciliation_record::{Held, MAXIMUM_STATEMENT_LINES, UNDONE_EVENT_TYPE};
 use ledger::service::LedgerService;
 use security::signing::{SignableMessage, SignatureProvider};
 
@@ -24,9 +27,10 @@ use super::mutation::{gossip_after_unlock, service_error_to_graphql};
 use super::plaid::{ledger, refused};
 use super::query::out_of_range_error;
 use super::scalars::{DateScalar, DecimalScalar, TransactionIdentifier};
-use super::types::Amount;
+use super::types::{name_of, Amount};
 use crate::ledger_commit::{
-    acquire_write_permit, commit_pending, prepare_or_recover, room_for_changes,
+    acquire_write_permit, commit_pending, prepare_or_recover, refuse_if_local_write_cannot_fit,
+    room_for_changes, LocalWrite,
 };
 
 /// One line of the books: an entry's current version and which of its lines.
@@ -41,8 +45,10 @@ pub struct StatementLineInput {
     pub line: usize,
 }
 
-/// A reconciliation `reconcileAccount` made.
+/// A reconciliation (020): what it said when it was finished, and whether
+/// it was undone (022).
 #[derive(SimpleObject, Debug, Clone)]
+#[graphql(complex)]
 pub struct Reconciliation {
     /// The reconciliation's id.
     #[graphql(name = "id")]
@@ -52,8 +58,92 @@ pub struct Reconciliation {
     pub statement_date: DateScalar,
     /// The statement's ending balance.
     pub ending_balance: Amount,
-    /// How many lines it reconciled.
+    /// How many lines it reconciled: those its records on this server name,
+    /// all of them when `complete`.
     pub lines: usize,
+    /// When it was finished, in UTC, by the clock of the server it was
+    /// finished on. Null: typed into the `.bean` without it.
+    pub finished_at: Option<String>,
+    /// The user id of who finished it; null: a node's operator key, or
+    /// typed into the `.bean` without it.
+    pub finished_by: Option<String>,
+    /// Where the statement began when it was finished: its ending balance
+    /// less what its lines come to.
+    pub beginning_balance: Amount,
+    /// Its lines that lowered the account's balance, in Beancount's sign,
+    /// as they were when it was finished.
+    pub payments: StatementLinesTotal,
+    /// Its other lines, as they were when it was finished.
+    pub deposits: StatementLinesTotal,
+    /// False while some of the records of a reconciliation of more than
+    /// 1,000 lines are still on their way to this server: `lines`,
+    /// `payments` and `deposits` count those held.
+    pub complete: bool,
+    /// Undone (022): its lines are no longer reconciled by it, and the
+    /// account's last statement is the one before it.
+    pub undone: bool,
+    /// When it was undone, in UTC, by the clock of the server the undo was
+    /// made on. Null while it stands.
+    pub undone_at: Option<String>,
+    /// The user id of who undid it; null: a node's operator key, or while
+    /// it stands.
+    pub undone_by: Option<String>,
+}
+
+#[ComplexObject]
+impl Reconciliation {
+    /// The name of the person in `finishedBy`, as `Transaction.enteredByName`.
+    async fn finished_by_name(&self, context: &Context<'_>) -> Option<String> {
+        name_of(context, self.finished_by.as_ref()?).await
+    }
+
+    /// The name of the person in `undoneBy`, as `Transaction.enteredByName`.
+    async fn undone_by_name(&self, context: &Context<'_>) -> Option<String> {
+        name_of(context, self.undone_by.as_ref()?).await
+    }
+}
+
+/// The user id a record's `by` says: none for a node's operator key.
+fn user_of(by: Option<&String>) -> Option<String> {
+    by.filter(|by| by.as_str() != "operator").cloned()
+}
+
+/// The reconciliation `held`, as the API says it: `field` names the call in
+/// an error.
+pub(super) fn reconciliation_of(
+    read_model: &ReadModel,
+    held: &Held,
+    field: &'static str,
+) -> Result<Reconciliation> {
+    let statement = &held.statement;
+    let finished = read_model.as_finished(held);
+    let finished = finished.map_err(|error| out_of_range_error(field, error))?;
+    let currency = &statement.ending_balance.currency;
+    let amount = |number: rust_decimal::Decimal| Amount {
+        number: DecimalScalar(number),
+        currency: currency.clone(),
+    };
+    let total = |lines: ledger::read_model::LinesTotal| StatementLinesTotal {
+        count: lines.count,
+        total: amount(lines.total),
+    };
+    let undo = read_model.statements().undone(&statement.reconciliation);
+    Ok(Reconciliation {
+        identifier: statement.reconciliation.clone(),
+        account: statement.account.clone(),
+        statement_date: DateScalar(statement.date),
+        ending_balance: amount(statement.ending_balance.number),
+        lines: held.names.len(),
+        finished_at: statement.at.clone(),
+        finished_by: user_of(statement.by.as_ref()),
+        beginning_balance: amount(finished.beginning_balance),
+        payments: total(finished.payments),
+        deposits: total(finished.deposits),
+        complete: held.is_complete(),
+        undone: undo.is_some(),
+        undone_at: undo.and_then(|undo| undo.at.clone()),
+        undone_by: undo.and_then(|undo| user_of(undo.by.as_ref())),
+    })
 }
 
 /// Some of an account's lines on a statement: how many, and what they come
@@ -354,14 +444,145 @@ pub(super) async fn reconcile_account(
     for record in records {
         gossip_after_unlock(context, record).await;
     }
-    Ok(Reconciliation {
-        identifier,
-        account,
-        statement_date,
-        ending_balance: Amount {
-            number: DecimalScalar(ending_balance.number),
-            currency: ending_balance.currency,
+    let service = ledger.read().await;
+    let read_model = service.read_model();
+    let held = read_model.statements().held(&identifier);
+    let held =
+        held.ok_or_else(|| refused("INTERNAL", "the reconciliation isn't held".to_owned()))?;
+    reconciliation_of(read_model, held, "reconcileAccount")
+}
+
+/// `undoReconciliation` (022): the reconciliation `identifier` undone, with
+/// every later one of its account in its currency, in one record; or the
+/// whole call refused and nothing written. `expected` names what the person
+/// was shown: an undo that would take one more is refused.
+pub(super) async fn undo_reconciliation(
+    context: &Context<'_>,
+    identifier: String,
+    expected: Vec<String>,
+) -> Result<Vec<Reconciliation>> {
+    if expected.len() > MAXIMUM_LINES {
+        let message = format!(
+            "at most {MAXIMUM_LINES} reconciliations expected a call; this one has {}",
+            expected.len()
+        );
+        return Err(refused("INVALID_INPUT", message));
+    }
+    let ledger = ledger(context)?;
+    let by = caller_name(context)?;
+    let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
+
+    let permit = acquire_write_permit(ledger).await;
+    let mut service = ledger.write().await;
+    let statements = service.read_model().statements();
+    let Some(chosen) = statements.held(&identifier) else {
+        let message = format!("these books have no reconciliation {identifier}");
+        return Err(refused("NO_SUCH_RECONCILIATION", message));
+    };
+    if statements.undone(&identifier).is_some() {
+        let message = format!("the reconciliation {identifier} is undone already");
+        return Err(refused("ALREADY_UNDONE", message));
+    }
+    let account = chosen.statement.account.clone();
+    let currency = chosen.statement.ending_balance.currency.clone();
+    let takes = statements.undo_takes(&identifier);
+    let undone: Vec<String> = takes
+        .iter()
+        .map(|held| held.statement.reconciliation.clone())
+        .collect();
+    let shown: HashSet<&String> = expected.iter().collect();
+    if undone.iter().any(|taken| !shown.contains(taken)) {
+        let message = format!(
+            "undoing {identifier} undoes {} reconciliations of {account} in {currency}, and the \
+             call expected {}: read the account's reconciliations again",
+            undone.len(),
+            expected.len()
+        );
+        let listed = undone.iter().cloned().map(async_graphql::Value::String);
+        let listed = async_graphql::Value::List(listed.collect());
+        return Err(refused("UNDO_TAKES_MORE", message)
+            .extend_with(|_, extension| extension.set("undoes", listed.clone())));
+    }
+    // An id the person was shown that someone undid meanwhile is passed
+    // over; one this undo would never take is a mistake.
+    let taken: HashSet<&String> = undone.iter().collect();
+    let stray = expected
+        .iter()
+        .find(|named| !taken.contains(named) && statements.undone(named).is_none());
+    if let Some(stray) = stray {
+        let message = format!(
+            "{stray} isn't among the reconciliations undoing {identifier} takes: it and every \
+             later reconciliation of {account} in {currency}"
+        );
+        return Err(refused("INVALID_INPUT", message));
+    }
+
+    let date = chrono::Utc::now().date_naive();
+    let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut fields = Metadata::new();
+    fields.insert(ledger::reconciliation_record::BY.to_owned(), by);
+    fields.insert(MARKED_AT.to_owned(), at);
+    fields.insert(
+        ledger::access_record::ACCESS_RECORD_NONCE.to_owned(),
+        crate::access_list::new_record_nonce(),
+    );
+    // T77 / L-71: see `append_transaction`.
+    let (description, mut sized) =
+        ledger::reconciliation_record::undo_body(&account, &currency, &undone);
+    sized.extend(fields.clone());
+    refuse_if_local_write_cannot_fit(
+        &service,
+        LocalWrite::Event {
+            date,
+            event_type: UNDONE_EVENT_TYPE,
+            description: &description,
+            fields: &sized,
         },
-        lines,
-    })
+        None,
+        signer.as_deref(),
+    )
+    .map_err(service_error_to_graphql)?;
+    let content_identifier = service
+        .record_undo_staged(
+            date,
+            &account,
+            &currency,
+            &undone,
+            fields,
+            |content_identifier, parents, lamport| {
+                signer.as_ref().and_then(|provider| {
+                    provider.sign(&SignableMessage {
+                        content_identifier,
+                        is_transaction: false,
+                        parents,
+                        lamport,
+                    })
+                })
+            },
+        )
+        .map_err(service_error_to_graphql)?;
+    // M-39: see `append_transaction`.
+    let (service, pending, permit) = prepare_or_recover(ledger, service, false, permit)
+        .await
+        .map_err(service_error_to_graphql)?;
+    let written = service.get_directive(&content_identifier).cloned();
+    drop(service);
+    commit_pending(ledger, pending, permit)
+        .await
+        .map_err(service_error_to_graphql)?;
+    tracing::info!(
+        account,
+        currency,
+        undone = undone.len(),
+        "reconciliations undone"
+    );
+    // L-18: gossip after the lock is dropped, as every mutation does.
+    gossip_after_unlock(context, written).await;
+    let service = ledger.read().await;
+    let read_model = service.read_model();
+    let undone = undone
+        .iter()
+        .filter_map(|taken| read_model.statements().held(taken));
+    let undone = undone.map(|held| reconciliation_of(read_model, held, "undoReconciliation"));
+    undone.collect()
 }

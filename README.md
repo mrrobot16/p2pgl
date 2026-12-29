@@ -2644,10 +2644,10 @@ mutation {
   `NO_SUCH_TRANSACTION`; `NOT_CURRENT` (an older version, a deleted entry
   or a reversal: read the entry again); `NO_SUCH_LINE`; `VOIDED`;
   `NOT_A_CLEARABLE_ACCOUNT` (the line isn't on an `Assets:` or a
-  `Liabilities:` account); `BANK_LINE`; `RECONCILED` (the line is on a
-  statement its account was reconciled to: it is neither marked nor
-  unmarked); `GIVEN_TWICE` (the call names the line more than once). A
-  line already as asked, and marking a bank's line, answer `ok`.
+  `Liabilities:` account); `BANK_LINE`; `GIVEN_TWICE` (the call names the
+  line more than once). A line already as asked, marking a bank's line,
+  and marking a `RECONCILED` one, answer `ok` with nothing written.
+  Unmarking a `RECONCILED` line sets it back (*Reconciling an account*).
 - **Between servers,** the records add up to the same marks whatever
   order they arrive in: marks made on different lines while servers were
   apart all stand; of a mark and an unmark of one line, the later wins;
@@ -2683,9 +2683,13 @@ mutation {
     statementDate: "2026-12-31"
     endingBalance: "4210.55"
     leaveOut: [{ txid: "…", line: 1 }]
-  ) { id account statementDate endingBalance { number currency } lines }
+  ) { id account statementDate endingBalance { number currency } lines
+        finishedAt finishedBy finishedByName beginningBalance { number }
+        payments { count total { number } } deposits { count total { number } }
+        complete undone undoneAt undoneBy undoneByName }
 }
 { registerPage(account: "Assets:Bank:Checking", cleared: [RECONCILED]) { total } }
+mutation { undoReconciliation(id: "…", expected: ["…", "…"]) { id undone undoneByName } }
 ```
 
 ```graphql
@@ -2760,7 +2764,44 @@ mutation {
   `Posting.cleared` and `RegisterRow.cleared` are given, and a value of
   the register's `cleared` filter: `[RECONCILED]` lists them,
   `[NOT_CLEARED, CLEARED]` what is still to reconcile. `setCleared`
-  refuses a reconciled line, to mark it and to unmark it (`RECONCILED`).
+  marking a reconciled line answers `ok` with nothing written.
+- **What a reconciliation says** (022), in `reconcileAccount`'s answer and
+  `undoReconciliation`'s: who finished it and when (`finishedBy` is null
+  for the operator key); `beginningBalance`, `payments` and `deposits` as
+  they were when it was finished, worked out from the lines its records
+  name, each of which holds its amount; `complete`, false while some parts
+  of a large one are still on their way to this server (the counts are
+  then of the parts held); and whether it is undone, by whom and when.
+- **One line set back** (022): unmarking a `RECONCILED` line with
+  `setCleared` takes both the reconciled status and its tick off, as
+  clicking the `R` blank in QuickBooks Online's register does. The line
+  answers `NOT_CLEARED`, or `CLEARED` when a bank row is on it, which is
+  cleared for as long as it is. Its reconciliation stands, so the next
+  statement begins less the line's amount (`beginningBalanceOff`). Ticked
+  again, the line goes on the next statement. It is one record of marks
+  with a third key, `unreconciled`, beside `uncleared`, its order past the
+  reconciliation's. A write key.
+- **Undoing a reconciliation** (022): `undoReconciliation(id, expected)`
+  undoes it and every later reconciliation of its account in its currency
+  that isn't undone, all in one record or none, as QuickBooks Online does.
+  Their lines are no longer reconciled and keep their ticks, so they read
+  `CLEARED` and the statement can be finished again at once; the
+  account's last statement is again the one before. There is no redo.
+  `expected` names what the person was shown, the chosen one and every
+  later one: an undo that would take one more, finished meanwhile perhaps
+  on another server, is refused (`UNDO_TAKES_MORE`, with `undoes` listing
+  every id it would take); one already undone by someone else is passed
+  over. It answers the reconciliations it undid, the chosen one first.
+  The record is `event "openledger-reconciliation-undone"`, dated the day,
+  naming the account, the currency and the ids (`undone`). Refused, with
+  nothing written: `NO_SUCH_RECONCILIATION`, `ALREADY_UNDONE`,
+  `UNDO_TAKES_MORE`, `INVALID_INPUT` (`expected` names one it wouldn't
+  take, or more than 1,000; to undo one with 1,000 or more standing after
+  it, undo a later one first). An admin key: a write key is refused before
+  anything runs, and `me { allowedFields }` lists it for admins only. An
+  undo names reconciliations by id, so one finished on a server that
+  hadn't heard of the undo stands when the servers meet, and the
+  account's beginning balance is then off (`beginningBalanceOff`).
 - **An entry with a reconciled line can still be changed.** gl-node takes
   the edit, the void or the delete; a client that wants to warn first
   reads the row's status. A line is known by what it is, as a mark's is:
@@ -2794,7 +2835,8 @@ mutation {
 - **Between servers,** the records add up to the same reconciled lines
   whatever order they arrive in. A mark or an unmark never takes
   `RECONCILED` off, so one made on a server that hadn't heard of the
-  reconciliation changes nothing that shows. Of two reconciliations of
+  reconciliation changes nothing that shows; only a set-back does, which
+  `setCleared` writes for a line it sees reconciled. Of two reconciliations of
   one account made while servers were apart, both stand, and a line both
   name is reconciled once. When the two don't take the same lines, the
   account's reconciled lines may then come to neither statement's ending
@@ -2816,12 +2858,12 @@ mutation {
   date far ahead keeps `reconcileAccount` from finishing any statement of
   that account and currency before it (`STATEMENT_NOT_AFTER_LAST`), and
   taking the line out of one server's file doesn't take the record back
-  from the others; undoing a reconciliation comes with the next piece of
-  work.
+  from the others; an admin undoes it (`undoReconciliation`).
 - **Starting over** leaves the reconciliations in the archive with their
   entries, and a `.bean` import brings none.
-- **Not yet:** the list of an account's reconciliations, undoing one,
-  setting one line back, and what changed since.
+- **Not yet:** the list of an account's reconciliations, one
+  reconciliation's report and what changed since, and every account's
+  last statement in one call (022 unit 2).
 
 #### Importing transactions
 

@@ -508,7 +508,7 @@ async fn a_call_marks_a_thousand_lines_in_one_record() {
         (spaced, Vec::new()),
     ] {
         let refused =
-            service.record_cleared_event_staged(date, &marked, &unmarked, fields(), unsigned);
+            service.record_cleared_event_staged(date, &marked, &unmarked, &[], fields(), unsigned);
         assert!(refused.is_err(), "{} and {}", marked.len(), unmarked.len());
     }
     assert_eq!(service.dag().length(), held);
@@ -556,7 +556,8 @@ async fn a_record_typed_into_the_file_is_taken() {
     let nonce = ledger::access_record::ACCESS_RECORD_NONCE.to_owned();
     let fields = ledger::model::Metadata::from([(nonce, crate::access_list::new_record_nonce())]);
     let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 25).expect("a date");
-    let written = booted.record_cleared_event_staged(date, &[], &[name], fields, |_, _, _| None);
+    let written =
+        booted.record_cleared_event_staged(date, &[], &[name], &[], fields, |_, _, _| None);
     assert!(written.is_ok(), "{written:?}");
     assert_eq!(are_cleared(booted.read_model(), cheque), [false, false]);
 }

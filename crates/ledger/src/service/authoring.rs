@@ -891,8 +891,9 @@ impl LedgerService {
     /// Record cleared marks (`crate::cleared_record`) into **memory only**,
     /// as [`Self::record_label_event_staged`] records a label (019): one
     /// record that marks the lines named in `marked` and takes the mark off
-    /// those in `unmarked`, each a [`crate::cleared_record::line_name`].
-    /// `fields` say who made it and when, with a fresh
+    /// those in `unmarked`, each a [`crate::cleared_record::line_name`],
+    /// and sets back the reconciled lines in `set_back` (022), each in
+    /// `unmarked` too. `fields` say who made it and when, with a fresh
     /// [`crate::access_record::ACCESS_RECORD_NONCE`]; its place among the
     /// other records of marks is stamped here, from the clock an edit's
     /// order is from. Which lines may be marked, and whether the caller may,
@@ -902,10 +903,17 @@ impl LedgerService {
         date: NaiveDate,
         marked: &[String],
         unmarked: &[String],
+        set_back: &[String],
         mut fields: Metadata,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
         use crate::cleared_record::{CLEARED_EVENT_TYPE, MARK_ORDER, MAXIMUM_LINES};
+        let unmarked_names: std::collections::HashSet<&String> = unmarked.iter().collect();
+        if set_back.iter().any(|name| !unmarked_names.contains(name)) {
+            return Err(ServiceError::InvalidInput {
+                message: "a line set back is unmarked in the same record".to_owned(),
+            });
+        }
         let lines = marked.len() + unmarked.len();
         let spaced = marked.iter().chain(unmarked);
         let spaced = spaced.filter(|name| name.is_empty() || name.contains(char::is_whitespace));
@@ -919,8 +927,10 @@ impl LedgerService {
         // After every record held that names one of these lines, so that
         // this one says: a record typed into the `.bean` can have an order
         // the clock hasn't reached.
-        let after = self.read_model.cleared_marks();
-        let after = after.order_after(marked.iter().chain(unmarked));
+        let held = self.read_model.cleared_marks();
+        let after = held.order_after(marked.iter().chain(unmarked));
+        // 022: a set-back stands after every reconciliation naming its lines.
+        let after = after.max(held.reconciled_order_after(set_back.iter()));
         let order = self.next_stamp()?.max(after);
         if order > crate::cleared_record::MAXIMUM_ORDER {
             return Err(ServiceError::InvalidInput {
@@ -930,7 +940,7 @@ impl LedgerService {
             });
         }
         fields.insert(MARK_ORDER.to_owned(), order.to_string());
-        let (description, named) = crate::cleared_record::body(marked, unmarked);
+        let (description, named) = crate::cleared_record::body(marked, unmarked, set_back);
         fields.extend(named);
         self.record_node_event_staged(
             date,
@@ -1049,6 +1059,50 @@ impl LedgerService {
             }
         }
         Ok(written)
+    }
+
+    /// Record an undo (`crate::reconciliation_record`, 022) into **memory
+    /// only**: the reconciliations `undone` of `account` in `currency`, the
+    /// one chosen first, undone in one record dated `date`. `fields` say
+    /// who made it and when, with a fresh
+    /// [`crate::access_record::ACCESS_RECORD_NONCE`]. Which reconciliations
+    /// an undo takes, and whether the caller may, is decided before this is
+    /// called.
+    pub fn record_undo_staged(
+        &mut self,
+        date: NaiveDate,
+        account: &str,
+        currency: &str,
+        undone: &[String],
+        mut fields: Metadata,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Result<String, ServiceError> {
+        use crate::cleared_record::MAXIMUM_LINES;
+        use crate::reconciliation_record::{undo_body, UNDONE_EVENT_TYPE};
+        let spaced = |text: &str| text.is_empty() || text.contains(char::is_whitespace);
+        if undone.is_empty()
+            || undone.len() > MAXIMUM_LINES
+            || undone.iter().any(|identifier| spaced(identifier))
+            || spaced(account)
+            || crate::parse::validate_currency(currency).is_err()
+        {
+            return Err(ServiceError::InvalidInput {
+                message: format!(
+                    "an undo names 1 to {MAXIMUM_LINES} reconciliations of an account in a currency written as one, none with a space in its id; this one, of {account}, names {}",
+                    undone.len()
+                ),
+            });
+        }
+        let (description, said) = undo_body(account, currency, undone);
+        fields.extend(said);
+        self.record_node_event_staged(
+            date,
+            UNDONE_EVENT_TYPE,
+            &description,
+            fields,
+            sign,
+            "undo of a reconciliation",
+        )
     }
 
     /// An `event` of `event_type` this node writes for its own records

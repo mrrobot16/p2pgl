@@ -287,6 +287,15 @@ pub struct LinesTotal {
     pub total: Decimal,
 }
 
+/// What a reconciliation said when it was finished (022,
+/// [`ReadModel::as_finished`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsFinished {
+    pub beginning_balance: Decimal,
+    pub payments: LinesTotal,
+    pub deposits: LinesTotal,
+}
+
 /// Where an account stands in one currency against the bank's statements,
 /// and what a statement of a date takes (020,
 /// [`ReadModel::statement_lines`]).
@@ -1376,9 +1385,60 @@ impl ReadModel {
         self.cleared.lines(entry_identifier, entry)
     }
 
-    /// The last statement `account` was reconciled to in `currency` (020).
+    /// The last statement `account` was reconciled to in `currency` (020):
+    /// undone ones passed over (022).
     pub fn last_statement(&self, account: &str, currency: &str) -> Option<&Statement> {
         self.statements.last(account, currency)
+    }
+
+    /// Every reconciliation held, with the undos (022).
+    pub fn statements(&self) -> &crate::reconciliation_record::Statements {
+        &self.statements
+    }
+
+    /// What the reconciliation `held` said when it was finished (022), from
+    /// the lines its records name, each of which holds its amount: the
+    /// lines lowering the account's balance and the others, and the
+    /// beginning balance, its ending balance less what they come to. Lines
+    /// named in another currency count for nothing. Each total has at least
+    /// the ending balance's decimals.
+    pub fn as_finished(
+        &self,
+        held: &crate::reconciliation_record::Held,
+    ) -> Result<AsFinished, OutOfRange> {
+        let ending = &held.statement.ending_balance;
+        let (mut payments, mut deposits) = ((0, ExactSum::default()), (0, ExactSum::default()));
+        let amounts = held.names.iter();
+        let amounts = amounts.filter_map(|name| crate::cleared_record::amount_named(name));
+        let amounts = amounts.filter(|(_, currency)| *currency == ending.currency);
+        for (number, _) in amounts {
+            let (count, total) = if number.is_sign_negative() && !number.is_zero() {
+                &mut payments
+            } else {
+                &mut deposits
+            };
+            *count += 1;
+            total.add(number);
+        }
+        let mut lines = payments.1.clone();
+        lines.merge(&deposits.1);
+        let beginning = ExactAmount::from_decimal(ending.number).plus(lines.exact().negated());
+        // A name writes its amount without trailing zeros (`-900`): a total
+        // is written with at least the decimals the ending balance has, as
+        // the lines' own amounts would give it.
+        let scale = ending.number.scale();
+        let total = |(count, total): (usize, ExactSum)| -> Result<LinesTotal, OutOfRange> {
+            let mut total = total.exact().reported()?.value;
+            if total.scale() < scale {
+                total.rescale(scale);
+            }
+            Ok(LinesTotal { count, total })
+        };
+        Ok(AsFinished {
+            beginning_balance: beginning.reported()?.value,
+            payments: total(payments)?,
+            deposits: total(deposits)?,
+        })
     }
 
     /// The currencies `account` has lines in, in the books as they are now:
@@ -1749,6 +1809,10 @@ impl ReadModel {
             if crate::reconciliation_record::is_reconciliation_record(directive) {
                 self.cleared.take_reconciled(event);
                 self.statements.take(event);
+            }
+            if crate::reconciliation_record::is_undo_record(directive) {
+                self.cleared.take_undo(event);
+                self.statements.take_undo(event);
             }
         }
         if let Directive::Transaction(transaction) = directive {

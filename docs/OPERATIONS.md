@@ -472,7 +472,10 @@ binary, on one machine (`docs/RELEASE.md`).
   two servers on this release. No entry and
   no balance differs, and no `balance` line is written. Upgrade every
   server before people reconcile: on a server still on 0.11.0 the lines
-  read as before and nothing says the account was reconciled.
+  read as before and nothing says the account was reconciled. An undo
+  (`event "openledger-reconciliation-undone"`) and a line set back (a
+  record of marks with an `unreconciled` key) are kept and passed on the
+  same way (022; rehearsed with 0.11.0's binary in its unit 3).
 
 ### To 0.11.0, the release with starting over (from 0.10.0)
 

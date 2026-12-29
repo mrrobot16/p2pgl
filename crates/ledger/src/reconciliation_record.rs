@@ -15,18 +15,24 @@
 //! lines; a reconciliation of more is written as parts ([`parts`]), one
 //! record each, with one [`RECONCILIATION`] id.
 //!
+//! A reconciliation is undone (022) by a record of type
+//! [`UNDONE_EVENT_TYPE`] that names its id in [`UNDONE`]:
+//! `2026-12-28 event "openledger-reconciliation-undone" "Assets:Bank USD, 2
+//! reconciliations"`. There is no redo, so an undo stands whatever the order
+//! records arrive in.
+//!
 //! Which lines are reconciled is the fold's
-//! ([`crate::cleared_record::ClearedMarks::take_reconciled`]). This module
-//! holds the record's words and an account's last statement
-//! ([`Statements`]).
+//! ([`crate::cleared_record::ClearedMarks::reconciled_by`]). This module
+//! holds the records' words and every reconciliation held, with each
+//! account's last statement ([`Statements`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr;
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
-use crate::cleared_record::{order_of, MAXIMUM_LINES};
+use crate::cleared_record::{order_of, MARKED_AT, MAXIMUM_LINES};
 use crate::model::{Amount, Directive, Event, Metadata};
 
 /// The `event` type of a reconciliation's record:
@@ -53,8 +59,44 @@ pub const ENDING_BALANCE: &str = "ending-balance";
 /// a space between two.
 pub const RECONCILED: &str = "reconciled";
 
+/// The `event` type of an undo (022):
+/// `YYYY-MM-DD event "openledger-reconciliation-undone" "…"`, dated the day
+/// it was made.
+pub const UNDONE_EVENT_TYPE: &str = "openledger-reconciliation-undone";
+
+/// On an undo (022): the ids of the reconciliations it undoes, the one
+/// chosen first, with a space between two.
+pub const UNDONE: &str = "undone";
+
+/// On an undo (022): the currency of the statements it undoes.
+pub const CURRENCY: &str = "currency";
+
+/// On a reconciliation's record and an undo's: who made it, as `setCleared`
+/// writes it (a user id, or `operator`).
+pub const BY: &str = "by";
+
 /// The most lines one reconciliation takes, over all its parts.
 pub const MAXIMUM_STATEMENT_LINES: usize = 20_000;
+
+/// Whether `directive` is an undo (022).
+pub fn is_undo_record(directive: &Directive) -> bool {
+    matches!(directive, Directive::Event(event) if event.event_type == UNDONE_EVENT_TYPE)
+}
+
+/// What an undo of the reconciliations `undone` of `account` in `currency`
+/// says: its description and its keys.
+pub fn undo_body(account: &str, currency: &str, undone: &[String]) -> (String, Metadata) {
+    let counted = match undone.len() {
+        1 => "1 reconciliation".to_owned(),
+        count => format!("{count} reconciliations"),
+    };
+    let description = format!("{account} {currency}, {counted}");
+    let mut fields = Metadata::new();
+    fields.insert(ACCOUNT.to_owned(), account.to_owned());
+    fields.insert(CURRENCY.to_owned(), currency.to_owned());
+    fields.insert(UNDONE.to_owned(), undone.join(" "));
+    (description, fields)
+}
 
 /// Whether `directive` is a reconciliation's record.
 pub fn is_reconciliation_record(directive: &Directive) -> bool {
@@ -102,6 +144,11 @@ pub struct Statement {
     pub ending_balance: Amount,
     /// The record's [`MARK_ORDER`], read as a mark's is.
     pub order: u64,
+    /// Who finished it ([`BY`]): none in a record typed without it (022).
+    pub by: Option<String>,
+    /// When, in UTC, by the clock of the server it was made on: none in a
+    /// record typed without it (022).
+    pub at: Option<String>,
 }
 
 impl Statement {
@@ -127,13 +174,25 @@ impl Statement {
             date: event.date,
             ending_balance: Amount { number, currency },
             order: order_of(event),
+            by: event.metadata.get(BY).cloned(),
+            at: event.metadata.get(MARKED_AT).cloned(),
         })
+    }
+
+    /// Whether `other` is this statement as another part of its
+    /// reconciliation says it: alike in everything, the balance written
+    /// alike too.
+    fn is_same(&self, other: &Self) -> bool {
+        let scale = |statement: &Self| statement.ending_balance.number.scale();
+        self == other && scale(self) == scale(other)
     }
 
     /// Whether this statement is an account's last rather than `other`: the
     /// later date; of two of one date the higher order; then the lower id,
-    /// the higher balance and the balance written with more decimals, so
-    /// that every server says the same of two records typed alike.
+    /// the higher balance and the balance written with more decimals; then,
+    /// of two typed alike but for what else they say (022), the lower
+    /// account, currency, who and when: so that every server says the same
+    /// of any two.
     fn is_after(&self, other: &Self) -> bool {
         let rank = |statement: &Self| (statement.date, statement.order);
         if rank(self) != rank(other) {
@@ -146,37 +205,205 @@ impl Statement {
             let number = statement.ending_balance.number;
             (number, number.scale())
         };
-        written(self) > written(other)
+        if written(self) != written(other) {
+            return written(self) > written(other);
+        }
+        let this = (&self.account, &self.ending_balance.currency);
+        let that = (&other.account, &other.ending_balance.currency);
+        (this, &self.by, &self.at) < (that, &other.by, &other.at)
     }
 }
 
-/// The last statement of each account, in each currency, that the
-/// reconciliations held say. The same whatever the order the records were
-/// taken in.
+/// A reconciliation held (022): its statement, the lines its records name,
+/// and which of its parts are held.
+#[derive(Debug, Clone)]
+pub struct Held {
+    pub statement: Statement,
+    /// The lines named by every record of it held, each once, in order. Two
+    /// records claiming one part (typed into the `.bean`) both count, as
+    /// they do for the lines' marks, whichever arrives first.
+    pub names: BTreeSet<String>,
+    /// The parts held, counted from 1.
+    parts_held: BTreeSet<usize>,
+    /// How many parts the reconciliation has, as its records say.
+    parts: usize,
+}
+
+impl Held {
+    /// Whether every part of the reconciliation is held.
+    pub fn is_complete(&self) -> bool {
+        (1..=self.parts).all(|part| self.parts_held.contains(&part))
+    }
+}
+
+/// An undo of a reconciliation (022): who made it and when, as the undo
+/// says.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Undone {
+    pub at: Option<String>,
+    pub by: Option<String>,
+    /// The undo's own [`crate::access_record::ACCESS_RECORD_NONCE`].
+    record: Option<String>,
+}
+
+/// Which part of its reconciliation a record is ([`PART`], `2 of 5`): one of
+/// one when it doesn't say, or says it in another way.
+fn part_of(event: &Event) -> (usize, usize) {
+    let said = event.metadata.get(PART).and_then(|part| {
+        let (part, parts) = part.split_once(" of ")?;
+        let (part, parts) = (part.parse::<usize>().ok()?, parts.parse::<usize>().ok()?);
+        let within = (1..=parts).contains(&part);
+        let within = within && parts <= self::parts(MAXIMUM_STATEMENT_LINES);
+        within.then_some((part, parts))
+    });
+    said.unwrap_or((1, 1))
+}
+
+/// Every reconciliation the records held say (022), with the undos, and the
+/// last statement of each account in each currency (020). The same whatever
+/// the order the records were taken in.
 #[derive(Debug, Clone, Default)]
 pub struct Statements {
-    last: HashMap<(String, String), Statement>,
+    held: Vec<Held>,
+    /// Where in `held` each reconciliation id is: one place, unless records
+    /// typed into the `.bean` give one id to two statements.
+    by_identifier: HashMap<String, Vec<usize>>,
+    /// Where in `held` each account's reconciliations in each currency are.
+    by_account: HashMap<(String, String), Vec<usize>>,
+    /// The undone reconciliations, each with the earliest undo naming it.
+    undone: HashMap<String, Undone>,
 }
 
 impl Statements {
-    /// Take the record `event`. Taking one again, or another part of its
-    /// reconciliation, changes nothing.
+    /// Take the reconciliation's record `event`. Taking one again changes
+    /// nothing.
     pub fn take(&mut self, event: &Event) {
         let Some(statement) = Statement::of(event) else {
             return;
         };
-        let currency = statement.ending_balance.currency.clone();
-        let place = (statement.account.clone(), currency);
-        let held = self.last.get(&place);
-        if held.is_none_or(|held| statement.is_after(held)) {
-            self.last.insert(place, statement);
+        let (part, parts) = part_of(event);
+        let places = self.by_identifier.get(&statement.reconciliation);
+        let place = places.into_iter().flatten().copied();
+        let mut place = place.filter(|place| self.held[*place].statement.is_same(&statement));
+        let place = match place.next() {
+            Some(place) => place,
+            None => {
+                let place = self.held.len();
+                let currency = statement.ending_balance.currency.clone();
+                let account = (statement.account.clone(), currency);
+                self.by_account.entry(account).or_default().push(place);
+                let identifier = statement.reconciliation.clone();
+                self.by_identifier
+                    .entry(identifier)
+                    .or_default()
+                    .push(place);
+                self.held.push(Held {
+                    statement,
+                    names: BTreeSet::new(),
+                    parts_held: BTreeSet::new(),
+                    parts,
+                });
+                place
+            }
+        };
+        let held = &mut self.held[place];
+        held.parts = held.parts.max(parts);
+        held.parts_held.insert(part);
+        let names = event.metadata.get(RECONCILED);
+        let names = names.into_iter().flat_map(|names| names.split_whitespace());
+        let names = names.take(MAXIMUM_LINES).map(str::to_owned);
+        held.names.extend(names);
+    }
+
+    /// Take the undo `event` (022): each reconciliation it names is undone,
+    /// by the earliest undo naming it (its time, then who, then its record),
+    /// whatever the order the undos are taken in.
+    pub fn take_undo(&mut self, event: &Event) {
+        let Some(undone) = event.metadata.get(UNDONE) else {
+            return;
+        };
+        let undo = Undone {
+            at: event.metadata.get(MARKED_AT).cloned(),
+            by: event.metadata.get(BY).cloned(),
+            record: event
+                .metadata
+                .get(crate::access_record::ACCESS_RECORD_NONCE)
+                .cloned(),
+        };
+        for reconciliation in undone.split_whitespace().take(MAXIMUM_LINES) {
+            let held = self.undone.entry(reconciliation.to_owned());
+            let held = held.or_insert_with(|| undo.clone());
+            if undo < *held {
+                *held = undo.clone();
+            }
         }
     }
 
-    /// The last statement `account` was reconciled to in `currency`.
-    pub fn last(&self, account: &str, currency: &str) -> Option<&Statement> {
+    /// The undo of the reconciliation `reconciliation`, if one names it.
+    pub fn undone(&self, reconciliation: &str) -> Option<&Undone> {
+        self.undone.get(reconciliation)
+    }
+
+    /// The reconciliation `reconciliation`: of two statements typed with
+    /// one id, the one that would be the account's last.
+    pub fn held(&self, reconciliation: &str) -> Option<&Held> {
+        let places = self.by_identifier.get(reconciliation)?;
+        let held = places.iter().map(|place| &self.held[*place]);
+        held.reduce(|one, other| {
+            if other.statement.is_after(&one.statement) {
+                other
+            } else {
+                one
+            }
+        })
+    }
+
+    /// The reconciliations of `account` in `currency` that no undo names.
+    fn standing(&self, account: &str, currency: &str) -> impl Iterator<Item = &Held> {
         let place = (account.to_owned(), currency.to_owned());
-        self.last.get(&place)
+        let places = self.by_account.get(&place).into_iter().flatten();
+        let held = places.map(|place| &self.held[*place]);
+        held.filter(|held| !self.undone.contains_key(&held.statement.reconciliation))
+    }
+
+    /// The last statement `account` was reconciled to in `currency`: of
+    /// its reconciliations that aren't undone (022), the latest (020).
+    pub fn last(&self, account: &str, currency: &str) -> Option<&Statement> {
+        let statements = self.standing(account, currency).map(|held| &held.statement);
+        statements.reduce(|one, other| if other.is_after(one) { other } else { one })
+    }
+
+    /// What undoing the reconciliation `reconciliation` takes (022): it,
+    /// then every later reconciliation of its account in its currency that
+    /// isn't undone, from the earliest. Empty for an id not held, or one
+    /// undone.
+    pub fn undo_takes(&self, reconciliation: &str) -> Vec<&Held> {
+        let Some(chosen) = self.held(reconciliation) else {
+            return Vec::new();
+        };
+        if self.undone.contains_key(reconciliation) {
+            return Vec::new();
+        }
+        let statement = &chosen.statement;
+        let account = (&statement.account, &statement.ending_balance.currency);
+        let standing = self.standing(account.0, account.1);
+        let mut later: Vec<&Held> = standing
+            .filter(|held| held.statement.reconciliation != reconciliation)
+            .filter(|held| held.statement.is_after(statement))
+            .collect();
+        later.sort_by(|one, other| {
+            let (one, other) = (&one.statement, &other.statement);
+            if one.is_after(other) {
+                std::cmp::Ordering::Greater
+            } else if other.is_after(one) {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        });
+        let mut takes = vec![chosen];
+        takes.extend(later);
+        takes
     }
 }
 
@@ -251,6 +478,189 @@ mod tests {
         assert_eq!([parts(1_001), parts(20_000)], [2, 20]);
         let (_, quiet) = body("9d3e", (1, 1), "Assets:Bank", &amount("0"), &[], 0);
         assert!(!quiet.contains_key(RECONCILED));
+    }
+
+    /// An undo of `undone`, made `at` by `by`.
+    fn undo(undone: &[&str], at: &str, by: &str) -> Event {
+        let (description, mut metadata) = undo_body(
+            "Assets:Bank",
+            "USD",
+            &undone
+                .iter()
+                .map(|identifier| (*identifier).to_owned())
+                .collect::<Vec<_>>(),
+        );
+        metadata.insert(MARKED_AT.to_owned(), at.to_owned());
+        metadata.insert(BY.to_owned(), by.to_owned());
+        Event {
+            date: NaiveDate::from_ymd_opt(2026, 12, 28).expect("a date"),
+            event_type: UNDONE_EVENT_TYPE.to_owned(),
+            description,
+            metadata,
+        }
+    }
+
+    /// 022 unit 1: in every order the records arrive in, an undone
+    /// statement is passed over for an account's last, and of two undos of
+    /// one reconciliation the earlier says who and when. Undoing a
+    /// reconciliation takes it and every later one that stands, from the
+    /// earliest; one undone takes nothing. A reconciliation of two parts is
+    /// complete once both are held, and a part taken twice adds no line.
+    ///
+    /// Bug-catch: RC-R49 (an undone statement an account's last), RC-R65
+    /// (the undo taken last says who undid), RC-R66 (an undo that takes the
+    /// later ones in the order they arrived).
+    #[test]
+    fn an_undone_statement_is_passed_over_in_every_order_of_arrival() {
+        let november = record((2026, 11, 30), 1, "nov", "100.00");
+        let december = record((2026, 12, 31), 2, "dec", "250.00");
+        let january = record((2027, 1, 31), 3, "jan", "260.00");
+        let later = undo(&["dec", "jan"], "2026-12-28T10:00:00Z", "ana");
+        let earlier = undo(&["jan"], "2026-12-27T09:00:00Z", "wes");
+        let records = [&november, &december, &january, &later, &earlier];
+        for start in 0..records.len() {
+            let mut statements = Statements::default();
+            for place in 0..records.len() {
+                let event = records[(start + place) % records.len()];
+                if event.event_type == UNDONE_EVENT_TYPE {
+                    statements.take_undo(event);
+                } else {
+                    statements.take(event);
+                }
+            }
+            let last = statements.last("Assets:Bank", "USD").expect("a statement");
+            assert_eq!(last.reconciliation, "nov", "from {start}");
+            let undone = statements.undone("jan").expect("undone");
+            assert_eq!(undone.by.as_deref(), Some("wes"), "from {start}");
+            assert_eq!(
+                statements
+                    .undone("dec")
+                    .and_then(|undone| undone.by.as_deref()),
+                Some("ana")
+            );
+            assert!(statements.undo_takes("dec").is_empty(), "from {start}");
+            let takes = statements.undo_takes("nov");
+            assert_eq!(takes.len(), 1, "from {start}");
+        }
+
+        // Before any undo: November takes December and January, in order.
+        for order in [
+            [&january, &november, &december],
+            [&december, &january, &november],
+        ] {
+            let mut statements = Statements::default();
+            order.into_iter().for_each(|event| statements.take(event));
+            let takes = statements.undo_takes("nov");
+            let taken: Vec<&str> = takes
+                .iter()
+                .map(|held| held.statement.reconciliation.as_str())
+                .collect();
+            assert_eq!(taken, ["nov", "dec", "jan"]);
+            assert!(statements.undo_takes("none").is_empty());
+        }
+
+        // Two parts: complete once both are held, each line once.
+        let part = |place: (usize, usize), name: &str| {
+            let (description, mut metadata) = body(
+                "big",
+                place,
+                "Assets:Bank",
+                &amount("10.00"),
+                &[name.to_owned()],
+                2,
+            );
+            metadata.insert(MARK_ORDER.to_owned(), "5".to_owned());
+            Event {
+                date: NaiveDate::from_ymd_opt(2026, 12, 31).expect("a date"),
+                event_type: RECONCILED_EVENT_TYPE.to_owned(),
+                description,
+                metadata,
+            }
+        };
+        let first = part((1, 2), "aa:1:4:USD:Assets:Bank");
+        let second = part((2, 2), "bb:1:6:USD:Assets:Bank");
+        let mut statements = Statements::default();
+        statements.take(&first);
+        statements.take(&first);
+        let held = statements.held("big").expect("held");
+        assert!(!held.is_complete());
+        assert_eq!(held.names.len(), 1);
+        statements.take(&second);
+        let held = statements.held("big").expect("held");
+        assert!(held.is_complete());
+        assert_eq!(held.names.len(), 2);
+    }
+
+    /// 022 unit 1: records typed into the `.bean` read alike on every
+    /// server, whatever the order they arrive in. Two records claiming one
+    /// part of a reconciliation both name its lines, as they do for the
+    /// lines' marks; of two reconciliations alike but for who finished
+    /// them, the same one is the reconciliation and the account's last;
+    /// and a line named with an amount past the cap is no amount to add up.
+    ///
+    /// Bug-catch: RC-R67 (a second record of one part left unread), RC-R68
+    /// (of two statements alike but for who finished them, the one taken
+    /// first), RC-R69 (a line named past the amount cap added up).
+    #[test]
+    fn records_typed_alike_read_alike_in_every_order_of_arrival() {
+        let typed = |reconciliation: &str, place: (usize, usize), name: &str, by: &str| {
+            let (description, mut metadata) = body(
+                reconciliation,
+                place,
+                "Assets:Bank",
+                &amount("10.00"),
+                &[name.to_owned()],
+                2,
+            );
+            metadata.insert(MARK_ORDER.to_owned(), "5".to_owned());
+            metadata.insert(BY.to_owned(), by.to_owned());
+            Event {
+                date: NaiveDate::from_ymd_opt(2026, 12, 31).expect("a date"),
+                event_type: RECONCILED_EVENT_TYPE.to_owned(),
+                description,
+                metadata,
+            }
+        };
+        let first = typed("big", (1, 2), "aa:1:4:USD:Assets:Bank", "ana");
+        let rival = typed("big", (1, 2), "cc:1:2:USD:Assets:Bank", "ana");
+        let second = typed("big", (2, 2), "bb:1:6:USD:Assets:Bank", "ana");
+        let orders = [
+            [&first, &rival, &second],
+            [&first, &second, &rival],
+            [&rival, &first, &second],
+            [&rival, &second, &first],
+            [&second, &first, &rival],
+            [&second, &rival, &first],
+        ];
+        for order in orders {
+            let mut statements = Statements::default();
+            order.into_iter().for_each(|event| statements.take(event));
+            let held = statements.held("big").expect("held");
+            let names: Vec<&str> = held.names.iter().map(String::as_str).collect();
+            let expected = [
+                "aa:1:4:USD:Assets:Bank",
+                "bb:1:6:USD:Assets:Bank",
+                "cc:1:2:USD:Assets:Bank",
+            ];
+            assert_eq!(names, expected);
+            assert!(held.is_complete());
+        }
+
+        let by_ana = typed("twice", (1, 1), "aa:1:4:USD:Assets:Bank", "ana");
+        let by_wes = typed("twice", (1, 1), "aa:1:4:USD:Assets:Bank", "wes");
+        for order in [[&by_ana, &by_wes], [&by_wes, &by_ana]] {
+            let mut statements = Statements::default();
+            order.into_iter().for_each(|event| statements.take(event));
+            let held = statements.held("twice").expect("held");
+            assert_eq!(held.statement.by.as_deref(), Some("ana"));
+            let last = statements.last("Assets:Bank", "USD").expect("a statement");
+            assert_eq!(last.by.as_deref(), Some("ana"));
+        }
+
+        let past_the_cap = "aa:1:2000000000000000000000:USD:Assets:Bank";
+        assert_eq!(crate::cleared_record::amount_named(past_the_cap), None);
+        let named = crate::cleared_record::amount_named("aa:1:-900:USD:Assets:Bank");
+        assert_eq!(named, Some((Decimal::from(-900), "USD")));
     }
 
     /// An account's last statement is the one of the latest date, and of

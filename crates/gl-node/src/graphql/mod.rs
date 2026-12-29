@@ -42,6 +42,8 @@ pub mod query;
 mod reconciliation;
 #[cfg(test)]
 mod reconciliation_tests;
+#[cfg(test)]
+mod reconciliation_undo_tests;
 pub mod record;
 pub mod register;
 #[cfg(test)]

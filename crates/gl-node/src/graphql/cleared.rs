@@ -1,8 +1,9 @@
 //! Cleared marks through the API (`docs/build-log/019-cleared-marks`):
 //! `setCleared` marks lines of the books as shown by the bank, and takes the
 //! mark off. A mark is a record of its own (`ledger::cleared_record`), not an
-//! edit: the entries keep their txids and their histories. Which lines are
-//! cleared is the books' one rule
+//! edit: the entries keep their txids and their histories. Unmarking a
+//! reconciled line sets it back (022): it is then neither reconciled nor
+//! marked. Which lines are cleared is the books' one rule
 //! (`ledger::cleared_record::ClearedMarks::lines`), which every read of a
 //! line goes by (`Posting.cleared`).
 
@@ -57,9 +58,9 @@ pub struct ClearedLine {
     /// entry again); `NO_SUCH_LINE`; `VOIDED`; `NOT_A_CLEARABLE_ACCOUNT`
     /// (the line isn't on an `Assets:` or a `Liabilities:` account);
     /// `BANK_LINE` (a bank row is on the line, which is cleared for as long
-    /// as it is); `RECONCILED` (the line is on a statement its account was
-    /// reconciled to, 020: it can be neither marked nor unmarked);
-    /// `GIVEN_TWICE` (the call names the line more than once).
+    /// as it is); `GIVEN_TWICE` (the call names the line more than once).
+    /// A reconciled line (020) is never refused: marked, it stays
+    /// `RECONCILED` with nothing written; unmarked, it is set back (022).
     pub code: Option<String>,
     pub message: Option<String>,
 }
@@ -70,6 +71,9 @@ enum Decided {
     AsAsked(LineStatus),
     /// The line named is to be marked, or unmarked.
     Write(String, bool),
+    /// The reconciled line named is to be set back (022): unmarked, and no
+    /// longer reconciled. What it is then: cleared when a bank row is on it.
+    SetBack(String, LineStatus),
     /// Not done: the code, why, and what the line is now if there is one.
     Refused(&'static str, String, Option<LineStatus>),
 }
@@ -118,11 +122,22 @@ fn decide<'a>(
     });
     let line = lines.get(asked.line).cloned();
     let (name, now) = line.unwrap_or((None, LineStatus::NotCleared));
+    // 022: a reconciled line marked is as asked; unmarked, it is set back.
     if now == LineStatus::Reconciled {
-        let message = "this line is on a statement its account was reconciled to; it can be \
-            neither marked nor unmarked"
-            .to_owned();
-        return Decided::Refused("RECONCILED", message, Some(now));
+        if asked.cleared {
+            return Decided::AsAsked(now);
+        }
+        let banked = bank_lines(entry)
+            .iter()
+            .any(|line| line.place == asked.line);
+        let then = if banked {
+            LineStatus::Cleared
+        } else {
+            LineStatus::NotCleared
+        };
+        if let Some(name) = name {
+            return Decided::SetBack(name, then);
+        }
     }
     if bank_lines(entry)
         .iter()
@@ -190,7 +205,7 @@ pub(super) async fn set_cleared(
     let permit = acquire_write_permit(ledger).await;
     let mut service = ledger.write().await;
     let mut answers = Vec::with_capacity(lines.len());
-    let (mut marked, mut unmarked) = (Vec::new(), Vec::new());
+    let (mut marked, mut unmarked, mut set_back) = (Vec::new(), Vec::new(), Vec::new());
     // Each line named so far, with what it is once this call is done.
     let mut given: HashMap<(&str, usize), Option<ClearedStatus>> = HashMap::new();
     let mut entries = HashMap::new();
@@ -224,6 +239,11 @@ pub(super) async fn set_cleared(
                 };
                 answer(true, Some(now))
             }
+            Decided::SetBack(name, then) => {
+                unmarked.push(name.clone());
+                set_back.push(name);
+                answer(true, Some(ClearedStatus::of(then)))
+            }
             Decided::Refused(code, message, now) => ClearedLine {
                 code: Some(code.to_owned()),
                 message: Some(message),
@@ -248,7 +268,7 @@ pub(super) async fn set_cleared(
     );
     // T77 / L-71: see `append_transaction`. Sized as it will be written,
     // with the longest order a record can have.
-    let (description, mut sized) = ledger::cleared_record::body(&marked, &unmarked);
+    let (description, mut sized) = ledger::cleared_record::body(&marked, &unmarked, &set_back);
     sized.extend(fields.clone());
     sized.insert(
         ledger::cleared_record::MARK_ORDER.to_owned(),
@@ -271,6 +291,7 @@ pub(super) async fn set_cleared(
             date,
             &marked,
             &unmarked,
+            &set_back,
             fields,
             |identifier, parents, lamport| {
                 signer.as_ref().and_then(|provider| {
@@ -296,6 +317,7 @@ pub(super) async fn set_cleared(
     tracing::info!(
         marked = marked.len(),
         unmarked = unmarked.len(),
+        set_back = set_back.len(),
         "lines marked as cleared, or the mark taken off"
     );
     // L-18: gossip after the lock is dropped, as every mutation does.

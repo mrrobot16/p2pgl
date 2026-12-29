@@ -2184,7 +2184,7 @@
       "_type": "request",
       "parentId": "fld_entries",
       "name": "Reconcile an account",
-      "description": "020 unit 1. reconcileAccount finishes a statement of the bank's: the account's cleared, not reconciled lines of entries dated on or before statementDate (a line a bank row was matched to only if the bank's own date is on or before it too), without those in leaveOut (up to 1,000, each txid and line), with the lines reconciled before, must come to endingBalance, in Beancount's sign. They are then RECONCILED (Posting.cleared, RegisterRow.cleared, the register's cleared filter), in a record of its own: no entry changes. currency is needed only when the account has lines in more than one. Refused whole, the error's code: DIFFERENCE_NOT_ZERO (with difference), STATEMENT_NOT_AFTER_LAST (with lastStatementDate), STATEMENT_IN_THE_FUTURE (dated after tomorrow), NO_SUCH_ACCOUNT, NOT_A_CLEARABLE_ACCOUNT, CURRENCY_NEEDED, CURRENCY_NOT_HELD, TOO_MANY_LINES (more than 20,000), INVALID_INPUT. setCleared refuses a reconciled line (RECONCILED). A write key.",
+      "description": "020 unit 1. reconcileAccount finishes a statement of the bank's: the account's cleared, not reconciled lines of entries dated on or before statementDate (a line a bank row was matched to only if the bank's own date is on or before it too), without those in leaveOut (up to 1,000, each txid and line), with the lines reconciled before, must come to endingBalance, in Beancount's sign. They are then RECONCILED (Posting.cleared, RegisterRow.cleared, the register's cleared filter), in a record of its own: no entry changes. currency is needed only when the account has lines in more than one. Refused whole, the error's code: DIFFERENCE_NOT_ZERO (with difference), STATEMENT_NOT_AFTER_LAST (with lastStatementDate), STATEMENT_IN_THE_FUTURE (dated after tomorrow), NO_SUCH_ACCOUNT, NOT_A_CLEARABLE_ACCOUNT, CURRENCY_NEEDED, CURRENCY_NOT_HELD, TOO_MANY_LINES (more than 20,000), INVALID_INPUT. setCleared unmarking a reconciled line sets it back (022), and marking one answers ok. A write key.",
       "method": "POST",
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {
@@ -2206,11 +2206,37 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_entries_undo_reconciliation",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Undo a reconciliation",
+      "description": "022 unit 1. undoReconciliation undoes a reconciliation with every later one of its account in its currency, all in one record or none, as QuickBooks Online does: their lines are no longer reconciled and keep their ticks (CLEARED), and the account's last statement is again the one before. No redo. expected names the reconciliations the person was shown, the chosen one and every later one: one more is refused UNDO_TAKES_MORE, with undoes listing every id it would take. Also NO_SUCH_RECONCILIATION, ALREADY_UNDONE, INVALID_INPUT. An admin key.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation UndoReconciliation($id: String!, $expected: [String!]!) { undoReconciliation(id: $id, expected: $expected) { id account statementDate endingBalance { number currency } lines finishedAt finishedByName undone undoneAt undoneBy undoneByName } }\",\"variables\":{\"expected\":[\"…\"],\"id\":\"…\"}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_entries_set_cleared",
       "_type": "request",
       "parentId": "fld_entries",
       "name": "Mark lines as cleared",
-      "description": "019 unit 1. setCleared: up to 1,000 lines a call, each the entry's current txid and the line counted from 0; cleared true marks it, false takes the mark off. A mark is a record of its own, not an edit: the entry keeps its txid. Each line is answered on its own: NO_SUCH_TRANSACTION, NOT_CURRENT, NO_SUCH_LINE, VOIDED, NOT_A_CLEARABLE_ACCOUNT (only Assets: and Liabilities: lines), BANK_LINE (a line a bank row is on is always cleared), GIVEN_TWICE, RECONCILED (020: a reconciled line is neither marked nor unmarked). Posting.cleared says CLEARED, NOT_CLEARED or RECONCILED. A write key.",
+      "description": "019 unit 1. setCleared: up to 1,000 lines a call, each the entry's current txid and the line counted from 0; cleared true marks it, false takes the mark off. A mark is a record of its own, not an edit: the entry keeps its txid. Each line is answered on its own: NO_SUCH_TRANSACTION, NOT_CURRENT, NO_SUCH_LINE, VOIDED, NOT_A_CLEARABLE_ACCOUNT (only Assets: and Liabilities: lines), BANK_LINE (a line a bank row is on is always cleared), GIVEN_TWICE. A reconciled line marked is answered ok, RECONCILED, with nothing written; unmarked, it is set back (022): it reads NOT_CLEARED, or CLEARED for a line a bank row is on, and the reconciliation stands. Posting.cleared says CLEARED, NOT_CLEARED or RECONCILED. A write key.",
       "method": "POST",
       "url": "{{ _.base_url }}{{ _.graphql_path }}",
       "body": {

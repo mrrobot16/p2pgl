@@ -83,8 +83,8 @@
   },
   "CM-R11-a-record-of-marks-written-without-its-order": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "        fields.insert(MARK_ORDER.to_owned(), order.to_string());\n        let (description, named) = crate::cleared_record::body(marked, unmarked);",
-    "new": "        let _ = order;\n        let (description, named) = crate::cleared_record::body(marked, unmarked);",
+    "old": "        fields.insert(MARK_ORDER.to_owned(), order.to_string());\n        let (description, named) = crate::cleared_record::body(marked, unmarked, set_back);",
+    "new": "        let _ = order;\n        let (description, named) = crate::cleared_record::body(marked, unmarked, set_back);",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_bookkeeper_ticks_lines_and_unticks_one"]
     ]
@@ -132,8 +132,8 @@
   },
   "CM-R17-a-banks-line-unmarked": {
     "file": "crates/gl-node/src/graphql/cleared.rs",
-    "old": "        .any(|line| line.place == asked.line)",
-    "new": "        .any(|line| line.place == asked.line && identifier.is_empty())",
+    "old": "    if bank_lines(entry)\n        .iter()\n        .any(|line| line.place == asked.line)\n    {",
+    "new": "    if bank_lines(entry)\n        .iter()\n        .any(|line| line.place == asked.line && identifier.is_empty())\n    {",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_mark_follows_its_line_through_what_happens_to_its_entry"]
     ]
@@ -196,8 +196,8 @@
   },
   "CM-R25-a-new-record-given-the-clocks-order-alone": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "        let after = after.order_after(marked.iter().chain(unmarked));\n        let order = self.next_stamp()?.max(after);",
-    "new": "        let after = after.order_after(marked.iter().chain(unmarked));\n        let order = self.next_stamp()?.max(after.min(0));",
+    "old": "        let after = after.max(held.reconciled_order_after(set_back.iter()));\n        let order = self.next_stamp()?.max(after);",
+    "new": "        let after = after.max(held.reconciled_order_after(set_back.iter()));\n        let order = self.next_stamp()?.max(after.min(0));",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "a_record_typed_into_the_file_is_taken"]
     ]

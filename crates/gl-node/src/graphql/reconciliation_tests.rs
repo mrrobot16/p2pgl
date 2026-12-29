@@ -6,15 +6,16 @@ use serde_json::{json, Value};
 use super::cleared_tests::{entered, records, send_as, set, BANK};
 use crate::graphql::access::test_node::{node, TestNode, OPERATOR};
 
-const RECONCILE: &str = "mutation($account: String!, $currency: String, $date: Date!, \
+pub(super) const RECONCILE: &str = "mutation($account: String!, $currency: String, $date: Date!, \
     $ending: Decimal!, $leaveOut: [StatementLine!]) { reconcileAccount(account: $account, \
     currency: $currency, statementDate: $date, endingBalance: $ending, leaveOut: $leaveOut) \
     { id account statementDate endingBalance { number currency } lines } }";
 
-const SHOWN: &str = "query($txid: TxId!) { transaction(txid: $txid) { postings { cleared } } }";
+pub(super) const SHOWN: &str =
+    "query($txid: TxId!) { transaction(txid: $txid) { postings { cleared } } }";
 
 /// Open `accounts` from the start of 2025.
-async fn open(node: &TestNode, accounts: &[&str]) {
+pub(super) async fn open(node: &TestNode, accounts: &[&str]) {
     let open = "mutation($name: String!) { openAccount(name: $name, date: \"2025-01-01\") }";
     for account in accounts {
         let body = send_as(node, OPERATOR, open, json!({ "name": account })).await;
@@ -24,7 +25,7 @@ async fn open(node: &TestNode, accounts: &[&str]) {
 
 /// An entry dated `date` that moves `number` into `account` (out of it when
 /// negative), as `TransactionInput`.
-fn dated(date: &str, account: &str, narration: &str, number: &str) -> Value {
+pub(super) fn dated(date: &str, account: &str, narration: &str, number: &str) -> Value {
     let other = match number.strip_prefix('-') {
         Some(number) => number.to_owned(),
         None => format!("-{number}"),
@@ -36,18 +37,18 @@ fn dated(date: &str, account: &str, narration: &str, number: &str) -> Value {
 
 /// `reconcileAccount` for the bank account in dollars, as `key`: the whole
 /// answer.
-async fn reconcile(node: &TestNode, key: &str, date: &str, ending: &str) -> Value {
+pub(super) async fn reconcile(node: &TestNode, key: &str, date: &str, ending: &str) -> Value {
     let sent = json!({ "account": BANK, "date": date, "ending": ending });
     send_as(node, key, RECONCILE, sent).await
 }
 
 /// The code a refused call answers.
-fn code(body: &Value) -> &Value {
+pub(super) fn code(body: &Value) -> &Value {
     &body["errors"][0]["extensions"]["code"]
 }
 
 /// What each line of `entry` is, as `transaction(txid:)` says.
-async fn statuses(node: &TestNode, entry: &Value) -> Vec<String> {
+pub(super) async fn statuses(node: &TestNode, entry: &Value) -> Vec<String> {
     let body = send_as(node, OPERATOR, SHOWN, json!({ "txid": entry })).await;
     let lines = body["data"]["transaction"]["postings"].as_array();
     let lines = lines.unwrap_or_else(|| panic!("{body}"));
@@ -56,7 +57,7 @@ async fn statuses(node: &TestNode, entry: &Value) -> Vec<String> {
 }
 
 /// The bank account's register rows of `wanted` statuses: how many.
-async fn listed(node: &TestNode, wanted: &[&str]) -> Value {
+pub(super) async fn listed(node: &TestNode, wanted: &[&str]) -> Value {
     let query = "query($cleared: [ClearedStatus!]) { registerPage(account: \"Assets:Bank\", \
         cleared: $cleared, limit: 1000) { total rows { cleared } } }";
     let body = send_as(node, OPERATOR, query, json!({ "cleared": wanted })).await;
@@ -68,7 +69,7 @@ async fn listed(node: &TestNode, wanted: &[&str]) -> Value {
 }
 
 /// The records of reconciliations in the node's ledger file.
-fn reconciliations_in_file(node: &TestNode) -> Vec<String> {
+pub(super) fn reconciliations_in_file(node: &TestNode) -> Vec<String> {
     let path = node.directory.path().join("access.bean");
     let file = std::fs::read_to_string(path).expect("the ledger file");
     let records = file.split("\n\n");
@@ -82,8 +83,8 @@ fn reconciliations_in_file(node: &TestNode) -> Vec<String> {
 /// nothing is written; with the fourth ticked it is done, in one record
 /// that says the account, the statement and who made it. The four lines
 /// read `RECONCILED` on their entries and in the register, which lists them
-/// by that status; their entries keep their txids. `setCleared` refuses
-/// such a line, to mark it and to unmark it. A statement not dated after
+/// by that status; their entries keep their txids. `setCleared` marking
+/// such a line answers `ok` with nothing written (022). A statement not dated after
 /// December's is refused. January's statement then begins where December's
 /// ended: its one line and December's four come to its ending balance. A
 /// read key reconciles nothing, and a restart reads it all again.
@@ -91,7 +92,7 @@ fn reconciliations_in_file(node: &TestNode) -> Vec<String> {
 /// Bug-catch: RC-R7 (a statement finished whatever its lines come to),
 /// RC-R8 (a statement dated on or before the last one taken), RC-R9 (a
 /// reconciliation's record not taken into what the node reads), RC-R10
-/// (`setCleared` marks and unmarks a reconciled line), RC-R11 (a reconciled
+/// (`setCleared` marking a reconciled line sets it back), RC-R11 (a reconciled
 /// line shown as cleared), RC-R12 (a reconciliation's record that doesn't
 /// say who made it), RC-R13 (the lines reconciled before left out of what
 /// the next statement comes to), RC-R27 (an account's last statement not
@@ -170,14 +171,15 @@ async fn a_bookkeeper_reconciles_december_and_then_january() {
     let versions = body["data"]["entryHistory"]["versions"].as_array();
     assert_eq!(versions.map(Vec::len), Some(1), "{body}");
 
-    // Neither marked nor unmarked.
+    // Marked again, as the UI's *Mark all visible* does: as asked, with
+    // nothing written (022).
     let before = records(&node).await;
-    let asked = [(&first, 1, false), (&second, 1, true)];
+    let asked = [(&first, 1, true), (&second, 1, true)];
     let body = set(&node, OPERATOR, &asked).await;
     for (place, entry) in [&first, &second].into_iter().enumerate() {
-        let refused = json!({ "txid": entry, "line": 1, "ok": false,
-            "cleared": "RECONCILED", "code": "RECONCILED" });
-        assert_eq!(body["data"]["setCleared"][place], refused, "{body}");
+        let kept = json!({ "txid": entry, "line": 1, "ok": true,
+            "cleared": "RECONCILED", "code": null });
+        assert_eq!(body["data"]["setCleared"][place], kept, "{body}");
     }
     assert_eq!(records(&node).await, before);
     assert_eq!(statuses(&node, &first).await[1], "RECONCILED");

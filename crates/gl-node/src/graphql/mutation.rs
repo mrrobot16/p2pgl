@@ -830,8 +830,11 @@ impl MutationRoot {
     /// `NOT_CURRENT`, `NO_SUCH_LINE`, `VOIDED`, `NOT_A_CLEARABLE_ACCOUNT`
     /// (only `Assets:` and `Liabilities:` lines are marked), `BANK_LINE` (a
     /// line a bank row is on is always cleared), `GIVEN_TWICE`. A line
-    /// already as asked, and marking a bank's line, answer `ok` with
-    /// nothing written. A write key.
+    /// already as asked, marking a bank's line, and marking a `RECONCILED`
+    /// one, answer `ok` with nothing written. Unmarking a `RECONCILED` line
+    /// sets it back (022): it is no longer reconciled and its mark goes too,
+    /// so it answers `NOT_CLEARED`, or `CLEARED` when a bank row is on it;
+    /// its reconciliation stands. A write key.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn set_cleared(
         &self,
@@ -882,6 +885,31 @@ impl MutationRoot {
             leave_out.unwrap_or_default(),
         )
         .await
+    }
+
+    /// Undo a reconciliation (022): `id`, and every later reconciliation of
+    /// its account in its currency that isn't undone, all in one record or
+    /// none, as QuickBooks Online undoes one. Their lines are no longer
+    /// reconciled; their marks stay, so they read `CLEARED` and the
+    /// statement can be finished again. The account's last statement is
+    /// again the one before. There is no redo. `expected` names the
+    /// reconciliations the person was shown (up to 1,000): the chosen one
+    /// and every later one. Answers those it undid, the chosen one first,
+    /// then from the earliest. Refused, with nothing written:
+    /// `NO_SUCH_RECONCILIATION`; `ALREADY_UNDONE`; `UNDO_TAKES_MORE` (it
+    /// would undo one `expected` doesn't name, finished meanwhile perhaps on
+    /// another server: `undoes` lists every id it would undo);
+    /// `INVALID_INPUT` (`expected` names one it wouldn't take, unless that
+    /// one is undone already). A reconciliation finished on another server
+    /// that this one hadn't heard of stands. An admin key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn undo_reconciliation(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "id")] identifier: String,
+        expected: Vec<String>,
+    ) -> Result<Vec<super::reconciliation::Reconciliation>> {
+        super::reconciliation::undo_reconciliation(context, identifier, expected).await
     }
 
     /// Ignore transactions waiting in the bank inbox (008), up to 200 a call
