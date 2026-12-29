@@ -33,6 +33,25 @@ break compatibility.
 
 ### Added
 
+- **Closing the books** (023 unit 1): `setClosingDate(date)` closes the
+  books through a date, as QuickBooks Online's closing date does; null
+  takes it off. Nothing dated on or before it can then be added, changed
+  or taken away, by any key, the admin's and the operator's too: new
+  entries, edits from or into it, voids, deletes, restores, batches and
+  their undos, accounts opened, opened earlier or closed, and bank rows
+  booked, matched or unmatched are refused with `PERIOD_CLOSED` and
+  `extensions.closingDate`; an item of a call that answers item by item
+  has its own `closingDate` (`RefusedChange`, `TransactionDeletion`,
+  `TransactionChangeResult`, `BankBooking`, `BankUnmatch`,
+  `RefusedAccount`, `RefusedLine`). An import with entries dated then is
+  refused whole at `finishImport`, and at `approveImport` before its
+  first part, with `extensions.entries` and `latestDate`; `syncBank`
+  notes such an entry and goes on. A date after tomorrow, in UTC, is
+  `CLOSING_DATE_IN_THE_FUTURE`. Marks, reconciliations and what another
+  server sends aren't held to it. `closingDate` and
+  `closingDateHistory` (with `previous`, `by`, `byName`, `at`) read it,
+  with any key. An admin key sets it. Each move is a record,
+  `event "openledger-books-closed"`. README, *Closing the books*.
 - **A statement's row like another upload's row is marked** (021):
   `possibleDuplicate` now names, for a statement's row, a row of another
   upload of its account of the same date, amount and currency

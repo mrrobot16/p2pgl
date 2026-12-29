@@ -66,7 +66,8 @@ pub struct RefusedChange {
     /// As the call for that change alone would refuse it: `NOT_CURRENT`,
     /// `NO_SUCH_TRANSACTION`, `VOIDED`, `NOT_VOIDABLE`, `NOT_RESTORABLE`,
     /// `BANK_LINE_CHANGED`, `BANK_NOT_CONNECTED`, `TOTAL_PRICE`,
-    /// `ACCOUNT_NOT_OPEN`, …; `INVALID_INPUT` for an entry named twice; and
+    /// `ACCOUNT_NOT_OPEN`, …; `INVALID_INPUT` for an entry named twice;
+    /// `PERIOD_CLOSED` (023, with `closingDate`); and
     /// with no place `BREAKS_BALANCE_ASSERTION`, or what the ledger's limits
     /// answer (`RESOURCE_LIMIT_EXCEEDED`, …). A refusal with no place is said
     /// only once no single change is refused.
@@ -81,6 +82,8 @@ pub struct RefusedChange {
     pub assertion_account: Option<String>,
     /// With `BREAKS_BALANCE_ASSERTION`, that `balance`'s date.
     pub assertion_date: Option<DateScalar>,
+    /// With `PERIOD_CLOSED` (023), the date the books are closed through.
+    pub closing_date: Option<DateScalar>,
     /// With `ACCOUNT_NOT_OPEN` on an edit, each account of the entry not open
     /// on its date, as `classifyBankTransactions` gives them.
     pub not_open: Vec<AccountOpening>,
@@ -520,6 +523,7 @@ pub(super) async fn undo_batch(context: &Context<'_>, undone: String) -> Result<
                     current_transaction_identifier: current.clone().map(TransactionIdentifier),
                     assertion_account: None,
                     assertion_date: None,
+                    closing_date: None,
                     not_open: Vec::new(),
                 }
             })
@@ -558,6 +562,7 @@ fn refused_at(place: usize, identifier: &str) -> RefusedChange {
         current_transaction_identifier: None,
         assertion_account: None,
         assertion_date: None,
+        closing_date: None,
         not_open: Vec::new(),
     }
 }
@@ -609,6 +614,7 @@ pub(super) fn said(
         current_transaction_identifier: None,
         assertion_account: None,
         assertion_date: None,
+        closing_date: None,
         not_open: Vec::new(),
     };
     let entry = place.and_then(|place| dated[place].as_ref());
@@ -622,6 +628,9 @@ pub(super) fn said(
         ServiceError::BreaksBalanceAssertion { account, date } => {
             refused.assertion_account = Some(account);
             refused.assertion_date = Some(DateScalar(date));
+        }
+        ServiceError::PeriodClosed { closing_date, .. } => {
+            refused.closing_date = Some(DateScalar(closing_date));
         }
         ServiceError::Validation(ValidationError::AccountNotOpen { .. }) => {
             if let Some((date, accounts)) = entry {

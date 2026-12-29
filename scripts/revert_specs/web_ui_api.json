@@ -2670,8 +2670,8 @@
   },
   "WU-R185-earlier-open-any-currency": {
     "file": "crates/ledger/src/service/authoring.rs",
-    "old": "        validate_ledger_date(date)?;\n        self.stage_open(account, date, currencies, metadata, sign)\n",
-    "new": "        validate_ledger_date(date)?;\n        let _ = currencies;\n        self.stage_open(account, date, Vec::new(), metadata, sign)\n",
+    "old": "        validate_ledger_date(date)?;\n        self.refuse_if_closed(date)?;\n        self.stage_open(account, date, currencies, metadata, sign)\n",
+    "new": "        validate_ledger_date(date)?;\n        self.refuse_if_closed(date)?;\n        let _ = currencies;\n        self.stage_open(account, date, Vec::new(), metadata, sign)\n",
     "runs": [
       [
         "-p",

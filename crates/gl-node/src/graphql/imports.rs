@@ -249,9 +249,12 @@ pub struct RefusedLine {
     /// record of a correction, which only a node's own file has, and for a
     /// file with too many entries; else as `appendTransaction` or
     /// `openAccount` would refuse it: `ACCOUNT_NOT_OPEN`,
-    /// `UNBALANCED_TRANSACTION`, `INVALID_CURRENCY`, …
+    /// `UNBALANCED_TRANSACTION`, `INVALID_CURRENCY`, `PERIOD_CLOSED` (023,
+    /// with `closingDate`), …
     pub code: String,
     pub message: String,
+    /// With `PERIOD_CLOSED`, the date the books are closed through.
+    pub closing_date: Option<DateScalar>,
 }
 
 /// What a `finishImport` did.
@@ -544,6 +547,7 @@ pub(super) async fn finish_import(
             line,
             code: code.to_owned(),
             message,
+            closing_date: None,
         }],
         refused_total: 1,
         already_existed: false,
@@ -594,6 +598,7 @@ pub(super) async fn finish_import(
             line: i32::try_from(error.line).ok().filter(|_| with_lines),
             code: "PARSE_ERROR".to_owned(),
             message: error.message,
+            closing_date: None,
         });
         return Ok(ImportOutcome {
             import: None,
@@ -622,6 +627,7 @@ pub(super) async fn finish_import(
                 line: line.and_then(|line| i32::try_from(line).ok()),
                 code: code.to_owned(),
                 message,
+                closing_date: None,
             });
         }
     };
@@ -723,6 +729,7 @@ pub(super) async fn finish_import(
                 .and_then(|line| i32::try_from(line).ok()),
             code: refusal.error.error_code().to_owned(),
             message: refusal.error.to_string(),
+            closing_date: super::closing::closing_date_of(Some(&refusal.error)),
         });
         return Ok(ImportOutcome {
             import: None,
@@ -832,6 +839,48 @@ fn chosen(
     Ok(places)
 }
 
+/// `PERIOD_CLOSED` (023) when anything of `staged` still to be written, an
+/// entry waiting or an account the books haven't opened, is dated on or
+/// before the closing date: with `closingDate`, how many (`entries`) and
+/// the latest such date (`latestDate`).
+fn refuse_if_any_is_closed(
+    service: &ledger::service::LedgerService,
+    staged: &StagedFile,
+) -> Result<()> {
+    let read_model = service.read_model();
+    let Some(closing_date) = read_model.closing_date() else {
+        return Ok(());
+    };
+    let standing = states(read_model, staged);
+    let waiting = staged.entries.iter().zip(&standing);
+    let waiting = waiting.filter(|(_, standing)| {
+        standing
+            .as_ref()
+            .is_some_and(|(state, _)| *state == StagedState::Waiting)
+    });
+    let entries = waiting.map(|(entry, _)| entry.date);
+    let unopened = staged.opens.iter();
+    let unopened =
+        unopened.filter(|open| service.accounts().first_opening(&open.account).is_none());
+    let dates = entries.chain(unopened.map(|open| open.date));
+    let closed: Vec<chrono::NaiveDate> = dates.filter(|date| *date <= closing_date).collect();
+    let Some(latest) = closed.iter().max().copied() else {
+        return Ok(());
+    };
+    let count = closed.len();
+    let message = format!(
+        "the books are closed through {closing_date}, and {count} of this import's entries and accounts waiting are dated on or before it, the latest {latest}: nothing was approved"
+    );
+    Err(
+        async_graphql::Error::new(message).extend_with(|_, extension| {
+            extension.set("code", "PERIOD_CLOSED");
+            extension.set("closingDate", closing_date.to_string());
+            extension.set("entries", i32::try_from(count).unwrap_or(i32::MAX));
+            extension.set("latestDate", latest.to_string());
+        }),
+    )
+}
+
 /// `approveImport`.
 pub(super) async fn approve_import(
     context: &Context<'_>,
@@ -869,6 +918,10 @@ pub(super) async fn approve_import(
 
     let permit = acquire_write_permit(ledger).await;
     let mut service = ledger.write().await;
+    // 023: an import with anything waiting dated in a closed period is
+    // refused whole, whichever entries this call names, so none of it is
+    // approved when the rest can't follow.
+    refuse_if_any_is_closed(&service, &staged)?;
     let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
     let by = entered_by(context);
     let at = now_in_utc();

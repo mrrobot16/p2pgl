@@ -850,6 +850,26 @@ impl QueryRoot {
         super::reconciliation_history::reconciliation(context, identifier).await
     }
 
+    /// The date the company's books are closed through (023): nothing
+    /// dated on or before it can be added, changed or taken away. Null:
+    /// every period open. Any key.
+    async fn closing_date(
+        &self,
+        context: &Context<'_>,
+    ) -> async_graphql::Result<Option<super::scalars::DateScalar>> {
+        super::closing::closing_date(context).await
+    }
+
+    /// Every move of the closing date (023), the latest first: what it
+    /// closed through, the date before it, who and when. Any key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn closing_date_history(
+        &self,
+        context: &Context<'_>,
+    ) -> async_graphql::Result<Vec<super::closing::ClosingDateChange>> {
+        super::closing::closing_date_history(context).await
+    }
+
     /// `register`'s page and how many rows its filters match before `limit`
     /// and `offset` (011 unit 13), from one read of the books, so the total
     /// always matches the page. Weighed like `journal`. Any key.

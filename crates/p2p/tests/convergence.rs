@@ -318,6 +318,7 @@ fn stage_refusal_is_permanent(error: &ServiceError) -> bool {
         | ServiceError::NotCurrent { .. }
         | ServiceError::NotEditable { .. }
         | ServiceError::BreaksBalanceAssertion { .. }
+        | ServiceError::PeriodClosed { .. }
         | ServiceError::TotalPrice
         | ServiceError::EntryDeleted
         | ServiceError::NotRestorable { .. }

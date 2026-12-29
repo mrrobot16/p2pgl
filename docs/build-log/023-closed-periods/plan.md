@@ -1,0 +1,227 @@
+# Plan: closed periods (from intent.md, 2026-12-29)
+
+Status: approved (2026-12-29).
+
+## The record
+`YYYY-MM-DD event "openledger-books-closed" "through 2026-11-30"`, dated
+the day it is written, with keys `closed-through` (the date, or empty:
+the closing date taken off), `by`, `at`, `order` and a nonce. `order` is
+stamped as a cleared mark's is (`next_stamp`, past every record held), so
+the id covers it. Signed and sent to every server as any record; a server
+on 0.11.0 keeps it and passes it on, as it does 019's and 020's.
+
+## The rule
+- **The closing date** is the one the record of the highest order names,
+  ties by id; none, or the latest empty, means every period is open. It
+  is folded in `ReadModel::index_directive`, so own writes, peers and
+  boot all take it, in any order of arrival.
+- **A date past the day after the record's own is not taken** (M-09): a
+  record, sent or typed, that closes through a day later than the day
+  after the one it is dated is passed over by every server, so no record
+  can shut days not yet come. `setClosingDate` refuses such a date
+  (`CLOSING_DATE_IN_THE_FUTURE`): "today" is the server's day in UTC, and
+  tomorrow is let through, as `reconcileAccount`'s
+  `STATEMENT_IN_THE_FUTURE` does, for a bookkeeper whose day is ahead of
+  UTC; the record is dated the UTC day, so the fold takes what the call
+  took. An admin's later record always comes after, and so wins.
+- **What is held to it:** this server's own writes only, at the points
+  where each is judged, so a batch's answer names each refused item:
+  - the new version's date, in `resolve_own_transaction_on`
+    (authoring.rs): append, an edit, a void, a restore, a match or
+    unmatch, a bank row booked or posted again, an import's entries, the
+    entries of `openAccounts`;
+  - the old version's date, in `reversal()` (correcting.rs): a delete and
+    the old side of every edit;
+  - an account's `open` (`open_as_it_would_be`, `open_account_staged_by`,
+    `open_account_earlier_staged_by`) and `close` (`close_account_staged_by`);
+  - a bank row's own date when matched (`match_one`), since the entry
+    keeps its date and the row's goes into `bank-date`.
+  A peer's entry, the `.bean` at boot or adopted while running, and a
+  record let out of quarantine are never held to it.
+- **Not held:** cleared marks, reconciliations, their undos and
+  set-backs; every other `event`; starting over and restoring an archive
+  (below). No API writes a `balance` line; one typed or sent is data.
+- **`PERIOD_CLOSED`**, with nothing written: as a call's error with
+  `extensions.closingDate`, and in a batch's answer on each refused item,
+  with a new `closingDate` field beside `assertionDate`: `TransactionChangeResult`,
+  `TransactionDeletion`, `BankBooking`, `BankUnmatch`, `RefusedChange`,
+  `RefusedAccount`, `RefusedLine`. `syncBank` takes it as an entry's
+  refusal (`ENTRY_REFUSALS`): the feed's row waits and the sync goes on.
+
+## Exceptions to the closing date
+A change is an exception when it is dated on or before the closing date
+that was in force when it was written: of the closing records whose `at`
+is at or before the change's `at` (`entered-at` of the version, a delete's
+or a void's own time), the one of highest order. Every server works it out
+the same from the records. A change is a version added, edited, voided,
+restored or deleted (014's history kinds), an account opened or closed,
+or a `balance` line, each dated in the period. They come from a server
+that was apart, or from an admin's reopening. A change without `at` (typed
+by hand) is never one.
+
+## The API
+```graphql
+# Query, any key. Light.
+closingDate: Date                       # null: every period open
+closingDateHistory: [ClosingDateChange!]!   # every move, the latest first
+closedPeriodExceptionCount: Int!
+# Heavy, any key:
+closedPeriodExceptions(limit: Int! = 100, offset: Int! = 0): ClosedPeriodExceptionPage!
+
+type ClosingDateChange { closingDate: Date, previous: Date, by: String,
+  byName: String, at: String }          # closingDate null: taken off
+type ClosedPeriodException { kind: ClosedPeriodChangeKind!, entryId: String,
+  txid: TxId, date: Date!, payee: String, narration: String, account: String,
+  enteredBy: String, enteredByName: String, at: String, closingDate: Date! }
+enum ClosedPeriodChangeKind { ADDED EDITED VOIDED DELETED RESTORED
+  ACCOUNT_OPENED ACCOUNT_CLOSED BALANCE }
+# ClosedPeriodExceptionPage: rows and total, newest first.
+
+# Mutation, admin: the date, or null to take it off. Answers the move.
+setClosingDate(date: Date): ClosingDateChange!
+```
+`setClosingDate` with the date already in force writes nothing and answers
+the last move. `allowedFields` lists it for admins only (`ADMIN_FIELDS`).
+
+## What the UI session asked back
+- **An import:** `finishImport` already stages nothing when any entry is
+  refused, so an import with entries dated on or before the closing date
+  is refused there whole, each such line `PERIOD_CLOSED` with the date.
+  If the date moves between finishing and approving, `approveImport`
+  checks every waiting entry and open of the import before its first
+  part, from the staged file's dates, and refuses the call whole
+  (`PERIOD_CLOSED`, with `closingDate`, `entries` and `latestDate`).
+- **Starting over and restoring** replace the books whole, by an admin or
+  the operator, and aren't held to the closing date: new books start with
+  every period open (the closing date stays in the archive with the old
+  books), and a restored archive comes back with its own closing date and
+  its history. The accounts start-over keeps are opened without the check.
+  They answer as before.
+- **A closing date after today:** refused by the call
+  (`CLOSING_DATE_IN_THE_FUTURE`) past tomorrow in UTC; one in a record is
+  passed over (above). The UI's picker offers up to the person's own
+  today, which is never past UTC's tomorrow (asked 2026-12-29).
+
+## Files that change
+`crates/ledger/src/closing_record.rs` (new: the record, the fold, the
+history, exceptions); `read_model.rs`; `service/authoring.rs`,
+`correcting.rs`, `opening.rs`; `validate.rs` (`PeriodClosed`);
+gl-node `graphql/closing.rs` (new), `mutation.rs`, `query.rs`,
+`access_control.rs`, `corrections.rs`, `batches.rs`, `bank_inbox.rs`,
+`bank_matching.rs`, `imports.rs`, `chart.rs`, `plaid.rs`;
+`start_over.rs`. README, CHANGELOG, OPERATIONS, the schema, Insomnia.
+
+## Order of work
+1. **The closing date and the rule:** the record, the fold,
+   `setClosingDate`, `closingDate`, `closingDateHistory`, every point
+   above, `PERIOD_CLOSED` on every answer, the import's check, `syncBank`,
+   start-over and restore.
+2. **Exceptions:** `closedPeriodExceptions` and its count.
+3. **Between servers, the previous release, measured:** three servers and
+   one on 0.11.0 between; the upgrade rehearsal; the check's cost on every
+   write, and the exceptions over 50,000 entries.
+
+## Risks
+- **A write path missed:** the check sits at four kinds of points, not
+  one. Each covered mutation gets a test that it is refused, and a revert
+  check per point.
+- **Wall clocks:** exceptions use `at`, a server's clock. A server whose
+  clock is behind can write an entry in a period another closed and have
+  it read as before the close. Every server still lists the same.
+- **Start-over's kept accounts** are opened through the checked path;
+  without the exemption a restore could fail to start.
+- **Weight:** seven result types gain a field; each is counted against 64.
+- **Every change's `at`:** a version carries `entered-at`; that a delete's
+  and a void's records carry their own time is to be checked first in
+  unit 2, and the rule for exceptions narrowed if one doesn't.
+
+## Alternatives rejected
+- **One check at the DAG insert:** batches stage last and turn a failure
+  there into a whole-call error, so no item would be named.
+- **Order, not `at`, for exceptions:** an entry written apart with a lower
+  clock would read as before the close, and wasn't.
+- **A future date shutting the days ahead:** M-09; passed over instead.
+
+## Proof
+- Ledger tests: the fold in every order of arrival, an empty record, a
+  date after its record's day passed over, the history with `previous`,
+  exceptions from records arriving apart.
+- GraphQL tests as the UI calls them: each covered mutation refused with
+  `closingDate`, an admin's too; a write key's `setClosingDate` refused;
+  marks and reconciliations taken in a closed period; the import refused
+  at finish and at approval; a bank row waiting; reopening, changing,
+  closing again, and the change listed.
+- Revert checks per point of the rule and per mechanism.
+- The upgrade rehearsal with 0.11.0's binary, and the mixed-version test.
+
+## Unit 1, as built (2026-12-29)
+- **The record and the fold:** as planned, in `closing_record.rs`. A
+  move's order is `closing-order`, past the highest held and the clock;
+  ties go to the greater nonce (`record`). Two records alike but for what
+  they close through, under one order and nonce, keep the later date, so
+  every server keeps the same. An order past the cap reads as 0.
+- **`setClosingDate`** checks the date against the server's UTC day, then
+  writes the record dated that day, with `by` (the caller, none for the
+  operator key) and `at`; the ledger refuses again a date past the day
+  after the record's, as the fold passes it over. The date in force
+  answers the last move and writes nothing. `closingDate` is light;
+  `closingDateHistory`, a list of moves, is heavy, as `reconciliations`
+  is (the weight test found it charged by the field); both any key.
+  `setClosingDate` is heavy and on `ADMIN_FIELDS`.
+- **The points held:** `refuse_if_closed` in `resolve_own_transaction_on`
+  (the new version: append, edit, void, restore, a batch and its undo, a
+  bank row booked, an import's entries, `openAccounts`' entries),
+  `reversal()` (the old version: delete, the old side of an edit, an
+  unmatch), `open_account_staged_by`, `open_as_it_would_be`
+  (`openAccounts`), `open_account_earlier_staged_by`,
+  `close_account_staged_by`, and `match_one` (the row's date). The open's
+  check comes after `ACCOUNT_ALREADY_OPEN`, so an account the books have
+  answers as before.
+- **`PERIOD_CLOSED`** carries `extensions.closingDate` wherever a
+  `ServiceError` becomes an error (`service_error_to_graphql`); the seven
+  item types gain `closingDate`, read from the refusal or from that
+  extension. An undo's refusal names its change by `txid`, as before,
+  with `place` null.
+- **The import:** `finishImport` already refuses a whole import when any
+  entry is refused; its lines now say `PERIOD_CLOSED` and the date.
+  `approveImport` checks, once it holds the write lock, the entries and
+  accounts still waiting against the date in force, and refuses the whole
+  call before its first part with `entries` and `latestDate`.
+- **Departure, `syncBank`:** the plan said the feed's row waits. A sync
+  writes entries straight from the feed, with no inbox row to keep, so
+  `PERIOD_CLOSED` is among its entry refusals: the entry is noted in
+  `needsReview` and the sync goes on, as for an entry of a currency the
+  account doesn't take. Not listed, the code would stop every later sync
+  of the bank at that entry. `fetchBankTransactions` puts rows in the
+  inbox, where one of a closed period waits.
+- **Departure, start-over and restore:** no exemption was written. A
+  start-over's new books keep only the UI's records (and the people),
+  never a move of the closing date, so they start open and the kept
+  accounts pass the check; a restore keeps no accounts and puts the
+  archive's books back whole, with their closing date. Tests now close
+  the books before a keep-accounts start-over and before a restore, and
+  read the date after each. An exemption no test could reach would have
+  been a mechanism without a check.
+- **Peers and boot:** not held, as planned: the ledger test sends a
+  server with its books closed another's entry of the closed period, and
+  it is taken, and kept after a restart.
+- **The day rule, said exactly:** the plan's "no record, sent or typed,
+  can shut days not yet come" holds only for what a server writes, dated
+  its own UTC day. A record dated ahead, closing through that date, is
+  taken as any other; an admin's next move comes after it and stands.
+- **Accepted, the order at the cap:** a move with `closing-order` at the
+  clock's ceiling, signed by a company server or typed into a `.bean`,
+  can't be followed: every later move is refused and the books stay
+  closed through its date. No rule of the fold can outrank a forged
+  maximum; 019's marks have the same limit for one mark. Decided with
+  the maintainer (2026-12-29): documented, with the way out by hand
+  (OPERATIONS, *A closing date no admin can move*), and in the tracker's
+  residuals.
+- **Ties in the fold:** two records of one order and one nonce that
+  differ keep the later date, then the greater `by` and `at`, so every
+  server's history says the same who and when (from the review).
+- **Order of refusals:** a close's check comes after `ACCOUNT_NOT_OPEN`,
+  as an open's after `ACCOUNT_ALREADY_OPEN`.
+- **Files:** `service/error.rs` holds `PeriodClosed`, not `validate.rs`;
+  `start_over.rs` is unchanged, and `ledger_admin.rs`'s tests close the
+  books before a start-over and a restore.

@@ -1247,6 +1247,8 @@ pub struct ReadModel {
     cleared: crate::cleared_record::ClearedMarks,
     /// Each account's last statement (020), from the reconciliations held.
     statements: crate::reconciliation_record::Statements,
+    /// The moves of the closing date held (023).
+    closing: crate::closing_record::ClosingDates,
 }
 
 impl ReadModel {
@@ -1268,6 +1270,7 @@ impl ReadModel {
             corrections: Corrections::default(),
             cleared: crate::cleared_record::ClearedMarks::default(),
             statements: crate::reconciliation_record::Statements::default(),
+            closing: crate::closing_record::ClosingDates::default(),
         };
 
         // Sort directives by canonical order for consistent processing.
@@ -1402,6 +1405,17 @@ impl ReadModel {
     /// Every reconciliation held, with the undos (022).
     pub fn statements(&self) -> &crate::reconciliation_record::Statements {
         &self.statements
+    }
+
+    /// The moves of the closing date held (023).
+    pub fn closing_dates(&self) -> &crate::closing_record::ClosingDates {
+        &self.closing
+    }
+
+    /// The date the books are closed through (023); none: every period
+    /// open.
+    pub fn closing_date(&self) -> Option<chrono::NaiveDate> {
+        self.closing.closing_date()
     }
 
     /// What the reconciliation `held` said when it was finished (022), from
@@ -1831,6 +1845,9 @@ impl ReadModel {
             if crate::reconciliation_record::is_undo_record(directive) {
                 self.cleared.take_undo(event);
                 self.statements.take_undo(event);
+            }
+            if crate::closing_record::is_closing_record(directive) {
+                self.closing.take(event);
             }
         }
         if let Directive::Transaction(transaction) = directive {

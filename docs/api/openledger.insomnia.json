@@ -2310,6 +2310,58 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_entries_set_closing_date",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Close the books through a date",
+      "description": "023 unit 1. setClosingDate(date): the books closed through date, as QuickBooks Online's closing date: nothing dated on or before it can be added, changed or taken away, by any key, until an admin moves it back or takes it off (null). Answers the move: closingDate, previous, by (null for the operator key), byName, at. The date in force writes nothing and answers the last move. A date after tomorrow, by the server's clock in UTC, is CLOSING_DATE_IN_THE_FUTURE. Writes held to it are refused PERIOD_CLOSED with extensions.closingDate, and each item of a call that answers item by item has its own closingDate. An admin key.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"mutation SetClosingDate($date: Date) { setClosingDate(date: $date) { closingDate previous by byName at } }\",\"variables\":{\"date\":\"2026-11-30\"}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
+      "_id": "req_entries_closing_date",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "The closing date and its history",
+      "description": "023 unit 1. closingDate: the date the books are closed through, null when every period is open. closingDateHistory: every move, the latest first, each with the date before it (previous), who (by, byName) and when (at). Any key.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query ClosingDate { closingDate closingDateHistory { closingDate previous by byName at } }\",\"variables\":{}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_entries_set_cleared",
       "_type": "request",
       "parentId": "fld_entries",

@@ -558,6 +558,11 @@ every wave. The gate at HEAD with the extended files is **1,447 passed, 0 failed
 - **L-23 / R-9** — `meshId` required next release. **R-8**, **R-14 / R-15**, **R-16** — unchanged since 09/23.
 - **H-19 by decision (1):** anti-entropy-only joins across a removed author's jump or a pre-T63 jump remain
   impossible by design; the two ignored harness cases document it.
+- **023's closing order at the cap (accepted, 2026-12-29):** a move of the closing date with
+  `closing-order` at `LAMPORT_CEILING`, signed by a company server or typed into a `.bean`, can't be followed, and
+  the books stay closed through its date on every server; no rule of the fold can outrank a forged maximum. The
+  way out is by hand on every server at once (OPERATIONS, *A closing date no admin can move*). 019's `mark-order`
+  has the same limit for one mark.
 - **Decision (41)'s residual:** one write authored under the wrong `meshId` hides the EVERY WARN at the next boot
   (ignored `l114_…`). A3 re-checked that releasing the clock there cannot re-issue a pair.
 - **T90–T97 residuals re-checked and still accurate:**

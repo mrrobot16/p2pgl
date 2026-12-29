@@ -912,6 +912,29 @@ impl MutationRoot {
         super::reconciliation::undo_reconciliation(context, identifier, expected).await
     }
 
+    /// Close the company's books through `date` (023), or take the closing
+    /// date off with null, every period then open. Then every write of
+    /// this server's own that would add, change or take away something
+    /// dated on or before it is refused for every key, with
+    /// `PERIOD_CLOSED` and `closingDate`: an entry, an edit from or to such
+    /// a date, a void, a delete, a restore, an import, a batch's undo, a
+    /// bank row booked or matched, an account opened or closed. Cleared
+    /// marks and reconciliations aren't held to it. To change a closed
+    /// period, move the date back, change it and close it again. One
+    /// record in the books, which every server takes; the latest move
+    /// stands. Answers the move made; the date already in force writes
+    /// nothing and answers the last move. Refused with
+    /// `CLOSING_DATE_IN_THE_FUTURE`: a date after tomorrow, by the
+    /// server's clock in UTC. An admin key.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn set_closing_date(
+        &self,
+        context: &Context<'_>,
+        date: Option<super::scalars::DateScalar>,
+    ) -> Result<super::closing::ClosingDateChange> {
+        super::closing::set_closing_date(context, date).await
+    }
+
     /// Ignore transactions waiting in the bank inbox (008), up to 200 a call
     /// — a transfer already entered by hand, a duplicate: each leaves the
     /// inbox with the reason, is never booked and never fetched again. A
@@ -1191,6 +1214,10 @@ pub(super) fn service_error_to_graphql(error: ServiceError) -> async_graphql::Er
         if let ServiceError::BreaksBalanceAssertion { account, date } = &error {
             extension.set("assertionAccount", account.clone());
             extension.set("assertionDate", date.to_string());
+        }
+        // 023: the date the books are closed through.
+        if let ServiceError::PeriodClosed { closing_date, .. } = &error {
+            extension.set("closingDate", closing_date.to_string());
         }
     })
 }

@@ -405,6 +405,9 @@ const ENTRY_REFUSALS: &[&str] = &[
     "INVALID_TAG",
     "INVALID_ACCOUNT_NAME",
     "DATE_OUT_OF_RANGE",
+    // 023: dated on or before the closing date; `fetchBankTransactions`
+    // puts such a row in the inbox, where it waits.
+    "PERIOD_CLOSED",
     // 014: the entry was changed or deleted since the sync read the books.
     "NOT_CURRENT",
     "ENTRY_DELETED",
@@ -1377,6 +1380,47 @@ pub(super) mod tests {
         operator(&fixture.schema, &synchronize()).await;
         let bodies = fixture.mock.synchronize_bodies();
         assert_eq!(bodies[1]["cursor"], "c1", "the cursor was stored");
+    }
+
+    /// 023 unit 1: the books closed through October, a bank's entry of
+    /// October is noted with `PERIOD_CLOSED`, as any entry the ledger
+    /// refuses for what it says, and the sync goes on with November's.
+    ///
+    /// Bug-catch: CP-R23 (`PERIOD_CLOSED` not among a sync's entry
+    /// refusals) stops every sync of the bank at that entry.
+    #[tokio::test]
+    async fn a_banks_entry_in_a_closed_period_is_noted_and_the_synchronize_goes_on() {
+        let fixture = mapped(true).await;
+        let open = r#"mutation { openAccount(name: "Assets:Bank:Dollars", date: "2026-01-01", currencies: ["USD"]) }"#;
+        let body = operator(&fixture.schema, open).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let map = format!(
+            r#"mutation {{ mapBankAccount(itemId: "{ITEM_IDENTIFIER}", accountId: "acc1", ledgerAccount: "Assets:Bank:Dollars") {{ itemId }} }}"#
+        );
+        let body = operator(&fixture.schema, &map).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let close = r#"mutation { setClosingDate(date: "2026-10-31") { closingDate } }"#;
+        let body = operator(&fixture.schema, close).await;
+        assert!(body["errors"].is_null(), "{body}");
+        fixture.mock.synchronize_page(page(
+            vec![
+                mock::synchronize_transaction("t2", "acc1", 2.0, "2026-10-01", false),
+                mock::synchronize_transaction("t1", "acc1", 1.0, "2026-11-01", false),
+            ],
+            vec![],
+            vec![],
+        ));
+
+        let body = operator(&fixture.schema, &synchronize()).await;
+        assert!(body["errors"].is_null(), "{body}");
+        let synchronize_result = &body["data"]["syncBank"];
+        assert_eq!(synchronize_result["imported"], 1, "{body}");
+        assert_eq!(synchronize_result["needsReview"][0]["transactionId"], "t2");
+        let reason = synchronize_result["needsReview"][0]["reason"].as_str();
+        assert!(
+            reason.unwrap_or_default().contains("PERIOD_CLOSED"),
+            "{body}"
+        );
     }
 
     /// Imported transactions Plaid later changes or removes are noted for

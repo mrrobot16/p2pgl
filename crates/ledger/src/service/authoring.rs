@@ -281,6 +281,19 @@ impl LedgerService {
         self.resolve_own_transaction_on(transaction, &self.accounts)
     }
 
+    /// 023: refuse a write of this node's own that would add, change or take
+    /// away something dated `date`, on or before the closing date. Peers'
+    /// records, the `.bean` and records let out of quarantine never come
+    /// here.
+    pub(super) fn refuse_if_closed(&self, date: NaiveDate) -> Result<(), ServiceError> {
+        match self.read_model.closing_date() {
+            Some(closing_date) if date <= closing_date => {
+                Err(ServiceError::PeriodClosed { date, closing_date })
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// [`Self::resolve_own_transaction`] against `accounts`: the books'
     /// accounts, or those with the accounts a call is about to open (011 unit
     /// 27).
@@ -292,6 +305,8 @@ impl LedgerService {
         // H-04: a date the file grammar cannot read back would brick the next
         // boot, so refuse it before anything is stamped or persisted.
         validate_ledger_date(transaction.date)?;
+        // 023: the version this node would write, dated in a closed period.
+        self.refuse_if_closed(transaction.date)?;
 
         // The shared `&Directive` validators the remote path uses run here
         // unchanged (L-02).
@@ -526,6 +541,9 @@ impl LedgerService {
                 account: account.clone(),
             });
         }
+        // 023. A start-over's new books start open: they keep no move
+        // of the closing date, so its kept accounts pass.
+        self.refuse_if_closed(date)?;
         self.stage_open(account, date, currencies, metadata, sign)
     }
 
@@ -573,6 +591,7 @@ impl LedgerService {
         }
         // H-04: refuse an unrepresentable date before any state change.
         validate_ledger_date(date)?;
+        self.refuse_if_closed(date)?;
         self.stage_open(account, date, currencies, metadata, sign)
     }
 
@@ -699,6 +718,9 @@ impl LedgerService {
                 account: account.clone(),
             });
         }
+        // 023: after `AccountNotOpen`, as an open's check comes after
+        // `AccountAlreadyOpen`.
+        self.refuse_if_closed(date)?;
 
         // FR-3 AC2: no transactions after the close date.
         if let Some(latest) = self.latest_posting_date(&account) {
@@ -1102,6 +1124,59 @@ impl LedgerService {
             fields,
             sign,
             "undo of a reconciliation",
+        )
+    }
+
+    /// Record a move of the closing date (023) into **memory only**: the
+    /// books closed through `closed_through`, or every period opened with
+    /// none, in a record dated `date`, after every move held. `fields` say
+    /// who made it and when, with a fresh
+    /// [`crate::access_record::ACCESS_RECORD_NONCE`]. Whether the caller may
+    /// is decided before this is called; a date past the day after `date`
+    /// is refused here too, since no server would take it.
+    pub fn record_closing_date_staged(
+        &mut self,
+        date: NaiveDate,
+        closed_through: Option<NaiveDate>,
+        mut fields: Metadata,
+        sign: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Result<String, ServiceError> {
+        use crate::closing_record::{body, may_close_through, CLOSING_EVENT_TYPE, CLOSING_ORDER};
+        if let Some(through) = closed_through {
+            validate_ledger_date(through)?;
+            if !may_close_through(date, through) {
+                return Err(ServiceError::InvalidInput {
+                    message: format!(
+                        "a closing date is at most the day after the one it is set on; {through} is past {date}'s"
+                    ),
+                });
+            }
+        }
+        // After every move held, so that this one says: a record typed into
+        // the `.bean` can have an order the clock hasn't reached.
+        let after = self
+            .read_model
+            .closing_dates()
+            .highest_order()
+            .saturating_add(1);
+        let order = self.next_stamp()?.max(after);
+        if order > crate::cleared_record::MAXIMUM_ORDER {
+            return Err(ServiceError::InvalidInput {
+                message: format!(
+                    "a move of the closing date in these books has the highest `{CLOSING_ORDER}` there is, so no later one can follow it; correct that record in the ledger file"
+                ),
+            });
+        }
+        fields.insert(CLOSING_ORDER.to_owned(), order.to_string());
+        let (description, named) = body(closed_through);
+        fields.extend(named);
+        self.record_node_event_staged(
+            date,
+            CLOSING_EVENT_TYPE,
+            &description,
+            fields,
+            sign,
+            "move of the closing date",
         )
     }
 

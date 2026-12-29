@@ -279,7 +279,8 @@ pub struct BankUnmatch {
     /// isn't on it, or the entry was booked from it and is deleted
     /// instead), `BANK_NOT_CONNECTED` (a bank feed's row whose account no
     /// bank of this server maps now, so it couldn't go back), or the
-    /// entry's own (`NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `NOT_EDITABLE`).
+    /// entry's own (`NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `NOT_EDITABLE`,
+    /// `PERIOD_CLOSED` with `closingDate`).
     pub code: Option<String>,
     pub message: Option<String>,
     /// The entry's version without the match. With `NOT_CURRENT`, the
@@ -295,6 +296,8 @@ pub struct BankUnmatch {
     /// the books has the row (018 unit 5, which two servers apart can come
     /// to): it stays that entry's, and nothing goes back.
     pub bank_outcome: Option<super::corrections::BankOutcome>,
+    /// With `PERIOD_CLOSED` (023), the date the books are closed through.
+    pub closing_date: Option<super::scalars::DateScalar>,
 }
 
 impl BankUnmatch {
@@ -306,6 +309,7 @@ impl BankUnmatch {
             message: Some(message.into()),
             current_entry_identifier: None,
             bank_outcome: None,
+            closing_date: None,
         }
     }
 }
@@ -386,6 +390,7 @@ pub(super) async fn unmatch_bank_transactions(
                     message: None,
                     current_entry_identifier: Some(TransactionIdentifier(current)),
                     bank_outcome: waits,
+                    closing_date: None,
                 });
             }
             Err(error) => {
@@ -402,6 +407,7 @@ pub(super) async fn unmatch_bank_transactions(
                 });
                 answers.push(BankUnmatch {
                     current_entry_identifier: current.map(TransactionIdentifier),
+                    closing_date: super::closing::closing_date_in(&error),
                     ..BankUnmatch::refused(item, &code, message)
                 });
             }

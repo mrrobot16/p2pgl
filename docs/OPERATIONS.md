@@ -478,6 +478,15 @@ binary, on one machine (`docs/RELEASE.md`).
   same way (022): rehearsed from 0.11.0's binary with a reconciliation
   undone, finished again and one of its lines set back, and shown with
   0.11.0's binary between two servers on this release.
+- **Upgrade every server of a company before an admin closes the books**
+  (`setClosingDate`, 023). A move of the closing date is a record of its
+  own in the `.bean` (`event "openledger-books-closed"`). A server still
+  on 0.11.0 keeps it in its file and passes it on, as it does every
+  record it doesn't know, but refuses nothing: on it people can still
+  change what the other servers hold closed, and every server then takes
+  that change, as each takes what a peer sends. Going back to 0.11.0
+  without the backup, the moves stay in the file unread and are in force
+  again once the server is upgraded.
 
 ### To 0.11.0, the release with starting over (from 0.10.0)
 
@@ -1034,6 +1043,24 @@ again.
 
 Without the installer, the same commands are `gl-node ledger start-over`,
 `archives`, `restore`, `archive-file` and `delete-archive`.
+
+## A closing date no admin can move
+
+Each move of a company's closing date (`setClosingDate`, 023) carries a
+`closing-order`, and the highest order stands. A move whose order is the
+highest there is (9007199254740992, the clock's ceiling) can't be
+followed: every later `setClosingDate` answers `INVALID_INPUT`, "no later
+one can follow it", and the books stay closed through that move's date
+on every server. Only a server of the company, with its own key, or an
+operator typing into a `.bean` can write such a record; the servers'
+own moves take the next order, far below it.
+
+Taking it out of one server's file isn't enough: the others send it
+back. Stop every server of the company, take the record (the `event
+"openledger-books-closed"` with that `closing-order`, and its metadata
+lines) out of each one's `.bean`, and start them again. The closing date
+is then the one the remaining moves say; an admin can move it at once.
+Back up every `.bean` first (*Backups*).
 
 ## Bank connections (Plaid)
 

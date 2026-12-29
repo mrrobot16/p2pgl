@@ -267,6 +267,8 @@ impl LedgerService {
         if self.accounts.first_opening(&account.name).is_some() {
             return Ok(None);
         }
+        // 023: an account opened in a closed period.
+        self.refuse_if_closed(account.date)?;
         let directive = Directive::Open(Open {
             date: account.date,
             account: account.name.clone(),

@@ -1216,7 +1216,8 @@ pub struct BankBooking {
     pub entry_identifier: Option<TransactionIdentifier>,
     /// Why not: `NOT_IN_INBOX`, `ALREADY_BOOKED`, `BANK_TRANSACTION_IGNORED`,
     /// `ALREADY_IGNORED`, `ACCOUNT_NOT_MAPPED`, `INVALID_INPUT`, or the
-    /// ledger's refusal of the entry (`ACCOUNT_NOT_OPEN`, …). For a match:
+    /// ledger's refusal of the entry (`ACCOUNT_NOT_OPEN`, `PERIOD_CLOSED`
+    /// with `closingDate`, …). For a match:
     /// `NO_MATCHING_LINE`, or the entry's own
     /// (`NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `VOIDED`, `NOT_EDITABLE`).
     pub code: Option<String>,
@@ -1227,6 +1228,9 @@ pub struct BankBooking {
     /// closed by then is the ledger's to refuse, `ACCOUNT_CLOSED`, as before.
     #[graphql(name = "notOpen")]
     pub not_open: Vec<AccountOpening>,
+    /// With `PERIOD_CLOSED` (023), the date the books are closed through:
+    /// the row is dated on or before it, and waits.
+    pub closing_date: Option<DateScalar>,
 }
 
 /// The most transactions one call books or ignores.
@@ -1247,6 +1251,7 @@ impl BankBooking {
             code: None,
             message: None,
             not_open: Vec::new(),
+            closing_date: None,
         }
     }
 
@@ -1262,6 +1267,7 @@ impl BankBooking {
             code: Some(code.to_owned()),
             message: Some(message.into()),
             not_open: Vec::new(),
+            closing_date: None,
         }
     }
 
@@ -1275,7 +1281,10 @@ impl BankBooking {
                 _ => None,
             })
             .unwrap_or_else(|| "INTERNAL".to_owned());
-        Self::refused(transaction_identifier, &code, error.message.clone())
+        Self {
+            closing_date: super::closing::closing_date_in(error),
+            ..Self::refused(transaction_identifier, &code, error.message.clone())
+        }
     }
 }
 

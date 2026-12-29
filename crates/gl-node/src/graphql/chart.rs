@@ -59,9 +59,12 @@ pub struct RefusedAccount {
     /// As `openAccount` or `appendTransaction` would refuse it:
     /// `INVALID_ACCOUNT_NAME`, `INVALID_CURRENCY`, `INVALID_INPUT` (a name
     /// twice in the call, a key a client may not write), `ACCOUNT_NOT_OPEN`,
-    /// `UNBALANCED_TRANSACTION`, `RESOURCE_LIMIT_EXCEEDED`, …
+    /// `UNBALANCED_TRANSACTION`, `PERIOD_CLOSED` (023, with `closingDate`),
+    /// `RESOURCE_LIMIT_EXCEEDED`, …
     pub code: String,
     pub message: String,
+    /// With `PERIOD_CLOSED`, the date the books are closed through.
+    pub closing_date: Option<DateScalar>,
 }
 
 /// What an `openAccounts` did.
@@ -129,6 +132,9 @@ pub(super) async fn open_accounts(
                 entry: entry.and_then(place),
                 code: code_of(error),
                 message: error.message.clone(),
+                // Only the call's own reading of what was sent: never
+                // `PERIOD_CLOSED`, which the ledger's refusals below carry.
+                closing_date: None,
             });
         };
         let requested = account.metadata.unwrap_or_default();
@@ -236,6 +242,7 @@ pub(super) async fn open_accounts(
             entry: entry.and_then(place),
             code: refusal.error.error_code().to_owned(),
             message,
+            closing_date: super::closing::closing_date_of(Some(&refusal.error)),
         });
     }
     refused.sort_by_key(|refusal| (refusal.place.unwrap_or(i32::MAX), refusal.entry));

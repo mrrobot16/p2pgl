@@ -77,7 +77,8 @@ pub struct TransactionDeletion {
     pub transaction_identifier: TransactionIdentifier,
     pub ok: bool,
     /// Why not: `NO_SUCH_TRANSACTION`, `NOT_CURRENT`, `NOT_EDITABLE`,
-    /// `BREAKS_BALANCE_ASSERTION`, `BANK_NOT_CONNECTED` (an entry from the
+    /// `BREAKS_BALANCE_ASSERTION`, `PERIOD_CLOSED` (023, with `closingDate`),
+    /// `BANK_NOT_CONNECTED` (an entry from the
     /// bank feed, on a server with banks of which none maps its bank's
     /// account: it couldn't go back to the inbox; `excludeFromInbox` deletes
     /// it, and so does the bank having withdrawn it), or a refusal any write
@@ -103,6 +104,8 @@ pub struct TransactionDeletion {
     pub assertion_account: Option<String>,
     /// With `BREAKS_BALANCE_ASSERTION`, that `balance`'s date.
     pub assertion_date: Option<DateScalar>,
+    /// With `PERIOD_CLOSED` (023), the date the books are closed through.
+    pub closing_date: Option<DateScalar>,
 }
 
 /// What became of one entry of a `restoreTransactions` or a
@@ -115,7 +118,8 @@ pub struct TransactionChangeResult {
     pub ok: bool,
     /// Why not: `NO_SUCH_TRANSACTION`, `NOT_RESTORABLE` (a restore of an
     /// entry in the books that isn't voided), `NOT_CURRENT`, `VOIDED` or
-    /// `NOT_VOIDABLE` (a void), `NOT_EDITABLE`, `BREAKS_BALANCE_ASSERTION`, or
+    /// `NOT_VOIDABLE` (a void), `NOT_EDITABLE`, `BREAKS_BALANCE_ASSERTION`,
+    /// `PERIOD_CLOSED` (023, with `closingDate`), or
     /// a refusal any write can get (`ACCOUNT_CLOSED`,
     /// `RESOURCE_LIMIT_EXCEEDED`, …).
     pub code: Option<String>,
@@ -132,6 +136,8 @@ pub struct TransactionChangeResult {
     pub assertion_account: Option<String>,
     /// With `BREAKS_BALANCE_ASSERTION`, that `balance`'s date.
     pub assertion_date: Option<DateScalar>,
+    /// With `PERIOD_CLOSED` (023), the date the books are closed through.
+    pub closing_date: Option<DateScalar>,
 }
 
 /// The most versions, and the most changes, one `entryHistory` lists.
@@ -576,6 +582,7 @@ pub(super) async fn delete_transactions(
                 bank_outcomes: Vec::new(),
                 assertion_account: None,
                 assertion_date: None,
+                closing_date: None,
             };
         };
         let refusal = outcome.err();
@@ -615,6 +622,7 @@ pub(super) async fn delete_transactions(
             _ => None,
         };
         let (assertion_account, assertion_date) = assertion.unzip();
+        let closing_date = super::closing::closing_date_of(refusal.as_ref());
         TransactionDeletion {
             transaction_identifier: item.transaction_identifier.clone(),
             ok: refusal.is_none(),
@@ -628,6 +636,7 @@ pub(super) async fn delete_transactions(
             bank_outcomes,
             assertion_account,
             assertion_date,
+            closing_date,
         }
     });
     Ok(deletions.collect())
@@ -723,6 +732,7 @@ fn change_result(
         _ => None,
     };
     let (assertion_account, assertion_date) = assertion.unzip();
+    let closing_date = super::closing::closing_date_of(refusal.as_ref());
     TransactionChangeResult {
         transaction_identifier: identifier,
         ok: refusal.is_none(),
@@ -741,6 +751,7 @@ fn change_result(
         },
         assertion_account,
         assertion_date,
+        closing_date,
     }
 }
 

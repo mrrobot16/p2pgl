@@ -107,6 +107,12 @@ pub enum ServiceError {
     NotEditable { reason: &'static str },
     /// 014: a `balance` assertion that passes now would fail after the change.
     BreaksBalanceAssertion { account: String, date: NaiveDate },
+    /// 023: a write of this node's own dated on or before the closing date:
+    /// `date` is the one it would add, change or take away.
+    PeriodClosed {
+        date: NaiveDate,
+        closing_date: NaiveDate,
+    },
     /// 014: an edit changes a total price (`@@`), which the API can't write.
     TotalPrice,
     /// 014: an append of the very content of an entry deleted since.
@@ -215,6 +221,10 @@ impl std::fmt::Display for ServiceError {
             ServiceError::BreaksBalanceAssertion { account, date } => write!(
                 formatter,
                 "The balance of {account} asserted on {date} would no longer be right"
+            ),
+            ServiceError::PeriodClosed { date, closing_date } => write!(
+                formatter,
+                "The books are closed through {closing_date}: nothing dated {date} can be added, changed or taken away until an admin reopens the period"
             ),
             ServiceError::TotalPrice => write!(
                 formatter,
@@ -377,6 +387,7 @@ impl ServiceError {
             ServiceError::NotCurrent { .. } => "NOT_CURRENT",
             ServiceError::NotEditable { .. } => "NOT_EDITABLE",
             ServiceError::BreaksBalanceAssertion { .. } => "BREAKS_BALANCE_ASSERTION",
+            ServiceError::PeriodClosed { .. } => "PERIOD_CLOSED",
             ServiceError::TotalPrice => "TOTAL_PRICE",
             ServiceError::EntryDeleted => "ENTRY_DELETED",
             ServiceError::NotRestorable { .. } => "NOT_RESTORABLE",

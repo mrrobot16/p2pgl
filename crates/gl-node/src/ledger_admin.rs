@@ -3226,7 +3226,8 @@ mod tests {
     /// set since is kept. The books it replaced are an archive of kind
     /// `restore`, and the archive put back is no longer listed. After a
     /// restart nothing changes, and the books replaced can be put back in
-    /// turn.
+    /// turn. The books closed before the start-over (023) are open after
+    /// it, and closed again, on the same date, once put back.
     ///
     /// Bug-catch: SO-R13 (no revoke on a restore) lets Ana's key in again;
     /// SO-R14 (the archive's mesh not put back) leaves the books in the new
@@ -3236,7 +3237,17 @@ mod tests {
     async fn a_restored_archive_gives_back_its_books_with_the_people_as_they_are_now() {
         let node = node().await;
         let (old_node, (ana, ana_key), bo_key) = acme_with_people(&node).await;
+        acme_changes(
+            &node,
+            &[r#"mutation { setClosingDate(date: "2026-01-31") { closingDate } }"#],
+        )
+        .await;
         let (archive, new_node) = start_acme_over(&node).await;
+        assert_eq!(
+            acme_closing_date(&node).await,
+            Value::Null,
+            "new books start open"
+        );
         let (_, granted) = company_query(
             &node,
             "acme",
@@ -3284,6 +3295,7 @@ mod tests {
         .expect("JSON");
         assert_eq!(settings["p2p"]["meshId"], "acme-books", "{settings}");
         assert_eq!(archive_identifiers(&node).await, vec![replaced.clone()]);
+        assert_eq!(acme_closing_date(&node).await, "2026-01-31");
 
         for when in ["restored", "restarted"] {
             let (status, seen) = company_query(
@@ -3325,6 +3337,7 @@ mod tests {
         let (status, seen) = company_query(&node, "acme", &cy_key, "{ accounts { name } }").await;
         assert_eq!(status, StatusCode::OK, "{seen}");
         assert_eq!(seen["data"]["accounts"], json!([]), "the new books again");
+        assert_eq!(acme_closing_date(&node).await, Value::Null);
         node.admin.stop_all().await;
     }
 
@@ -3606,6 +3619,13 @@ mod tests {
         }
     }
 
+    /// `acme`'s closing date (023), as the operator reads it.
+    async fn acme_closing_date(node: &Node) -> Value {
+        let (_, body) = company_query(node, "acme", OPERATOR, "{ closingDate }").await;
+        assert!(body["errors"].is_null(), "{body}");
+        body["data"]["closingDate"].clone()
+    }
+
     /// The UI's records of `record_type` in `acme`: each one's date,
     /// description, `by` and `ui-label`.
     async fn acme_records(node: &Node, record_type: &str) -> Vec<Value> {
@@ -3655,7 +3675,8 @@ mod tests {
     /// the `open` included and the node's `entered-by` left out — on books
     /// with no entries; a closed account stays in the archive, and so does
     /// a record of the UI's that is not a company setting. Finished a second
-    /// time, it opens nothing twice.
+    /// time, it opens nothing twice. The old books closed through January
+    /// (023), the new ones are open: the accounts opened then are kept.
     ///
     /// Bug-catch: SO-R24 (the accounts not read) keeps none; SO-R25 (the
     /// accounts opened today) refuses every older bank transaction the UI
@@ -3692,6 +3713,11 @@ mod tests {
         )
         .await;
         assert!(opened["errors"].is_null(), "{opened}");
+        acme_changes(
+            &node,
+            &[r#"mutation { setClosingDate(date: "2026-01-31") { closingDate } }"#],
+        )
+        .await;
 
         let started = node_query(
             &node.application,
@@ -3721,6 +3747,11 @@ mod tests {
         let (_, accounts) = company_query(&node, "acme", OPERATOR, ACCOUNTS).await;
         assert_eq!(accounts["data"]["accounts"], kept, "{accounts}");
         assert_eq!(in_acme_books(&node, "\"opening\""), 0, "no entries");
+        assert_eq!(
+            acme_closing_date(&node).await,
+            Value::Null,
+            "the books open"
+        );
         assert!(acme_records(&node, "ui-reconciliation").await.is_empty());
         let (status, _) = as_ana(&node, &ana_key).await;
         assert_eq!(status, StatusCode::OK);

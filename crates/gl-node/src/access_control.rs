@@ -94,6 +94,8 @@ pub const ADMIN_FIELDS: &[&str] = &[
     "setFiscalYearStart",
     // 022: as QuickBooks lets only its admins undo a reconciliation.
     "undoReconciliation",
+    // 023: as QuickBooks lets only its admins close the books.
+    "setClosingDate",
 ];
 
 /// Query root fields that need a write key, not a read one: the bank-feed

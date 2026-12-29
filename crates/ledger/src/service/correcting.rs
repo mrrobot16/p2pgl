@@ -999,6 +999,8 @@ impl LedgerService {
         if is_voided(&version) {
             return Err(ServiceError::Voided);
         }
+        // 023: a bank row dated in a closed period waits, matched or not.
+        self.refuse_if_closed(row.date)?;
         let place = matching_line(&version, row.account, row.amount);
         let place = place.ok_or(ServiceError::NoMatchingLine)?;
 
@@ -1415,6 +1417,8 @@ impl LedgerService {
         let others = self.read_model.others_live(identifier);
         let settles: Vec<String> = others.take(MAXIMUM_SETTLED).map(str::to_owned).collect();
         let at = writer.corrected_at;
+        // 023: the version taken away, dated in a closed period.
+        self.refuse_if_closed(version.date)?;
         let mut reversal = reversal_of(version, identifier, replaced_by, &settles, at);
         if replaced_by.is_none() {
             let order = self.next_stamp()?.to_string();

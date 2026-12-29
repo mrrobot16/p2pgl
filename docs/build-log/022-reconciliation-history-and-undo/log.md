@@ -209,3 +209,4 @@
   - What the memory peaks are due to, and why one run in three was some
     240 MiB higher, the runs don't say (019 and 020 logged the same).
 - **Departures from the plan:** none.
+- **Commit:** 6542cdd (on fe3a8d3)

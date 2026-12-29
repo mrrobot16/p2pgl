@@ -203,8 +203,8 @@
   },
   "VR-R16-the-restores-assertion-not-given": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "assertion.unzip();\n    TransactionChangeResult {",
-    "new": "None::<(String, DateScalar)>.unzip();\n    TransactionChangeResult {",
+    "old": "assertion.unzip();\n    let closing_date = super::closing::closing_date_of(refusal.as_ref());\n    TransactionChangeResult {",
+    "new": "None::<(String, DateScalar)>.unzip();\n    let closing_date = super::closing::closing_date_of(refusal.as_ref());\n    TransactionChangeResult {",
     "runs": [
       [
         "-p",

@@ -6,6 +6,7 @@ pub mod account_record;
 pub mod accounts;
 pub mod checkpoint;
 pub mod cleared_record;
+pub mod closing_record;
 pub mod corrections;
 pub mod dag;
 pub mod error;

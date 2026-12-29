@@ -6,6 +6,7 @@ mod access_record;
 mod account_record;
 mod authoring;
 mod boot;
+mod closing_record;
 mod commit;
 mod corrections;
 mod entered_at;

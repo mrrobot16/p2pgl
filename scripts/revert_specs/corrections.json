@@ -2128,8 +2128,8 @@
   },
   "CO-R152-the-deletes-assertion-not-given": {
     "file": "crates/gl-node/src/graphql/corrections.rs",
-    "old": "assertion.unzip();\n        TransactionDeletion {",
-    "new": "None::<(String, DateScalar)>.unzip();\n        TransactionDeletion {",
+    "old": "assertion.unzip();\n        let closing_date = super::closing::closing_date_of(refusal.as_ref());\n        TransactionDeletion {",
+    "new": "None::<(String, DateScalar)>.unzip();\n        let closing_date = super::closing::closing_date_of(refusal.as_ref());\n        TransactionDeletion {",
     "runs": [
       [
         "-p",

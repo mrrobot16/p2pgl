@@ -2909,6 +2909,61 @@ mutation { undoReconciliation(id: "…", expected: ["…", "…"]) { id undone u
   by the entry's date, then the entry, those not on this server last.
   Nothing of it is stored: it is read from the records when asked.
 
+#### Closing the books
+
+An admin closes the books through a date (023, since 0.12.0), as
+QuickBooks Online's closing date does: nothing dated on or before it can
+then be added, changed or taken away, by any key, the admin's and the
+operator's too, until an admin moves the date back or takes it off.
+
+```graphql
+mutation { setClosingDate(date: "2026-11-30") { closingDate previous by byName at } }
+mutation { setClosingDate(date: null) { closingDate previous } }
+{ closingDate closingDateHistory { closingDate previous by byName at } }
+```
+
+- **`setClosingDate(date)`** moves the closing date and answers the move:
+  what the books are closed through now (`closingDate`, null: every period
+  open), what they were before (`previous`), who (`by`, null for the
+  operator key; `byName`) and when (`at`, by the server's clock in UTC).
+  Null takes the date off. The date in force already writes nothing and
+  answers the last move. A date after tomorrow, by the server's clock in
+  UTC, is `CLOSING_DATE_IN_THE_FUTURE` (tomorrow is taken, for a person a
+  day ahead of UTC). An admin key; `me { allowedFields }` lists it for
+  admins only. Each move is one record in the `.bean`,
+  `event "openledger-books-closed"`, dated the day it was made; the move
+  of the highest order is the one in force on every server, whatever the
+  order the moves arrive in. A record typed or sent with the highest
+  order there is can't be followed (OPERATIONS, *A closing date no admin
+  can move*).
+- **`closingDate`** answers the date in force, and **`closingDateHistory`**
+  every move, the latest first, each with the date before it. Any key.
+- **What is refused,** with `PERIOD_CLOSED` and the date in force in
+  `extensions.closingDate`, nothing written: a new entry dated on or
+  before it; an edit of an entry dated then, or one that moves an entry
+  into it; a void, delete or restore of one; an account opened, opened
+  earlier or closed then; a bank row of then booked, matched or unmatched.
+  Calls that answer item by item (`voidTransactions`,
+  `deleteTransactions`, `restoreTransactions`, `changeTransactions`,
+  `undoBatch`, `openAccounts`, `classifyBankTransactions`,
+  `matchBankTransactions`, `unmatchBankTransactions`, `finishImport`'s
+  lines) give the item `code: PERIOD_CLOSED` and its own `closingDate`;
+  the others go on. A bank row of then waits in the inbox. `syncBank`
+  notes a bank's entry of then in `needsReview` and goes on; the bank
+  doesn't send it again, so book it by hand once the period is open.
+- **An import** with entries dated then is refused whole at
+  `finishImport`, each such line `PERIOD_CLOSED`. One finished before the
+  books were closed is refused whole at `approveImport`, before its first
+  part, with `extensions.entries` (how many of what waits are dated then)
+  and `extensions.latestDate`, whichever `entries` the call names: none of
+  an import is approved when the rest can't follow.
+- **Not held to it:** cleared marks, reconciliations, their undos and set
+  backs, as they change no entry. Nor what another server of the company
+  sends, or the ledger file holds at a restart: every server keeps the
+  same books, and only what a person asks of this server is refused. A
+  start-over's new books start open; a restored archive's books keep their
+  closing date.
+
 #### Importing transactions
 
 An admin maps each bank account to an account the ledger has opened, then
