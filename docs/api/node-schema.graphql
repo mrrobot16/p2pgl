@@ -47,8 +47,9 @@ type LedgerArchive {
 	"""
 	id: String!
 	"""
-	How the books were archived: `clean-slate`, or `restore` for the
-	books a restore replaced.
+	How the books were archived: by a start-over, its option
+	(`clean-slate`, `keep-accounts`, `fetch-again` or
+	`drop-bank-accounts`), or `restore` for the books a restore replaced.
 	"""
 	kind: String!
 	"""
@@ -130,6 +131,11 @@ type NodeMutation {
 	addLedger(name: String!, settings: String, newMeshPorts: String, label: String): LedgerInfo!
 	"""
 	Stop ledger `name` and move its folder to `ledgersDir/.removed/`.
+	Refused while it holds bank connections (`BANKS_CONNECTED`):
+	disconnect them first. The refusal names them in `extensions.banks`,
+	or says `extensions.plaidOff: true` when no Plaid service runs for it
+	on this server (Plaid off for it, or the company not served), where
+	they can't be read (024).
 	"""
 	removeLedger(name: String!): RemovedLedger!
 	"""
@@ -142,8 +148,11 @@ type NodeMutation {
 	and they are invited again. `confirmName` must be the company's name
 	(`NAME_MISMATCH`). An option that removes
 	this server's bank connections, at Plaid for good, needs `removeBanks:
-	true` too (`BANKS_CONNECTED`, listing them, without it); `FETCH_AGAIN`
-	keeps them. Refused, with nothing changed, for `default`
+	true` too (`BANKS_CONNECTED` without it, listing them in its message
+	and in `extensions.banks`); `FETCH_AGAIN` keeps them. With Plaid off
+	for the company on this server, a company with bank connections is
+	refused `BANKS_CONNECTED` with `extensions.plaidOff: true`, whatever
+	`removeBanks` says (024). Refused, with nothing changed, for `default`
 	(`INVALID_INPUT`) and a company not served (`NO_SUCH_LEDGER`); a bank
 	Plaid won't remove stops it before the books move
 	(`BANK_REMOVE_FAILED`, naming those removed already).
@@ -161,6 +170,9 @@ type NodeMutation {
 	changed, as `startLedgerOver` is, and with `NO_SUCH_ARCHIVE`,
 	`LEDGER_CONFLICT` (another company has its mesh or node id) or
 	`NOT_AN_ADMIN_NODE` (its `auth.adminNodes` leave this server out).
+	With Plaid off for the company on this server, a company with bank
+	connections is refused `BANKS_CONNECTED` with `extensions.plaidOff:
+	true` (024).
 	"""
 	restoreLedgerArchive(name: String!, archive: String!, confirmName: String!): RestoredArchive!
 	"""

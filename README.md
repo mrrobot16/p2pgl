@@ -3282,7 +3282,12 @@ range), either with `label` (the company's first label record, refused with
 `ledgerArchiveFile` and `deleteLedgerArchive` (below), refusing with `INVALID_INPUT`, `LEDGER_EXISTS`,
 `NO_SUCH_LEDGER`, `LEDGER_CONFLICT`, `START_FAILED`, `MOVE_FAILED`,
 `BANKS_CONNECTED` (a ledger holding bank connections: disconnect them first,
-[Bank connections](#bank-connections-plaid)) or `BANKS_UNKNOWN`. One
+[Bank connections](#bank-connections-plaid)) or `BANKS_UNKNOWN`. Every
+`BANKS_CONNECTED` names the banks in `extensions.banks`, a list of each
+bank's name (or its item id when it has none), or says
+`extensions.plaidOff: true` when no Plaid service runs for the company on
+this server (Plaid off for it, or the company not served), where they
+can't be read and the same call can't get past it (024). One
 change runs at a time, to the end even if the request is cut short.
 Behind the installer's HTTPS proxy it is off until the operator turns it
 on (`openledger node-endpoint on`, optionally `--from` addresses only;
@@ -3328,7 +3333,10 @@ mutation {
   connections,** at Plaid and here, as `disconnectBank` does. That is for
   good: no restore brings a connection back. So it needs **`removeBanks:
   true`**. Without it, a company with bank connections is refused
-  `BANKS_CONNECTED`, naming them, with nothing changed. The banks are removed
+  `BANKS_CONNECTED`, naming them in its message and in `extensions.banks`,
+  with nothing changed. With Plaid off for the company on this server the
+  refusal says `extensions.plaidOff: true` instead, whatever `removeBanks`
+  says. The banks are removed
   after every other check and before the books move. If Plaid refuses one,
   the start-over stops there with `BANK_REMOVE_FAILED`, naming any removed
   already, and the books are as they were. `removedBanks` names those
@@ -3399,7 +3407,10 @@ mutation {
 
 #### Restoring, downloading and deleting an archive
 
-Each archive can be put back, downloaded or deleted, on the node endpoint:
+Each archive can be put back, downloaded or deleted, on the node endpoint. An
+archive's `kind` is how its books were archived: by a start-over, its option
+(`clean-slate`, `keep-accounts`, `fetch-again` or `drop-bank-accounts`), or
+`restore` for the books a restore replaced:
 
 ```graphql
 query { ledgerArchives(name: "acme") { id kind at by entries accounts people banks bytes } }
@@ -3448,8 +3459,8 @@ mutation {
     change people on those servers while the company is started over.
   - Refused, with nothing changed, as `startLedgerOver` is (`NAME_MISMATCH`,
     `INVALID_INPUT`, `NO_SUCH_LEDGER`, `START_OVER_UNDER_WAY`, and
-    `BANKS_CONNECTED` or `BANKS_UNKNOWN` with Plaid off or the store
-    unreadable), and:
+    `BANKS_CONNECTED`, with `extensions.plaidOff: true`, or `BANKS_UNKNOWN`
+    with Plaid off or the store unreadable), and:
     - `NO_SUCH_ARCHIVE`: no archive by that id.
     - `LEDGER_CONFLICT`: another company on this node now has the
       archive's mesh or node key.

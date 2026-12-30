@@ -46,6 +46,17 @@ break compatibility.
   change of the chart can be told by its time; an account's `metadata`
   shows it beside `entered-by`. It is one more key of the `open`: one with exactly the most
   keys that fit before is now refused as too large. README, *Closing the books*.
+- **A bank refusal names the banks** (024): every `BANKS_CONNECTED`
+  (`startLedgerOver`, `restoreLedgerArchive`, `removeLedger`) names the
+  banks in `extensions.banks`, a list of each bank's name (its item id when
+  it has none), as `removedBanks` does, or says `extensions.plaidOff: true`
+  when no Plaid service runs for the company on this server (Plaid off for
+  it, or the company not served), where they can't be read and sending
+  `removeBanks: true` can't help. The code and the message are as before.
+  `gl-node ledger start-over` gives its `--remove-banks` hint from the
+  extension, not the message's words. `LedgerArchive.kind`'s description
+  lists its five values: `clean-slate`, `keep-accounts`, `fetch-again`,
+  `drop-bank-accounts` and `restore`. README, *Starting a company over*.
 - **Closed periods between servers, and measured** (023 unit 3): three
   servers of a company agree on the closing date, its history and the
   changes made in a closed period, with one cut off from the close

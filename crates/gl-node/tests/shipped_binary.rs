@@ -1771,7 +1771,14 @@ fn servers_settle_corrections_alike() {
         deleted["data"]["deleteTransactions"][0],
         json!({ "ok": true, "code": null })
     );
-    let gone = |answer: &Value| answer["data"]["deletedEntries"]["total"] == 1;
+    // Each field reads the books apart, so the delete can land between two
+    // of them in one answer: wait for every field it changes to show it.
+    let gone = |answer: &Value| {
+        let data = &answer["data"];
+        data["journal"] == json!([])
+            && data["entryHistory"]["currentTxid"].is_null()
+            && data["deletedEntries"]["total"] == 1
+    };
     let after: Vec<Value> = nodes
         .iter()
         .map(|node| once(node, &books, gone)["data"].clone())

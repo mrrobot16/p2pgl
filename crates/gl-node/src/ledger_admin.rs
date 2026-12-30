@@ -76,19 +76,55 @@ pub(crate) struct NodeAdmin {
 pub(crate) struct Refusal {
     pub code: &'static str,
     pub message: String,
+    /// For `BANKS_CONNECTED` (024): what the refusal can say of the
+    /// company's bank connections, in its extensions.
+    pub banks: Option<BanksHeld>,
+}
+
+/// What a `BANKS_CONNECTED` refusal says of the company's bank connections
+/// (024), so a reader needn't take it from the message's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BanksHeld {
+    /// `extensions.banks`: each bank by name, or by its item id when it has
+    /// none, as `removedBanks` names them.
+    Named(Vec<String>),
+    /// `extensions.plaidOff: true`: no Plaid service runs for the company on
+    /// this server (Plaid off for it, or the company not served), so the
+    /// names can't be read and the same call can't get past the refusal.
+    PlaidOff,
 }
 
 pub(crate) fn refused(code: &'static str, message: impl Into<String>) -> Refusal {
     Refusal {
         code,
         message: message.into(),
+        banks: None,
+    }
+}
+
+/// A `BANKS_CONNECTED` refusal saying what it can of the banks (024).
+fn refused_for_banks(message: impl Into<String>, banks: Option<BanksHeld>) -> Refusal {
+    Refusal {
+        banks,
+        ..refused("BANKS_CONNECTED", message)
     }
 }
 
 impl Refusal {
     fn into_error(self) -> async_graphql::Error {
-        async_graphql::Error::new(self.message)
-            .extend_with(|_, extension| extension.set("code", self.code))
+        let Refusal {
+            code,
+            message,
+            banks,
+        } = self;
+        async_graphql::Error::new(message).extend_with(|_, extension| {
+            extension.set("code", code);
+            match &banks {
+                Some(BanksHeld::Named(names)) => extension.set("banks", names.clone()),
+                Some(BanksHeld::PlaidOff) => extension.set("plaidOff", true),
+                None => {}
+            }
+        })
     }
 }
 
@@ -208,8 +244,9 @@ pub(crate) struct LedgerArchive {
     /// Its folder's name in the company's `archives/`: when, and how.
     #[graphql(name = "id")]
     pub identifier: String,
-    /// How the books were archived: `clean-slate`, or `restore` for the
-    /// books a restore replaced.
+    /// How the books were archived: by a start-over, its option
+    /// (`clean-slate`, `keep-accounts`, `fetch-again` or
+    /// `drop-bank-accounts`), or `restore` for the books a restore replaced.
     pub kind: String,
     /// When, in UTC (RFC 3339).
     pub at: String,
@@ -486,10 +523,7 @@ impl NodeAdmin {
         let label = label
             .map(crate::company_label::checked)
             .transpose()
-            .map_err(|message| Refusal {
-                code: "INVALID_INPUT",
-                message,
-            })?;
+            .map_err(|message| refused("INVALID_INPUT", message))?;
         self.add_joined(name, settings, new_mesh, None, label.as_deref())
             .await
     }
@@ -719,7 +753,8 @@ impl NodeAdmin {
 
     /// Refused while ledger `name` holds bank connections, judged from its
     /// store's names (no key needed) once its connects and disconnects under
-    /// way have finished and no new one can start: `BANKS_CONNECTED`, or
+    /// way have finished and no new one can start: `BANKS_CONNECTED`, naming
+    /// them in `extensions.banks` or saying `extensions.plaidOff` (024), or
     /// `BANKS_UNKNOWN` when the store cannot be read. A refusal reopens them,
     /// and the ledger serves on as before; otherwise they stay closed for the
     /// stop that follows. `what` is the change, for the message.
@@ -736,13 +771,13 @@ impl NodeAdmin {
         let banks = if folder.symlink_metadata().is_ok() {
             match crate::plaid::connected_item_count(folder) {
                 Ok(0) => None,
-                Ok(count) => Some(refused(
-                    "BANKS_CONNECTED",
+                Ok(count) => Some(refused_for_banks(
                     format!(
                         "ledger \"{name}\" has {count} bank connection(s) through Plaid: \
                          disconnect them first (disconnectBank), so none is left live at \
                          Plaid; nothing was {what}"
                     ),
+                    banks_held_by(plaid.as_deref()).await,
                 )),
                 Err(error) => Some(refused(
                     "BANKS_UNKNOWN",
@@ -1017,15 +1052,16 @@ impl NodeAdmin {
         } else {
             if let Some((plaid, connections)) = &banks {
                 if !remove_banks {
-                    return Err(refused(
-                        "BANKS_CONNECTED",
+                    let names = bank_names(connections);
+                    return Err(refused_for_banks(
                         format!(
                             "company \"{name}\" has bank connections on this server: {}. \
                              This option removes them at Plaid, for good: no restore brings \
                              them back. Pass removeBanks: true to remove them, or keep them \
                              with FETCH_AGAIN; nothing was changed",
-                            bank_names(connections).join(", ")
+                            names.join(", ")
                         ),
+                        Some(BanksHeld::Named(names)),
                     ));
                 }
                 // Every check before the one step a restore can't undo.
@@ -1107,13 +1143,13 @@ impl NodeAdmin {
             return Ok(None);
         }
         let Some(plaid) = self.ledgers.plaid_of(name).await else {
-            return Err(refused(
-                "BANKS_CONNECTED",
+            return Err(refused_for_banks(
                 format!(
                     "company \"{name}\" has {count} bank connection(s), but Plaid isn't on for \
                      it on this server, so they can be neither removed nor kept; turn \
                      plaid.enabled on first; nothing was changed"
                 ),
+                Some(BanksHeld::PlaidOff),
             ));
         };
         let connections = plaid
@@ -1758,12 +1794,12 @@ fn with_banks_removed(refusal: Refusal, removed: &[String]) -> Refusal {
         return refusal;
     }
     Refusal {
-        code: refusal.code,
         message: format!(
             "{}; the bank connections removed before it, for good: {}",
             refusal.message,
             removed.join(", ")
         ),
+        ..refusal
     }
 }
 
@@ -1778,6 +1814,25 @@ fn bank_names(connections: &[crate::plaid::BankConnection]) -> Vec<String> {
                 .unwrap_or_else(|| connection.item_identifier.clone())
         })
         .collect()
+}
+
+/// What a `BANKS_CONNECTED` refusal can say of the banks (024): their names
+/// from the company's Plaid service, `PlaidOff` when none runs here, or
+/// nothing when its connections can't be read or it lists none (the refusal
+/// still comes, from the store's count, and a reader is offered no empty
+/// list to remove).
+async fn banks_held_by(plaid: Option<&crate::plaid::PlaidService>) -> Option<BanksHeld> {
+    let Some(plaid) = plaid else {
+        return Some(BanksHeld::PlaidOff);
+    };
+    match plaid.connections().await {
+        Ok(connections) if connections.is_empty() => None,
+        Ok(connections) => Some(BanksHeld::Named(bank_names(&connections))),
+        Err(error) => {
+            warn!(%error, "a refusal's bank connections can't be read: named in no extension");
+            None
+        }
+    }
 }
 
 /// Remove each of `connections` from company `name`, at Plaid then here
@@ -2119,6 +2174,11 @@ impl NodeMutation {
     }
 
     /// Stop ledger `name` and move its folder to `ledgersDir/.removed/`.
+    /// Refused while it holds bank connections (`BANKS_CONNECTED`):
+    /// disconnect them first. The refusal names them in `extensions.banks`,
+    /// or says `extensions.plaidOff: true` when no Plaid service runs for it
+    /// on this server (Plaid off for it, or the company not served), where
+    /// they can't be read (024).
     #[graphql(complexity = "CHANGE_COMPLEXITY")]
     async fn remove_ledger(
         &self,
@@ -2140,8 +2200,11 @@ impl NodeMutation {
     /// and they are invited again. `confirmName` must be the company's name
     /// (`NAME_MISMATCH`). An option that removes
     /// this server's bank connections, at Plaid for good, needs `removeBanks:
-    /// true` too (`BANKS_CONNECTED`, listing them, without it); `FETCH_AGAIN`
-    /// keeps them. Refused, with nothing changed, for `default`
+    /// true` too (`BANKS_CONNECTED` without it, listing them in its message
+    /// and in `extensions.banks`); `FETCH_AGAIN` keeps them. With Plaid off
+    /// for the company on this server, a company with bank connections is
+    /// refused `BANKS_CONNECTED` with `extensions.plaidOff: true`, whatever
+    /// `removeBanks` says (024). Refused, with nothing changed, for `default`
     /// (`INVALID_INPUT`) and a company not served (`NO_SUCH_LEDGER`); a bank
     /// Plaid won't remove stops it before the books move
     /// (`BANK_REMOVE_FAILED`, naming those removed already).
@@ -2171,6 +2234,9 @@ impl NodeMutation {
     /// changed, as `startLedgerOver` is, and with `NO_SUCH_ARCHIVE`,
     /// `LEDGER_CONFLICT` (another company has its mesh or node id) or
     /// `NOT_AN_ADMIN_NODE` (its `auth.adminNodes` leave this server out).
+    /// With Plaid off for the company on this server, a company with bank
+    /// connections is refused `BANKS_CONNECTED` with `extensions.plaidOff:
+    /// true` (024).
     #[graphql(complexity = "CHANGE_COMPLEXITY")]
     async fn restore_ledger_archive(
         &self,
@@ -2600,6 +2666,12 @@ mod tests {
         body["errors"][0]["extensions"]["code"].as_str()
     }
 
+    /// A refusal's `extensions.banks` and `extensions.plaidOff` (024).
+    fn banks_extensions(body: &Value) -> (&Value, &Value) {
+        let extensions = &body["errors"][0]["extensions"];
+        (&extensions["banks"], &extensions["plaidOff"])
+    }
+
     async fn open_account(application: &Router, path: &str, account: &str) -> (StatusCode, Value) {
         post(
             application,
@@ -2759,10 +2831,12 @@ mod tests {
 
     /// 007: a ledger whose folder holds bank connections is not removed (its
     /// items would stay live at Plaid with nothing to remove them); once they
-    /// are gone it is.
+    /// are gone it is. With no Plaid service for it here the refusal says
+    /// `plaidOff` (024).
     ///
     /// Bug-catch: without the guard, removing the company moves the tokens
-    /// aside and strands every connected bank at Plaid.
+    /// aside and strands every connected bank at Plaid; SO-R60 (`plaidOff`
+    /// left out of the removal's refusal).
     #[tokio::test]
     async fn a_ledger_with_connected_banks_is_not_removed() {
         use crate::secret_store::{Secret, SecretStore, StoreKey};
@@ -2778,6 +2852,11 @@ mod tests {
 
         let refused = remove(&node.application, "acme").await;
         assert_eq!(code(&refused), Some("BANKS_CONNECTED"), "{refused}");
+        assert_eq!(
+            banks_extensions(&refused),
+            (&Value::Null, &json!(true)),
+            "no Plaid service here: plaidOff: {refused}"
+        );
         assert!(folder.join("ledger.json").exists());
 
         store.remove("plaid/items/item1/access_token").unwrap();
@@ -3018,11 +3097,13 @@ mod tests {
     /// 015 unit 1: a start-over the node refuses changes nothing: the config
     /// file's company, a name typed wrong, a company it doesn't serve, and
     /// one holding bank connections with Plaid off for it here (unit 4: they
-    /// can be neither removed nor kept).
+    /// can be neither removed nor kept), saying `plaidOff` (024).
     ///
-    /// Bug-catch: SO-R6 (`confirmName` not checked): one wrong name in a
-    /// request starts a company over; SO-R12 (a linked `ledger.bean` taken):
-    /// the archive holds a link, and the file it names stays in use.
+    /// Bug-catch: SO-R58 (`plaidOff` left out, so a reader can't tell this
+    /// refusal from the one `removeBanks: true` gets past); SO-R6
+    /// (`confirmName` not checked): one wrong name in a request starts a
+    /// company over; SO-R12 (a linked `ledger.bean` taken): the archive
+    /// holds a link, and the file it names stays in use.
     #[tokio::test]
     async fn a_start_over_the_node_refuses_changes_nothing() {
         use crate::secret_store::{Secret, SecretStore, StoreKey};
@@ -3047,6 +3128,13 @@ mod tests {
             )
             .await;
             assert_eq!(code(&refused), Some(expected), "{name}: {refused}");
+            if expected == "BANKS_CONNECTED" {
+                assert_eq!(
+                    banks_extensions(&refused),
+                    (&Value::Null, &json!(true)),
+                    "Plaid off: no names, and plaidOff: {refused}"
+                );
+            }
         }
 
         // A `ledger.bean` that is a link (T82): the archive would hold the
@@ -3347,14 +3435,15 @@ mod tests {
     /// included), an archive whose mesh another company now has, one whose
     /// `auth.adminNodes` leave this server out, one whose node key doesn't
     /// load, one whose node key another company now has, and a company with
-    /// bank connections and Plaid off for it here.
+    /// bank connections and Plaid off for it here, saying `plaidOff` (024).
     ///
-    /// Bug-catch: SO-R16 (`auth.adminNodes` not looked at) puts back books
-    /// whose people this server can't keep right: no server counts what it
-    /// writes; SO-R17 (another company's mesh not looked at) and SO-R22
-    /// (another company's node key not looked at, M-2) stop the company and
-    /// leave it unserved; SO-R23 (the archive's key not read first) puts
-    /// back books that can't start, which no restore can then undo.
+    /// Bug-catch: SO-R58 (`plaidOff` left out); SO-R16 (`auth.adminNodes` not
+    /// looked at) puts back books whose people this server can't keep right:
+    /// no server counts what it writes; SO-R17 (another company's mesh not
+    /// looked at) and SO-R22 (another company's node key not looked at, M-2)
+    /// stop the company and leave it unserved; SO-R23 (the archive's key not
+    /// read first) puts back books that can't start, which no restore can
+    /// then undo.
     #[tokio::test]
     async fn a_restore_the_node_refuses_changes_nothing() {
         use crate::secret_store::{Secret, SecretStore, StoreKey};
@@ -3472,9 +3561,17 @@ mod tests {
         store
             .put("plaid/items/item1/access_token", &Secret::new("access-x"))
             .expect("a connection");
+        let refused = node_query(
+            &node.application,
+            RESTORE,
+            json!({ "name": "acme", "archive": archive, "confirm": "acme" }),
+        )
+        .await;
+        assert_eq!(code(&refused), Some("BANKS_CONNECTED"), "{refused}");
         assert_eq!(
-            refusal("acme", archive.clone(), "acme").await.as_deref(),
-            Some("BANKS_CONNECTED")
+            banks_extensions(&refused),
+            (&Value::Null, &json!(true)),
+            "Plaid off: no names, and plaidOff: {refused}"
         );
 
         assert_eq!(archive_identifiers(&node).await, vec![archive]);
@@ -4044,9 +4141,11 @@ mod tests {
     /// with `removeBanks` — refused otherwise, naming them, with nothing
     /// changed and nothing asked of Plaid — and then removes each at Plaid
     /// and here, names them in the answer, and keeps their mappings, never a
-    /// token, in the archive's `banks.json`.
+    /// token, in the archive's `banks.json`, and the refusal names them in
+    /// `extensions.banks` too (024).
     ///
-    /// Bug-catch: SO-R33 (removeBanks not asked for) removes a company's
+    /// Bug-catch: SO-R57 (the names left out of the extension, so a reader
+    /// takes them from the message's words); SO-R33 (removeBanks not asked for) removes a company's
     /// banks for good on a request that never mentioned them; SO-R34 (the
     /// mappings not archived) loses what each bank account was mapped to.
     #[tokio::test]
@@ -4057,6 +4156,11 @@ mod tests {
         assert!(
             refused.to_string().contains("First Platypus Bank"),
             "{refused}"
+        );
+        assert_eq!(
+            banks_extensions(&refused),
+            (&json!(["First Platypus Bank"]), &Value::Null),
+            "the banks named in the extension: {refused}"
         );
         assert!(!mock.paths().iter().any(|path| path == "/item/remove"));
         assert_eq!(acme_mappings(&node).await.len(), 2, "connected, served");
@@ -4404,20 +4508,48 @@ mod tests {
         (node, mock, connecting)
     }
 
+    /// 024: a start-over stopped after it removed some banks says so in its
+    /// message and keeps what the refusal named in its extensions: a bank
+    /// connected meanwhile is still named.
+    ///
+    /// Bug-catch: SO-R61 (`with_banks_removed` building its refusal anew, so
+    /// the extension is lost on the one refusal that comes after banks went).
+    #[test]
+    fn a_refusal_after_banks_were_removed_keeps_what_it_names() {
+        let named = super::refused_for_banks(
+            "ledger \"acme\" has 1 bank connection(s) through Plaid",
+            Some(super::BanksHeld::Named(vec!["Second Bank".to_owned()])),
+        );
+        let after = super::with_banks_removed(named, &["First Bank".to_owned()]);
+        assert_eq!(after.code, "BANKS_CONNECTED");
+        assert!(after.message.ends_with("for good: First Bank"), "{after:?}");
+        let error = after.into_error();
+        let extensions = serde_json::to_value(error.extensions).expect("extensions");
+        assert_eq!(
+            extensions,
+            json!({ "code": "BANKS_CONNECTED", "banks": ["Second Bank"] })
+        );
+    }
+
     /// 007: a removal waits for a connect under way before it judges the
     /// store, so the token that connect stores is seen and the removal
     /// refused; the ledger's bank connections then work as before, and once
-    /// the bank is disconnected the ledger is removed.
+    /// the bank is disconnected the ledger is removed. The refusal names the
+    /// bank in `extensions.banks` (024), read with the service closed.
     ///
     /// Bug-catch: a removal that does not close the service first moves aside
     /// the token a connect stores while it runs; one that does not reopen it
-    /// on a refusal leaves every later connect and disconnect refused.
+    /// on a refusal leaves every later connect and disconnect refused; SO-R59
+    /// (the removal's refusal without the names).
     #[tokio::test]
     async fn a_removal_waits_for_a_connect_and_reopens_on_refusal() {
         let (node, _mock, connecting) = node_connecting().await;
 
         let refused = remove(&node.application, "acme").await;
         assert_eq!(code(&refused), Some("BANKS_CONNECTED"), "{refused}");
+        let (banks, plaid_off) = banks_extensions(&refused);
+        assert_eq!(banks.as_array().map(Vec::len), Some(1), "named: {refused}");
+        assert!(banks[0].is_string() && plaid_off.is_null(), "{refused}");
         assert!(connecting.await.unwrap().is_ok());
         let plaid = node.ledgers.plaid_of("acme").await.expect("still served");
         assert!(!plaid.is_closed().await, "reopened after the refusal");

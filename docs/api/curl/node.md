@@ -78,7 +78,9 @@ inbox) or `DROP_BANK_ACCOUNTS` (the accounts but those a bank is mapped to); eac
 keeps the people, label, fiscal year and the app's dimensions. Every option but
 `FETCH_AGAIN` removes this server's bank connections at Plaid, for good, and only
 with `removeBanks: true`; without it, a company with banks is refused
-`BANKS_CONNECTED`, naming them.
+`BANKS_CONNECTED`, naming them in its message and in `extensions.banks`. With
+Plaid off for the company on this server, the refusal says
+`extensions.plaidOff: true` instead, and sending `removeBanks: true` can't help.
 
 ```bash
 curl -s -X POST "$OPENLEDGER_URL/node/graphql" \

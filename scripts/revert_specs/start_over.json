@@ -782,8 +782,8 @@
   },
   "SO-R54-a-refusal-handed-over-as-it-is": {
     "file": "crates/gl-node/src/ledger_cli.rs",
-    "old": "fn explained(command: &LedgerCommand, error: String) -> String {\n",
-    "new": "fn explained(command: &LedgerCommand, error: String) -> String {\n    if !error.is_empty() {\n        return error;\n    }\n",
+    "old": "fn explained(command: &LedgerCommand, error: String, removable_banks: bool) -> String {\n",
+    "new": "fn explained(command: &LedgerCommand, error: String, removable_banks: bool) -> String {\n    if !error.is_empty() {\n        return error;\n    }\n",
     "runs": [
       [
         "-p",
@@ -819,6 +819,111 @@
         "--bin",
         "gl-node",
         "a_refused_start_over_or_restore_is_in_the_nodes_log"
+      ]
+    ]
+  },
+  "SO-R57-start-overs-banks-not-named": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "                        Some(BanksHeld::Named(names)),\n",
+    "new": "                        None,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_removes_the_banks_only_when_told_and_archives_their_mappings"
+      ]
+    ]
+  },
+  "SO-R58-plaid-off-not-said": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "                Some(BanksHeld::PlaidOff),\n",
+    "new": "                None,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_start_over_the_node_refuses_changes_nothing"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_restore_the_node_refuses_changes_nothing"
+      ]
+    ]
+  },
+  "SO-R59-a-removals-banks-not-named": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        Ok(connections) => Some(BanksHeld::Named(bank_names(&connections))),\n",
+    "new": "        Ok(_) => None,\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_removal_waits_for_a_connect_and_reopens_on_refusal"
+      ]
+    ]
+  },
+  "SO-R60-a-removals-plaid-off-not-said": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        return Some(BanksHeld::PlaidOff);\n",
+    "new": "        return None;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_ledger_with_connected_banks_is_not_removed"
+      ]
+    ]
+  },
+  "SO-R61-banks-removed-drops-the-extension": {
+    "file": "crates/gl-node/src/ledger_admin.rs",
+    "old": "        ..refusal\n    }\n",
+    "new": "        ..refused(refusal.code, String::new())\n    }\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_refusal_after_banks_were_removed_keeps_what_it_names"
+      ]
+    ]
+  },
+  "SO-R62-hint-from-the-words": {
+    "file": "crates/gl-node/src/ledger_cli.rs",
+    "old": "        } if removable_banks => format!(\n",
+    "new": "        } if error.contains(\"removeBanks: true\") => format!(\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_refusal_says_what_to_do_on_the_command_line"
+      ]
+    ]
+  },
+  "SO-R63-hint-after-remove-banks": {
+    "file": "crates/gl-node/src/ledger_cli.rs",
+    "old": "            remove_banks: false,\n            ..\n        } if removable_banks",
+    "new": "            ..\n        } if removable_banks",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_refusal_says_what_to_do_on_the_command_line"
       ]
     ]
   }

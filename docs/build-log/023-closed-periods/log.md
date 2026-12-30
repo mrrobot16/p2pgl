@@ -198,3 +198,4 @@
 - **Revert checks:** 23 of 23 bite after the review's fixes (CP-R25 to
   CP-R47); every anchor occurs once (`--check-all`, 1,499 checks). The
   three shipped-binary tests pass with 0.11.0's binary after them too.
+- **Commit:** 0025f06 (on 9955ac8)

@@ -116,8 +116,10 @@ pub(crate) struct KeptPerson {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ArchiveInformation {
-    /// How the books were archived: `clean-slate`, or `restore` for the
-    /// books an archive's restore replaced.
+    /// How the books were archived: by a start-over, its option
+    /// (`clean-slate`, `keep-accounts`, `fetch-again` or
+    /// `drop-bank-accounts`), or `restore` for the books an archive's
+    /// restore replaced.
     pub kind: String,
     /// When, in UTC (RFC 3339).
     pub at: String,

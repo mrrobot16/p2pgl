@@ -739,9 +739,33 @@ fn limits(command: &LedgerCommand) -> ExchangeLimits {
     }
 }
 
+/// The node's refusal of `command` in `answer`, if it is one, with what it
+/// means on this command line.
+fn refusal_of(command: &LedgerCommand, answer: &Value) -> Option<String> {
+    let errors = graphql_errors(answer)?;
+    Some(explained(command, errors, banks_removable(answer)))
+}
+
+/// Whether `answer` refuses with bank connections that `--remove-banks`
+/// would remove: `BANKS_CONNECTED` naming them in `extensions.banks`, without
+/// `extensions.plaidOff` (024), whatever its message's words.
+fn banks_removable(answer: &Value) -> bool {
+    answer["errors"].as_array().is_some_and(|errors| {
+        errors.iter().any(|error| {
+            let extensions = &error["extensions"];
+            extensions["code"] == "BANKS_CONNECTED"
+                && extensions["banks"].is_array()
+                && extensions["plaidOff"] != true
+        })
+    })
+}
+
 /// The node's refusal `error` of `command`, with what it means on this
-/// command line.
-fn explained(command: &LedgerCommand, error: String) -> String {
+/// command line; `removable_banks`, from [`banks_removable`]. The
+/// `--remove-banks` hint comes only to a start-over run without it: one run
+/// with it can still be refused for banks, by one connected meanwhile, and
+/// the hint would explain words its message doesn't hold.
+fn explained(command: &LedgerCommand, error: String, removable_banks: bool) -> String {
     match command {
         LedgerCommand::StartOver { name, .. }
         | LedgerCommand::Restore { name, .. }
@@ -758,7 +782,10 @@ fn explained(command: &LedgerCommand, error: String) -> String {
             "{error}\nNothing changes by listing. The list waits for a start-over or a restore \
              under way on this node: ask for {name}'s again in a minute."
         ),
-        LedgerCommand::StartOver { .. } if error.contains("removeBanks: true") => format!(
+        LedgerCommand::StartOver {
+            remove_banks: false,
+            ..
+        } if removable_banks => format!(
             "{error}\nHere, removeBanks: true is --remove-banks, and FETCH_AGAIN is --keep \
              fetch-again."
         ),
@@ -816,8 +843,8 @@ pub fn execute(
         &request_body(command),
         limits(command),
     )?;
-    if let Some(errors) = graphql_errors(&answer) {
-        return Err(explained(command, errors));
+    if let Some(refusal) = refusal_of(command, &answer) {
+        return Err(refusal);
     }
     Ok(render(command, &answer["data"]))
 }
@@ -1269,34 +1296,74 @@ mod tests {
 
     /// 015 unit 5: what a refusal means on this command line: the API's
     /// `removeBanks` is `--remove-banks`, its `restartLedger` a command, and a
-    /// change the node is still doing isn't run again blind.
+    /// change the node is still doing isn't run again blind. 024: the
+    /// `--remove-banks` hint comes from the refusal's extensions, never from
+    /// its words: for banks named without `plaidOff`, not with it, and not to
+    /// a start-over run with `--remove-banks` already.
     ///
     /// Bug-catch: SO-R54 (the node's message handed over as it is, so the
-    /// operator is told to pass an argument the command doesn't have).
+    /// operator is told to pass an argument the command doesn't have); SO-R62
+    /// (the hint back on the words `removeBanks: true`, so a reworded message
+    /// loses it and Plaid off gets it); SO-R63 (the hint to a start-over that
+    /// passed `--remove-banks` already).
     #[test]
     fn a_refusal_says_what_to_do_on_the_command_line() {
-        let explained = |line: &str, error: &str| {
-            super::explained(
-                &parse(&arguments(line), no_file).expect("parses"),
-                error.to_owned(),
-            )
+        use serde_json::{json, Value};
+        let explained = |line: &str, message: &str, extensions: Value| {
+            let answer = json!({ "errors": [{ "message": message, "extensions": extensions }] });
+            super::refusal_of(&parse(&arguments(line), no_file).expect("parses"), &answer)
+                .expect("a refusal")
         };
         let start = "start-over acme --keep clean-slate";
-        let banks = "Pass removeBanks: true to remove them (BANKS_CONNECTED)";
-        assert!(explained(start, banks).contains("--remove-banks"));
-        let off = "Plaid isn't on for it on this server (BANKS_CONNECTED)";
-        assert_eq!(explained(start, off), off, "the option would not help");
-        assert_eq!(explained("remove acme", banks), banks);
-        let unfinished = "restartLedger finishes it (START_OVER_UNDER_WAY)";
+        let named = json!({ "code": "BANKS_CONNECTED", "banks": ["First Bank"] });
+        let banks = "Pass removeBanks: true to remove them";
+        assert!(explained(start, banks, named.clone()).contains("--remove-banks"));
+        let reworded = "Say so to remove First Bank";
+        assert!(
+            explained(start, reworded, named.clone()).contains("--remove-banks"),
+            "from the extension, whatever the words"
+        );
+        let off = json!({ "code": "BANKS_CONNECTED", "plaidOff": true });
+        assert_eq!(
+            explained(start, banks, off),
+            format!("{banks} (BANKS_CONNECTED)"),
+            "the option would not help"
+        );
+        let meanwhile = "ledger \"acme\" has 1 bank connection(s) through Plaid";
+        assert_eq!(
+            explained(&format!("{start} --remove-banks"), meanwhile, named.clone()),
+            format!("{meanwhile} (BANKS_CONNECTED)"),
+            "already passed: a bank connected meanwhile gets no hint"
+        );
+        let bare = json!({ "code": "BANKS_CONNECTED" });
+        assert_eq!(
+            explained(start, banks, bare),
+            format!("{banks} (BANKS_CONNECTED)"),
+            "no extension, no hint"
+        );
+        assert_eq!(
+            explained("remove acme", banks, named),
+            format!("{banks} (BANKS_CONNECTED)")
+        );
+        let code = |code: &str| json!({ "code": code });
+        let unfinished = "restartLedger finishes it";
         for line in [start, "restore acme OLD", "delete-archive acme OLD"] {
-            assert!(explained(line, unfinished).contains("company restart acme"));
+            assert!(explained(line, unfinished, code("START_OVER_UNDER_WAY"))
+                .contains("company restart acme"));
         }
-        let late = "the request ran past the limit (REQUEST_TIMEOUT)";
+        let late = "the request ran past the limit";
         for line in [start, "restore acme OLD", "delete-archive acme OLD"] {
-            assert!(explained(line, late).contains("before running it again"));
+            assert!(
+                explained(line, late, code("REQUEST_TIMEOUT")).contains("before running it again")
+            );
         }
-        assert!(explained("archives acme", late).contains("again in a minute"));
-        assert_eq!(explained("list", late), late);
+        assert!(
+            explained("archives acme", late, code("REQUEST_TIMEOUT")).contains("again in a minute")
+        );
+        assert_eq!(
+            explained("list", late, code("REQUEST_TIMEOUT")),
+            format!("{late} (REQUEST_TIMEOUT)")
+        );
     }
 
     /// 015 unit 5: the installed `openledger company` hands each of these
