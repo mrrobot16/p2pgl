@@ -46,6 +46,20 @@ break compatibility.
   change of the chart can be told by its time; an account's `metadata`
   shows it beside `entered-by`. It is one more key of the `open`: one with exactly the most
   keys that fit before is now refused as too large. README, *Closing the books*.
+- **Closed periods between servers, and measured** (023 unit 3): three
+  servers of a company agree on the closing date, its history and the
+  changes made in a closed period, with one cut off from the close
+  writing into the period and another moving the date back and forward
+  again, on the shipped binary; a server on 0.11.0 between two on this
+  release keeps the move and passes it on, and what it writes in the
+  period is listed by the others; the upgrade rehearsal from 0.11.0
+  closes the books. Of a move and a change made in the same second, the
+  records' clocks now say which came first, so a server's own entries
+  written just before it closes the books aren't listed (the rehearsal
+  found them listed). `cargo xtask measure-imports --closed N` measures
+  it: on books of 50,000 entries a write takes 5.9 ms with the books
+  closed as open, and 5,000 changes are counted or paged in 0.02 s
+  (OPERATIONS, *Sizing*).
 - **Closing the books** (023 unit 1): `setClosingDate(date)` closes the
   books through a date, as QuickBooks Online's closing date does; null
   takes it off. Nothing dated on or before it can then be added, changed

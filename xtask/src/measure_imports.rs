@@ -5,7 +5,9 @@
 //! (`docs/build-log/019-cleared-marks`, unit 3), and reconciling a statement
 //! of the lines marked (`docs/build-log/020-reconcile-an-account`, unit 3),
 //! and undoing it and the account's history
-//! (`docs/build-log/022-reconciliation-history-and-undo`, unit 3).
+//! (`docs/build-log/022-reconciliation-history-and-undo`, unit 3),
+//! and closing the books and the changes made in a closed period
+//! (`docs/build-log/023-closed-periods`, unit 3).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -61,9 +63,19 @@ reports one JSON line:
              last pages of each one's report, of the account's 120
              reconciliations with and without what changed since each, and
              of every account's last statement, and the node's memory
+  closed     with --closed N (023), after the rest: 200 entries written with
+             the books open, then the books closed through 2025-12-31 and
+             200 written after it, and one dated in it refused: the median
+             milliseconds of a write each way and of the refusal, and the
+             seconds of the close;
+             then, the node stopped, N entries dated in 2025 typed into its
+             file with the close's time, which the node takes on its
+             restart with clocks past the close, and on the restart the seconds of the count of
+             changes made in a closed period, of its first and last pages of
+             100 rows, and of a page of up to 10,000
 
 Usage:
-  cargo xtask measure-imports [--entries N] [--padding N] [--existing N] [--statement-rows N] [--pending-rows N] [--cleared-lines N] [--reconcile] [--history] [--binary PATH]
+  cargo xtask measure-imports [--entries N] [--padding N] [--existing N] [--statement-rows N] [--pending-rows N] [--cleared-lines N] [--reconcile] [--history] [--closed N] [--binary PATH]
 
 --entries N (default 50000; 0 for none) is the import's size, and --padding N
 lengthens each entry's narration by N characters (520 brings 50,000 entries
@@ -76,7 +88,9 @@ for the suggested matches, which needs --existing. --cleared-lines N
 which needs as many --existing. --reconcile then reconciles the bank account
 to a statement that takes those lines (020; up to 20,000), and needs
 --cleared-lines. --history (022) undoes it and goes on, and needs
---reconcile and at least 2,000 --cleared-lines. The
+--reconcile and at least 2,000 --cleared-lines. --closed N (023) closes
+the books after everything else, and types N entries for the list of
+changes made in a closed period. The
 default binary is target/release/gl-node (build it with
 `cargo build --release -p gl-node`). Everything stays on loopback. On a
 failure the work directory and its node.log are kept, and their path printed.";
@@ -89,6 +103,7 @@ struct Options {
     cleared_lines: usize,
     reconcile: bool,
     history: bool,
+    closed: usize,
     padding: usize,
     binary: PathBuf,
 }
@@ -102,6 +117,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
         cleared_lines: 0,
         reconcile: false,
         history: false,
+        closed: 0,
         padding: 0,
         binary: crate::repository_root().join("target/release/gl-node"),
     };
@@ -129,6 +145,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
             }
             "--reconcile" => options.reconcile = true,
             "--history" => options.history = true,
+            "--closed" => options.closed = count("--closed", value("--closed")?)?,
             "--padding" => options.padding = count("--padding", value("--padding")?)?,
             "--binary" => options.binary = PathBuf::from(value("--binary")?),
             _ => return Err(USAGE.to_owned()),
@@ -338,6 +355,14 @@ fn bytes_under(folder: &Path) -> u64 {
 
 fn mebibytes_of(bytes: u64) -> f64 {
     (bytes as f64 / (1024.0 * 1024.0) * 10.0).round() / 10.0
+}
+
+/// The middle of `durations`, in milliseconds to a tenth.
+fn median_milliseconds(durations: &[Duration]) -> f64 {
+    let mut sorted = durations.to_vec();
+    sorted.sort();
+    let middle = sorted.get(sorted.len() / 2).copied().unwrap_or_default();
+    (middle.as_secs_f64() * 10_000.0).round() / 10.0
 }
 
 /// The middle of `durations`, in seconds.
@@ -1164,6 +1189,118 @@ fn measure_history(server: &Server) -> Result<Vec<(String, Value)>, String> {
     ])
 }
 
+/// The closing date's check on every write (023 unit 3): 200 entries
+/// written with the books open, the books closed through 2025-12-31, 200
+/// written after that date and one dated before it refused. The fields,
+/// and the close's time, which the entries typed for
+/// [`measure_exceptions`] are given.
+fn measure_closing(server: &Server) -> Result<(Vec<(String, Value)>, String), String> {
+    const CLOSE: &str = "mutation($date: Date) { setClosingDate(date: $date) { closingDate at } }";
+    let entry = |date: String, index: usize| {
+        json!({ "date": date, "narration": format!("Written {index}"), "postings": [
+            { "account": "Expenses:Supplies", "amount": { "number": "1.00", "currency": "USD" } },
+            { "account": "Assets:Bank" } ] })
+    };
+    let write = |index: usize| -> Result<Duration, String> {
+        let date = format!("2026-{:02}-{:02}", index % 12 + 1, index % 28 + 1);
+        let input = entry(date, index);
+        let (_, took) = server.timed(APPEND, json!({ "input": input }))?;
+        Ok(took)
+    };
+    let open: Vec<Duration> = (0..200).map(write).collect::<Result<_, _>>()?;
+    let (closed, close_call) = server.timed(CLOSE, json!({ "date": "2025-12-31" }))?;
+    let at = closed["setClosingDate"]["at"]
+        .as_str()
+        .ok_or_else(|| format!("the close answered {closed}"))?
+        .to_owned();
+    let shut: Vec<Duration> = (200..400).map(write).collect::<Result<_, _>>()?;
+    let started = Instant::now();
+    let refused = server.ask(
+        APPEND,
+        json!({ "input": entry("2025-06-01".to_owned(), 400) }),
+    );
+    let refusal_call = started.elapsed();
+    match refused {
+        Err(message) if message.contains("PERIOD_CLOSED") => {}
+        other => return Err(format!("a write in the closed period answered {other:?}")),
+    }
+    let fields = vec![
+        (
+            "write_open_books_milliseconds_median".to_owned(),
+            json!(median_milliseconds(&open)),
+        ),
+        ("close_call_seconds".to_owned(), json!(round(close_call))),
+        (
+            "write_closed_books_milliseconds_median".to_owned(),
+            json!(median_milliseconds(&shut)),
+        ),
+        (
+            "refused_write_milliseconds".to_owned(),
+            json!(median_milliseconds(&[refusal_call])),
+        ),
+    ];
+    Ok((fields, at))
+}
+
+/// `entries` entries dated in 2025, each written at `at` as a server apart
+/// would have written them, as a `.bean` file's text: none alike another,
+/// or one that [`book`] types.
+fn apart_text(entries: usize, at: &str) -> String {
+    let mut text = String::new();
+    for index in 0..entries {
+        text.push_str(&format!(
+            "\n2025-{:02}-{:02} * \"Apart {}\" \"Written apart {index}\"\n  entered-at: \"{at}\"\n  Expenses:Supplies  {}.{:02} USD\n  Assets:Bank\n",
+            index % 12 + 1,
+            index % 28 + 1,
+            index % 97,
+            index % 500 + 1,
+            index % 100
+        ));
+    }
+    text
+}
+
+/// The changes made in a closed period (023 unit 3), once `entries` are
+/// typed as written after the close: the count, the first and last pages
+/// of 100 rows, and a page of up to 10,000, each at the middle of three.
+fn measure_exceptions(server: &Server, entries: usize) -> Result<Vec<(String, Value)>, String> {
+    const COUNT: &str = "{ closedPeriodExceptionCount }";
+    const PAGE: &str = "query($limit: Int!, $offset: Int!) { closedPeriodExceptions(limit: $limit, offset: $offset) { total rows { kind entryId txid date payee narration account enteredBy enteredByName at closingDate } } }";
+    let (counted, count_seconds) = asked_thrice(server, COUNT, &json!({}))?;
+    if counted["closedPeriodExceptionCount"] != json!(entries) {
+        return Err(format!("{entries} typed apart, and the count is {counted}"));
+    }
+    let page = |limit: usize, offset: usize| {
+        asked_thrice(server, PAGE, &json!({ "limit": limit, "offset": offset }))
+    };
+    let (first, first_page) = page(100, 0)?;
+    let rows = first["closedPeriodExceptions"]["rows"]
+        .as_array()
+        .map_or(0, Vec::len);
+    if rows != entries.min(100) {
+        return Err(format!("the first page has {rows} rows: {first}"));
+    }
+    let (_, last_page) = page(100, entries.saturating_sub(1) / 100 * 100)?;
+    let (whole, whole_page) = page(10_000, 0)?;
+    let rows = whole["closedPeriodExceptions"]["rows"]
+        .as_array()
+        .map_or(0, Vec::len);
+    Ok(vec![
+        ("exceptions".to_owned(), json!(entries)),
+        ("exception_count_seconds".to_owned(), json!(count_seconds)),
+        (
+            "exceptions_first_page_seconds".to_owned(),
+            json!(first_page),
+        ),
+        ("exceptions_last_page_seconds".to_owned(), json!(last_page)),
+        ("exceptions_large_page_rows".to_owned(), json!(rows)),
+        (
+            "exceptions_large_page_seconds".to_owned(),
+            json!(whole_page),
+        ),
+    ])
+}
+
 fn run(options: &Options) -> Result<(), String> {
     in_work_directory("gl-node-measure-imports-", |work| {
         let port = free_stream_port()?;
@@ -1214,6 +1351,8 @@ fn run(options: &Options) -> Result<(), String> {
         // since a phase last cleared it.
         let peak = AtomicU64::new(0);
         let over = AtomicBool::new(false);
+        // With --closed, when the books were closed (023).
+        let mut closed_at: Option<String> = None;
         let measured = std::thread::scope(|scope| {
             scope.spawn(|| {
                 while !over.load(Ordering::Relaxed) {
@@ -1272,6 +1411,11 @@ fn run(options: &Options) -> Result<(), String> {
                         json!(mebibytes(resident_kibibytes(process_identifier))),
                     ));
                 }
+                if options.closed > 0 {
+                    let (closing, at) = measure_closing(&server)?;
+                    fields.extend(closing);
+                    closed_at = Some(at);
+                }
                 Ok(fields)
             })();
             over.store(true, Ordering::Relaxed);
@@ -1301,6 +1445,13 @@ fn run(options: &Options) -> Result<(), String> {
                 .count();
             fields.push(("undo_records".to_owned(), json!(undos)));
         }
+        if let (0, Some(at)) = (code, &closed_at) {
+            // The entries a server apart wrote after the close, typed into
+            // the file while the node is stopped.
+            let mut written = fs::read_to_string(&books).map_err(|error| error.to_string())?;
+            written.push_str(&apart_text(options.closed, at));
+            fs::write(&books, written).map_err(|error| error.to_string())?;
+        }
         if code == 0 {
             let restarted = Instant::now();
             let mut node = Node::start_logging(&options.binary, work, &key, "node-restarted.log")?;
@@ -1328,6 +1479,9 @@ fn run(options: &Options) -> Result<(), String> {
             let imports = lists["stagedImports"].as_array().map_or(0, Vec::len);
             fields.push(("restarted_imports_listed".to_owned(), json!(imports)));
             fields.push(("restarted_lists_seconds".to_owned(), json!(round(took))));
+            if closed_at.is_some() {
+                fields.extend(measure_exceptions(&server, options.closed)?);
+            }
             let code = node.stop(Duration::from_secs(600))?;
             fields.push(("restarted_exit_code".to_owned(), json!(code)));
         }
@@ -1384,6 +1538,9 @@ mod tests {
         assert!(parse(&too_many).is_err());
         assert_eq!(parse(&[]).expect("defaults").cleared_lines, 0);
         assert_eq!(parse(&[]).expect("defaults").pending_rows, 0);
+        assert_eq!(parse(&[]).expect("defaults").closed, 0);
+        let closing = ["--closed".to_owned(), "6".to_owned()];
+        assert_eq!(parse(&closing).expect("options").closed, 6);
         let defaults = parse(&[]).expect("defaults");
         assert_eq!(
             (defaults.entries, defaults.existing, defaults.statement_rows),
@@ -1394,7 +1551,8 @@ mod tests {
     }
 
     /// Bug-catch: an import's text with fewer entries than asked for, or two
-    /// statement rows alike, which the node would take for one.
+    /// statement rows alike, which the node would take for one; or entries
+    /// typed apart (023) alike, or one without its time.
     #[test]
     fn the_import_and_the_rows_are_as_many_as_asked_for() {
         let text = import_text(250, 4);
@@ -1403,6 +1561,13 @@ mod tests {
             .map(|index| statement_row(index).to_string())
             .collect();
         assert_eq!(rows.len(), 20_000);
+        // 023: the entries typed apart, each its own, each with the time.
+        let apart = apart_text(5_000, "2026-12-30T10:00:00Z");
+        let apart: std::collections::HashSet<&str> = apart.split("\n\n").collect();
+        assert_eq!(apart.len(), 5_000);
+        assert!(apart
+            .iter()
+            .all(|entry| entry.contains("  entered-at: \"2026-12-30T10:00:00Z\"")));
         let pending: std::collections::HashSet<String> = (0..20_000)
             .map(|index| pending_row(index).to_string())
             .collect();

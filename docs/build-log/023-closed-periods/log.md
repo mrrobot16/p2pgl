@@ -111,3 +111,90 @@
   - The six re-anchored (U-R54, U-R60 in `users.json`; WU-R55, WU-R184, WU-R188, WU-R189 in `web_ui_api.json`) bite.
   - Every anchor occurs once (`--check-all`, 1,492 checks).
 - **Review:** no second read was made of the fixes.
+- **Commit:** 9955ac8 (on 52710b7)
+
+## 2026-12-30 — Unit 3: between servers, the previous release, measured
+
+- **What changed:** the closing date and the changes made in a closed
+  period are shown between three servers on the shipped binary, with a
+  server on 0.11.0 between two on this release, and in the upgrade
+  rehearsal, and measured on large books (`plan.md`, *Unit 3, as
+  built*). One product change: of a move and a change made in the same
+  second, the records' clocks say which came first. Files:
+  `crates/ledger/src/closing_record.rs` (`in_force_at` takes the change's
+  clock and compares it with the move's own; `latest_in_force_at`; a
+  move keeps its clock; two tests) and `closed_period.rs` (each record's
+  clock; the pre-filter under `latest_in_force_at`);
+  `service/tests/closing_record.rs` (two servers' clocks in one second);
+  `crates/gl-node/tests/shipped_binary.rs`
+  (`the_closing_date_is_the_companys_on_every_server`,
+  `the_previous_release_keeps_the_closing_date_and_passes_it_on`,
+  `rent_written`, `rent_entered`, `rent_refused`, `books_closed`,
+  `changes_listed`, and the upgrade rehearsal); tests of unit 2 made to
+  the rule (`closed_period_exception_tests.rs`, `corrections.rs`);
+  `xtask/src/measure_imports.rs` (`--closed`, `measure_closing`,
+  `apart_text`, `measure_exceptions`); `scripts/revert_specs/closed_periods.json`
+  (CP-R41 to CP-R47; CP-R25, CP-R26, CP-R42 and CP-R43 anchored again); README (*Closing the
+  books*: *Between servers*, the same second), CHANGELOG, OPERATIONS (*To
+  0.12.0*, *Sizing*), RELEASE, CLAUDE.md, the plan. With it, unit 2's
+  hash in this log, and the index.
+- **With 0.11.0's binary:** the upgrade rehearsal, now with the books
+  closed, and the new mixed-version test pass. The rehearsal first
+  failed: Cheques 7, 8 and 9, written in the second before the close,
+  were listed. That led to the change of rule above.
+- **Measured** (`cargo xtask measure-imports --entries 0 --existing 50000
+  --closed 5000`, release build, three runs, alike): a write 5.8 to
+  5.9 ms with the books open and 5.9 ms closed (median of 200 each); a
+  refusal 0.8 to 1.6 ms; `setClosingDate` 0.01 s; the count, a first and
+  a last page of 100 0.02 s each; all 5,000 rows 0.08 s. Memory 471 to
+  472 MiB at boot, 497 to 499 MiB restarted with the 5,000 typed. With
+  `--closed 50000` (one run): the count and a page of 100 0.11 s, a page
+  of 10,000 0.24 s, 948 MiB restarted on 100,000 entries.
+- **Review:** an independent read found nothing that breaks the books.
+  Taken from it:
+  - **Moderate:** the tie-break compared the change's clock with the
+    move's order, which a typed move with a large `closing-order` pushes
+    past the clocks for every later move: a November entry written in a
+    reopening's second, by a server that held it, would have been listed.
+    The move's own clock is compared now, its order only when it has
+    none (CP-R44).
+  - The pre-filter tried a move of the same second both ways, which
+    misses a clock between two moves made in one second; it now takes the
+    latest date any clock could give (CP-R45).
+  - The three-server test had no second between A's close and C's
+    writes, and C, holding what A did, writes at the move's clock: it
+    sleeps a second now.
+  - The clocks of a first version and of an open had no check
+    (CP-R46, CP-R47, by a ledger test of two servers in one second), nor
+    the boundary of equal clocks (CP-R42 now does).
+  - The plan's *Risks* say a record typed into two servers' files alike
+    can be listed differently, as each stamps its own clock; *Alternatives
+    rejected* says order decides within a second.
+  - OPERATIONS and the tool's usage said the typed entries were as a
+    server apart would have written them; the node takes them as its own,
+    with clocks past the close, and they say so.
+  - The module doc of `closed_period.rs`, and the model's accessors used
+    for a record's clock.
+  No second read was made of these.
+- **Known and left:**
+  - A write apart in a move's very second can read as before it or after.
+  - Everything runs on one machine, on loopback, and "apart" is a server
+    stopped (RELEASE).
+  - The measurement's restart, with `--closed`, includes taking the typed
+    entries, so its boot time isn't comparable with earlier units'.
+  - The test with 0.11.0's binary runs only where the binary is given.
+  - **Found, not fixed:** 018's `a_match_is_the_companys_on_every_server`
+    failed once in the gate: A and C held the same current version and
+    the same history, but C didn't count it among the entries from the
+    bank (`journalPage(fromBank: true)` total 0 against 1). A derived
+    index that depends on the order records came in, it seems; nothing of
+    023 touches it. Run alone three times, and in the gates before and
+    after, it passed. To look into with the 0.11.0 carry-overs.
+- **Gate:** passed, 2,128 tests, on the code as fixed after the review.
+  Of the runs before it: one failed on the port-pick flake (018 unit 5:
+  `no free UDP port`, in `ledger join` of the new three-server test), one
+  passed (2,126 tests, before the review's fixes), and one, after them,
+  failed in 018's `a_match_is_the_companys_on_every_server` (below).
+- **Revert checks:** 23 of 23 bite after the review's fixes (CP-R25 to
+  CP-R47); every anchor occurs once (`--check-all`, 1,499 checks). The
+  three shipped-binary tests pass with 0.11.0's binary after them too.

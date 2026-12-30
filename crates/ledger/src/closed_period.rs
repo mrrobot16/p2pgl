@@ -4,7 +4,8 @@
 //!
 //! A change is judged by when its server wrote it (`entered-at` of the
 //! version it made, `corrected-at` of a reversal) against the moves of the
-//! closing date made at or before that time
+//! closing date made before that time; of one made in the same second, the
+//! records' clocks say which came first
 //! ([`crate::closing_record::ClosingDates::in_force_at`]). Every server
 //! holding the same records lists the same changes, whatever the order they
 //! came in. A change written without a time, typed into a `.bean`, is never
@@ -89,9 +90,11 @@ pub fn exceptions<'a>(read_model: &'a ReadModel, dag: &'a LedgerDag) -> Vec<Exce
     // A record could be such a change only when it is dated within the
     // closing date in force when it was written: the version a change made,
     // a reversal (dated as the version it takes away), a first version.
-    let maybe = |date: NaiveDate, at: Option<&str>| {
-        at.and_then(|at| closing.in_force_at(at))
-            .is_some_and(|closed| date <= closed)
+    // Whatever the clock: a change is judged by its reversal's, which its
+    // new version's may not match.
+    let maybe = |date: NaiveDate, metadata: &Metadata| {
+        let latest = written_at(metadata).and_then(|at| closing.latest_in_force_at(at));
+        latest.is_some_and(|closed| date <= closed)
     };
     let mut found = Vec::new();
 
@@ -100,7 +103,7 @@ pub fn exceptions<'a>(read_model: &'a ReadModel, dag: &'a LedgerDag) -> Vec<Exce
         .every_transaction()
         .filter(|held| {
             let transaction = &held.transaction;
-            maybe(transaction.date, written_at(&transaction.metadata))
+            maybe(transaction.date, &transaction.metadata)
         })
         .map(|held| read_model.entry_identifier(&held.transaction_identifier))
         .collect();
@@ -115,7 +118,8 @@ pub fn exceptions<'a>(read_model: &'a ReadModel, dag: &'a LedgerDag) -> Vec<Exce
         };
         if let Some(first_version) = held(history.entry) {
             let at = crate::access_record::entered_at(&first_version.metadata);
-            let closed = at.and_then(|at| Some((at, closing.in_force_at(at)?)));
+            let clock = first_version.lamport_clock();
+            let closed = at.and_then(|at| Some((at, closing.in_force_at(at, clock)?)));
             if let Some((at, closing_date)) =
                 closed.filter(|(_, closed)| first_version.date <= *closed)
             {
@@ -134,9 +138,11 @@ pub fn exceptions<'a>(read_model: &'a ReadModel, dag: &'a LedgerDag) -> Vec<Exce
             }
         }
         for change in history.changes.iter().filter(|change| change.applied) {
+            let record = held(change.record);
+            let clock = record.and_then(Transaction::lamport_clock);
             let Some(closing_date) = Some(change.at)
                 .filter(|at| is_time(at))
-                .and_then(|at| closing.in_force_at(at))
+                .and_then(|at| closing.in_force_at(at, clock))
             else {
                 continue;
             };
@@ -163,7 +169,6 @@ pub fn exceptions<'a>(read_model: &'a ReadModel, dag: &'a LedgerDag) -> Vec<Exce
                     ExceptionKind::Edited
                 }
             };
-            let record = held(change.record);
             found.push(Exception {
                 kind,
                 record: change.record,
@@ -183,14 +188,17 @@ pub fn exceptions<'a>(read_model: &'a ReadModel, dag: &'a LedgerDag) -> Vec<Exce
 
     // Accounts: each `open` and `close` that says when it was written.
     for identifier in dag.identifiers() {
-        let (kind, account, date, metadata) = match dag.get(identifier) {
-            Some(Directive::Open(open)) => (
+        let Some(directive) = dag.get(identifier) else {
+            continue;
+        };
+        let (kind, account, date, metadata) = match directive {
+            Directive::Open(open) => (
                 ExceptionKind::AccountOpened,
                 &open.account,
                 open.date,
                 &open.metadata,
             ),
-            Some(Directive::Close(close)) => (
+            Directive::Close(close) => (
                 ExceptionKind::AccountClosed,
                 &close.account,
                 close.date,
@@ -198,14 +206,15 @@ pub fn exceptions<'a>(read_model: &'a ReadModel, dag: &'a LedgerDag) -> Vec<Exce
             ),
             _ => continue,
         };
-        let at = crate::access_record::entered_at(metadata);
-        if !maybe(date, at) {
-            continue;
-        }
-        let Some(at) = at else {
+        let Some(at) = crate::access_record::entered_at(metadata) else {
             continue;
         };
-        let Some(closing_date) = closing.in_force_at(at).filter(|closed| date <= *closed) else {
+        // Its own clock, which tells it from a move of the same second.
+        let clock = directive.lamport_clock();
+        let Some(closing_date) = closing
+            .in_force_at(at, clock)
+            .filter(|closed| date <= *closed)
+        else {
             continue;
         };
         found.push(Exception {

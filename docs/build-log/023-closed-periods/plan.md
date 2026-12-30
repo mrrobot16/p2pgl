@@ -131,6 +131,10 @@ gl-node `graphql/closing.rs` (new), `mutation.rs`, `query.rs`,
 - **Start-over's kept accounts** are opened through the checked path;
   without the exemption a restore could fail to start.
 - **Weight:** seven result types gain a field; each is counted against 64.
+- **Clocks within a second** (unit 3): every server reads a record's
+  `openledger-lamport` the same when it came over the wire, signed. One
+  record typed into two servers' `.bean`s alike is stamped by each, and
+  if its time falls in a move's second the two can list it differently.
 - **Every change's `at`:** a version carries `entered-at`; that a delete's
   and a void's records carry their own time is to be checked first in
   unit 2, and the rule for exceptions narrowed if one doesn't.
@@ -139,7 +143,9 @@ gl-node `graphql/closing.rs` (new), `mutation.rs`, `query.rs`,
 - **One check at the DAG insert:** batches stage last and turn a failure
   there into a whole-call error, so no item would be named.
 - **Order, not `at`, for exceptions:** an entry written apart with a lower
-  clock would read as before the close, and wasn't.
+  clock would read as before the close, and wasn't. Within one second it is
+  what decides (unit 3): there the time can't, and an entry written apart
+  in a move's second can read as before it.
 - **A future date shutting the days ahead:** M-09; passed over instead.
 
 ## Proof
@@ -231,8 +237,15 @@ gl-node `graphql/closing.rs` (new), `mutation.rs`, `query.rs`,
   closing date in force at a time is that of the move of highest order
   whose `at` is a time at or before it (`ClosingDates::in_force_at`); a
   move without a time is in force at no time. Times compare as written
-  (`%Y-%m-%dT%H:%M:%SZ`), so a move made in the same second as a change
-  counts as made before it.
+  (`%Y-%m-%dT%H:%M:%SZ`). Departure (unit 3): unit 2 had a move made in
+  the same second as a change count as made before it, and the upgrade
+  rehearsal found a server's own entries, written in the second before it
+  closed the books, listed. Now a move of the same second counts as
+  before a change whose record's clock (`openledger-lamport`) is past the
+  move record's own (its order when it has none), as when the change's
+  server held the move, or that has no clock; else after it. The
+  pre-filter looks into a record under the latest date any clock could
+  give that second (`latest_in_force_at`).
 - **What is judged:** the first version (`ADDED`, by its `entered-at`),
   then each change of 014's history that was applied, by its time. A
   change that lost to another server's change of the same version did
@@ -287,3 +300,30 @@ gl-node `graphql/closing.rs` (new), `mutation.rs`, `query.rs`,
   - Two servers' identical opens of one account, written by the operator
     in format v1, were one record; with their times they are two. Opens
     are a set, so the books are the same.
+
+## Unit 3, as built (2026-12-30)
+- **Between servers:** `the_closing_date_is_the_companys_on_every_server`
+  on the shipped binary: A closes the books with C stopped; C, alone,
+  writes into the period and edits an October entry; together, every
+  server has the date, refuses its own November entry, and lists the two
+  changes alike; B reopens, C writes a November entry, A closes again:
+  three moves alike, and the entry written while November was open isn't
+  listed. B has the same after a restart.
+- **With 0.11.0:** `the_previous_release_keeps_the_closing_date_and_passes_it_on`
+  puts 0.11.0 between two servers on this release: it keeps the move in
+  its file, passes it on, and writes an entry in the period closed, which
+  A and then C (with only B to hear from) list; once upgraded it has the
+  same. The upgrade rehearsal closes the books through March 2024,
+  refuses an entry of March, and after 0.11.0 has run on its files finds
+  the date and the history kept, and 0.11.0's entry of March listed.
+- **Departure, the same second:** the rehearsal found a server's own
+  entries, written in the second before it closed the books, listed as
+  changes made after it (unit 2's rule). The clocks of the records now
+  tell the two apart (*Unit 2, as built*, *The rule*); a write apart in a
+  move's second, from a server that didn't hold the move, reads as
+  before or after it by those clocks. The GraphQL test of unit 2 now
+  leaves a second after each move as well as before.
+- **Measured:** `cargo xtask measure-imports --closed N` (OPERATIONS,
+  *Sizing*): writes with the books open and closed, the close and a
+  refusal; then N entries typed into the file as written apart after the
+  close, and on the restart the count and the list's pages.

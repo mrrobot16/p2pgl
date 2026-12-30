@@ -196,7 +196,7 @@
   },
   "CP-R25-the-first-of-two-records-of-one-key-kept": {
     "file": "crates/ledger/src/closing_record.rs",
-    "old": "                if (held.closed_through, &held.by, &held.at)\n                    >= (change.closed_through, &change.by, &change.at) => {}",
+    "old": "                if (held.closed_through, &held.by, &held.at, held.clock)\n                    >= (change.closed_through, &change.by, &change.at, change.clock) => {}",
     "new": "                if held.closed_through >= change.closed_through => {}",
     "runs": [
       ["-p", "ledger", "--lib", "two_moves_of_one_key_are_one_move_on_every_server"]
@@ -204,7 +204,7 @@
   },
   "CP-R26-the-closing-date-now-judged": {
     "file": "crates/ledger/src/closing_record.rs",
-    "old": "            made.is_some_and(|made| made <= at)",
+    "old": "            made.is_some_and(|made| {\n                let held_first = |lamport: u64| change.clock.unwrap_or(change.order) < lamport;\n                made < at || (made == at && lamport.is_none_or(held_first))\n            })",
     "new": "            made.is_some()",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "the_changes_a_server_apart_made_in_a_closed_period_are_listed"]
@@ -320,6 +320,62 @@
     "new": "            .close_account_staged_by(\n                name,\n                date.0,\n                ledger::service::Entered {\n                    by: entered_by.as_deref(),\n                    at: None,",
     "runs": [
       ["-p", "gl-node", "--bin", "gl-node", "the_changes_a_server_apart_made_in_a_closed_period_are_listed"]
+    ]
+  },
+  "CP-R41-a-peers-move-not-taken-into-what-a-server-reads": {
+    "file": "crates/ledger/src/service/remote.rs",
+    "old": "                // All other directive types: insert directly.\n                match self.dag.insert(directive.clone(), false)? {\n                    InsertResult::Inserted { content_identifier } => {\n                        self.read_model.index_directive(&directive);",
+    "new": "                // All other directive types: insert directly.\n                match self.dag.insert(directive.clone(), false)? {\n                    InsertResult::Inserted { content_identifier } => {\n                        if !crate::closing_record::is_closing_record(&directive) { self.read_model.index_directive(&directive); }",
+    "runs": [
+      ["-p", "gl-node", "--test", "shipped_binary", "the_closing_date_is_the_companys_on_every_server"]
+    ]
+  },
+  "CP-R42-a-same-second-move-in-force-for-a-change-written-before-it": {
+    "file": "crates/ledger/src/closing_record.rs",
+    "old": "made < at || (made == at && lamport.is_none_or(held_first))",
+    "new": "made <= at",
+    "runs": [
+      ["-p", "ledger", "--lib", "the_date_in_force_at_a_time_is_the_moves_made_by_then"]
+    ]
+  },
+  "CP-R43-a-same-second-move-not-in-force-for-a-change-written-after-it": {
+    "file": "crates/ledger/src/closing_record.rs",
+    "old": "made < at || (made == at && lamport.is_none_or(held_first))",
+    "new": "made < at",
+    "runs": [
+      ["-p", "ledger", "--lib", "the_date_in_force_at_a_time_is_the_moves_made_by_then"]
+    ]
+  },
+  "CP-R44-the-moves-order-passed-not-its-clock": {
+    "file": "crates/ledger/src/closing_record.rs",
+    "old": "change.clock.unwrap_or(change.order) < lamport",
+    "new": "change.order < lamport",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_move_and_a_change_of_one_second_are_told_apart_by_their_clocks"]
+    ]
+  },
+  "CP-R45-the-latest-date-that-second-without-the-moves-made-in-it": {
+    "file": "crates/ledger/src/closing_record.rs",
+    "old": "before.into_iter().chain(in_that_second).max()",
+    "new": "before.into_iter().chain(in_that_second.take(0)).max()",
+    "runs": [
+      ["-p", "ledger", "--lib", "a_move_and_a_change_of_one_second_are_told_apart_by_their_clocks"]
+    ]
+  },
+  "CP-R46-a-first-version-judged-without-its-clock": {
+    "file": "crates/ledger/src/closed_period.rs",
+    "old": "let clock = first_version.lamport_clock();",
+    "new": "let clock = None;",
+    "runs": [
+      ["-p", "ledger", "--lib", "of_a_move_and_a_change_in_one_second_the_clocks_say_which_came_first"]
+    ]
+  },
+  "CP-R47-an-open-judged-without-its-clock": {
+    "file": "crates/ledger/src/closed_period.rs",
+    "old": "let clock = directive.lamport_clock();",
+    "new": "let clock = None;",
+    "runs": [
+      ["-p", "ledger", "--lib", "of_a_move_and_a_change_in_one_second_the_clocks_say_which_came_first"]
     ]
   }
 }

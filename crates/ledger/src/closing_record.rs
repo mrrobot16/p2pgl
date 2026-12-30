@@ -85,6 +85,9 @@ pub struct ClosingMove {
     pub by: Option<String>,
     /// When it was made, in UTC; none: a record typed without it.
     pub at: Option<String>,
+    /// The record's own clock (`openledger-lamport`), which tells it from a
+    /// change made in the same second (023 unit 3); none: a record without.
+    pub clock: Option<u64>,
 }
 
 /// A move as history lists it: with the date in force before it.
@@ -131,15 +134,19 @@ impl ClosingDates {
             record: record.clone(),
             by: event.metadata.get(BY).cloned(),
             at: event.metadata.get(MARKED_AT).cloned(),
+            clock: event
+                .metadata
+                .get("openledger-lamport")
+                .and_then(|clock| clock.parse().ok()),
         };
         // Two records of one nonce and one order that differ: the later
-        // date, then the greater `by` and `at`, so that every server keeps
+        // date, then the greater `by`, `at` and clock, so that every server keeps
         // the same move and says the same of it.
         let key = (order, record);
         match self.moves.get(&key) {
             Some(held)
-                if (held.closed_through, &held.by, &held.at)
-                    >= (change.closed_through, &change.by, &change.at) => {}
+                if (held.closed_through, &held.by, &held.at, held.clock)
+                    >= (change.closed_through, &change.by, &change.at, change.clock) => {}
             _ => {
                 self.moves.insert(key, change);
             }
@@ -155,16 +162,41 @@ impl ClosingDates {
     }
 
     /// The date the books were closed through at `at` (023 unit 2), a time
-    /// in UTC as the node writes one: of the moves made at or before it,
-    /// the one of the highest order. None: every period was open then. A
-    /// move that doesn't say when it was made is no move at any time.
-    pub fn in_force_at(&self, at: &str) -> Option<NaiveDate> {
+    /// in UTC as the node writes one, for a change whose record has the
+    /// clock `lamport`: of the moves made before it, the one of the highest
+    /// order. None: every period was open then. A move that doesn't say
+    /// when it was made is no move at any time.
+    ///
+    /// Times say whole seconds. A move made in the same second as the
+    /// change counts as made before it when the change's clock is past the
+    /// move record's own (its order when it has none), as it is when the
+    /// change's server held the move (023 unit 3), and when the change has
+    /// no clock; else after it, as a server's own entry written just
+    /// before its close.
+    pub fn in_force_at(&self, at: &str, lamport: Option<u64>) -> Option<NaiveDate> {
         let made = |change: &&ClosingMove| {
             let made = change.at.as_deref().filter(|made| is_time(made));
-            made.is_some_and(|made| made <= at)
+            made.is_some_and(|made| {
+                let held_first = |lamport: u64| change.clock.unwrap_or(change.order) < lamport;
+                made < at || (made == at && lamport.is_none_or(held_first))
+            })
         };
         let made = self.moves.values().rev().find(made);
         made.and_then(|change| change.closed_through)
+    }
+
+    /// The latest date [`Self::in_force_at`] can give at `at`, whatever the
+    /// change's clock (023 unit 3): that of the move in force before that
+    /// second, or of a move made in it. A change dated after it was made in
+    /// no closed period.
+    pub fn latest_in_force_at(&self, at: &str) -> Option<NaiveDate> {
+        let in_that_second = self
+            .moves
+            .values()
+            .filter(|change| change.at.as_deref() == Some(at));
+        let in_that_second = in_that_second.filter_map(|change| change.closed_through);
+        let before = self.in_force_at(at, Some(0));
+        before.into_iter().chain(in_that_second).max()
     }
 
     /// When the books were first closed, by the moves that say when, and
@@ -349,13 +381,17 @@ mod tests {
     }
 
     /// The date in force at a time (023 unit 2): of the moves made at or
-    /// before it, the highest order's; a move made in that same second
-    /// counts. A move that doesn't say when it was made is no move at any
-    /// time, and one taking the date off leaves every period open. The span
-    /// runs from the first close that says when to the latest date ever
-    /// closed through.
+    /// before it, the highest order's. A move made in that same second
+    /// counts for a change whose clock is past the move's order, or that
+    /// has none, and not for one whose clock is below it (023 unit 3). A
+    /// move that doesn't say when it was made is no move at any time, and
+    /// one taking the date off leaves every period open. The span runs from
+    /// the first close that says when to the latest date ever closed
+    /// through.
     ///
-    /// Bug-catch: CP-R31 (a move without a time in force at every time).
+    /// Bug-catch: CP-R31 (a move without a time in force at every time),
+    /// CP-R42 (a move of the same second in force for a change written
+    /// before it), CP-R43 (one not in force for a change written after it).
     #[test]
     fn the_date_in_force_at_a_time_is_the_moves_made_by_then() {
         let at = |mut event: Event, at: &str| {
@@ -378,20 +414,92 @@ mod tests {
         }
         let november_day = Some(day("2026-11-30"));
         assert_eq!(
-            dates.in_force_at("2026-12-02T00:00:00Z"),
+            dates.in_force_at("2026-12-02T00:00:00Z", None),
             None,
             "only typed"
         );
-        assert_eq!(dates.in_force_at("2026-12-03T10:00:00Z"), november_day);
-        assert_eq!(dates.in_force_at("2026-12-04T09:59:59Z"), november_day);
         assert_eq!(
-            dates.in_force_at("2026-12-04T10:00:00Z"),
+            dates.in_force_at("2026-12-03T10:00:00Z", None),
+            november_day
+        );
+        assert_eq!(
+            dates.in_force_at("2026-12-04T09:59:59Z", None),
+            november_day
+        );
+        assert_eq!(
+            dates.in_force_at("2026-12-04T10:00:00Z", None),
             Some(day("2026-10-31"))
         );
-        assert_eq!(dates.in_force_at("2026-12-06T00:00:00Z"), None, "taken off");
+        assert_eq!(
+            dates.in_force_at("2026-12-06T00:00:00Z", None),
+            None,
+            "taken off"
+        );
+        // In October's second: a change written past its order, after it; one
+        // written below it, before it.
+        let same_second = "2026-12-04T10:00:00Z";
+        assert_eq!(
+            dates.in_force_at(same_second, Some(31)),
+            Some(day("2026-10-31"))
+        );
+        assert_eq!(dates.in_force_at(same_second, Some(29)), november_day);
+        // At its order, which has no clock of its own: not past it.
+        assert_eq!(dates.in_force_at(same_second, Some(30)), november_day);
         assert_eq!(
             dates.closed_span(),
             Some(("2026-12-03T10:00:00Z", day("2026-11-30")))
         );
+    }
+
+    /// Of a move and a change of one second (023 unit 3): the move's own
+    /// clock is what the change's must pass, not its order, which a typed
+    /// move can have pushed past the clocks; and the latest date in force
+    /// that second, whatever the change's clock, is the latest of the move
+    /// before it and those made in it.
+    ///
+    /// Bug-catch: CP-R44 (the move's order passed, not its clock), CP-R45
+    /// (the latest date in force that second without the moves made in it).
+    #[test]
+    fn a_move_and_a_change_of_one_second_are_told_apart_by_their_clocks() {
+        let made = |mut event: Event, at: &str, clock: u64| {
+            event.metadata.insert(MARKED_AT.to_owned(), at.to_owned());
+            let clock = clock.to_string();
+            event
+                .metadata
+                .insert("openledger-lamport".to_owned(), clock);
+            event
+        };
+        let second = "2026-12-04T10:00:00Z";
+        // A reopening whose order a typed move pushed to 901, at clock 51.
+        let mut dates = ClosingDates::default();
+        let typed = made(
+            move_of("2026-12-01", "2026-11-30", 900, "a"),
+            "2026-12-01T00:00:00Z",
+            40,
+        );
+        let reopened = made(move_of("2026-12-04", "2026-10-31", 901, "b"), second, 51);
+        dates.take(&typed);
+        dates.take(&reopened);
+        assert_eq!(dates.in_force_at(second, Some(52)), Some(day("2026-10-31")));
+        assert_eq!(dates.in_force_at(second, Some(50)), Some(day("2026-11-30")));
+
+        // Before that second through October; in it, through December 15
+        // and then October again: a change of a clock between the two is
+        // under December's.
+        let mut dates = ClosingDates::default();
+        let before = made(
+            move_of("2026-12-04", "2026-10-31", 10, "c"),
+            "2026-12-04T09:59:55Z",
+            10,
+        );
+        let december = made(move_of("2026-12-16", "2026-12-15", 20, "d"), second, 20);
+        let october = made(move_of("2026-12-04", "2026-10-31", 30, "e"), second, 30);
+        for event in [&before, &december, &october] {
+            dates.take(event);
+        }
+        assert_eq!(dates.in_force_at(second, Some(25)), Some(day("2026-12-15")));
+        assert_eq!(dates.in_force_at(second, Some(0)), Some(day("2026-10-31")));
+        assert_eq!(dates.in_force_at(second, None), Some(day("2026-10-31")));
+        assert_eq!(dates.latest_in_force_at(second), Some(day("2026-12-15")));
     }
 }

@@ -486,7 +486,10 @@ binary, on one machine (`docs/RELEASE.md`).
   change what the other servers hold closed, and every server then takes
   that change, as each takes what a peer sends. Going back to 0.11.0
   without the backup, the moves stay in the file unread and are in force
-  again once the server is upgraded.
+  again once the server is upgraded. Rehearsed from 0.11.0's binary with
+  the books closed, and shown with 0.11.0's binary between two servers
+  on this release: it keeps the move and passes it on, and an entry it
+  writes in the closed period is listed by the others.
 - **An `open` and a `close` say when they were written** (`entered-at`,
   023), as entries have since 0.11.0. A server still on 0.11.0 takes them
   from a peer as it takes an entry with it. What a server on 0.11.0 adds,
@@ -1243,6 +1246,19 @@ statement each answer in 0.2 s or less (014 unit 5, `--edits 1000`).
   at 571 and 573 MiB in two while this ran and at 815 MiB in the other,
   with the same times, and was 558 to 577 MiB at its end; the earlier
   phases' peaks differed as much between the runs.
+- **Closed periods** (023, `cargo xtask measure-imports --entries 0
+  --existing 50000 --closed N`, one build on one machine, 10 cores): on
+  books of 50,000 entries a write takes 5.8 to 5.9 ms with the books open
+  and 5.9 ms once they are closed (the median of 200 each), and one
+  refused for its date 0.8 to 1.6 ms; `setClosingDate` 0.01 s. With
+  5,000 changes made in a closed period (entries typed into the file
+  with the close's time, which the node takes on its restart with clocks
+  past the close), `closedPeriodExceptionCount` and a page
+  of 100 answer in 0.02 s, first page or last, and all 5,000 rows in
+  0.08 s (three runs, alike). With 50,000 (one run), the count and a
+  page of 100 answer in 0.11 s and a page of 10,000 in 0.24 s, and the
+  node restarted on those books uses 948 MiB, against 497 MiB with
+  5,000: each change is an entry of the books.
 - **Open files:** allow at least 4,096 (`ulimit -n`; systemd `LimitNOFILE`).
   A ledger with P2P uses about 5, and every HTTP connection one more.
 - **Boot:** the config file's ledger starts first, then the others in

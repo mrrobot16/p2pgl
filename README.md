@@ -2979,8 +2979,11 @@ mutation { setClosingDate(date: null) { closingDate previous } }
   default) with a `total`; `closedPeriodExceptionCount` says how many.
   A change is judged by its own time (`entered-at` of the version it
   made, a delete's or a void's time) against the moves made by then, so a
-  reopening changes nothing listed. A move made in the same second as a
-  change counts as made before it. Kinds: `ADDED`, `EDITED` (an edit, a
+  reopening changes nothing listed. Times say whole seconds: of a move
+  and a change in the same second, the records' clocks (`openledger-lamport`)
+  say which came first, so a server's own entry written just before it
+  closes the books isn't listed; a change with no clock counts as after
+  the move. Kinds: `ADDED`, `EDITED` (an edit, a
   match or an unmatch), `VOIDED`, `DELETED`, `RESTORED` (a restore, or a
   deleted bank entry booked again), `ACCOUNT_OPENED` (an open or an
   earlier open) and `ACCOUNT_CLOSED`. A row says the entry (`entryId`,
@@ -2994,6 +2997,15 @@ mutation { setClosingDate(date: null) { closingDate previous } }
   by the version it makes alone: what it puts back was already out of the
   books. Any key; nothing is stored, it is read from the records when
   asked, so both fields are heavy.
+- **Between servers** (023 unit 3): every server of the company works out
+  the same closing date and the same history from the moves it holds,
+  whatever order they come in, and lists the same changes made in a
+  closed period. A server that was apart when the books were closed
+  takes what it wrote and the move alike when they meet; from then it
+  refuses its own writes too. A server still on 0.11.0 keeps the moves
+  in its file and passes them on, but doesn't read them: it refuses
+  nothing, and what it writes in the period is listed by the others
+  (OPERATIONS, *To 0.12.0*).
 
 #### Importing transactions
 

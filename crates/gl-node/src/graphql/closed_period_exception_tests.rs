@@ -122,6 +122,10 @@ async fn the_changes_a_server_apart_made_in_a_closed_period_are_listed() {
     assert!(body["errors"].is_null(), "{body}");
     let (count, rows) = exceptions(&books).await;
     assert_eq!((count, rows.len()), (json!(0), 0), "{rows:?}");
+    // And a second after it: a write apart in the same second, from a
+    // server that hadn't the move, reads as before it or after by the
+    // clocks of the records (023 unit 3).
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
 
     // Apart, the books are still open.
     let input = dated("2026-11-20", BANK, "Late bill", "-30.00");
@@ -309,10 +313,11 @@ async fn the_changes_a_server_apart_made_in_a_closed_period_are_listed() {
     let listed = said(&rows);
 
     // Reopened through October: each change is judged as it was written.
-    // A move written in the same second as a change counts as made
-    // before it: a second apart.
+    // A second apart either way, as a write apart in a move's second can
+    // read as made before it or after.
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     close(&books, OPERATOR, Some("2026-10-31")).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     let (_, again) = exceptions(&books).await;
     assert_eq!(said(&again), listed);
     // Written now: one of November is no exception, one of October is.

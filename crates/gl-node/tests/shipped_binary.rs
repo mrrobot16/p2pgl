@@ -3561,6 +3561,349 @@ fn the_previous_release_keeps_undos_and_set_backs_and_passes_them_on() {
     }
 }
 
+/// An entry of ten dollars of rent, dated `date`, written on `node` to
+/// company `acme`: the whole answer, refused or not.
+fn rent_written(node: &Node, date: &str, narration: &str) -> Value {
+    let entry = json!({ "date": date, "narration": narration, "postings": [
+        { "account": "Expenses:Rent", "amount": { "number": "10.00", "currency": "USD" } },
+        { "account": "Assets:Bank", "amount": { "number": "-10.00", "currency": "USD" } } ] });
+    let body = json!({
+        "query": "mutation($input: TransactionInput!) { appendTransaction(input: $input) { txid } }",
+        "variables": { "input": entry },
+    });
+    let (status, text) = http(
+        node.port,
+        "/ledgers/acme/graphql",
+        Some(&node.api_key),
+        Some(&body.to_string()),
+    )
+    .expect("http");
+    assert_eq!(status, 200, "{text}");
+    serde_json::from_str::<Value>(&text).expect("JSON")
+}
+
+/// [`rent_written`], which must be taken: its txid.
+fn rent_entered(node: &Node, date: &str, narration: &str) -> String {
+    let answer = rent_written(node, date, narration);
+    let entered = answer["data"]["appendTransaction"]["txid"].as_str();
+    entered.unwrap_or_else(|| panic!("{answer}")).to_owned()
+}
+
+/// [`rent_written`] dated `date`, which `node` must refuse as dated in the
+/// period closed through `closing`.
+fn rent_refused(node: &Node, date: &str, closing: &str) {
+    let answer = rent_written(node, date, "In a closed period");
+    let refusal = &answer["errors"][0]["extensions"];
+    assert_eq!(
+        (&refusal["code"], &refusal["closingDate"]),
+        (&json!("PERIOD_CLOSED"), &json!(closing)),
+        "{answer}"
+    );
+}
+
+/// `node` closes company `acme`'s books through `date`: the move.
+fn books_closed(node: &Node, date: &str) -> Value {
+    let closed = acme_data(
+        node,
+        "mutation($date: Date) { setClosingDate(date: $date) { closingDate previous at } }",
+        json!({ "date": date }),
+    );
+    closed["setClosingDate"].clone()
+}
+
+/// The kind, date, narration and closing date of each change made in a
+/// closed period that `answer` lists, sorted.
+fn changes_listed(answer: &Value) -> Vec<(String, String, String, String)> {
+    let rows = answer["data"]["closedPeriodExceptions"]["rows"].as_array();
+    let rows = rows.map(|rows| rows.iter()).into_iter().flatten();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let mut listed: Vec<_> = rows
+        .map(|row| {
+            (
+                text(&row["kind"]),
+                text(&row["date"]),
+                text(&row["narration"]),
+                text(&row["closingDate"]),
+            )
+        })
+        .collect();
+    listed.sort();
+    listed
+}
+
+/// 023 unit 3: the closing date, and what was changed in a closed period,
+/// are the company's on every server, on the shipped binary. A chart, and
+/// entries of October and November on B. With C stopped, A closes the
+/// books through 2026-11-30: B has the date and refuses its own entry of
+/// November with it. A and B stop, and C, which knows nothing of the close,
+/// enters one of November 20 and edits the October entry. Together again,
+/// every server has the date, C refuses its own November entry, and each
+/// lists those two changes alike, with the date then. B moves the date back
+/// to 2026-10-31, C enters one of November 25, and A closes November again:
+/// every server has the three moves, the latest first, each with the date
+/// before it, and still lists the two changes, not the entry of November
+/// 25, written while November was open. Every server verifies, and B has
+/// the same after a restart.
+///
+/// Bug-catch: CP-R41 (a peer's move of the closing date not taken into what
+/// a server reads): B never has A's closing date.
+#[test]
+fn the_closing_date_is_the_companys_on_every_server() {
+    let directories = three_directories();
+    let mut nodes = three_servers_in_acme(&directories);
+    let chart: Vec<Value> = ["Assets:Bank", "Expenses:Rent"]
+        .iter()
+        .map(|name| json!({ "name": name, "date": "2026-01-01" }))
+        .collect();
+    acme_data(
+        &nodes[0],
+        "mutation($accounts: [AccountToOpen!]!) { openAccounts(accounts: $accounts) { opened } }",
+        json!({ "accounts": chart }),
+    );
+    let accounts = |answer: &Value| answer["data"]["accounts"].as_array().map(Vec::len) == Some(2);
+    alike_on(&nodes, "{ accounts { name } }", &accounts);
+    let books = "{ closingDate closingDateHistory { closingDate previous at }
+        closedPeriodExceptions { total rows { kind entryId txid date narration closingDate at } }
+        journal { narration } verify { ok quarantined } }";
+    // Once a server has this closing date, lists this many changes and
+    // holds this many entries.
+    let says = |closing: Value, changes: usize, entries: usize| {
+        move |answer: &Value| {
+            let data = &answer["data"];
+            data["closingDate"] == closing
+                && data["closedPeriodExceptions"]["total"] == json!(changes)
+                && data["journal"].as_array().map(Vec::len) == Some(entries)
+        }
+    };
+    let october = rent_entered(&nodes[1], "2026-10-15", "October rent");
+    rent_entered(&nodes[1], "2026-11-10", "November rent");
+    alike_on(&nodes, books, &says(Value::Null, 0, 2));
+
+    // C stopped: A closes November, and B holds its own writes to it.
+    assert_eq!(nodes[2].stop().code(), Some(0));
+    let closed = books_closed(&nodes[0], "2026-11-30");
+    assert_eq!(closed["previous"], Value::Null, "{closed}");
+    // C, which holds what A did, writes next: a second later, as in the
+    // close's second their clocks could put C's writes before it.
+    std::thread::sleep(Duration::from_millis(1_100));
+    once(&nodes[1], books, says(json!("2026-11-30"), 0, 2));
+    rent_refused(&nodes[1], "2026-11-15", "2026-11-30");
+
+    // C alone, knowing nothing of the close: an entry of November and an
+    // edit of October's.
+    assert_eq!(nodes[0].stop().code(), Some(0));
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    nodes[2]
+        .start("c-alone")
+        .unwrap_or_else(|log| panic!("boot c alone: {log}"));
+    once(&nodes[2], books, says(Value::Null, 0, 2));
+    rent_entered(&nodes[2], "2026-11-20", "Written apart");
+    let edited = json!({ "date": "2026-10-15", "narration": "October rent, edited", "postings": [
+        { "account": "Expenses:Rent", "amount": { "number": "12.00", "currency": "USD" } },
+        { "account": "Assets:Bank", "amount": { "number": "-12.00", "currency": "USD" } } ] });
+    acme_data(
+        &nodes[2],
+        "mutation($txid: TxId!, $input: TransactionInput!) { editTransaction(txid: $txid, input: $input) { txid } }",
+        json!({ "txid": october, "input": edited }),
+    );
+    for (index, label) in [(0, "a-again"), (1, "b-again")] {
+        nodes[index]
+            .start(label)
+            .unwrap_or_else(|log| panic!("boot {label}: {log}"));
+    }
+    let on_all = alike_on(&nodes, books, &says(json!("2026-11-30"), 2, 3));
+    let through = "2026-11-30".to_owned();
+    let listed = vec![
+        (
+            "ADDED".to_owned(),
+            "2026-11-20".to_owned(),
+            "Written apart".to_owned(),
+            through.clone(),
+        ),
+        (
+            "EDITED".to_owned(),
+            "2026-10-15".to_owned(),
+            "October rent, edited".to_owned(),
+            through.clone(),
+        ),
+    ];
+    assert_eq!(
+        changes_listed(&json!({ "data": on_all })),
+        listed,
+        "{on_all}"
+    );
+    rent_refused(&nodes[2], "2026-11-15", "2026-11-30");
+
+    // November reopened on B, an entry of it on C, and closed again on A,
+    // a second after that entry: what was written while it was open isn't
+    // listed.
+    let reopened = books_closed(&nodes[1], "2026-10-31");
+    assert_eq!(reopened["previous"], "2026-11-30", "{reopened}");
+    alike_on(&nodes, books, &says(json!("2026-10-31"), 2, 3));
+    rent_entered(&nodes[2], "2026-11-25", "While November was open");
+    alike_on(&nodes, books, &says(json!("2026-10-31"), 2, 4));
+    std::thread::sleep(Duration::from_millis(1_100));
+    books_closed(&nodes[0], "2026-11-30");
+    let on_all = alike_on(&nodes, books, &says(json!("2026-11-30"), 2, 4));
+    let moves: Vec<(&Value, &Value)> = on_all["closingDateHistory"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|change| (&change["closingDate"], &change["previous"]))
+        .collect();
+    assert_eq!(
+        moves,
+        [
+            (&json!("2026-11-30"), &json!("2026-10-31")),
+            (&json!("2026-10-31"), &json!("2026-11-30")),
+            (&json!("2026-11-30"), &Value::Null),
+        ],
+        "{on_all}"
+    );
+    assert_eq!(
+        changes_listed(&json!({ "data": on_all })),
+        listed,
+        "{on_all}"
+    );
+    assert_eq!(
+        on_all["verify"],
+        json!({ "ok": true, "quarantined": [] }),
+        "{on_all}"
+    );
+
+    // B after a restart has the same.
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    nodes[1]
+        .start("b-restarted")
+        .unwrap_or_else(|log| panic!("boot b again: {log}"));
+    assert_eq!(acme(&nodes[1], books)["data"], on_all, "B after a restart");
+    rent_refused(&nodes[1], "2026-11-15", "2026-11-30");
+    for node in nodes.iter_mut() {
+        assert_eq!(node.stop().code(), Some(0));
+    }
+}
+
+/// 023 unit 3: a server still on the previous release
+/// (`GL_NODE_PREVIOUS_BINARY`) keeps the moves of the closing date it
+/// doesn't read and passes them on, and what it writes in a period the
+/// others hold closed is listed by them. Of three servers B runs the
+/// previous release. A opens the chart, with its times, and enters one of
+/// October. With C stopped, A closes the books through 2026-11-30; B's
+/// file comes to hold the move, and B, which doesn't read it, enters one of
+/// November 15, which A lists. A stops, and C, started with only B to hear
+/// from, has the closing date, refuses its own entry of November with it,
+/// and lists B's. B verifies its books throughout, and once on this
+/// release has the same, and refuses its own. Skipped when the variable is
+/// unset.
+///
+/// Bug-catch: a move of the closing date the previous release refuses,
+/// drops or doesn't serve to a peer: C never has the closing date.
+#[test]
+fn the_previous_release_keeps_the_closing_date_and_passes_it_on() {
+    let Some(previous) = std::env::var_os(PREVIOUS_BINARY_VARIABLE)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    else {
+        eprintln!(
+            "skipped: set {PREVIOUS_BINARY_VARIABLE} to the previous release's gl-node binary"
+        );
+        return;
+    };
+    assert!(
+        previous.is_file(),
+        "{PREVIOUS_BINARY_VARIABLE}: no binary at {}",
+        previous.display()
+    );
+    let directories = three_directories();
+    let binaries = [this_binary(), previous, this_binary()];
+    let mut nodes = joined_in_acme(servers_of(&directories, binaries));
+    let chart: Vec<Value> = ["Assets:Bank", "Expenses:Rent"]
+        .iter()
+        .map(|name| json!({ "name": name, "date": "2026-01-01" }))
+        .collect();
+    acme_data(
+        &nodes[0],
+        "mutation($accounts: [AccountToOpen!]!) { openAccounts(accounts: $accounts) { opened } }",
+        json!({ "accounts": chart }),
+    );
+    let books = "{ closingDate closedPeriodExceptionCount
+        closedPeriodExceptions { total rows { kind date narration closingDate } }
+        journal { narration } verify { ok } }";
+    // What the previous release can answer: it has no closing date to give.
+    let plain = "{ journal { narration } verify { ok } }";
+    let holds = |entries: usize| {
+        move |answer: &Value| {
+            let held = answer["data"]["journal"].as_array().map(Vec::len);
+            held == Some(entries) && answer["data"]["verify"]["ok"] == true
+        }
+    };
+    let says = |closing: Value, changes: usize, entries: usize| {
+        let holds = holds(entries);
+        move |answer: &Value| {
+            let data = &answer["data"];
+            holds(answer)
+                && data["closingDate"] == closing
+                && data["closedPeriodExceptionCount"] == json!(changes)
+        }
+    };
+    rent_entered(&nodes[0], "2026-10-15", "October rent");
+    once(&nodes[2], books, says(Value::Null, 0, 1));
+    once(&nodes[1], plain, holds(1));
+
+    // C stopped: A closes November, the move reaches B's file, and B, which
+    // doesn't read it, enters one of November a second later.
+    assert_eq!(nodes[2].stop().code(), Some(0));
+    books_closed(&nodes[0], "2026-11-30");
+    let file = directories[1]
+        .path()
+        .canonicalize()
+        .expect("canonical")
+        .join("data/ledgers/acme/ledger.bean");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !std::fs::read_to_string(&file)
+        .unwrap_or_default()
+        .contains("event \"openledger-books-closed\"")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the previous release's file never held the move"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    std::thread::sleep(Duration::from_millis(1_100));
+    rent_entered(&nodes[1], "2026-11-15", "Written on the previous release");
+    once(&nodes[0], books, says(json!("2026-11-30"), 1, 2));
+    let listed = vec![(
+        "ADDED".to_owned(),
+        "2026-11-15".to_owned(),
+        "Written on the previous release".to_owned(),
+        "2026-11-30".to_owned(),
+    )];
+
+    // A stopped: C has only B to hear from.
+    assert_eq!(nodes[0].stop().code(), Some(0));
+    nodes[2]
+        .start("c-with-b-alone")
+        .unwrap_or_else(|log| panic!("boot c with b alone: {log}"));
+    let on_c = once(&nodes[2], books, says(json!("2026-11-30"), 1, 2));
+    assert_eq!(changes_listed(&on_c), listed, "{on_c}");
+    rent_refused(&nodes[2], "2026-11-16", "2026-11-30");
+    once(&nodes[1], plain, holds(2));
+
+    // B on this release reads the move it kept.
+    assert_eq!(nodes[1].stop().code(), Some(0));
+    nodes[1].binary = this_binary();
+    nodes[1]
+        .start("b-upgraded")
+        .unwrap_or_else(|log| panic!("boot b on this release: {log}"));
+    let on_b = once(&nodes[1], books, says(json!("2026-11-30"), 1, 2));
+    assert_eq!(on_b["data"], on_c["data"]);
+    rent_refused(&nodes[1], "2026-11-16", "2026-11-30");
+    for node in nodes.iter_mut().skip(1) {
+        assert_eq!(node.stop().code(), Some(0));
+    }
+}
+
 /// The upgrade and rollback procedure of docs/OPERATIONS.md, from the previous
 /// release's binary (`GL_NODE_PREVIOUS_BINARY`) to this one: the previous
 /// version writes a ledger and a backup is taken; this version starts on those
@@ -3570,14 +3913,17 @@ fn the_previous_release_keeps_undos_and_set_backs_and_passes_them_on() {
 /// and books a row of a bank statement (017), matches another of its rows to
 /// an entry typed before (018), marks a line of another as cleared (019),
 /// reconciles the account (020), undoes that, reconciles it again and sets
-/// one of its lines back (022), and starts a company over (015); the
-/// previous version, started on those files as they are, keeps the
+/// one of its lines back (022), closes the books (023), and starts a
+/// company over (015); the previous version, started on those files as
+/// they are, keeps the move of the closing date, writes an entry in the
+/// period closed, keeps the
 /// balance, shows the corrections as this one does, takes the matched entry
 /// for one from the bank, keeps the records of marks, reconciliations and
 /// undos it doesn't know, and serves the company on its new books, and this
 /// version then finds its review list, its statements' rows, its match, its
 /// marks, its reconciliations with the undo, and the set-back as it left
-/// them; the previous version starts on the restored backup with the
+/// them, and its closing date, with that entry listed as made in the
+/// closed period; the previous version starts on the restored backup with the
 /// pre-upgrade balance; and this version upgrades from there again. Skipped
 /// when the variable is unset — `release.sh --previous` sets it.
 ///
@@ -3934,6 +4280,26 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     let bank_as_left = node.graphql(of_the_bank)["data"].clone();
     assert!(bank_as_left["account"]["balances"][0]["number"].is_string());
     node.assert_verified("after the import, the statement and the match");
+    // 023: the books closed through March 2024, an entry of March refused.
+    // The move is a record of its own, which the previous release doesn't
+    // know.
+    let closed =
+        node.mutate(r#"mutation { setClosingDate(date: "2024-03-31") { closingDate previous } }"#);
+    let move_made = json!({ "closingDate": "2024-03-31", "previous": null });
+    assert_eq!(closed["data"]["setClosingDate"], move_made, "{closed}");
+    let refused = node.graphql(
+        r#"mutation { appendTransaction(input: { date: "2024-03-15", narration: "In March",
+            postings: [{ account: "Assets:Cash", amount: { number: "5", currency: "USD" } },
+            { account: "Income:Salary" }] }) { txid } }"#,
+    );
+    let refusal = &refused["errors"][0]["extensions"];
+    assert_eq!(refusal["code"], "PERIOD_CLOSED", "{refused}");
+    assert_eq!(refusal["closingDate"], "2024-03-31", "{refused}");
+    let closing = "{ closingDate closingDateHistory { closingDate previous }
+        closedPeriodExceptions { total rows { kind date narration closingDate } } }";
+    let none = json!({ "closingDate": "2024-03-31", "closingDateHistory": [move_made],
+        "closedPeriodExceptions": { "total": 0, "rows": [] } });
+    assert_eq!(node.graphql(closing)["data"], none, "the books closed");
     // A company added and started over (015), with an entry in each books.
     let run = |node: &Node, arguments: &[&str]| run_gl_node(node, arguments, None);
     let in_acme = |node: &Node, narration: &str| {
@@ -4037,6 +4403,9 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
     ));
     let kept = json!({ "transaction": { "current": true, "narration": "Cheque 8" } });
     assert_eq!(unread["data"], kept, "{unread}");
+    // 023: it doesn't read the closing date, and takes an entry of March,
+    // which this release lists as a change made in a closed period.
+    post(&node, "2024-03-20", "Written by the previous release", "7");
     assert_eq!(node.stop().code(), Some(0));
     let file = std::fs::read_to_string(directory.join("ledger.bean")).expect("the ledger file");
     assert!(
@@ -4055,6 +4424,10 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         file.contains("\n  unreconciled: \""),
         "the previous release kept the set-back in the file"
     );
+    assert!(
+        file.contains(r#"event "openledger-books-closed""#),
+        "the previous release kept the move of the closing date in the file"
+    );
     // 2c. And forward again (017): the previous release left the review list
     //     and the statements' rows alone, and this one has them as it left
     //     them.
@@ -4065,6 +4438,15 @@ fn an_upgrade_from_the_previous_release_and_a_rollback_keep_the_books() {
         node.graphql(beside_the_books)["data"],
         as_left,
         "the review list, the statements' rows, the match, the marks, the reconciliations and the set-back after the previous release ran"
+    );
+    let listed = json!({ "closingDate": "2024-03-31", "closingDateHistory": [move_made],
+        "closedPeriodExceptions": { "total": 1, "rows": [{ "kind": "ADDED",
+            "date": "2024-03-20", "narration": "Written by the previous release",
+            "closingDate": "2024-03-31" }] } });
+    assert_eq!(
+        node.graphql(closing)["data"],
+        listed,
+        "the closing date kept, and the previous release's entry of March listed"
     );
     // 021: the statement sent again over the rows both releases have had in
     // their file, booked, matched and waiting: every row is known.

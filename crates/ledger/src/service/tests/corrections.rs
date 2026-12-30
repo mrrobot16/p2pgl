@@ -883,8 +883,9 @@ fn an_entry_from_the_bank_feed_is_posted_again_after_its_delete() {
 /// 023 unit 2 (found in review): an entry from the bank feed deleted
 /// before the books were closed over it, then booked again dated after
 /// them, changed nothing in the closed period: the version taken away was
-/// already out of the books. Its delete is a change in the period; its
-/// booking again isn't.
+/// already out of the books. Nor is its delete, made before the close by
+/// the server that closed, in the same second (023 unit 3): nothing is
+/// listed.
 ///
 /// Bug-catch: CP-R36 (a booking again or a restore judged by the version
 /// it puts back too).
@@ -922,11 +923,7 @@ fn an_entry_booked_again_after_the_closing_date_is_no_change_in_the_period() {
 
     let found = crate::closed_period::exceptions(service.read_model(), service.dag());
     let kinds: Vec<_> = found.iter().map(|change| change.kind).collect();
-    assert_eq!(
-        kinds,
-        vec![crate::closed_period::ExceptionKind::Deleted],
-        "{found:?}"
-    );
+    assert_eq!(kinds, Vec::new(), "{found:?}");
     remove_ledger_and_journal(&path);
 }
 
