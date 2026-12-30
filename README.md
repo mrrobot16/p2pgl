@@ -4016,9 +4016,27 @@ mutation { discardImport(id: "…", entries: [7]) { waiting } }
 ```
 
 - **Where an entry stands is read from the books:** `APPROVED` while the
-  entry it wrote is in them, edited or not; `SKIPPED` while they have the
-  one it was skipped for; `WAITING` otherwise. So after an undo, or once a
-  person deletes an imported entry, it waits again.
+  entry it wrote is in them, edited or not; `WAITING` when it wrote none,
+  or an undo of one of the import's approvals deleted the one it wrote;
+  `SKIPPED` otherwise: for the entry the books have or had (below). So
+  after an undo of its approval it waits again, and approving it again
+  restores the entry the undo deleted, never a copy: undoing that undo
+  then leaves the entry as it is, listed as changed since (`NOT_CURRENT`,
+  with no place). Only the undo of the approval itself counts: an entry
+  brought back after it (by undoing the undo, or by hand) and deleted
+  again by an undo of that is `SKIPPED`, and restored by hand.
+- **An import never writes back what a person deleted** (025): an entry
+  the books have deleted counts as had, one for one, as one in them does.
+  It is `SKIPPED`, its `txid` the version deleted, whether the import is
+  new or the same file sent again, and whether the person deleted it before
+  the import or after: an entry this import wrote and a person deleted, or
+  one it was skipped for and deleted since, stays skipped. To have it back,
+  restore it (*Restoring a deleted entry*). A person's own new entries are
+  judged as before: one alike to a deleted entry is written. Each of the
+  books' entries counts for one place of an import at most, and the
+  entries an import wrote are its own: a file with two payments alike
+  writes both into books with neither, and the other into books with one,
+  approved together or one at a time.
 - **`approveImport`** writes the entries at `entries` (their places, at most
   2,000) as one batch, all or none, with the accounts the file opens that
   the books lack. With no `entries` it takes the first 2,000 still waiting,
@@ -4032,9 +4050,9 @@ mutation { discardImport(id: "…", entries: [7]) { waiting } }
   twice writes its entries once, and the second answers with no batch.
 - **Each approval is a batch** (*Several changes as one batch*): the answer
   has its id (`batchId`; null when nothing was written) and how many
-  entries it wrote (`entered`), `transactionBatch` lists it, and the import
-  lists its batches, the latest first. `undoBatch` deletes its entries; the
-  accounts it opened stay.
+  entries it wrote or restored (`entered`), `transactionBatch` lists it,
+  and the import lists its batches, the latest first. `undoBatch` deletes
+  its entries; the accounts it opened stay.
 - **`discardImport`** drops waiting entries from the list, or with no
   `entries` the whole import, one still being sent too. Nothing is written,
   and what was approved stays in the books.

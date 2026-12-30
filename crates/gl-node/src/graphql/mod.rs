@@ -33,6 +33,8 @@ mod entry_tests;
 mod fiscal_year_tests;
 pub mod grouped_report;
 #[cfg(test)]
+mod import_again_tests;
+#[cfg(test)]
 mod import_tests;
 pub mod imports;
 pub mod inputs;

@@ -161,45 +161,52 @@ pub(super) async fn put_back_statements(
     }
     inbox.update(|contents| {
         take_out(contents, restored);
-        contents.returned.extend(found.settled);
-        let mut put_back = 0;
-        for mut deleted in found.deleted {
-            let identifier = deleted.transaction.transaction_identifier.clone();
-            let mut rows = contents.statement_rows.iter();
-            let row = rows.find(|row| row.identifier == identifier);
-            // One this server never had, or holds already: its delete is
-            // handled, and nothing goes back.
-            let Some(row) = row.filter(|_| !contents.holds(&identifier)) else {
-                contents.returned.extend(deleted.deletes);
-                continue;
-            };
-            deleted.transaction.ledger_account = Some(row.ledger_account.clone());
-            deleted.transaction.upload = row.uploads.first().cloned();
-            // With no room it waits for some, as a bank feed's does: the
-            // delete is left for the next call, and the others go on.
-            if deleted.excluded {
-                if contents.ignored.len() >= MAXIMUM_IGNORED {
-                    continue;
-                }
-                let ignored = IgnoredTransaction {
-                    item_identifier: String::new(),
-                    at: deleted.at,
-                    by: deleted.by.unwrap_or_else(|| "operator".to_owned()),
-                    reason: Some(EXCLUDED_REASON.to_owned()),
-                    transaction: Some(deleted.transaction),
-                };
-                contents.ignored.insert(identifier, ignored);
-            } else {
-                if contents.waiting.len() >= MAXIMUM_WAITING {
-                    continue;
-                }
-                contents.waiting.insert(identifier, deleted.transaction);
-            }
-            contents.returned.extend(deleted.deletes);
-            put_back += 1;
-        }
-        put_back
+        put_back_rows(contents, found)
     })
+}
+
+/// Put each statement's row of `found` back in `contents`, and note its
+/// deletes (017 unit 5b): how many went back. A row this server never had,
+/// or holds already, puts nothing back and its delete is handled.
+fn put_back_rows(contents: &mut InboxContents, found: Found) -> usize {
+    contents.returned.extend(found.settled);
+    let mut put_back = 0;
+    for mut deleted in found.deleted {
+        let identifier = deleted.transaction.transaction_identifier.clone();
+        let mut rows = contents.statement_rows.iter();
+        let row = rows.find(|row| row.identifier == identifier);
+        // One this server never had, or holds already: its delete is
+        // handled, and nothing goes back.
+        let Some(row) = row.filter(|_| !contents.holds(&identifier)) else {
+            contents.returned.extend(deleted.deletes);
+            continue;
+        };
+        deleted.transaction.ledger_account = Some(row.ledger_account.clone());
+        deleted.transaction.upload = row.uploads.first().cloned();
+        // With no room it waits for some, as a bank feed's does: the
+        // delete is left for the next call, and the others go on.
+        if deleted.excluded {
+            if contents.ignored.len() >= MAXIMUM_IGNORED {
+                continue;
+            }
+            let ignored = IgnoredTransaction {
+                item_identifier: String::new(),
+                at: deleted.at,
+                by: deleted.by.unwrap_or_else(|| "operator".to_owned()),
+                reason: Some(EXCLUDED_REASON.to_owned()),
+                transaction: Some(deleted.transaction),
+            };
+            contents.ignored.insert(identifier, ignored);
+        } else {
+            if contents.waiting.len() >= MAXIMUM_WAITING {
+                continue;
+            }
+            contents.waiting.insert(identifier, deleted.transaction);
+        }
+        contents.returned.extend(deleted.deletes);
+        put_back += 1;
+    }
+    put_back
 }
 
 /// The restores of entries from the bank feed that `returned` doesn't hold
@@ -551,13 +558,14 @@ pub(super) async fn put_back_into(
 mod tests {
     use std::collections::BTreeSet;
 
-    use ledger::corrections::{reversal_of, EDIT_ORDER};
+    use ledger::corrections::{reversal_of, EDIT_ORDER, STATEMENT_LINK_PREFIX};
     use ledger::hash::compute_content_identifier;
     use ledger::model::{Amount, Directive, Flag, Metadata, Posting, Transaction};
     use ledger::read_model::ReadModel;
     use rust_decimal_macros::dec;
 
     use super::*;
+    use crate::bank_inbox::StatementRowRecord;
     use crate::plaid::BankAccount;
 
     fn line(account: &str, number: rust_decimal::Decimal) -> Posting {
@@ -683,6 +691,85 @@ mod tests {
         }
         assert!(put_back(&mut contents, found, &owners()).is_empty());
         assert!(contents.returned.is_empty());
+    }
+
+    /// 025 (017 unit 5b's note): an entry booked from a statement's row,
+    /// deleted, with the inbox full, waiting or ignored: the row waits for
+    /// room, its delete left for the next call; with room it goes back, by
+    /// its account and first upload, and the delete is handled.
+    ///
+    /// Bug-catch: IM-R134 (a statement's row put back past the waiting
+    /// limit), IM-R135 (past the ignored limit).
+    #[test]
+    fn a_full_inbox_leaves_a_statements_row_waiting() {
+        let (mut version, _, _) = deleted_twice();
+        version.links = vec![format!("{STATEMENT_LINK_PREFIX}r1")];
+        let version_identifier = identifier(&version);
+        let at = "2026-12-01T10:00:00Z";
+        let mut ours = reversal_of(&version, &version_identifier, None, &[], at);
+        ours.metadata
+            .extend([(EDIT_ORDER.to_owned(), "7".to_owned())]);
+        let found = |delete: &Transaction| {
+            let read_model = books(&[&version, delete]);
+            find(&read_model, &BTreeSet::new(), STATEMENT_LINK_PREFIX)
+        };
+        let row = found(&ours).deleted[0]
+            .transaction
+            .transaction_identifier
+            .clone();
+        let with_the_row = || InboxContents {
+            statement_rows: vec![StatementRowRecord {
+                identifier: row.clone(),
+                ledger_account: "Assets:Bank:Checking".to_owned(),
+                known_by: "digest".to_owned(),
+                uploads: vec!["upload-1".to_owned()],
+                date: None,
+                amount: None,
+                currency: None,
+                met: None,
+            }],
+            ..InboxContents::default()
+        };
+
+        let mut full = with_the_row();
+        let template = found(&ours).deleted[0].transaction.clone();
+        for index in 0..MAXIMUM_WAITING {
+            let identifier = format!("w{index}");
+            let transaction = InboxTransaction {
+                transaction_identifier: identifier.clone(),
+                ..template.clone()
+            };
+            full.waiting.insert(identifier, transaction);
+        }
+        assert_eq!(put_back_rows(&mut full, found(&ours)), 0, "no room");
+        assert!(full.returned.is_empty(), "the delete waits");
+
+        let mut room = with_the_row();
+        assert_eq!(put_back_rows(&mut room, found(&ours)), 1, "with room");
+        let back = &room.waiting[&row];
+        assert_eq!(back.ledger_account.as_deref(), Some("Assets:Bank:Checking"));
+        assert_eq!(back.upload.as_deref(), Some("upload-1"));
+        assert_eq!(room.returned.len(), 1, "the delete handled");
+
+        let mark = (EXCLUDED_FROM_INBOX.to_owned(), "true".to_owned());
+        ours.metadata.extend([mark]);
+        let mut full = with_the_row();
+        for index in 0..MAXIMUM_IGNORED {
+            let ignored = IgnoredTransaction {
+                item_identifier: String::new(),
+                at: String::new(),
+                by: String::new(),
+                reason: None,
+                transaction: None,
+            };
+            full.ignored.insert(format!("i{index}"), ignored);
+        }
+        assert_eq!(
+            put_back_rows(&mut full, found(&ours)),
+            0,
+            "no room, ignored"
+        );
+        assert!(full.returned.is_empty(), "the delete waits");
     }
 
     /// 018 unit 3: an entry with a row on each of two bank accounts, deleted.

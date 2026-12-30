@@ -131,6 +131,27 @@ pub struct ImportedAccounts<'a> {
     pub sign: &'a dyn Fn(&str, &str, &str) -> Option<String>,
 }
 
+/// One entry of an import's approval (025).
+pub enum ImportedEntry<'a> {
+    /// A new entry, as [`BatchedChange::Add`].
+    New {
+        input: TransactionInput,
+        own: EntryMetadata,
+    },
+    /// The deleted version `0` of an entry the import wrote, put back as
+    /// [`BatchedChange::Restore`] does: deleted by an undo of the import's
+    /// approval, and approved again.
+    Restore(&'a str),
+}
+
+/// What makes a batch an import's (017, 025): the accounts it opens, and
+/// the entries its places stand for already, which its new entries are
+/// never judged against.
+struct Import<'a> {
+    accounts: ImportedAccounts<'a>,
+    claimed: &'a HashSet<String>,
+}
+
 /// What a new entry of a batch comes to.
 enum Judged {
     /// The books have it: the entry's current version, and the batch that
@@ -359,21 +380,34 @@ impl LedgerService {
         self.batch(changes, writer, true, None)
     }
 
-    /// Enter an import's entries as one batch (017 unit 2), each as
+    /// Enter an import's entries as one batch (017 unit 2), each new one as
     /// [`BatchedChange::Add`] enters one, opening first those of its accounts
     /// the books don't have; all or none, in memory only. With `stages`
     /// false nothing is staged whatever the answer: what would be refused,
     /// what the books have already, and the txid each entry would get.
+    ///
+    /// 025: an import's new entry passes over the books' entries alike
+    /// whether in the books or deleted, so an import never writes back what
+    /// a person deleted; but never over `claimed`, the entries (each by its
+    /// first version) the import's other places stand for already: those it
+    /// wrote, which are its own, and those the books had for one, which
+    /// that one passed over. An entry of `entries` that is
+    /// [`ImportedEntry::Restore`] puts back one the import wrote, deleted by
+    /// an undo of its approval.
     pub fn import_staged(
         &mut self,
         accounts: ImportedAccounts<'_>,
-        entries: Vec<(TransactionInput, EntryMetadata)>,
+        entries: Vec<ImportedEntry<'_>>,
+        claimed: &HashSet<String>,
         writer: ChangeWriter<'_>,
         stages: bool,
     ) -> Result<BatchOutcome, ServiceError> {
-        let entries = entries.into_iter();
-        let changes = entries.map(|(input, own)| BatchedChange::Add { input, own });
-        self.batch(changes.collect(), writer, stages, Some(accounts))
+        let changes = entries.into_iter().map(|entry| match entry {
+            ImportedEntry::New { input, own } => BatchedChange::Add { input, own },
+            ImportedEntry::Restore(identifier) => BatchedChange::Restore(identifier),
+        });
+        let import = Import { accounts, claimed };
+        self.batch(changes.collect(), writer, stages, Some(import))
     }
 
     /// Why `changes` wouldn't be made as a batch, with nothing staged
@@ -393,8 +427,12 @@ impl LedgerService {
         changes: Vec<BatchedChange<'_>>,
         mut writer: ChangeWriter<'_>,
         stages: bool,
-        imported: Option<ImportedAccounts<'_>>,
+        import: Option<Import<'_>>,
     ) -> Result<BatchOutcome, ServiceError> {
+        let (imported, claimed) = match import {
+            Some(Import { accounts, claimed }) => (Some(accounts), Some(claimed)),
+            None => (None, None),
+        };
         if !writer.batch.is_some_and(is_batch_identifier) {
             return Err(ServiceError::InvalidInput {
                 message: "a batch needs an id of 32 lowercase hex digits".to_owned(),
@@ -446,7 +484,7 @@ impl LedgerService {
                 let new =
                     Self::own_transaction(input, own, writer.entered()).and_then(|mut new| {
                         writer.mark(&mut new.metadata);
-                        self.judge_new(new, &mut entered, accounts)
+                        self.judge_new(new, &mut entered, accounts, claimed)
                     });
                 match new {
                     Err(error) => Err(error),
@@ -702,26 +740,36 @@ impl LedgerService {
     /// transaction are passed over one for one, by `entered`, which counts
     /// those alike the batch has had; the rest are to be entered. Also, each
     /// entry that is or was the same transaction.
+    ///
+    /// For an import (`claimed`, 025), a deleted entry alike counts as had
+    /// too, and those its other places stand for already don't count at all.
     fn judge_new(
         &self,
         mut entry: Transaction,
         entered: &mut HashMap<[u8; 32], usize>,
         accounts: &AccountState,
+        claimed: Option<&HashSet<String>>,
     ) -> Result<(Judged, Vec<String>), ServiceError> {
-        let alike = self.read_model.entries_alike(&entry);
+        let mut alike = self.read_model.entries_alike(&entry);
+        if let Some(claimed) = claimed {
+            alike.retain(|(held, _)| !claimed.contains(&held.transaction_identifier));
+        }
         let same: Vec<String> = alike
             .iter()
             .map(|(held, _)| held.transaction_identifier.clone())
             .collect();
-        let mut in_the_books = alike.iter().filter(|(_, live)| *live);
+        let counts = |live: bool| live || claimed.is_some();
+        let mut had = alike.iter().filter(|(_, live)| counts(*live));
         // The books' entries alike are passed over one for one: a file with
         // two payments alike, into books that have one, enters one.
         let before = entered.entry(crate::hash::own_digest(&entry)).or_insert(0);
         *before += 1;
-        if let Some((held, _)) = in_the_books.nth(*before - 1) {
+        if let Some((held, _)) = had.nth(*before - 1) {
             let keys = &held.transaction.metadata;
             let batch = keys.get(BATCH).filter(|_| !keys.contains_key(REPLACES));
             let first = &held.transaction_identifier;
+            // A deleted one by its first version: the import shows it by the
+            // version deleted (025).
             let current = self.read_model.current_version(first).unwrap_or(first);
             let have = Judged::Have {
                 current: current.to_owned(),
@@ -731,7 +779,7 @@ impl LedgerService {
         }
         // The second of two alike that this batch enters says which it is,
         // or the two would be one record.
-        let copy = *before - in_the_books_count(&alike);
+        let copy = *before - alike.iter().filter(|(_, live)| counts(*live)).count();
         if copy > 1 {
             entry.metadata.insert(COPY.to_owned(), copy.to_string());
         }
@@ -1441,11 +1489,6 @@ impl LedgerService {
         // As peers judge it: an account closed since doesn't stop the change.
         Ok(validate_transaction_as_data(&reversal, &self.accounts)?)
     }
-}
-
-/// How many of the entries alike are in the books now.
-fn in_the_books_count(alike: &[(&crate::read_model::IndexedTransaction, bool)]) -> usize {
-    alike.iter().filter(|(_, live)| *live).count()
 }
 
 /// Where an entry stands.

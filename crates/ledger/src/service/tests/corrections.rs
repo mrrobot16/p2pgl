@@ -2091,8 +2091,12 @@ fn import(
         sign: &|_, _, _| None,
     };
     let entries = entries.into_iter();
-    let entries = entries.map(|entry| (entry, EntryMetadata::default()));
-    let outcome = service.import_staged(accounts, entries.collect(), writer, stages);
+    let entries = entries.map(|input| ImportedEntry::New {
+        input,
+        own: EntryMetadata::default(),
+    });
+    let claimed = std::collections::HashSet::new();
+    let outcome = service.import_staged(accounts, entries.collect(), &claimed, writer, stages);
     service.persist_or_reload().expect("commits");
     outcome.expect("judged")
 }

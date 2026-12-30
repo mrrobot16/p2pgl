@@ -256,6 +256,30 @@ break compatibility.
   generated from the schema must take the new values. README, *Matching a
   bank row to an entry*.
 
+### Fixed
+
+- **An import wrote back what a person deleted** (025 unit 1). An entry
+  the books had deleted didn't count as had, so a file imported again, or
+  an overlapping bank export, wrote it back. An import now passes over it,
+  one for one, as one in the books: `SKIPPED`, its `txid` the version
+  deleted. That holds for the same file sent again too, whose import keeps
+  an entry it wrote and a person deleted skipped, and for an entry an
+  import skipped and the books deleted since, which waited before. A
+  person's own new entries are judged as before.
+- **Undo, approve again, undo that undo left an entry twice** (025 unit 1).
+  Approving again wrote copies beside the entries the undo deleted, which
+  the second undo restored. Approving again now restores what the undo
+  deleted; the second undo finds the entries changed since and lists them
+  (`NOT_CURRENT`, no place), changing nothing.
+- **Two payments alike in one file, approved one at a time** (025 unit
+  1): the second was skipped for the first. An import's own entries no
+  longer count as what the books had for its other entries.
+- **Two payments alike in one file, into books with one** (025 unit 1):
+  one was skipped for the books' entry, and approving the other passed it
+  over for the same entry, so neither was written. Each of the books'
+  entries now counts for one place of an import at most. `entered` counts
+  the entries an approval restored too.
+
 ## [0.11.0] — 2026-12-17
 
 This release adds three things to a company's books: starting them over,

@@ -82,8 +82,8 @@
   },
   "IM-R8-staged-entries-written-to-the-books": {
     "file": "crates/gl-node/src/graphql/imports.rs",
-    "old": "service.import_staged(accounts, to_enter, writer, false)",
-    "new": "service.import_staged(accounts, to_enter, writer, true)",
+    "old": "service.import_staged(accounts, to_enter, &claimed, writer, false)",
+    "new": "service.import_staged(accounts, to_enter, &claimed, writer, true)",
     "runs": [
       [
         "-p",
@@ -1385,8 +1385,8 @@
   },
   "IM-R102-a-deleted-entrys-row-not-put-back": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "                contents.waiting.insert(identifier, deleted.transaction);\n            }\n            contents.returned.extend(deleted.deletes);\n            put_back += 1;",
-    "new": "                let _ = (identifier, deleted.transaction);\n            }\n            contents.returned.extend(deleted.deletes);\n            put_back += 1;",
+    "old": "            contents.waiting.insert(identifier, deleted.transaction);\n        }\n        contents.returned.extend(deleted.deletes);\n        put_back += 1;",
+    "new": "            let _ = (identifier, deleted.transaction);\n        }\n        contents.returned.extend(deleted.deletes);\n        put_back += 1;",
     "runs": [
       [
         "-p",
@@ -1399,8 +1399,8 @@
   },
   "IM-R103-a-row-this-server-never-had-put-in-its-inbox": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "            let Some(row) = row.filter(|_| !contents.holds(&identifier)) else {\n                contents.returned.extend(deleted.deletes);\n                continue;\n            };\n            deleted.transaction.ledger_account = Some(row.ledger_account.clone());\n            deleted.transaction.upload = row.uploads.first().cloned();",
-    "new": "            let row = row.filter(|_| !contents.holds(&identifier));\n            let account = row.map(|row| row.ledger_account.clone());\n            deleted.transaction.ledger_account = Some(account.unwrap_or(deleted.account.clone()));\n            deleted.transaction.upload = row.and_then(|row| row.uploads.first().cloned());",
+    "old": "        let Some(row) = row.filter(|_| !contents.holds(&identifier)) else {\n            contents.returned.extend(deleted.deletes);\n            continue;\n        };\n        deleted.transaction.ledger_account = Some(row.ledger_account.clone());\n        deleted.transaction.upload = row.uploads.first().cloned();",
+    "new": "        let row = row.filter(|_| !contents.holds(&identifier));\n        let account = row.map(|row| row.ledger_account.clone());\n        deleted.transaction.ledger_account = Some(account.unwrap_or(deleted.account.clone()));\n        deleted.transaction.upload = row.and_then(|row| row.uploads.first().cloned());",
     "runs": [
       [
         "-p",
@@ -1413,8 +1413,8 @@
   },
   "IM-R104-an-excluded-statement-row-put-back-to-wait": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "            if deleted.excluded {\n                if contents.ignored.len() >= MAXIMUM_IGNORED {",
-    "new": "            if false && deleted.excluded {\n                if contents.ignored.len() >= MAXIMUM_IGNORED {",
+    "old": "        if deleted.excluded {\n            if contents.ignored.len() >= MAXIMUM_IGNORED {\n                continue;\n            }\n            let ignored = IgnoredTransaction {\n                item_identifier: String::new(),",
+    "new": "        if false && deleted.excluded {\n            if contents.ignored.len() >= MAXIMUM_IGNORED {\n                continue;\n            }\n            let ignored = IgnoredTransaction {\n                item_identifier: String::new(),",
     "runs": [
       [
         "-p",
@@ -1525,8 +1525,8 @@
   },
   "IM-R112-a-restored-entrys-row-left-in-the-inbox": {
     "file": "crates/gl-node/src/graphql/bank_returns.rs",
-    "old": "    inbox.update(|contents| {\n        take_out(contents, restored);\n        contents.returned.extend(found.settled);",
-    "new": "    inbox.update(|contents| {\n        drop(restored);\n        contents.returned.extend(found.settled);",
+    "old": "    inbox.update(|contents| {\n        take_out(contents, restored);\n        put_back_rows(contents, found)",
+    "new": "    inbox.update(|contents| {\n        drop(restored);\n        put_back_rows(contents, found)",
     "runs": [
       [
         "-p",
@@ -1793,6 +1793,174 @@
         "--bin",
         "gl-node",
         "an_import_past_its_limits_is_refused_and_its_refusals_cut"
+      ]
+    ]
+  },
+  "IM-R134-a-statements-row-put-back-past-the-waiting-limit": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            if contents.waiting.len() >= MAXIMUM_WAITING {\n                continue;\n            }\n            contents.waiting.insert(identifier, deleted.transaction);\n",
+    "new": "            contents.waiting.insert(identifier, deleted.transaction);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_full_inbox_leaves_a_statements_row_waiting"
+      ]
+    ]
+  },
+  "IM-R135-a-statements-row-put-back-past-the-ignored-limit": {
+    "file": "crates/gl-node/src/graphql/bank_returns.rs",
+    "old": "            if contents.ignored.len() >= MAXIMUM_IGNORED {\n                continue;\n            }\n            let ignored = IgnoredTransaction {\n                item_identifier: String::new(),\n",
+    "new": "            let ignored = IgnoredTransaction {\n                item_identifier: String::new(),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_full_inbox_leaves_a_statements_row_waiting"
+      ]
+    ]
+  },
+  "IM-R136-a-deleted-entry-not-had-by-an-import": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        let counts = |live: bool| live || claimed.is_some();\n",
+    "new": "        let counts = |live: bool| live;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_file_imported_again_passes_over_what_was_deleted"
+      ]
+    ]
+  },
+  "IM-R137-approved-again-by-a-copy": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "            Some(version) => ImportedEntry::Restore(version),\n            None => new_entry(new),\n",
+    "new": "            Some(_) | None => new_entry(new),\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "approving_again_after_an_undo_restores_and_its_undo_leaves_it"
+      ]
+    ]
+  },
+  "IM-R138-a-persons-delete-waits-again": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "            if by_its_undo(&gone) {\n",
+    "new": "            if true || by_its_undo(&gone) {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_file_imported_again_passes_over_what_was_deleted"
+      ]
+    ]
+  },
+  "IM-R139-a-skipped-entry-deleted-later-waits": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        } else if let Some(gone) = deleted(&entry.have) {\n",
+    "new": "        } else if let Some(gone) = deleted(&None) {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_file_imported_again_passes_over_what_was_deleted"
+      ]
+    ]
+  },
+  "IM-R140-the-imports-own-entries-judged-as-had": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "            alike.retain(|(held, _)| !claimed.contains(&held.transaction_identifier));\n",
+    "new": "            alike.retain(|(held, _)| claimed.len() > usize::MAX || !held.transaction_identifier.is_empty());\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_import_with_one_written_and_one_new_alike_restores_one_and_adds_one"
+      ]
+    ]
+  },
+  "IM-R141-an-entry-the-books-have-written-again": {
+    "file": "crates/ledger/src/service/correcting.rs",
+    "old": "        if let Some((held, _)) = had.nth(*before - 1) {\n",
+    "new": "        if let Some((held, _)) = had.nth(usize::MAX) {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_approval_whose_note_was_lost_writes_nothing_twice"
+      ]
+    ]
+  },
+  "IM-R143-an-undos-delete-skipped": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "            if by_its_undo(&gone) {\n",
+    "new": "            if false && by_its_undo(&gone) {\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "approving_again_after_an_undo_restores_and_its_undo_leaves_it"
+      ]
+    ]
+  },
+  "IM-R144-what-the-books-had-for-one-place-counted-again": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "        .flat_map(|entry| [entry.written.as_deref(), entry.have.as_deref()])\n",
+    "new": "        .flat_map(|entry| [entry.written.as_deref(), None])\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_file_with_two_alike_into_books_with_one_writes_the_other"
+      ]
+    ]
+  },
+  "IM-R145-places-taken-as-chosen": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    let waits = |place: &usize| {\n        let standing = now.get(*place).and_then(Option::as_ref);\n        standing.is_some_and(|(state, _)| *state == StagedState::Waiting)\n    };\n    let still: Vec<bool>",
+    "new": "    let waits = |place: &usize| {\n        let standing = now.get(*place).and_then(Option::as_ref);\n        standing.is_some_and(|(state, _)| *state == StagedState::Waiting) || true\n    };\n    let still: Vec<bool>",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "an_entry_restored_before_the_approval_writes_is_left_out"
+      ]
+    ]
+  },
+  "IM-R146-a-restore-not-counted-as-written": {
+    "file": "crates/gl-node/src/graphql/imports.rs",
+    "old": "    let written_count = made.entered.len() + restored;\n",
+    "new": "    let written_count = made.entered.len() + restored * 0;\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "approving_again_after_an_undo_restores_and_its_undo_leaves_it"
       ]
     ]
   }

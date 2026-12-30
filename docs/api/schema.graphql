@@ -1355,7 +1355,8 @@ type ImportApproval {
 	"""
 	batchId: String
 	"""
-	How many entries it wrote to the books.
+	How many entries it wrote to the books, or restored (025: one this
+	import wrote, deleted by an undo of its approval).
 	"""
 	entered: Int!
 	"""
@@ -3484,7 +3485,8 @@ Where an entry of an import stands.
 enum StagedState {
 	"""
 	Not in the books: never approved, or what was written for it has been
-	deleted since, by an undo or by hand.
+	deleted since by an undo of its approval. Approving it again then
+	restores that entry (025).
 	"""
 	WAITING
 	"""
@@ -3492,7 +3494,10 @@ enum StagedState {
 	"""
 	APPROVED
 	"""
-	The books had it already: `txid` is that entry.
+	The books had it already: `txid` is that entry, as it is now, or the
+	version deleted when it has been deleted since (025). An import never
+	writes back what a person deleted, the entry it wrote included:
+	restore it from the deleted entries to have it back.
 	"""
 	SKIPPED
 }

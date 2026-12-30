@@ -1286,8 +1286,8 @@
   },
   "VR-R93-an-entry-the-books-have-entered-again": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "if let Some((held, _)) = in_the_books.nth(*before - 1) {",
-    "new": "if let Some((held, _)) = in_the_books.nth(*before - 1).filter(|_| false) {",
+    "old": "if let Some((held, _)) = had.nth(*before - 1) {",
+    "new": "if let Some((held, _)) = had.nth(*before - 1).filter(|_| false) {",
     "runs": [
       [
         "-p",
@@ -1338,21 +1338,28 @@
   },
   "VR-R101-a-deleted-entry-keeps-the-files-out": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "let mut in_the_books = alike.iter().filter(|(_, live)| *live);",
-    "new": "let mut in_the_books = alike.iter().filter(|(_, live)| *live || true);",
+    "old": "let counts = |live: bool| live || claimed.is_some();",
+    "new": "let counts = |live: bool| live || true;",
     "runs": [
       [
         "-p",
         "ledger",
         "--lib",
         "a_batch_enters_new_entries_and_its_undo_deletes_them"
+      ],
+      [
+        "-p",
+        "gl-node",
+        "--bin",
+        "gl-node",
+        "a_person_adding_an_entry_alike_to_a_deleted_one_still_writes_it"
       ]
     ]
   },
   "VR-R102-the-books-copies-not-counted": {
     "file": "crates/ledger/src/service/correcting.rs",
-    "old": "if let Some((held, _)) = in_the_books.nth(*before - 1) {",
-    "new": "if let Some((held, _)) = in_the_books.next() {",
+    "old": "if let Some((held, _)) = had.nth(*before - 1) {",
+    "new": "if let Some((held, _)) = had.next() {",
     "runs": [
       [
         "-p",

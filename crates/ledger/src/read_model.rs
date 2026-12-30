@@ -1336,7 +1336,8 @@ impl ReadModel {
     /// (017, [`own_digest`]): each by its first version, with whether it is in
     /// the books now, in the journal's order. An entry edited since it was
     /// entered still counts, by the version it was; a deleted one is listed as
-    /// not in the books, and doesn't stop the transaction being entered again.
+    /// not in the books, and doesn't stop the transaction being entered again,
+    /// but by an import (025), which passes over it too.
     pub fn entries_alike(&self, transaction: &Transaction) -> Vec<(&IndexedTransaction, bool)> {
         let Some(versions) = self.alike.get(&own_digest(transaction)) else {
             return Vec::new();

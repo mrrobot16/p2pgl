@@ -48,3 +48,4 @@
   `entryHistory`: each field reads the books apart, and the delete landed
   between them, while the test waited on `deletedEntries` alone. It now
   waits for all three. Nothing of 024 is in that path.
+- **Commit:** e008111 (on 0025f06)

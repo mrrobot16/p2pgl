@@ -5,9 +5,12 @@
 //! the books yet. A person approves some or all of its entries, which are
 //! then written as one batch (016), or drops them. Where an entry stands is
 //! read from the books each time: approved while the entry it wrote is in
-//! them, waiting again once that is deleted.
+//! them, waiting again once an undo of its approval deletes it, and approved
+//! again by a restore of it (025). One a person deleted, or one the books
+//! had or have deleted, is skipped: an import never writes back what a
+//! person took out.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use async_graphql::{ComplexObject, Context, Enum, ErrorExtensions, Result, SimpleObject};
@@ -15,7 +18,7 @@ use ledger::model::Directive;
 use ledger::read_model::ReadModel;
 use ledger::service::{
     account_to_open, correction_key_of, entry_to_enter, keep_what_an_import_brings, ChangeWriter,
-    ImportedAccounts, LedgerService, ServiceError,
+    ImportedAccounts, ImportedEntry, LedgerService, ServiceError,
 };
 use security::signing::{SignableMessage, SignatureProvider};
 use sha2::{Digest, Sha256};
@@ -68,11 +71,15 @@ const MAXIMUM_ENTRIES_A_PART: usize = 5_000;
 #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StagedState {
     /// Not in the books: never approved, or what was written for it has been
-    /// deleted since, by an undo or by hand.
+    /// deleted since by an undo of its approval. Approving it again then
+    /// restores that entry (025).
     Waiting,
     /// In the books: `txid` is the entry it wrote, as it is now.
     Approved,
-    /// The books had it already: `txid` is that entry.
+    /// The books had it already: `txid` is that entry, as it is now, or the
+    /// version deleted when it has been deleted since (025). An import never
+    /// writes back what a person deleted, the entry it wrote included:
+    /// restore it from the deleted entries to have it back.
     Skipped,
 }
 
@@ -303,7 +310,8 @@ pub struct ImportApproval {
     /// every entry already.
     #[graphql(name = "batchId")]
     pub batch_identifier: Option<String>,
-    /// How many entries it wrote to the books.
+    /// How many entries it wrote to the books, or restored (025: one this
+    /// import wrote, deleted by an undo of its approval).
     pub entered: i32,
     /// With any, nothing was written. `place` is the entry's place in the
     /// import; null for what the entries come to together.
@@ -368,6 +376,16 @@ fn accounts_not_open(
     not_open.collect()
 }
 
+/// An entry of a file to enter, as an import's batch takes a new one.
+fn new_entry<'a>(
+    (input, own): (
+        ledger::service::TransactionInput,
+        ledger::service::EntryMetadata,
+    ),
+) -> ImportedEntry<'a> {
+    ImportedEntry::New { input, own }
+}
+
 /// The one transaction `text` is, as the node wrote it into an import.
 fn read(text: &str) -> Option<ledger::model::Transaction> {
     match ledger::parse::parse_file(text).ok()?.pop()? {
@@ -377,10 +395,23 @@ fn read(text: &str) -> Option<ledger::model::Transaction> {
 }
 
 /// Where each entry of `staged` stands, by the books: none for one dropped.
+///
+/// 025: the entry an approval wrote, deleted since, waits again only when an
+/// undo of one of the import's batches deleted it; deleted by a person, it
+/// is skipped, as one the books had and have deleted since is: by the
+/// version deleted.
 fn states(read_model: &ReadModel, staged: &StagedFile) -> Vec<Standing> {
     let now = |held: &Option<String>| {
         let held = held.as_ref()?;
         read_model.current_version(held).map(str::to_owned)
+    };
+    let deleted = |held: &Option<String>| read_model.deleted_entry(held.as_deref()?);
+    let by_its_undo = |deleted: &ledger::read_model::DeletedEntry<'_>| {
+        let undoes = deleted.change.undoes;
+        undoes.is_some_and(|batch| staged.batches.iter().any(|own| own == batch))
+    };
+    let version = |deleted: ledger::read_model::DeletedEntry<'_>| {
+        Some(deleted.version.transaction_identifier.clone())
     };
     let standing = staged.entries.iter().map(|entry| {
         if entry.discarded {
@@ -388,13 +419,53 @@ fn states(read_model: &ReadModel, staged: &StagedFile) -> Vec<Standing> {
         }
         Some(if let Some(written) = now(&entry.written) {
             (StagedState::Approved, Some(written))
+        } else if let Some(gone) = deleted(&entry.written) {
+            if by_its_undo(&gone) {
+                (StagedState::Waiting, None)
+            } else {
+                (StagedState::Skipped, version(gone))
+            }
         } else if let Some(have) = now(&entry.have) {
             (StagedState::Skipped, Some(have))
+        } else if let Some(gone) = deleted(&entry.have) {
+            (StagedState::Skipped, version(gone))
         } else {
             (StagedState::Waiting, None)
         })
     });
     standing.collect()
+}
+
+/// The deleted version of the entry `staged`'s approval wrote, when it waits
+/// again because an undo deleted it (025): approved again by restoring it.
+fn to_restore(read_model: &ReadModel, staged: &StagedEntry) -> Option<String> {
+    let written = staged.written.as_deref()?;
+    let deleted = read_model.deleted_entry(written)?;
+    Some(deleted.version.transaction_identifier.clone())
+}
+
+/// Of `places`, chosen while the books were only read, and `to_enter`, one
+/// for each, those that still wait now the books are held for writing
+/// (025). The entries this import wrote are its own, never judged as what
+/// the books had, so one chosen that no longer waits (restored by hand
+/// meanwhile, say) is left out here rather than written again.
+pub(super) fn still_waiting<T>(
+    read_model: &ReadModel,
+    staged: &StagedFile,
+    places: &[usize],
+    to_enter: Vec<T>,
+) -> (Vec<usize>, Vec<T>) {
+    let now = states(read_model, staged);
+    let waits = |place: &usize| {
+        let standing = now.get(*place).and_then(Option::as_ref);
+        standing.is_some_and(|(state, _)| *state == StagedState::Waiting)
+    };
+    let still: Vec<bool> = places.iter().map(waits).collect();
+    let places = places.iter().zip(&still);
+    let places = places.filter_map(|(place, still)| still.then_some(*place));
+    let to_enter = to_enter.into_iter().zip(&still);
+    let to_enter = to_enter.filter_map(|(new, still)| still.then_some(new));
+    (places.collect(), to_enter.collect())
 }
 
 /// `staged` as the API shows it, read against the books.
@@ -712,7 +783,10 @@ pub(super) async fn finish_import(
             accounts: opens.iter().cloned().map(account_to_open).collect(),
             sign: &|_, _, _| None,
         };
-        let judged = service.import_staged(accounts, to_enter, writer, false);
+        let to_enter = to_enter.into_iter().map(new_entry).collect();
+        // A new import has no place that stands for an entry yet.
+        let claimed = HashSet::new();
+        let judged = service.import_staged(accounts, to_enter, &claimed, writer, false);
         (judged, accounts_not_open(&service, &first_dates, &opens))
     };
     let judged = judged.map_err(service_error_to_graphql)?;
@@ -922,6 +996,25 @@ pub(super) async fn approve_import(
     // refused whole, whichever entries this call names, so none of it is
     // approved when the rest can't follow.
     refuse_if_any_is_closed(&service, &staged)?;
+    let (places, to_enter) = still_waiting(service.read_model(), &staged, &places, to_enter);
+    // An entry this import wrote, deleted by an undo of its approval, is
+    // approved again by restoring it, never by a copy.
+    let restores: Vec<Option<String>> = places
+        .iter()
+        .map(|place| to_restore(service.read_model(), &staged.entries[*place]))
+        .collect();
+    // The entries the import's places stand for already, which no other
+    // place is judged against: those it wrote, and those the books had for
+    // one, so a file with two alike into books with one writes one, approved
+    // together or one at a time.
+    let claimed: HashSet<String> = staged
+        .entries
+        .iter()
+        .filter(|entry| !entry.discarded)
+        .flat_map(|entry| [entry.written.as_deref(), entry.have.as_deref()])
+        .flatten()
+        .map(|held| service.read_model().entry_identifier(held).to_owned())
+        .collect();
     let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
     let by = entered_by(context);
     let at = now_in_utc();
@@ -951,7 +1044,12 @@ pub(super) async fn approve_import(
             accounts: opens,
             sign: &sign(false),
         };
-        service.import_staged(accounts, to_enter, writer, true)
+        let to_enter = to_enter.into_iter().zip(&restores);
+        let to_enter = to_enter.map(|(new, restore)| match restore {
+            Some(version) => ImportedEntry::Restore(version),
+            None => new_entry(new),
+        });
+        service.import_staged(accounts, to_enter.collect(), &claimed, writer, true)
     };
     let made = made.map_err(service_error_to_graphql)?;
     // With nothing written too: see `corrections::change`.
@@ -1012,7 +1110,14 @@ pub(super) async fn approve_import(
     for (place, have) in &made.have {
         staged.entries[places[*place]].have = Some(have.clone());
     }
-    let wrote = refused.is_empty() && !made.entered.is_empty();
+    // 025: a restore made is written too, as an entry entered is.
+    let restored = restores
+        .iter()
+        .enumerate()
+        .filter(|(place, restore)| restore.is_some() && !made.passed_over.contains(place))
+        .count();
+    let written_count = made.entered.len() + restored;
+    let wrote = refused.is_empty() && written_count > 0;
     if wrote {
         staged.batches.insert(0, batch.clone());
     }
@@ -1024,7 +1129,7 @@ pub(super) async fn approve_import(
         );
     }
     let service = ledger.read().await;
-    let entered = if wrote { made.entered.len() } else { 0 };
+    let entered = if wrote { written_count } else { 0 };
     Ok(ImportApproval {
         batch_identifier: wrote.then_some(batch),
         entered: i32::try_from(entered).unwrap_or(i32::MAX),
