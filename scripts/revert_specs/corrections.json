@@ -2167,5 +2167,31 @@
         "servers_settle_corrections_alike"
       ]
     ]
+  },
+  "CO-R155-a-replacement-before-its-version-left-apart": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "            if let Some(replacements) = self.replacements.get(identifier).cloned() {\n",
+    "new": "            if let Some(replacements) = None::<Vec<String>> {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_match_lost_and_made_again_counts_alike_in_every_order"
+      ]
+    ]
+  },
+  "CO-R156-a-replacement-not-joined-to-its-version": {
+    "file": "crates/ledger/src/corrections.rs",
+    "old": "                if held(older).is_some_and(is_version) {\n",
+    "new": "                if held(older).is_some_and(is_version) && older.is_empty() {\n",
+    "runs": [
+      [
+        "-p",
+        "ledger",
+        "--lib",
+        "a_match_lost_and_made_again_counts_alike_in_every_order"
+      ]
+    ]
   }
 }

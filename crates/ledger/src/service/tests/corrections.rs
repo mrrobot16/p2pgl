@@ -2650,3 +2650,137 @@ fn a_match_is_taken_off_and_a_restored_entry_leaves_a_row_another_has() {
     assert_eq!(other.links, ["plaid-t3"]);
     remove_ledger_and_journal(&path);
 }
+
+// ── 025 unit 2: a match's records in every order of arrival ──────────────────
+
+/// Every record `from` holds sent to `to`, in `from`'s order: those `to`
+/// holds already are taken as known, and change nothing.
+fn synchronize(from: &LedgerService, to: &mut LedgerService) {
+    for directive in from.dag().directives() {
+        to.insert_remote_directive(directive.clone())
+            .expect("a record");
+    }
+}
+
+/// What a read model built from `records`, in the order of `order`, says:
+/// the records counted, by txid, and the current version of `entry`. After
+/// each record, as a query would read it then, the history's current
+/// version is the entry's, and counted.
+fn read_in(records: &[Directive], order: &[usize], entry: &str) -> (Vec<String>, Option<String>) {
+    let mut model = crate::read_model::ReadModel::default();
+    for index in order {
+        model.index_directive(&records[*index]);
+        let current = model.current_version(entry);
+        let history = model.history(entry).and_then(|history| history.current);
+        assert_eq!(history, current, "the history's after {index} of {order:?}");
+        let counted = current.is_none_or(|current| model.counts(current));
+        assert!(
+            counted,
+            "{current:?} not counted after {index} of {order:?}"
+        );
+    }
+    let mut counted: Vec<String> = model
+        .counted()
+        .map(|indexed| indexed.transaction_identifier.clone())
+        .collect();
+    counted.sort();
+    let current = model.current_version(entry).map(str::to_owned);
+    (counted, current)
+}
+
+/// 025 unit 2: the records of 018's match test, on two servers: a match,
+/// an edit, the match taken off; then apart, a match on one and two edits
+/// on the other, the edits winning; then matched again. Read in a thousand
+/// orders of arrival, every one counts the same records, and the entry's
+/// current version is the match made again and counted: the servers can't
+/// disagree on what is from the bank. (018's test, which once found C
+/// otherwise, read C's books between two records: see `settled` in
+/// `shipped_binary.rs`.)
+///
+/// Bug-catch: CO-R155 (a version that arrives before the one it replaces
+/// never joined to it when that one comes), CO-R156 (a version not joined
+/// to the one it replaces, held already).
+#[test]
+fn a_match_lost_and_made_again_counts_alike_in_every_order() {
+    let (first_path, second_path) = (boot_empty().1, boot_empty().1);
+    let boot = |path: &PathBuf, author: &str| {
+        LedgerService::boot_emitting(path, author.to_owned(), RecordFormat::V2).expect("boots")
+    };
+    let (mut one, mut two) = (boot(&first_path, "one"), boot(&second_path, "two"));
+    for account in ["Assets:Cash", "Equity:Opening"] {
+        let open = one.open_account(account.to_owned(), make_date(2024, 1, 1), vec![]);
+        open.expect("opens");
+    }
+    synchronize(&one, &mut two);
+    let date = make_date(2024, 1, 15);
+    let cheque = appended(&mut two, cash_entry(date, "Cheque 101", dec!(25)));
+    synchronize(&two, &mut one);
+    let amount = Amount {
+        number: dec!(-25.00),
+        currency: "USD".to_owned(),
+    };
+    let link = "bankfile-r1";
+    let row = MatchedRow {
+        link,
+        account: "Equity:Opening",
+        amount: &amount,
+        date: make_date(2024, 1, 18),
+        description: Some("CHECK 101"),
+        payee: None,
+    };
+    let made = matched(&mut one, &cheque, row).expect("matched");
+    synchronize(&one, &mut two);
+    let mut march = cash_entry(date, "March", dec!(25));
+    march.links = vec![link.to_owned()];
+    let made = edit(&mut two, &made.transaction_identifier, march).expect("edited");
+    synchronize(&two, &mut one);
+    let off = unmatched(&mut one, &made.transaction_identifier, link).expect("taken off");
+    let off = off.transaction_identifier;
+    synchronize(&one, &mut two);
+
+    // Apart: a match on one, two edits on two; the edits win.
+    matched(&mut one, &off, row).expect("matched apart");
+    let once = edit(&mut two, &off, cash_entry(date, "Edited", dec!(25))).expect("edited");
+    let again = cash_entry(date, "Edited again", dec!(25));
+    let twice = edit(&mut two, &once.transaction_identifier, again).expect("edited again");
+    let twice = twice.transaction_identifier;
+    synchronize(&one, &mut two);
+    synchronize(&two, &mut one);
+    assert_eq!(
+        one.read_model().current_version(&cheque),
+        Some(twice.as_str())
+    );
+    let stands = matched(&mut one, &twice, row).expect("matched again");
+    let stands = stands.transaction_identifier;
+
+    let records: Vec<Directive> = one
+        .dag()
+        .directives()
+        .into_iter()
+        .filter(|directive| matches!(directive, Directive::Transaction(_)))
+        .cloned()
+        .collect();
+    let as_held = (0..records.len()).collect::<Vec<usize>>();
+    let (counted, current) = read_in(&records, &as_held, &cheque);
+    assert_eq!(current.as_deref(), Some(stands.as_str()));
+    assert!(counted.contains(&stands), "{counted:?}");
+    let mut seed: u64 = 25;
+    for _ in 0..1000 {
+        let mut order = as_held.clone();
+        for place in (1..order.len()).rev() {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let other = usize::try_from(seed >> 33).expect("fits") % (place + 1);
+            order.swap(place, other);
+        }
+        let read = read_in(&records, &order, &cheque);
+        assert_eq!(
+            read,
+            (counted.clone(), current.clone()),
+            "in the order {order:?}"
+        );
+    }
+    remove_ledger_and_journal(&first_path);
+    remove_ledger_and_journal(&second_path);
+}

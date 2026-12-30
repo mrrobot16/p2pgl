@@ -72,6 +72,26 @@ Status: approved (2026-12-30).
    row). Bring it back in a test of the ledger crate where records can
    be sent in any order. If it's the servers, fix where it's decided,
    with a revert check; if it's the test, make it wait for what it reads.
+   - *As built (2026-12-30):*
+     - It's the test. `fromBank` is the entry's links and the record's
+       `counted` flag; the ledger test (the match test's records on two
+       servers, read in 1,000 orders of arrival) counts the same records
+       and the same current version in every order.
+     - A query's fields are read at the same time (async-graphql runs a
+       query's fields together), each taking the books' read lock on its
+       own: the failure's answer had C's `entryHistory` after the match
+       made again and its `journalPage` from just before it, when the
+       current version had no bank link.
+     - `alike_on` now waits for an answer read twice alike (`settled`), so
+       no record came in between its fields, and so do the five
+       comparisons across servers written out by hand (the review). 024
+       mended the same kind of read in one test by what it waited for.
+     - The ledger test checks after each record too that the history's
+       current version is counted (the review: the other explanation, a
+       server between records showing one not counted, is ruled out).
+     - No test fails before and passes after: the race can't be made to
+       happen on demand. The ledger test stands for "the servers agree";
+       its revert checks are on what lets records come in any order.
 3. **The revert tool and the two other failures.**
    - `synchronize_tree` copies by content (`rsync -rlp --checksum`, no
      `-t`): a file whose content is the repo's keeps its time, and a

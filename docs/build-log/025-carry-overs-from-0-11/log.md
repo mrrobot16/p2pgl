@@ -69,3 +69,72 @@
     one live is shown `SKIPPED` by the deleted one (journal order), a
     nit; IM-R141 overlaps VR-R93 (both turn passing over off), kept for
     its own test.
+- **Commit:** e10f1ad (on e008111)
+
+## 2026-12-30 — Unit 2: the match test's divergence
+
+- **What changed:**
+  - The cause, named: the test's read, not the servers. A query's fields
+    are read at the same time (async-graphql 7.2.1 resolves a query's
+    fields together; only a mutation's run one after another), each
+    taking the books' read lock on its own. In the failed run C's
+    `entryHistory` had the match made again, and its
+    `journalPage(fromBank: true)` was read just before the match's two
+    records came in, when the current version had no bank link: total 0,
+    the balance -900 either way.
+  - Why the torn read went that way: the fields start in the query's
+    order, and neither resolver waits on anything before the books' lock,
+    so a torn answer has its earlier field older (`journalPage` here; 024's
+    failure tore the same way). The test stopped at the first answer whose
+    `entryHistory` had the match: the read most likely to be torn. A
+    peer's records come in under one write lock, and a reader waits behind
+    a writer queued.
+  - `settled` in `shipped_binary.rs`: `once`, then the same answer read
+    again, so nothing came in between its fields. `alike_on` (41 calls)
+    uses it, and so do the comparisons written out by hand that 024 and
+    017 left: `servers_settle_corrections_alike`'s four (its variable
+    `settled` renamed `with_both_edits`) and the import test's own
+    `alike`.
+  - A ledger test, `a_match_lost_and_made_again_counts_alike_in_every_order`:
+    the match test's records on two servers, read in 1,000 orders of
+    arrival, count the same records and the same current version, the
+    match made again; and after each record, as a query would read it
+    then, the history's current version is the entry's and is counted.
+  - Files: `crates/gl-node/tests/shipped_binary.rs` (`settled`,
+    `alike_on`, the five comparisons), `crates/ledger/src/service/tests/corrections.rs`
+    (the test, `synchronize`, `read_in`), `scripts/revert_specs/corrections.json`
+    (CO-R155, CO-R156).
+- **Bookkeeping:** unit 1's hash (e10f1ad, on e008111) in this log and
+  the index.
+- **Tried:** 5,000 random orders of the same 15 records first, with no
+  difference; three other reverts in `arrived` (the two `stop_counting`
+  calls, a settled version pushed) don't bite the test, since the rest of
+  `arrived` does what each does in this case.
+- **Not done:** a request reading the books once for all its fields, so
+  a client never gets an answer from two moments. It would hold the
+  books' read lock for the whole request; left for the maintainer to
+  decide. Other `once` reads of several fields on a server still taking
+  records (Pending's, say) are less exposed, `alike_on` having settled
+  the server just before; noted for unit 3's look at the failures.
+- **Gate:** passed (2026-12-30), after the review's fixes: fmt, clippy,
+  anchors, names, guard; 2,138 tests passed, 0 failed. The run before
+  them failed on the name `sync` alone (its tests all passed); one
+  between failed to build, the variable renamed left in three messages.
+- **Revert checks:** CO-R155 and CO-R156, new: 2 of 2 bite, by the new
+  test, after the review's fixes too. `--check-all`: 1,520 checks in 28
+  files, every anchor once. The match test passed three runs alone.
+- **Departures from the plan:** no test fails before the fix and passes
+  after: the race can't be made to happen on demand. Nothing in the
+  README or CHANGELOG: no behaviour changed.
+- **Review:** the reviewer subagent, on the diff (no build). Applied:
+  - (High) `sync` refused by the name check: `synchronize`, its comment
+    saying records held already are taken as known.
+  - Five comparisons across servers written out by hand, not through
+    `alike_on`, could still read torn: they use `settled` now.
+  - The ledger test checked only the end: it checks after each record
+    too that the history's current version is counted (it is, in every
+    order), which rules out the other explanation: a server, between
+    records, showing a current version not counted.
+  - `settled`'s time starts once `holds` is true, not before `once`.
+  - The log: why the torn read went that way, the server-side change not
+    made, 41 calls (not 42); the test's last unused delivery dropped.

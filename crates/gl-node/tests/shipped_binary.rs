@@ -1335,6 +1335,31 @@ fn once(node: &Node, query: &str, holds: impl Fn(&Value) -> bool) -> Value {
     }
 }
 
+/// [`once`], and then the same answer read again (025 unit 2). A query's
+/// fields are read at the same time, each from the books as they stand
+/// then, so one answer can hold a record that came in between its fields
+/// in one and not in another: 018's match test once had C's
+/// `entryHistory` with a match and its `journalPage` from just before it.
+/// An answer read twice alike is what a read with nothing coming in gives.
+/// The time allowed to settle starts once `holds` is true.
+fn settled(node: &Node, query: &str, holds: impl Fn(&Value) -> bool) -> Value {
+    let mut answer = once(node, query, &holds);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let again = acme(node, query);
+        if again == answer {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "never settled on the node on port {}: {query} gave {answer}, then {again}",
+            node.port
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        answer = once(node, query, &holds);
+    }
+}
+
 /// More servers join a company's mesh with invitations (005 step 5), on the
 /// shipped binary: node A adds `acme` in a mesh of its own and invites B; B
 /// joins and A accepts its reply; then B invites C, C joins, and A and B both
@@ -1729,34 +1754,40 @@ fn servers_settle_corrections_alike() {
         verify {{ ok quarantined }} }}"#
     );
     let both_edits = |answer: &Value| answer["data"]["entryHistory"]["versionCount"] == 3;
-    let settled: Vec<Value> = nodes
+    let with_both_edits: Vec<Value> = nodes
         .iter()
-        .map(|node| once(node, &books, both_edits)["data"].clone())
+        .map(|node| settled(node, &books, both_edits)["data"].clone())
         .collect();
-    assert_eq!(settled[0], settled[1], "A and B settled alike");
-    assert_eq!(settled[0], settled[2], "A and C settled alike");
+    assert_eq!(
+        with_both_edits[0], with_both_edits[1],
+        "A and B settled alike"
+    );
+    assert_eq!(
+        with_both_edits[0], with_both_edits[2],
+        "A and C settled alike"
+    );
     // 011 unit 26: each version's time, the same on every server.
-    let versions = settled[0]["entryHistory"]["versions"].as_array();
+    let versions = with_both_edits[0]["entryHistory"]["versions"].as_array();
     assert!(
         versions.is_some_and(|all| all.iter().all(|version| version["enteredAt"].is_string())),
-        "{settled:?}"
+        "{with_both_edits:?}"
     );
-    let narrations = settled[0]["journal"].as_array().expect("a journal");
-    assert_eq!(narrations.len(), 1, "{settled:?}");
+    let narrations = with_both_edits[0]["journal"].as_array().expect("a journal");
+    assert_eq!(narrations.len(), 1, "{with_both_edits:?}");
     // The two edits were of one version, so one of them lost.
-    let lost = settled[0]["entryHistory"]["changes"]
+    let lost = with_both_edits[0]["entryHistory"]["changes"]
         .as_array()
         .expect("changes")
         .iter()
         .filter(|change| change["applied"] == json!(false))
         .count();
-    assert_eq!(lost, 1, "one edit lost to the other: {settled:?}");
-    let current = settled[0]["entryHistory"]["currentTxid"]
+    assert_eq!(lost, 1, "one edit lost to the other: {with_both_edits:?}");
+    let current = with_both_edits[0]["entryHistory"]["currentTxid"]
         .as_str()
         .expect("a current version")
         .to_owned();
     assert_eq!(
-        settled[0]["verify"],
+        with_both_edits[0]["verify"],
         json!({ "ok": true, "quarantined": [] })
     );
 
@@ -1781,7 +1812,7 @@ fn servers_settle_corrections_alike() {
     };
     let after: Vec<Value> = nodes
         .iter()
-        .map(|node| once(node, &books, gone)["data"].clone())
+        .map(|node| settled(node, &books, gone)["data"].clone())
         .collect();
     assert_eq!(after[0], after[1]);
     assert_eq!(after[0], after[2]);
@@ -1836,13 +1867,13 @@ fn servers_settle_corrections_alike() {
     let whole = |answer: &Value| answer["data"]["transactionBatch"]["changeCount"] == 2;
     let listed: Vec<Value> = nodes
         .iter()
-        .map(|node| once(node, &batches, whole)["data"].clone())
+        .map(|node| settled(node, &batches, whole)["data"].clone())
         .collect();
     assert_eq!(listed[0], listed[1], "A and B list the batch alike");
     assert_eq!(listed[0], listed[2], "A and C list the batch alike");
     assert_eq!(listed[0]["transactionBatch"]["undoable"], 2, "{listed:?}");
     let journal = json!([
-        { "narration": settled[0]["journal"][0]["narration"], "voided": false },
+        { "narration": with_both_edits[0]["journal"][0]["narration"], "voided": false },
         { "narration": "Dinner", "voided": true },
     ]);
     assert_eq!(listed[0]["journal"], journal, "{listed:?}");
@@ -1863,7 +1894,7 @@ fn servers_settle_corrections_alike() {
     };
     let after_undo: Vec<Value> = nodes
         .iter()
-        .map(|node| once(node, &batches, is_undone)["data"].clone())
+        .map(|node| settled(node, &batches, is_undone)["data"].clone())
         .collect();
     assert_eq!(after_undo[0], after_undo[1], "A and B after the undo");
     assert_eq!(after_undo[0], after_undo[2], "A and C after the undo");
@@ -1933,7 +1964,7 @@ fn imports_and_statements_are_one_companys_on_every_server() {
     let alike = |query: &str, holds: &dyn Fn(&Value) -> bool| {
         let answers: Vec<Value> = nodes
             .iter()
-            .map(|node| once(node, query, holds)["data"].clone())
+            .map(|node| settled(node, query, holds)["data"].clone())
             .collect();
         assert_eq!(answers[0], answers[1], "A and B: {query}");
         assert_eq!(answers[0], answers[2], "A and C: {query}");
@@ -2148,11 +2179,12 @@ fn imports_and_statements_are_one_companys_on_every_server() {
 }
 
 /// The answers of every server of `nodes` to `query`, once `holds` is true
-/// of each: they must be the same, and one is given back.
+/// of each and each server's answer is settled: they must be the same, and
+/// one is given back.
 fn alike_on(nodes: &[Node], query: &str, holds: &dyn Fn(&Value) -> bool) -> Value {
     let answers: Vec<Value> = nodes
         .iter()
-        .map(|node| once(node, query, holds)["data"].clone())
+        .map(|node| settled(node, query, holds)["data"].clone())
         .collect();
     assert_eq!(answers[0], answers[1], "A and B: {query}");
     assert_eq!(answers[0], answers[2], "A and C: {query}");
