@@ -567,7 +567,10 @@ fn an_earlier_open_admits_history_older_than_the_account() {
         .open_account_earlier_staged_by(
             "Income:Late".to_owned(),
             make_date(2024, 2, 1),
-            Some("u_000000000000000a"),
+            Entered {
+                by: Some("u_000000000000000a"),
+                at: None,
+            },
             |_, _, _| None,
         )
         .expect("an earlier open");
@@ -680,7 +683,12 @@ fn an_earlier_open_is_refused_unless_it_is_earlier_and_nothing_closed_before() {
     let count = service.directive_count();
     let mut refuse = |account: &str, date: NaiveDate| {
         let error = service
-            .open_account_earlier_staged_by(account.to_owned(), date, None, |_, _, _| None)
+            .open_account_earlier_staged_by(
+                account.to_owned(),
+                date,
+                Entered::default(),
+                |_, _, _| None,
+            )
             .unwrap_err();
         assert_eq!(service.lamport_clock(), clock, "{error}: the clock moved");
         assert_eq!(service.directive_count(), count, "{error}: a record staged");

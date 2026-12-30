@@ -2362,6 +2362,32 @@
       "settingSendCookies": false
     },
     {
+      "_id": "req_entries_closed_period_exceptions",
+      "_type": "request",
+      "parentId": "fld_entries",
+      "name": "Changes made in a closed period",
+      "description": "023 unit 2. closedPeriodExceptionCount: how many. closedPeriodExceptions: each change another server added, edited, voided, deleted, restored, or an account opened or closed, dated on or before the closing date in force when it was written, the latest written first, with total. limit up to 10,000, 100 by default. Any key; heavy.",
+      "method": "POST",
+      "url": "{{ _.base_url }}{{ _.graphql_path }}",
+      "body": {
+        "mimeType": "application/graphql",
+        "text": "{\"query\":\"query ClosedPeriodExceptions($limit: Int!, $offset: Int!) { closedPeriodExceptionCount closedPeriodExceptions(limit: $limit, offset: $offset) { total rows { kind entryId txid date payee narration account enteredBy enteredByName at closingDate } } }\",\"variables\":{\"limit\":100,\"offset\":0}}"
+      },
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "name": "X-Api-Key",
+          "value": "{{ _.api_key }}"
+        }
+      ],
+      "authentication": {},
+      "settingStoreCookies": false,
+      "settingSendCookies": false
+    },
+    {
       "_id": "req_entries_set_cleared",
       "_type": "request",
       "parentId": "fld_entries",

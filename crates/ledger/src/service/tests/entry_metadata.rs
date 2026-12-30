@@ -180,7 +180,7 @@ fn a_write_leaves_room_for_the_envelope_it_will_carry() {
                     make_date(2024, 1, 1),
                     vec![],
                     client_keys(open_room + 1),
-                    None,
+                    Entered::default(),
                     |_, _, _| None,
                 ),
                 Err(ServiceError::ResourceLimitExceeded { .. })
@@ -227,7 +227,7 @@ fn a_write_leaves_room_for_the_envelope_it_will_carry() {
                 make_date(2024, 1, 1),
                 vec![],
                 client_keys(open_room),
-                None,
+                Entered::default(),
                 |_, _, _| None,
             )
             .expect("an open at the most keys that fit");

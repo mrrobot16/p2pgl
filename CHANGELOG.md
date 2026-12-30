@@ -33,6 +33,19 @@ break compatibility.
 
 ### Added
 
+- **Changes made in a closed period** (023 unit 2):
+  `closedPeriodExceptions(limit, offset)` lists what another server of
+  the company added, changed or took away dated on or before the closing
+  date in force when it was written, while it was apart or still on
+  0.11.0: the latest written first, with `kind` (`ADDED`, `EDITED`,
+  `VOIDED`, `DELETED`, `RESTORED`, `ACCOUNT_OPENED`, `ACCOUNT_CLOSED`),
+  the entry and version or the account, the date, payee and narration,
+  who and when, and the closing date then. `closedPeriodExceptionCount`
+  says how many. Any key; nothing is stored. An `open` and a `close`
+  written through the API now carry `entered-at`, as entries do, so a
+  change of the chart can be told by its time; an account's `metadata`
+  shows it beside `entered-by`. It is one more key of the `open`: one with exactly the most
+  keys that fit before is now refused as too large. README, *Closing the books*.
 - **Closing the books** (023 unit 1): `setClosingDate(date)` closes the
   books through a date, as QuickBooks Online's closing date does; null
   takes it off. Nothing dated on or before it can then be added, changed

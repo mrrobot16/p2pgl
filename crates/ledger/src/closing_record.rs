@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 
-use crate::access_record::ACCESS_RECORD_NONCE;
+use crate::access_record::{is_time, ACCESS_RECORD_NONCE};
 use crate::cleared_record::{MARKED_AT, MAXIMUM_ORDER};
 use crate::model::{Directive, Event, Metadata};
 use crate::reconciliation_record::BY;
@@ -152,6 +152,33 @@ impl ClosingDates {
             .values()
             .next_back()
             .and_then(|last| last.closed_through)
+    }
+
+    /// The date the books were closed through at `at` (023 unit 2), a time
+    /// in UTC as the node writes one: of the moves made at or before it,
+    /// the one of the highest order. None: every period was open then. A
+    /// move that doesn't say when it was made is no move at any time.
+    pub fn in_force_at(&self, at: &str) -> Option<NaiveDate> {
+        let made = |change: &&ClosingMove| {
+            let made = change.at.as_deref().filter(|made| is_time(made));
+            made.is_some_and(|made| made <= at)
+        };
+        let made = self.moves.values().rev().find(made);
+        made.and_then(|change| change.closed_through)
+    }
+
+    /// When the books were first closed, by the moves that say when, and
+    /// the latest date any move closed them through: no change made before
+    /// the one or dated after the other is made in a closed period.
+    pub fn closed_span(&self) -> Option<(&str, NaiveDate)> {
+        let closes = self.moves.values().filter_map(|change| {
+            let at = change.at.as_deref().filter(|at| is_time(at))?;
+            Some((at, change.closed_through?))
+        });
+        closes.fold(None, |span, (at, through)| match span {
+            None => Some((at, through)),
+            Some((first, latest)) => Some((first.min(at), latest.max(through))),
+        })
     }
 
     /// The order a new move must pass: the highest held.
@@ -319,5 +346,52 @@ mod tests {
         let (date, history) = folded_every_way(&[ana, bo, later]);
         assert_eq!(date, Some(day("2026-12-15")));
         assert_eq!(history.len(), 1);
+    }
+
+    /// The date in force at a time (023 unit 2): of the moves made at or
+    /// before it, the highest order's; a move made in that same second
+    /// counts. A move that doesn't say when it was made is no move at any
+    /// time, and one taking the date off leaves every period open. The span
+    /// runs from the first close that says when to the latest date ever
+    /// closed through.
+    ///
+    /// Bug-catch: CP-R31 (a move without a time in force at every time).
+    #[test]
+    fn the_date_in_force_at_a_time_is_the_moves_made_by_then() {
+        let at = |mut event: Event, at: &str| {
+            event.metadata.insert(MARKED_AT.to_owned(), at.to_owned());
+            event
+        };
+        let november = at(
+            move_of("2026-12-03", "2026-11-30", 20, "a"),
+            "2026-12-03T10:00:00Z",
+        );
+        let october = at(
+            move_of("2026-12-04", "2026-10-31", 30, "b"),
+            "2026-12-04T10:00:00Z",
+        );
+        let open = at(move_of("2026-12-05", "", 40, "c"), "2026-12-05T10:00:00Z");
+        let typed = move_of("2026-12-01", "2026-09-30", 10, "d");
+        let mut dates = ClosingDates::default();
+        for event in [&november, &october, &open, &typed] {
+            dates.take(event);
+        }
+        let november_day = Some(day("2026-11-30"));
+        assert_eq!(
+            dates.in_force_at("2026-12-02T00:00:00Z"),
+            None,
+            "only typed"
+        );
+        assert_eq!(dates.in_force_at("2026-12-03T10:00:00Z"), november_day);
+        assert_eq!(dates.in_force_at("2026-12-04T09:59:59Z"), november_day);
+        assert_eq!(
+            dates.in_force_at("2026-12-04T10:00:00Z"),
+            Some(day("2026-10-31"))
+        );
+        assert_eq!(dates.in_force_at("2026-12-06T00:00:00Z"), None, "taken off");
+        assert_eq!(
+            dates.closed_span(),
+            Some(("2026-12-03T10:00:00Z", day("2026-11-30")))
+        );
     }
 }

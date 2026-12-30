@@ -245,7 +245,10 @@ fn a_persons_write_carries_entered_by_in_its_identifier() {
             make_date(2024, 1, 2),
             vec![],
             Metadata::new(),
-            Some("u_000000000000000a"),
+            Entered {
+                by: Some("u_000000000000000a"),
+                at: None,
+            },
             |_, _, _| None,
         )
         .expect("opened");
@@ -253,7 +256,10 @@ fn a_persons_write_carries_entered_by_in_its_identifier() {
         .close_account_staged_by(
             "Assets:Bank".to_owned(),
             make_date(2024, 1, 3),
-            Some("u_000000000000000b"),
+            Entered {
+                by: Some("u_000000000000000b"),
+                at: None,
+            },
             |_, _, _| None,
         )
         .expect("closed");

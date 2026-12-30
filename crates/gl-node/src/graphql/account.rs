@@ -176,6 +176,13 @@ mod tests {
                     entry["value"].as_str().expect("value").to_owned(),
                 )
             })
+            // 023: an `open` says when it was written, a time that differs
+            // each run: checked to be one, and left out of what is compared.
+            .filter(|(key, value)| {
+                let time = key == ledger::access_record::ENTERED_AT;
+                assert!(!time || ledger::access_record::is_time(value), "{value}");
+                !time
+            })
             .collect()
     }
 

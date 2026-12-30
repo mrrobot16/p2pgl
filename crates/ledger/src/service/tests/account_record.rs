@@ -32,7 +32,10 @@ fn an_account_record_is_written_indexed_and_survives_a_restart() {
             make_date(2024, 1, 1),
             vec![],
             own,
-            Some("u_000000000000000a"),
+            Entered {
+                by: Some("u_000000000000000a"),
+                at: None,
+            },
             |_, _, _| None,
         )
         .expect("opened");
@@ -48,7 +51,7 @@ fn an_account_record_is_written_indexed_and_survives_a_restart() {
                     make_date(2024, 1, 1),
                     vec![],
                     refused.clone(),
-                    None,
+                    Entered::default(),
                     |_, _, _| None,
                 ),
                 Err(ServiceError::InvalidInput { .. })

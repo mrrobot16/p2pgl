@@ -15,7 +15,7 @@ use super::cleared::caller_name;
 use super::mutation::{gossip_after_unlock, service_error_to_graphql};
 use super::plaid::{ledger, refused};
 use super::reconciliation::user_of;
-use super::scalars::DateScalar;
+use super::scalars::{DateScalar, TransactionIdentifier};
 use super::types::name_of;
 use crate::ledger_commit::{
     acquire_write_permit, commit_pending, prepare_or_recover, refuse_if_local_write_cannot_fit,
@@ -187,4 +187,129 @@ pub(super) fn closing_date_in(error: &async_graphql::Error) -> Option<DateScalar
         }
         _ => None,
     }
+}
+
+/// What a change made in a closed period did (023 unit 2).
+#[derive(async_graphql::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosedPeriodChangeKind {
+    /// An entry entered.
+    Added,
+    /// An entry changed: edited, matched to a bank row or unmatched.
+    Edited,
+    /// An entry voided.
+    Voided,
+    /// An entry deleted.
+    Deleted,
+    /// An entry brought back: restored, or booked again from the bank inbox.
+    Restored,
+    /// An account opened, or opened earlier.
+    AccountOpened,
+    /// An account closed.
+    AccountClosed,
+}
+
+/// A change made in a closed period (023 unit 2): dated on or before the
+/// closing date in force when it was written, by a server that was apart
+/// or not yet upgraded, as this one refuses its own.
+#[derive(SimpleObject, Clone, Debug)]
+#[graphql(complex)]
+pub struct ClosedPeriodException {
+    pub kind: ClosedPeriodChangeKind,
+    /// The entry's id (its first version's txid). Null for an account's.
+    #[graphql(name = "entryId")]
+    pub entry_identifier: Option<String>,
+    /// The version dated `date`: the one the change made when it is in the
+    /// period, else the one it took away (a delete's, or an edit's that
+    /// moved the entry out). Null for an account's.
+    #[graphql(name = "txid")]
+    pub transaction_identifier: Option<TransactionIdentifier>,
+    /// The date in the closed period: the version made's, when it is in
+    /// it, else the one taken away's; for an account's, the `open`'s or the
+    /// `close`'s.
+    pub date: DateScalar,
+    pub payee: Option<String>,
+    pub narration: Option<String>,
+    /// The account opened or closed. Null for an entry's.
+    pub account: Option<String>,
+    /// The user id of who made it. Null: an operator key, or a server that
+    /// doesn't say.
+    pub entered_by: Option<String>,
+    /// When it was written, in UTC, by the clock of its server.
+    pub at: String,
+    /// The date the books were closed through when it was written.
+    pub closing_date: DateScalar,
+}
+
+#[ComplexObject]
+impl ClosedPeriodException {
+    /// The name of who made it, as the company's access list has it now.
+    /// Null with `enteredBy`.
+    async fn entered_by_name(&self, context: &Context<'_>) -> Option<String> {
+        name_of(context, self.entered_by.as_ref()?).await
+    }
+}
+
+/// A page of the changes made in a closed period.
+#[derive(SimpleObject, Debug, Clone)]
+pub struct ClosedPeriodExceptionPage {
+    /// The latest written first.
+    pub rows: Vec<ClosedPeriodException>,
+    /// Every one, before `limit` and `offset`.
+    pub total: usize,
+}
+
+/// A change as the API says it.
+fn exception_of(exception: &ledger::closed_period::Exception<'_>) -> ClosedPeriodException {
+    use ledger::closed_period::ExceptionKind;
+    let kind = match exception.kind {
+        ExceptionKind::Added => ClosedPeriodChangeKind::Added,
+        ExceptionKind::Edited => ClosedPeriodChangeKind::Edited,
+        ExceptionKind::Voided => ClosedPeriodChangeKind::Voided,
+        ExceptionKind::Deleted => ClosedPeriodChangeKind::Deleted,
+        ExceptionKind::Restored => ClosedPeriodChangeKind::Restored,
+        ExceptionKind::AccountOpened => ClosedPeriodChangeKind::AccountOpened,
+        ExceptionKind::AccountClosed => ClosedPeriodChangeKind::AccountClosed,
+    };
+    let version = exception.version;
+    ClosedPeriodException {
+        kind,
+        entry_identifier: exception.entry.map(str::to_owned),
+        transaction_identifier: exception
+            .version_identifier
+            .map(|identifier| TransactionIdentifier(identifier.to_owned())),
+        date: DateScalar(exception.date),
+        payee: version.and_then(|version| version.payee.clone()),
+        narration: version.and_then(|version| version.narration.clone()),
+        account: exception.account.map(str::to_owned),
+        entered_by: exception.entered_by.map(str::to_owned),
+        at: exception.at.to_owned(),
+        closing_date: DateScalar(exception.closing_date),
+    }
+}
+
+/// `closedPeriodExceptionCount`.
+pub(super) async fn closed_period_exception_count(context: &Context<'_>) -> Result<usize> {
+    let ledger = ledger(context)?;
+    let service = ledger.read().await;
+    let found = ledger::closed_period::exceptions(service.read_model(), service.dag());
+    Ok(found.len())
+}
+
+/// `closedPeriodExceptions`.
+pub(super) async fn closed_period_exceptions(
+    context: &Context<'_>,
+    limit: i32,
+    offset: i32,
+) -> Result<ClosedPeriodExceptionPage> {
+    let ledger = ledger(context)?;
+    let service = ledger.read().await;
+    let found = ledger::closed_period::exceptions(service.read_model(), service.dag());
+    let page = found
+        .iter()
+        .skip(super::query::clamp_journal_offset(offset))
+        .take(super::query::clamp_journal_limit(limit));
+    Ok(ClosedPeriodExceptionPage {
+        rows: page.map(exception_of).collect(),
+        total: found.len(),
+    })
 }

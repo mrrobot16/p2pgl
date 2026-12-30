@@ -870,6 +870,33 @@ impl QueryRoot {
         super::closing::closing_date_history(context).await
     }
 
+    /// How many changes were made in a closed period (023 unit 2): dated on
+    /// or before the closing date in force when they were written, by a
+    /// server that was apart or still on 0.11.0. `closedPeriodExceptions`
+    /// lists them. Any key. Heavy, as the list: it reads the same records.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn closed_period_exception_count(
+        &self,
+        context: &Context<'_>,
+    ) -> async_graphql::Result<usize> {
+        super::closing::closed_period_exception_count(context).await
+    }
+
+    /// The changes made in a closed period (023 unit 2), the latest written
+    /// first: entries added, edited, voided, deleted or restored, and
+    /// accounts opened or closed, each with the date the books were closed
+    /// through when it was written. A change typed into a `.bean` without a
+    /// time is never one. Any key.
+    #[graphql(complexity = "journal_complexity(limit, child_complexity)")]
+    async fn closed_period_exceptions(
+        &self,
+        context: &Context<'_>,
+        #[graphql(default = 100)] limit: i32,
+        #[graphql(default = 0)] offset: i32,
+    ) -> async_graphql::Result<super::closing::ClosedPeriodExceptionPage> {
+        super::closing::closed_period_exceptions(context, limit, offset).await
+    }
+
     /// `register`'s page and how many rows its filters match before `limit`
     /// and `offset` (011 unit 13), from one read of the books, so the total
     /// always matches the page. Weighed like `journal`. Any key.
@@ -1905,6 +1932,46 @@ mod tests {
         accounts_like_reports().await;
     }
 
+    /// 023 unit 2 (found in review): `closedPeriodExceptionCount` reads the
+    /// same records as the list, so the budget admits eight aliased copies,
+    /// not thousands; and a full page of the list weighs by its rows, as
+    /// `deletedEntries` does.
+    ///
+    /// Bug-catch: CP-R34 (the count weighed by the field), CP-R35 (the list
+    /// weighed the same whatever its `limit`).
+    #[tokio::test]
+    async fn the_changes_in_a_closed_period_are_rationed_like_the_journal() {
+        let per_request = GRAPHQL_MAXIMUM_COMPLEXITY / HEAVY_RESOLVER_COMPLEXITY;
+        let admitted = aliased(per_request, "closedPeriodExceptionCount").await;
+        assert!(
+            !refused_on_complexity(&admitted),
+            "{per_request}: {admitted:?}"
+        );
+        let refused = aliased(per_request + 1, "closedPeriodExceptionCount").await;
+        assert!(
+            refused_on_complexity(&refused),
+            "{} aliased counts must be refused on complexity, got: {refused:?}",
+            per_request + 1
+        );
+
+        let page = "closedPeriodExceptions(limit: 10000) { total rows { kind entryId \
+                    txid date payee narration account enteredBy at closingDate } }";
+        // Weighed flat, four would be half the budget: by their rows, they
+        // are past it.
+        let refused = aliased(per_request / 2, page).await;
+        assert!(
+            refused_on_complexity(&refused),
+            "{} aliased 10,000-row pages must be refused on complexity, got: {refused:?}",
+            per_request / 2
+        );
+        let small = "closedPeriodExceptions(limit: 100) { total rows { kind } }";
+        let admitted = aliased(per_request, small).await;
+        assert!(
+            !refused_on_complexity(&admitted),
+            "a page of 100 keeps the heavy floor: {admitted:?}"
+        );
+    }
+
     /// 011 unit 13 (found in review): `journalPage` and `registerPage`
     /// weigh as `journal` does — eight aliased full pages with postings are
     /// refused (M-45), and even a page of nothing but its `total`, which is
@@ -2038,9 +2105,10 @@ mod tests {
     /// mutation's), WU-R273 (`account`'s with a date).
     #[tokio::test]
     async fn no_heavy_field_takes_its_selection_for_free() {
-        const CHARGED_BY_THE_FIELD: [&str; 14] = [
+        const CHARGED_BY_THE_FIELD: [&str; 15] = [
             "accessList",
             "account",
+            "closedPeriodExceptions",
             "connectedBanks",
             "deletedEntries",
             "health",

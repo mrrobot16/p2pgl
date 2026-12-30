@@ -361,6 +361,8 @@ impl MutationRoot {
         let mut service = ledger.write().await;
         let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
         let entered_by = entered_by(context);
+        // 023: when, so a change after the books were closed can be told.
+        let entered_at = now_in_utc();
         let currencies = currencies.unwrap_or_default();
         // T77 / L-71: see `append_transaction`.
         if let Err(error) = refuse_if_local_write_cannot_fit(
@@ -370,6 +372,7 @@ impl MutationRoot {
                 date: date.0,
                 currencies: &currencies,
                 metadata: &metadata,
+                entered_at: Some(&entered_at),
             },
             entered_by.as_deref(),
             signer.as_deref(),
@@ -384,7 +387,10 @@ impl MutationRoot {
                 date.0,
                 currencies,
                 metadata,
-                entered_by.as_deref(),
+                ledger::service::Entered {
+                    by: entered_by.as_deref(),
+                    at: Some(&entered_at),
+                },
                 |identifier, parents, lamport| {
                     signer.as_ref().and_then(|provider| {
                         provider.sign(&SignableMessage {
@@ -452,6 +458,8 @@ impl MutationRoot {
         let mut service = ledger.write().await;
         let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
         let entered_by = entered_by(context);
+        // 023: when, so a change after the books were closed can be told.
+        let entered_at = now_in_utc();
         // T77 / L-71: see `append_transaction`. An account never opened has
         // nothing to measure; the service refuses it below.
         if let Some((_, currencies)) = service.accounts().first_opening(&name) {
@@ -462,6 +470,7 @@ impl MutationRoot {
                     date: date.0,
                     currencies: &currencies,
                     metadata: &Metadata::new(),
+                    entered_at: Some(&entered_at),
                 },
                 entered_by.as_deref(),
                 signer.as_deref(),
@@ -475,7 +484,10 @@ impl MutationRoot {
             .open_account_earlier_staged_by(
                 name,
                 date.0,
-                entered_by.as_deref(),
+                ledger::service::Entered {
+                    by: entered_by.as_deref(),
+                    at: Some(&entered_at),
+                },
                 |identifier, parents, lamport| {
                     signer.as_ref().and_then(|provider| {
                         provider.sign(&SignableMessage {
@@ -1060,12 +1072,15 @@ impl MutationRoot {
         let mut service = ledger.write().await;
         let signer = context.data::<Arc<dyn SignatureProvider>>().ok().cloned();
         let entered_by = entered_by(context);
+        // 023: when, so a change after the books were closed can be told.
+        let entered_at = now_in_utc();
         // T77 / L-71: see `append_transaction`.
         if let Err(error) = refuse_if_local_write_cannot_fit(
             &service,
             LocalWrite::Close {
                 account: &name,
                 date: date.0,
+                entered_at: Some(&entered_at),
             },
             entered_by.as_deref(),
             signer.as_deref(),
@@ -1078,7 +1093,10 @@ impl MutationRoot {
             .close_account_staged_by(
                 name,
                 date.0,
-                entered_by.as_deref(),
+                ledger::service::Entered {
+                    by: entered_by.as_deref(),
+                    at: Some(&entered_at),
+                },
                 |identifier, parents, lamport| {
                     signer.as_ref().and_then(|provider| {
                         provider.sign(&SignableMessage {

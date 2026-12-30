@@ -51,3 +51,63 @@
   - `approveImport` counts as waiting an entry a peer entered since the finish, which the approval would pass over.
   - The "tomorrow is taken" test can fail if UTC midnight passes between its two calls.
   - The revert tool's stale build (above): touching each restored file, or `rsync` without `-t`, would fix it; not this unit's.
+- **Commit:** 52710b7 (on 6542cdd)
+
+## 2026-12-29 — Unit 2: changes made in a closed period
+
+- **What changed:** every server lists what was added, changed or taken
+  away dated on or before the closing date in force when it was written,
+  by another server that was apart or on 0.11.0 (`plan.md`, *Unit 2, as
+  built*). Opens and closes now carry `entered-at`, so they can be
+  judged too; `BALANCE` was dropped. Files:
+  `crates/ledger/src/closed_period.rs` (new: the rule and the list);
+  `closing_record.rs` (`in_force_at`, `closed_span`); `read_model.rs`
+  (`every_transaction`); `service/authoring.rs` (`entered_metadata`; an
+  open's, an earlier open's and a close's `Entered`), `opening.rs`,
+  `correcting.rs` (their times); `crates/gl-node/src/graphql/closing.rs`
+  (`closedPeriodExceptions`, `closedPeriodExceptionCount`), `query.rs`,
+  `mutation.rs` (the time of an open and a close), `ledger_commit.rs`
+  (that time in the record; a `close`'s own keys kept beside the
+  envelope's), `start_over.rs` (kept accounts without a time),
+  `account.rs` (its test reads the time apart); tests:
+  `closed_period_exception_tests.rs` (new), `access.rs` (`node_of`), the
+  ledger tests that open and close (the new argument). Docs: README
+  (*Closing the books*, *When it was entered*), CHANGELOG, OPERATIONS
+  (*To 0.12.0*), the schema, Insomnia, the plan.
+- **Review:** an independent read of the diff. Taken from it:
+  - **Important:** `closedPeriodExceptionCount` did the list's work at
+    a weight of one, so one request could alias it thousands of times
+    under the read lock. It is heavy now, and the list weighs by its
+    `limit`, as `deletedEntries` does (CP-R34, CP-R35).
+  - **Important:** the first filter (from the first close to the latest
+    date) let through nearly every entry of books closed month by month.
+    Now a record is looked into only when it is dated within the closing
+    date in force when it was written (CP-R37 pins it from the other
+    side: a reversal judged without its `corrected-at`).
+  - A deleted bank entry booked again after the closing date was listed
+    `RESTORED`, dated as the version deleted, though nothing in the period
+    changed; and only when the delete came after the first close. A
+    restore and a booking again are now judged by the version they make
+    (CP-R36).
+  - `txid` was documented as the version made, but is the one taken away
+    when the new one is out of the period; the docs say so now, and the
+    test checks it.
+  - The times of an earlier open, an `openAccounts` open and a close had
+    no check; the test now does an earlier open and an `openAccounts`
+    open (CP-R38 to CP-R40).
+  - README: an account shows the time of the `open` written last.
+- **Known and left** (the plan, *Unit 2, as built*): a match of a bank
+  row in the period to an entry after it isn't listed; an `open` has one
+  key fewer to spare; operator opens identical on two servers in format
+  v1 are no longer one record. An import's accounts get their time from
+  the same `writer.entered()` as its entries, with no check of their own.
+- **Re-anchored:** U-R54, U-R60, WU-R55, WU-R184, WU-R188 and WU-R189
+  lost their anchors to the `Entered` argument.
+- **Weight:** `closedPeriodExceptions` joins the paged lists that
+  `no_heavy_field_takes_its_selection_for_free` names, as `deletedEntries`.
+- **Gate:** passed, 2,124 tests, on the code as fixed after the review.
+- **Revert checks:**
+  - 15 of 15 bite (`closed_periods.json`: CP-R26 to CP-R40), each by a failing test, run after the review's fixes.
+  - The six re-anchored (U-R54, U-R60 in `users.json`; WU-R55, WU-R184, WU-R188, WU-R189 in `web_ui_api.json`) bite.
+  - Every anchor occurs once (`--check-all`, 1,492 checks).
+- **Review:** no second read was made of the fixes.

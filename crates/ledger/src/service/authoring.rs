@@ -219,16 +219,7 @@ impl LedgerService {
         own: EntryMetadata,
         entered: Entered<'_>,
     ) -> Result<Transaction, ServiceError> {
-        let mut metadata = entered_by_metadata(entered.by)?;
-        if let Some(at) = entered.at {
-            if !crate::access_record::is_time(at) {
-                return Err(ServiceError::InvalidInput {
-                    message: format!("not a time in UTC, as 2026-12-15T20:41:40Z is: {at:?}"),
-                });
-            }
-            let key = crate::access_record::ENTERED_AT.to_owned();
-            metadata.insert(key, at.to_owned());
-        }
+        let mut metadata = entered_metadata(entered)?;
         add_own_keys(&mut metadata, own.entry)?;
         if !own.postings.is_empty() && own.postings.len() != input.postings.len() {
             return Err(ServiceError::InvalidInput {
@@ -505,7 +496,14 @@ impl LedgerService {
         currencies: Vec<String>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
-        self.open_account_staged_by(account, date, currencies, Metadata::new(), None, sign)
+        self.open_account_staged_by(
+            account,
+            date,
+            currencies,
+            Metadata::new(),
+            Entered::default(),
+            sign,
+        )
     }
 
     /// [`Self::open_account_staged`] for a write a person made; see
@@ -519,10 +517,10 @@ impl LedgerService {
         date: NaiveDate,
         currencies: Vec<String>,
         fields: Metadata,
-        entered_by: Option<&str>,
+        entered: Entered<'_>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
-        let mut metadata = entered_by_metadata(entered_by)?;
+        let mut metadata = entered_metadata(entered)?;
         add_own_keys(&mut metadata, fields)?;
         validate_account_name(&account).map_err(|_| ServiceError::InvalidAccountName {
             account: account.clone(),
@@ -565,13 +563,13 @@ impl LedgerService {
         &mut self,
         account: String,
         date: NaiveDate,
-        entered_by: Option<&str>,
+        entered: Entered<'_>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
         validate_account_name(&account).map_err(|_| ServiceError::InvalidAccountName {
             account: account.clone(),
         })?;
-        let metadata = entered_by_metadata(entered_by)?;
+        let metadata = entered_metadata(entered)?;
         let Some((opened_on, currencies)) = self.accounts.first_opening(&account) else {
             return Err(ServiceError::NoSuchAccount { account });
         };
@@ -693,7 +691,7 @@ impl LedgerService {
         date: NaiveDate,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
-        self.close_account_staged_by(account, date, None, sign)
+        self.close_account_staged_by(account, date, Entered::default(), sign)
     }
 
     /// [`Self::close_account_staged`] for a write a person made; see
@@ -702,10 +700,10 @@ impl LedgerService {
         &mut self,
         account: String,
         date: NaiveDate,
-        entered_by: Option<&str>,
+        entered: Entered<'_>,
         sign: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) -> Result<String, ServiceError> {
-        let metadata = entered_by_metadata(entered_by)?;
+        let metadata = entered_metadata(entered)?;
         validate_account_name(&account).map_err(|_| ServiceError::InvalidAccountName {
             account: account.clone(),
         })?;
@@ -1587,6 +1585,23 @@ pub(super) fn add_own_keys(metadata: &mut Metadata, fields: Metadata) -> Result<
         metadata.insert(key, value);
     }
     Ok(())
+}
+
+/// Who wrote a record and when (`entered-by`, `entered-at`): an entry's, and
+/// from 023 an `open`'s and a `close`'s too, so a change made after the books
+/// were closed can be told by its time.
+pub(super) fn entered_metadata(entered: Entered<'_>) -> Result<Metadata, ServiceError> {
+    let mut metadata = entered_by_metadata(entered.by)?;
+    if let Some(at) = entered.at {
+        if !crate::access_record::is_time(at) {
+            return Err(ServiceError::InvalidInput {
+                message: format!("not a time in UTC, as 2026-12-15T20:41:40Z is: {at:?}"),
+            });
+        }
+        let key = crate::access_record::ENTERED_AT.to_owned();
+        metadata.insert(key, at.to_owned());
+    }
+    Ok(metadata)
 }
 
 pub(super) fn entered_by_metadata(entered_by: Option<&str>) -> Result<Metadata, ServiceError> {

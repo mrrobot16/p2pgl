@@ -1616,6 +1616,12 @@ impl ReadModel {
         Some(DeletedEntry { version, change })
     }
 
+    /// Every transaction held, each version and reversal of every entry
+    /// (023 unit 2), in no order that means anything.
+    pub fn every_transaction(&self) -> impl Iterator<Item = &IndexedTransaction> {
+        self.transactions.iter()
+    }
+
     /// Every delete that takes effect (014 unit 4a): the txid of its reversal
     /// and of the version it reverses, in no order. Builds no history.
     pub fn deletes(&self) -> impl Iterator<Item = (&str, &str)> {

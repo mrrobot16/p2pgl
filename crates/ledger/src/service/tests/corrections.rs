@@ -880,6 +880,56 @@ fn an_entry_from_the_bank_feed_is_posted_again_after_its_delete() {
     remove_ledger_and_journal(&path);
 }
 
+/// 023 unit 2 (found in review): an entry from the bank feed deleted
+/// before the books were closed over it, then booked again dated after
+/// them, changed nothing in the closed period: the version taken away was
+/// already out of the books. Its delete is a change in the period; its
+/// booking again isn't.
+///
+/// Bug-catch: CP-R36 (a booking again or a restore judged by the version
+/// it puts back too).
+#[test]
+fn an_entry_booked_again_after_the_closing_date_is_no_change_in_the_period() {
+    let (mut service, path) = setup_with_accounts();
+    let bank = appended(&mut service, bank_entry("Bank", "plaid-t1"));
+    let fits = &mut |_: &[Directive]| Ok(());
+    let deletion = Deletion {
+        identifier: &bank,
+        excluded_from_inbox: true,
+    };
+    let deleted = service.delete_transactions_staged(&[deletion], writer(fits));
+    deleted[0].as_ref().expect("deleted");
+    service.persist_or_reload().expect("commits");
+    service
+        .record_closing_date_staged(
+            make_date(2024, 2, 1),
+            Some(make_date(2024, 1, 31)),
+            Metadata::from([
+                (crate::cleared_record::MARKED_AT.to_owned(), AT.to_owned()),
+                (
+                    crate::access_record::ACCESS_RECORD_NONCE.to_owned(),
+                    "0123456789abcdef0123456789abcdef".to_owned(),
+                ),
+            ]),
+            |_, _, _| None,
+        )
+        .expect("closed");
+    service.persist_or_reload().expect("durable");
+
+    let mut later = bank_entry("Again", "plaid-t1");
+    later.date = make_date(2024, 2, 5);
+    post_again(&mut service, &bank, later).expect("booked again after the closing date");
+
+    let found = crate::closed_period::exceptions(service.read_model(), service.dag());
+    let kinds: Vec<_> = found.iter().map(|change| change.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![crate::closed_period::ExceptionKind::Deleted],
+        "{found:?}"
+    );
+    remove_ledger_and_journal(&path);
+}
+
 // ── 016 unit 1: restoring a deleted entry ────────────────────────────────────
 
 fn restore(

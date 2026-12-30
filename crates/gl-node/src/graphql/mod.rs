@@ -20,6 +20,8 @@ mod cleared;
 #[cfg(test)]
 mod cleared_tests;
 #[cfg(test)]
+mod closed_period_exception_tests;
+#[cfg(test)]
 mod closed_period_tests;
 mod closing;
 #[cfg(test)]

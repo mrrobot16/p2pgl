@@ -12,7 +12,7 @@ use crate::graphql::access::test_node::{node, TestNode, OPERATOR};
 const MOVE: &str = "closingDate previous by byName at";
 
 /// `setClosingDate` as `key`, `date` null to take it off: the whole answer.
-async fn close(node: &TestNode, key: &str, date: Option<&str>) -> Value {
+pub(super) async fn close(node: &TestNode, key: &str, date: Option<&str>) -> Value {
     let query = format!("mutation($date: Date) {{ setClosingDate(date: $date) {{ {MOVE} }} }}");
     send_as(node, key, &query, json!({ "date": date })).await
 }
@@ -39,7 +39,7 @@ fn closing_date(body: &Value) -> &Value {
     &body["errors"][0]["extensions"]["closingDate"]
 }
 
-const EDIT: &str = "mutation($txid: TxId!, $input: TransactionInput!) \
+pub(super) const EDIT: &str = "mutation($txid: TxId!, $input: TransactionInput!) \
     { editTransaction(txid: $txid, input: $input) { txid } }";
 
 /// 023 unit 1: an admin closes the books. A write key may not, and only an

@@ -225,3 +225,65 @@ gl-node `graphql/closing.rs` (new), `mutation.rs`, `query.rs`,
 - **Files:** `service/error.rs` holds `PeriodClosed`, not `validate.rs`;
   `start_over.rs` is unchanged, and `ledger_admin.rs`'s tests close the
   books before a start-over and a restore.
+
+## Unit 2, as built (2026-12-29)
+- **The rule:** as planned, in `crates/ledger/src/closed_period.rs`. The
+  closing date in force at a time is that of the move of highest order
+  whose `at` is a time at or before it (`ClosingDates::in_force_at`); a
+  move without a time is in force at no time. Times compare as written
+  (`%Y-%m-%dT%H:%M:%SZ`), so a move made in the same second as a change
+  counts as made before it.
+- **What is judged:** the first version (`ADDED`, by its `entered-at`),
+  then each change of 014's history that was applied, by its time. A
+  change that lost to another server's change of the same version did
+  nothing, and isn't listed. A change is listed when the version it made
+  is in the period, or else the one it took away: an edit moving an
+  entry out of the period is one, dated the old version's date. A
+  restore and a booking again are judged by the version they make alone
+  (from the review): what they put back was already out of the books,
+  and a deleted bank entry booked again after the closing date changed
+  nothing in the period. Kinds:
+  an edit, a match and an unmatch are `EDITED`; a restore and a deleted
+  bank entry booked again are `RESTORED`.
+- **Departure, opens and closes:** an `open` and a `close` had no time,
+  so none could ever be judged. Decided with the maintainer (2026-12-29):
+  from 0.12.0 a server writes `entered-at` on its own opens and closes
+  (`openAccount`, `openAccountEarlier`, `closeAccount`, `openAccounts`, an
+  import's accounts), as on entries; it is a body key, part of the
+  record. A start-over's kept accounts are opened without one, as the
+  books are put in place. An account's `metadata` now shows it beside
+  `entered-by`. Opens and closes are read from the DAG, every one,
+  `ACCOUNT_OPENED` (an earlier open too) and `ACCOUNT_CLOSED`.
+- **Departure, `BALANCE`:** dropped from the enum. A `balance` line is
+  never written by the API, only typed, so it never has a time and could
+  never be listed. The UI is told.
+- **The API:** `closedPeriodExceptionCount` and
+  `closedPeriodExceptions(limit, offset)`, any key. Departure: the plan
+  had the count light; it reads the same records as the list, so it is
+  heavy (from the review), and the list weighs by its `limit` as
+  `deletedEntries` does;
+  `limit` and `offset` clamped as the journal's (up to 10,000). Rows the
+  latest written first, then by record. `txid` is the version dated `date`:
+  the one made when it is in the period, else the one taken away.
+- **Cost:** nothing stored. Every record held is looked at once; only
+  the entries with a record dated within the closing date in force when
+  it was written have their history read (the version a change made, a
+  reversal, dated as the version it takes away, a first version). With
+  the books closed month by month, an entry written in its month before
+  that month was closed is passed over. With the books never closed,
+  nothing is read. (The first filter, the span from the first close to
+  the latest date, let through nearly every entry; from the review.)
+- **Proof:** `closed_period_exception_tests.rs`, three servers (one
+  closes the books while another is apart; a third's conflicting edit;
+  a reopening); the ledger test of `in_force_at`; the ledger test of a
+  bank entry booked again after the closing date; the weight test.
+- **Known and left:**
+  - A match is refused by unit 1 when the bank row is dated in the
+    period, but a server apart that matches such a row to an entry dated
+    after it is not listed: the row's date is the inbox's, not a
+    version's, and the rule judges versions.
+  - `entered-at` is one more body key on an `open`: one with exactly
+    the most client keys that fit before is now refused as too large.
+  - Two servers' identical opens of one account, written by the operator
+    in format v1, were one record; with their times they are two. Opens
+    are a set, so the books are the same.

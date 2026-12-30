@@ -828,8 +828,8 @@
   },
   "U-R54-transaction-not-attributed": {
     "file": "crates/gl-node/src/graphql/mutation.rs",
-    "old": "                by: entered_by.as_deref(),",
-    "new": "                by: None,",
+    "old": "                by: entered_by.as_deref(),\n                at: entered_at.as_deref(),",
+    "new": "                by: None,\n                at: entered_at.as_deref(),",
     "runs": [
       [
         "-p",
@@ -916,8 +916,8 @@
   },
   "U-R60-close-not-attributed": {
     "file": "crates/gl-node/src/graphql/mutation.rs",
-    "old": "            .close_account_staged_by(\n                name,\n                date.0,\n                entered_by.as_deref(),",
-    "new": "            .close_account_staged_by(\n                name,\n                date.0,\n                None,",
+    "old": "            .close_account_staged_by(\n                name,\n                date.0,\n                ledger::service::Entered {\n                    by: entered_by.as_deref(),",
+    "new": "            .close_account_staged_by(\n                name,\n                date.0,\n                ledger::service::Entered {\n                    by: None,",
     "runs": [
       [
         "-p",

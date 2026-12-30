@@ -498,11 +498,15 @@ pub(crate) enum LocalWrite<'a> {
         currencies: &'a [String],
         /// The account's own metadata (011 unit 3).
         metadata: &'a Metadata,
+        /// When it is opened (023: `entered-at`).
+        entered_at: Option<&'a str>,
     },
     /// `closeAccount`.
     Close {
         account: &'a str,
         date: chrono::NaiveDate,
+        /// When it is closed (023: `entered-at`).
+        entered_at: Option<&'a str>,
     },
     /// `grantAccess`, `revokeAccess`, `renameUser`: an access record
     /// (`docs/build-log/002-users-and-roles`), its type
@@ -647,6 +651,13 @@ pub(crate) fn room_for_changes(
     }
 }
 
+/// `metadata` with `entered-at` (023), when there is a time.
+fn with_entered_at(mut metadata: Metadata, entered_at: Option<&str>) -> Metadata {
+    let key = ledger::access_record::ENTERED_AT;
+    metadata.extend(entered_at.map(|at| (key.to_owned(), at.to_owned())));
+    metadata
+}
+
 /// The exact journal record `write` would become if staged now, or `None`
 /// when that cannot be predicted (see [`refuse_if_local_write_cannot_fit`]).
 fn local_write_record_bytes(
@@ -712,6 +723,7 @@ fn local_write_record_bytes(
             date,
             currencies,
             metadata,
+            entered_at,
         } => {
             if service.accounts().is_open(account) {
                 return None;
@@ -720,18 +732,22 @@ fn local_write_record_bytes(
                 date,
                 account: account.to_owned(),
                 currencies: currencies.to_vec(),
-                metadata: metadata.clone(),
+                metadata: with_entered_at(metadata.clone(), entered_at),
             };
             (Directive::Open(open), false)
         }
-        LocalWrite::Close { account, date } => {
+        LocalWrite::Close {
+            account,
+            date,
+            entered_at,
+        } => {
             if !service.accounts().is_open(account) {
                 return None;
             }
             let close = Close {
                 date,
                 account: account.to_owned(),
-                metadata: Metadata::new(),
+                metadata: with_entered_at(Metadata::new(), entered_at),
             };
             (Directive::Close(close), false)
         }
@@ -767,7 +783,8 @@ fn local_write_record_bytes(
             Directive::Transaction(transaction) => transaction.metadata.extend(envelope.clone()),
             // 011 unit 3: an `open`'s own keys stay beside the envelope too.
             Directive::Open(open) => open.metadata.extend(envelope.clone()),
-            Directive::Close(close) => close.metadata = envelope.clone(),
+            // 023: and a `close`'s time.
+            Directive::Close(close) => close.metadata.extend(envelope.clone()),
             // An event's own fields stay beside the envelope.
             Directive::Event(event) => event.metadata.extend(envelope.clone()),
             _ => return None,
@@ -800,7 +817,7 @@ fn local_write_record_bytes(
     match &mut directive {
         Directive::Transaction(transaction) => transaction.metadata.extend(envelope),
         Directive::Open(open) => open.metadata.extend(envelope),
-        Directive::Close(close) => close.metadata = envelope,
+        Directive::Close(close) => close.metadata.extend(envelope),
         Directive::Event(event) => event.metadata.extend(envelope),
         _ => return None,
     }
@@ -1863,7 +1880,9 @@ mod tests {
     /// Bug-catch: estimate without the signature (or without the parents, or
     /// without `entered-by`) and the estimate falls short of the staged record;
     /// WU-R58 (the `open`'s own keys replaced by the envelope), WU-R66 (an
-    /// entry's, at the last merge; WU-R71, at the first).
+    /// entry's, at the last merge; WU-R71, at the first); CP-R32 (an
+    /// `open`'s or a `close`'s time, 023, left out of the estimate; CP-R33,
+    /// a `close`'s own keys replaced by the envelope).
     #[test]
     fn l71_the_pre_stage_estimate_is_the_staged_record() {
         let directory = tempfile::tempdir().unwrap();
@@ -1995,6 +2014,8 @@ mod tests {
                 date: day(4),
                 currencies: &currencies,
                 metadata: &own,
+                // 023: and when it is opened.
+                entered_at: Some(AT),
             },
             person,
             Some(&signer),
@@ -2006,7 +2027,7 @@ mod tests {
                 day(4),
                 currencies,
                 own,
-                person,
+                entered,
                 sign(false),
             )
             .unwrap();
@@ -2018,13 +2039,22 @@ mod tests {
             LocalWrite::Close {
                 account: "Assets:Bank",
                 date: day(5),
+                entered_at: Some(AT),
             },
             None,
             Some(&signer),
         )
         .expect("predictable");
         let identifier = service
-            .close_account_staged("Assets:Bank".into(), day(5), sign(false))
+            .close_account_staged_by(
+                "Assets:Bank".into(),
+                day(5),
+                ledger::service::Entered {
+                    by: None,
+                    at: Some(AT),
+                },
+                sign(false),
+            )
             .unwrap();
         assert_eq!(predicted, record_of(&service, &identifier), "close");
     }

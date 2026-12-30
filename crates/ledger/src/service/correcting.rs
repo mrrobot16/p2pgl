@@ -413,7 +413,7 @@ impl LedgerService {
             if !named.insert(account.name.clone()) {
                 continue;
             }
-            match self.open_as_it_would_be(&account, writer.entered_by) {
+            match self.open_as_it_would_be(&account, writer.entered()) {
                 Ok(None) => {}
                 Ok(Some(open)) => {
                     let directive = Directive::Open(open.clone());
@@ -559,7 +559,7 @@ impl LedgerService {
                 account.date,
                 account.currencies,
                 account.fields,
-                writer.entered_by,
+                writer.entered(),
                 sign,
             );
             match opened {

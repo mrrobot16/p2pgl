@@ -104,7 +104,7 @@ impl LedgerService {
                     message: format!("{} is named twice in the call", account.name),
                 })
             } else {
-                self.open_as_it_would_be(account, writer.entered_by)
+                self.open_as_it_would_be(account, entered)
             };
             match judged {
                 Err(error) => {
@@ -213,7 +213,7 @@ impl LedgerService {
                     account.date,
                     account.currencies,
                     account.fields,
-                    writer.entered_by,
+                    entered,
                     |identifier, parents, lamport| {
                         (writer.sign)(identifier, parents, lamport, false)
                     },
@@ -251,9 +251,9 @@ impl LedgerService {
     pub(super) fn open_as_it_would_be(
         &self,
         account: &AccountToOpen,
-        entered_by: Option<&str>,
+        entered: Entered<'_>,
     ) -> Result<Option<Open>, ServiceError> {
-        let mut metadata = entered_by_metadata(entered_by)?;
+        let mut metadata = entered_metadata(entered)?;
         add_own_keys(&mut metadata, account.fields.clone())?;
         validate_account_name(&account.name).map_err(|_| ServiceError::InvalidAccountName {
             account: account.name.clone(),

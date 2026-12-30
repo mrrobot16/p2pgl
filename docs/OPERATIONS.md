@@ -487,6 +487,13 @@ binary, on one machine (`docs/RELEASE.md`).
   that change, as each takes what a peer sends. Going back to 0.11.0
   without the backup, the moves stay in the file unread and are in force
   again once the server is upgraded.
+- **An `open` and a `close` say when they were written** (`entered-at`,
+  023), as entries have since 0.11.0. A server still on 0.11.0 takes them
+  from a peer as it takes an entry with it. What a server on 0.11.0 adds,
+  changes or takes away in a period the others hold closed is listed by
+  every upgraded server as a change made in a closed period
+  (`closedPeriodExceptions`); its opens and closes, written without a
+  time, never are.
 
 ### To 0.11.0, the release with starting over (from 0.10.0)
 

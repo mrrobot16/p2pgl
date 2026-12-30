@@ -933,6 +933,103 @@ enum ClearedStatus {
 }
 
 """
+What a change made in a closed period did (023 unit 2).
+"""
+enum ClosedPeriodChangeKind {
+	"""
+	An entry entered.
+	"""
+	ADDED
+	"""
+	An entry changed: edited, matched to a bank row or unmatched.
+	"""
+	EDITED
+	"""
+	An entry voided.
+	"""
+	VOIDED
+	"""
+	An entry deleted.
+	"""
+	DELETED
+	"""
+	An entry brought back: restored, or booked again from the bank inbox.
+	"""
+	RESTORED
+	"""
+	An account opened, or opened earlier.
+	"""
+	ACCOUNT_OPENED
+	"""
+	An account closed.
+	"""
+	ACCOUNT_CLOSED
+}
+
+"""
+A change made in a closed period (023 unit 2): dated on or before the
+closing date in force when it was written, by a server that was apart
+or not yet upgraded, as this one refuses its own.
+"""
+type ClosedPeriodException {
+	kind: ClosedPeriodChangeKind!
+	"""
+	The entry's id (its first version's txid). Null for an account's.
+	"""
+	entryId: String
+	"""
+	The version dated `date`: the one the change made when it is in the
+	period, else the one it took away (a delete's, or an edit's that
+	moved the entry out). Null for an account's.
+	"""
+	txid: TxId
+	"""
+	The date in the closed period: the version made's, when it is in
+	it, else the one taken away's; for an account's, the `open`'s or the
+	`close`'s.
+	"""
+	date: Date!
+	payee: String
+	narration: String
+	"""
+	The account opened or closed. Null for an entry's.
+	"""
+	account: String
+	"""
+	The user id of who made it. Null: an operator key, or a server that
+	doesn't say.
+	"""
+	enteredBy: String
+	"""
+	When it was written, in UTC, by the clock of its server.
+	"""
+	at: String!
+	"""
+	The date the books were closed through when it was written.
+	"""
+	closingDate: Date!
+	"""
+	The name of who made it, as the company's access list has it now.
+	Null with `enteredBy`.
+	"""
+	enteredByName: String
+}
+
+"""
+A page of the changes made in a closed period.
+"""
+type ClosedPeriodExceptionPage {
+	"""
+	The latest written first.
+	"""
+	rows: [ClosedPeriodException!]!
+	"""
+	Every one, before `limit` and `offset`.
+	"""
+	total: Int!
+}
+
+"""
 One move of the company's closing date (023).
 """
 type ClosingDateChange {
@@ -2582,6 +2679,21 @@ type QueryRoot {
 	closed through, the date before it, who and when. Any key.
 	"""
 	closingDateHistory: [ClosingDateChange!]!
+	"""
+	How many changes were made in a closed period (023 unit 2): dated on
+	or before the closing date in force when they were written, by a
+	server that was apart or still on 0.11.0. `closedPeriodExceptions`
+	lists them. Any key. Heavy, as the list: it reads the same records.
+	"""
+	closedPeriodExceptionCount: Int!
+	"""
+	The changes made in a closed period (023 unit 2), the latest written
+	first: entries added, edited, voided, deleted or restored, and
+	accounts opened or closed, each with the date the books were closed
+	through when it was written. A change typed into a `.bean` without a
+	time is never one. Any key.
+	"""
+	closedPeriodExceptions(limit: Int! = 100, offset: Int! = 0): ClosedPeriodExceptionPage!
 	"""
 	`register`'s page and how many rows its filters match before `limit`
 	and `offset` (011 unit 13), from one read of the books, so the total

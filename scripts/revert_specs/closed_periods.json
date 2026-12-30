@@ -201,5 +201,125 @@
     "runs": [
       ["-p", "ledger", "--lib", "two_moves_of_one_key_are_one_move_on_every_server"]
     ]
+  },
+  "CP-R26-the-closing-date-now-judged": {
+    "file": "crates/ledger/src/closing_record.rs",
+    "old": "            made.is_some_and(|made| made <= at)",
+    "new": "            made.is_some()",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_changes_a_server_apart_made_in_a_closed_period_are_listed"]
+    ]
+  },
+  "CP-R27-a-change-taking-an-entry-out-of-the-period-not-listed": {
+    "file": "crates/ledger/src/closed_period.rs",
+    "old": "in_period(made).or_else(|| in_period(taken))",
+    "new": "in_period(made).or_else(|| in_period(None))",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_changes_a_server_apart_made_in_a_closed_period_are_listed"]
+    ]
+  },
+  "CP-R28-a-change-that-lost-listed": {
+    "file": "crates/ledger/src/closed_period.rs",
+    "old": "for change in history.changes.iter().filter(|change| change.applied) {",
+    "new": "for change in history.changes.iter() {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_changes_a_server_apart_made_in_a_closed_period_are_listed"]
+    ]
+  },
+  "CP-R29-an-accounts-open-or-close-not-listed": {
+    "file": "crates/ledger/src/closed_period.rs",
+    "old": "    for identifier in dag.identifiers() {",
+    "new": "    for identifier in dag.identifiers().take(0) {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_changes_a_server_apart_made_in_a_closed_period_are_listed"]
+    ]
+  },
+  "CP-R30-an-open-written-without-its-time": {
+    "file": "crates/gl-node/src/graphql/mutation.rs",
+    "old": "                metadata,\n                ledger::service::Entered {\n                    by: entered_by.as_deref(),\n                    at: Some(&entered_at),",
+    "new": "                metadata,\n                ledger::service::Entered {\n                    by: entered_by.as_deref(),\n                    at: None,",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_changes_a_server_apart_made_in_a_closed_period_are_listed"]
+    ]
+  },
+  "CP-R31-a-move-without-a-time-in-force-at-every-time": {
+    "file": "crates/ledger/src/closing_record.rs",
+    "old": "            let made = change.at.as_deref().filter(|made| is_time(made));",
+    "new": "            let made = change.at.as_deref().filter(|made| is_time(made)).or(Some(\"\"));",
+    "runs": [
+      ["-p", "ledger", "--lib", "the_date_in_force_at_a_time_is_the_moves_made_by_then"]
+    ]
+  },
+  "CP-R32-an-opens-or-closes-time-left-out-of-the-estimate": {
+    "file": "crates/gl-node/src/ledger_commit.rs",
+    "old": "    metadata.extend(entered_at.map(|at| (key.to_owned(), at.to_owned())));",
+    "new": "    let _ = (key, entered_at);",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "l71_the_pre_stage_estimate_is_the_staged_record"]
+    ]
+  },
+  "CP-R33-a-closes-own-keys-replaced-by-the-envelope": {
+    "file": "crates/gl-node/src/ledger_commit.rs",
+    "old": "        Directive::Close(close) => close.metadata.extend(envelope),",
+    "new": "        Directive::Close(close) => close.metadata = envelope,",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "l71_the_pre_stage_estimate_is_the_staged_record"]
+    ]
+  },
+  "CP-R34-the-count-weighed-by-the-field": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "    /// lists them. Any key. Heavy, as the list: it reads the same records.\n    #[graphql(complexity = \"selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)\")]\n",
+    "new": "    /// lists them. Any key. Heavy, as the list: it reads the same records.\n",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_changes_in_a_closed_period_are_rationed_like_the_journal"]
+    ]
+  },
+  "CP-R35-the-list-weighed-flat": {
+    "file": "crates/gl-node/src/graphql/query.rs",
+    "old": "    #[graphql(complexity = \"journal_complexity(limit, child_complexity)\")]\n    async fn closed_period_exceptions(",
+    "new": "    #[graphql(complexity = \"selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)\")]\n    async fn closed_period_exceptions(",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_changes_in_a_closed_period_are_rationed_like_the_journal"]
+    ]
+  },
+  "CP-R36-a-put-back-judged-by-what-it-puts-back": {
+    "file": "crates/ledger/src/closed_period.rs",
+    "old": ".filter(|_| !putting_back)",
+    "new": ".filter(|_| putting_back || !putting_back)",
+    "runs": [
+      ["-p", "ledger", "--lib", "an_entry_booked_again_after_the_closing_date_is_no_change_in_the_period"]
+    ]
+  },
+  "CP-R37-a-reversal-judged-without-its-corrected-at": {
+    "file": "crates/ledger/src/closed_period.rs",
+    "old": "let said = [CORRECTED_AT, ENTERED_AT].into_iter();",
+    "new": "let said = [ENTERED_AT, ENTERED_AT].into_iter();",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_changes_a_server_apart_made_in_a_closed_period_are_listed"]
+    ]
+  },
+  "CP-R38-an-earlier-open-written-without-its-time": {
+    "file": "crates/gl-node/src/graphql/mutation.rs",
+    "old": "            .open_account_earlier_staged_by(\n                name,\n                date.0,\n                ledger::service::Entered {\n                    by: entered_by.as_deref(),\n                    at: Some(&entered_at),",
+    "new": "            .open_account_earlier_staged_by(\n                name,\n                date.0,\n                ledger::service::Entered {\n                    by: entered_by.as_deref(),\n                    at: None,",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_changes_a_server_apart_made_in_a_closed_period_are_listed"]
+    ]
+  },
+  "CP-R39-an-openaccounts-open-written-without-its-time": {
+    "file": "crates/ledger/src/service/opening.rs",
+    "old": "            at: Some(writer.entered_at),",
+    "new": "            at: None,",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_changes_a_server_apart_made_in_a_closed_period_are_listed"]
+    ]
+  },
+  "CP-R40-a-close-written-without-its-time": {
+    "file": "crates/gl-node/src/graphql/mutation.rs",
+    "old": "            .close_account_staged_by(\n                name,\n                date.0,\n                ledger::service::Entered {\n                    by: entered_by.as_deref(),\n                    at: Some(&entered_at),",
+    "new": "            .close_account_staged_by(\n                name,\n                date.0,\n                ledger::service::Entered {\n                    by: entered_by.as_deref(),\n                    at: None,",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "the_changes_a_server_apart_made_in_a_closed_period_are_listed"]
+    ]
   }
 }

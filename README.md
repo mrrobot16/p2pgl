@@ -1891,6 +1891,11 @@ entered on:
 - **A client can't send it.** In the `.bean` it is a line like any other: leave
   it when a repair has you remove an entry's `openledger-*` lines, since it is
   part of the txid, and take it out when you copy an entry to make a new one.
+- **An `open` and a `close` carry it too** (023, since 0.12.0), as they
+  carry `entered-by`: so a change of the chart made after the books were
+  closed can be told (*Closing the books*). An account's `metadata` shows it
+  beside `entered-by`, the time of the `open` written last; a start-over's kept
+  accounts are opened without it. Those opened before 0.12.0 have none.
 
 The same operations are in the API, for an admin key: `grantAccess(name, role,
 expires, userId)` (returns `userId` and `key`), `revokeAccess(userId)`,
@@ -2920,6 +2925,9 @@ operator's too, until an admin moves the date back or takes it off.
 mutation { setClosingDate(date: "2026-11-30") { closingDate previous by byName at } }
 mutation { setClosingDate(date: null) { closingDate previous } }
 { closingDate closingDateHistory { closingDate previous by byName at } }
+{ closedPeriodExceptionCount
+  closedPeriodExceptions(limit: 100, offset: 0) { total rows { kind entryId txid date payee
+    narration account enteredBy enteredByName at closingDate } } }
 ```
 
 - **`setClosingDate(date)`** moves the closing date and answers the move:
@@ -2963,6 +2971,29 @@ mutation { setClosingDate(date: null) { closingDate previous } }
   same books, and only what a person asks of this server is refused. A
   start-over's new books start open; a restored archive's books keep their
   closing date.
+- **Changes made in a closed period** (023 unit 2): what another server
+  of the company added, changed or took away while it was apart, or
+  still on 0.11.0, and so didn't refuse. `closedPeriodExceptions` lists
+  each change dated on or before the closing date in force when it was
+  written, the latest written first, in pages of up to 10,000 (100 by
+  default) with a `total`; `closedPeriodExceptionCount` says how many.
+  A change is judged by its own time (`entered-at` of the version it
+  made, a delete's or a void's time) against the moves made by then, so a
+  reopening changes nothing listed. A move made in the same second as a
+  change counts as made before it. Kinds: `ADDED`, `EDITED` (an edit, a
+  match or an unmatch), `VOIDED`, `DELETED`, `RESTORED` (a restore, or a
+  deleted bank entry booked again), `ACCOUNT_OPENED` (an open or an
+  earlier open) and `ACCOUNT_CLOSED`. A row says the entry (`entryId`,
+  and `txid`, the version dated `date`: the one made when it is in the
+  period, else the one taken away, as by a delete or an edit moving the
+  entry out), its payee and narration; or the account; who made it and
+  when, and the closing date then. An edit that lost to another server's
+  edit of the same version changed nothing, and isn't listed. A change
+  typed into a `.bean` without a time, and an `open` or a `close` written
+  before 0.12.0, never is one. A restore, or a bank entry booked again, is judged
+  by the version it makes alone: what it puts back was already out of the
+  books. Any key; nothing is stored, it is read from the records when
+  asked, so both fields are heavy.
 
 #### Importing transactions
 

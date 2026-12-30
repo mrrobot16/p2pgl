@@ -406,10 +406,16 @@ pub(crate) mod test_node {
     /// `signing`: whether the node keeps an access list at all; `admin_nodes`:
     /// `auth.adminNodes` (the node's own id is `test-node`).
     pub(crate) fn node(signing: bool, admin_nodes: Option<&[&str]>) -> TestNode {
+        node_of("test-node", signing, admin_nodes)
+    }
+
+    /// [`node`] whose records are by `author` (023 unit 2: another server of
+    /// the company, whose records a test hands to the first).
+    pub(crate) fn node_of(author: &str, signing: bool, admin_nodes: Option<&[&str]>) -> TestNode {
         let directory = tempfile::tempdir().expect("tempdir");
         let bean_path = directory.path().join("access.bean");
         let service =
-            ledger::service::LedgerService::boot(&bean_path, "test-node".to_owned()).expect("boot");
+            ledger::service::LedgerService::boot(&bean_path, author.to_owned()).expect("boot");
         let ledger: SharedLedger = Arc::new(RwLock::new(service));
         let admin_nodes = admin_nodes.map(|nodes| {
             Arc::new(

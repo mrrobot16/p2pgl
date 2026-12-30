@@ -712,7 +712,8 @@ pub(crate) async fn write_kept(
                 day(&account.date)?,
                 account.currencies.clone(),
                 account.metadata.clone(),
-                None,
+                // Kept as it was: no time, as the books are put in place.
+                ledger::service::Entered::default(),
                 sign,
             )
             .map_err(|error| format!("opening {} again: {error}", account.account))?;
