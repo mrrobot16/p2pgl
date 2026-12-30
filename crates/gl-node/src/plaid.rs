@@ -2866,8 +2866,16 @@ pub(crate) mod tests {
             // first connection is waited out here, where only the system's
             // own time limit applies; it helps if the hold is of a run's
             // first seconds, as it looked, not of each connection.
+            //
+            // 025 unit 3: how long it waited is said, so a test that fails
+            // at the node's 10 s to connect shows whether the hold was on.
+            let asked = std::time::Instant::now();
             let held = tokio::net::TcpStream::connect(address).await;
             drop(held.expect("the mock of Plaid takes a connection"));
+            let waited = asked.elapsed();
+            if waited > Duration::from_secs(1) {
+                eprintln!("the mock of Plaid: loopback held its first connection {waited:?}");
+            }
             format!("http://{address}")
         }
     }

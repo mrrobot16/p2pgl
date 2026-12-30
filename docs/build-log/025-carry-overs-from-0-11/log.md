@@ -138,3 +138,86 @@
   - `settled`'s time starts once `holds` is true, not before `once`.
   - The log: why the torn read went that way, the server-side change not
     made, 41 calls (not 42); the test's last unused delivery dropped.
+- **Commit:** ffb7b78 (on e10f1ad)
+
+## 2026-12-30 — Unit 3: the revert tool and the two other failures
+
+- **What changed:**
+  - The revert tool's stale build: `synchronize_tree` copies by content
+    (`rsync -rlp --checksum`, no times). A file a check put back after
+    its build keeps its newer time when the next run makes the scratch
+    copy the repo's, and a file the repo changed is written with the time
+    it is written, so cargo never takes a build with a revert in it as up
+    to date. The old release binaries in `releases/` are no longer
+    copied. Test: `a_file_put_back_keeps_a_time_newer_than_the_build`.
+  - A port taken from a ledger's server in the tests: a likely cause, not
+    brought back on demand. `free_datagram_ports` picked a ledger's port
+    by binding port 0, which the system answers from 49152 to 65535 here
+    (32768 to 60999 on Linux) and, for UDP, at random
+    (`net.inet.udp.randomize_ports` is 1; TCP's is 0); it gave the port
+    back, and seconds later the server bound it. Any process bound to
+    port 0 meanwhile, another test's server say, could have been given
+    it. That fits both failures seen: a node finding its port taken
+    (018 unit 5, `Address already in use`) and `ledger join` finding its
+    one port in use (023 unit 3, `LEDGER_CONFLICT`). It picks from 20000
+    to 32000 now, one after another in a run, each free on every address
+    as the node checks it. Test:
+    `the_ports_picked_for_a_ledger_are_never_the_systems_to_give`.
+  - The bank mock's loopback connection (017): no cause found beyond
+    017's. Most likely the outbound firewall on this machine, which holds
+    a freshly linked binary's first connections (1.5 to 27 s, measured in
+    M-22's look at the HTTP server), past the node's 10 s to connect to
+    Plaid; 017 unit 6 has the mock wait out a first connection of its
+    own. Its first connection now says how long it was held, past a
+    second, so a test that fails at `PLAID_UNREACHABLE` shows whether the
+    hold was on.
+  - Files: `xtask/src/revert_check.rs`, `crates/gl-node/tests/shipped_binary.rs`
+    (`free_datagram_ports`, its test), `crates/gl-node/src/plaid.rs` (the
+    mock), `scripts/revert_specs/tooling.json` (X-R12, X-R13),
+    `scripts/revert_specs/shipped_binary.json` (SB-R4, SB-R5).
+- **Bookkeeping:** unit 2's hash (ffb7b78, on e10f1ad) in this log and
+  the index.
+- **After the tool's change:** its scratch folder
+  (`$TMPDIR/openledger-revert-check`, or `REVERT_CHECK_DIR`) was deleted
+  once, so no build the old tool left stale stays: a file whose content
+  is the repo's keeps the time it has, so a build already stale would
+  have stayed so until its crate changed. Every check of 025 was run
+  again from it (below).
+- **Tried, for the bank mock:** the logs kept (none since 017 unit 6 has
+  the failure) and every build log since 018 (none says it); one stress
+  run, the node's tests relinked and the 172 bank tests run at once:
+  all passed in 13.6 s, no first connection held past a second. Not
+  tried: making the hold happen; it can't be on demand.
+- **Left:** `once` reads of several fields on a server still taking
+  records (Pending's, in the match test) can read torn as unit 2's did;
+  less exposed, `alike_on` having settled the server just before. The
+  HTTP port picker (`free_port`) works as the UDP one did, by port 0;
+  TCP ports aren't given at random here, and no failure of it has been
+  seen. `cargo xtask measure-imports` picks its ports below the system's
+  range too, with its own range.
+- **A request read once for all its fields** (unit 2's open question): the
+  UI session answered that it doesn't need it (each of its totals adds up
+  one field's rows, and the next read mends a torn one); left as it is.
+- **Gate:** passed (2026-12-30), after the review's fixes and the reruns:
+  fmt, clippy, anchors, names, guard; 2,140 tests passed, 0 failed. The
+  run before the review's fixes passed too (2,140).
+- **Revert checks:** X-R12, X-R13, SB-R4 and SB-R5, new, with every check
+  of 025 run again from a scratch folder made afresh: 29 of 29 bite
+  (tooling 2, shipped binary 2, corrections 5 with CO-R155 and CO-R156,
+  imports 17, void and restore 3), each by a failing test.
+  `--check-all`: 1,524 checks in 28 files, every anchor once.
+- **Departures from the plan:** none.
+- **Review:** the reviewer subagent, on the diff (no build). Applied:
+  - (Moderate) the new copy leaves a build already stale as it is: the
+    scratch folder deleted once, every 025 check run again.
+  - "A cause found" was more than shown: now a likely cause, with the
+    randomized UDP ports; 018 unit 5's failure named for what it was.
+  - The shared count of ports tried pinned too (SB-R5). Not pinned: a
+    port checked on loopback alone, not every address; no test holds a
+    port on another address.
+  - The picker's comment says what it can't cover: a host giving port-0
+    sockets from lower down, and two test processes at once.
+  - `releases/` (135 MB of old binaries) no longer copied and checksummed
+    each run; an assertion that repeated another dropped.
+  - Not changed: the xtask test would fail falsely on a file system
+    keeping times to the second (none here or in CI).

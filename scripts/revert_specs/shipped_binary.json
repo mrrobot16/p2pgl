@@ -40,5 +40,33 @@
         "the_shipped_binary"
       ]
     ]
+  },
+  "SB-R4-ports-picked-by-the-system": {
+    "file": "crates/gl-node/tests/shipped_binary.rs",
+    "old": "        let address = (std::net::Ipv4Addr::UNSPECIFIED, port);\n",
+    "new": "        let address = (std::net::Ipv4Addr::UNSPECIFIED, port - port);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--test",
+        "shipped_binary",
+        "the_ports_picked_for_a_ledger_are_never_the_systems_to_give"
+      ]
+    ]
+  },
+  "SB-R5-each-call-counts-from-the-start": {
+    "file": "crates/gl-node/tests/shipped_binary.rs",
+    "old": "        let tried = DATAGRAM_PORTS_TRIED.fetch_add(1, Ordering::Relaxed);\n",
+    "new": "        let tried = u32::try_from(held.len()).expect(\"few\") + 0 * DATAGRAM_PORTS_TRIED.load(Ordering::Relaxed);\n",
+    "runs": [
+      [
+        "-p",
+        "gl-node",
+        "--test",
+        "shipped_binary",
+        "the_ports_picked_for_a_ledger_are_never_the_systems_to_give"
+      ]
+    ]
   }
 }

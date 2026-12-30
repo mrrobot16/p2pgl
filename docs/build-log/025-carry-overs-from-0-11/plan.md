@@ -101,6 +101,18 @@ Status: approved (2026-12-30).
      bounded look each (the code, the logs kept, one stress run). A
      cause found is fixed; otherwise the test says what it waited for,
      and the log says what was tried.
+   - *As built (2026-12-30):*
+     - The revert tool as planned, with X-R12 (the repo's times copied)
+       and X-R13 (files compared by time, which writes every file each
+       run).
+     - `ledger join`'s port: a likely cause. The tests picked a ledger's
+       port by binding port 0, in the range the system gives such
+       sockets, and gave it back; another server started meanwhile could
+       be given it. They pick below that range now, one after another,
+       each free on every address as the node checks it (SB-R4, SB-R5).
+     - The bank mock: no cause found beyond 017's (the outbound firewall
+       holding a fresh binary's first connections). Its first connection
+       now says how long it was held, past a second.
 
 ## Risks
 - **Unit 1, riskiest: the restore in an approval.** A batch refuses to

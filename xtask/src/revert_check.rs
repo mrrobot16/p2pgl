@@ -206,10 +206,26 @@ fn work_directory() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("openledger-revert-check"))
 }
 
+/// The scratch `tree` made the repo's, by content (025 unit 3): a file
+/// whose content is the repo's already is left as it is, and one that
+/// differs is written, its time the time it is written. Never the repo's
+/// times: a check puts its file back after its build, and a later run
+/// that set the file's time back to the repo's older one would have cargo
+/// take that build, with the check's revert in it, as up to date. Not
+/// copied: `target`, `.git`, and the old release binaries in `releases/`,
+/// which no check uses.
 fn synchronize_tree(root: &Path, tree: &Path) -> Result<(), String> {
     std::fs::create_dir_all(tree).map_err(|error| error.to_string())?;
     let status = Command::new("rsync")
-        .args(["-a", "--delete", "--exclude", "target", "--exclude", ".git"])
+        .args(["-rlp", "--checksum", "--delete"])
+        .args([
+            "--exclude",
+            "target",
+            "--exclude",
+            ".git",
+            "--exclude",
+            "/releases",
+        ])
         .arg(format!("{}/", root.display()))
         .arg(format!("{}/", tree.display()))
         .status()
@@ -525,6 +541,62 @@ mod tests {
             &specification,
             &["never".to_owned()]
         ));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// The time `file` was last written.
+    fn written_at(file: &Path) -> std::time::SystemTime {
+        let metadata = std::fs::metadata(file).expect("metadata");
+        metadata.modified().expect("a time")
+    }
+
+    /// `text` written to `file`, its time an hour ago: as a file checked
+    /// out long before a check's build.
+    fn written_long_ago(file: &Path, text: &str) {
+        std::fs::write(file, text).expect("write");
+        let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let opened = std::fs::File::options().write(true).open(file);
+        let opened = opened.expect("open");
+        opened.set_modified(an_hour_ago).expect("the time");
+    }
+
+    /// 025 unit 3: a file a check put back after its build keeps a time
+    /// newer than the build when the next run makes the scratch copy the
+    /// repo's, and is left as it is; a file the repo has changed since is
+    /// written, with a time newer than the build too, however old the
+    /// repo's own. So cargo never takes a build with a revert in it for up
+    /// to date.
+    ///
+    /// Bug-catch: X-R12 (the repo's times copied: the file put back gets
+    /// the repo's older time), X-R13 (files compared by time, not content:
+    /// the file put back written again).
+    #[test]
+    fn a_file_put_back_keeps_a_time_newer_than_the_build() {
+        let directory = std::env::temp_dir().join(format!("xtask-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let (root, tree) = (directory.join("root"), directory.join("tree"));
+        std::fs::create_dir_all(&root).expect("dir");
+        written_long_ago(&root.join("kept.rs"), "kept");
+        written_long_ago(&root.join("changed.rs"), "before");
+        synchronize_tree(&root, &tree).expect("the first run");
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let built = std::time::SystemTime::now();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // A check reverts `kept.rs`, its tests run, and it is put back.
+        std::fs::write(tree.join("kept.rs"), "reverted").expect("revert");
+        std::fs::write(tree.join("kept.rs"), "kept").expect("put back");
+        let put_back = written_at(&tree.join("kept.rs"));
+        written_long_ago(&root.join("changed.rs"), "after!");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        synchronize_tree(&root, &tree).expect("the next run");
+        let read = |file: &str| std::fs::read_to_string(tree.join(file)).expect("read");
+        assert_eq!(read("kept.rs"), "kept");
+        assert_eq!(written_at(&tree.join("kept.rs")), put_back, "left as it is");
+        assert!(put_back > built);
+        assert_eq!(read("changed.rs"), "after!");
+        assert!(written_at(&tree.join("changed.rs")) > built, "written now");
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

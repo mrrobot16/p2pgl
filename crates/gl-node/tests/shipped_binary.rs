@@ -1162,16 +1162,69 @@ fn a_node_set_up_by_initialize_is_public_behind_its_proxy() {
     assert_eq!(node.stop().code(), Some(0));
 }
 
-/// `count` free UDP ports on loopback, distinct — held together while they
-/// are read, so no two are the same — for ledgers' fixed `p2p.listenPort`.
+/// Where [`free_datagram_ports`] picks (025 unit 3): below the ports the
+/// system gives a socket bound to port 0 (by default 49152 to 65535 on
+/// macOS, 32768 to 60999 on Linux; a host set to give from lower down has
+/// the old odds). A port picked in that range is given back before the
+/// server it is for binds it, and the system gives UDP ports at random
+/// (macOS: `net.inet.udp.randomize_ports`), so any process bound to port
+/// 0 meanwhile, another test's server say, could be given it: the likely
+/// cause, not brought back on demand, of a node finding its port taken
+/// (018 unit 5, `Address already in use`) and of `ledger join` finding
+/// its one port in use (023 unit 3, `LEDGER_CONFLICT`). Here no process is
+/// given one.
+const PICKED_DATAGRAM_PORTS: std::ops::Range<u32> = 20_000..32_000;
+
+/// How many ports [`free_datagram_ports`] has tried in this run, so no two
+/// tests are given the same one.
+static DATAGRAM_PORTS_TRIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `count` free UDP ports, distinct, for ledgers' fixed `p2p.listenPort`:
+/// in [`PICKED_DATAGRAM_PORTS`], from where this run is, each free on every
+/// address, as the node checks it. Distinct within one test process: two
+/// run at once (or `cargo xtask measure-imports`, which picks from 20000)
+/// could pick the same; nothing is run beside the gate, so they don't.
 fn free_datagram_ports(count: usize) -> Vec<u16> {
-    let sockets: Vec<std::net::UdpSocket> = (0..count)
-        .map(|_| std::net::UdpSocket::bind("127.0.0.1:0").expect("a free UDP port"))
-        .collect();
-    sockets
-        .iter()
+    use std::sync::atomic::Ordering;
+    let span = PICKED_DATAGRAM_PORTS.end - PICKED_DATAGRAM_PORTS.start;
+    let start = std::process::id() % span;
+    let mut held = Vec::with_capacity(count);
+    while held.len() < count {
+        let tried = DATAGRAM_PORTS_TRIED.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            tried < span,
+            "no free UDP port in {PICKED_DATAGRAM_PORTS:?}"
+        );
+        let port = PICKED_DATAGRAM_PORTS.start + (start + tried) % span;
+        let port = u16::try_from(port).expect("a port");
+        let address = (std::net::Ipv4Addr::UNSPECIFIED, port);
+        if let Ok(socket) = std::net::UdpSocket::bind(address) {
+            held.push(socket);
+        }
+    }
+    held.iter()
         .map(|socket| socket.local_addr().expect("address").port())
         .collect()
+}
+
+/// 025 unit 3: the ports picked for a ledger are distinct, free on every
+/// address, and never ones the system gives a socket bound to port 0.
+///
+/// Bug-catch: SB-R4 (ports picked by binding port 0, in the system's own
+/// range), SB-R5 (each call counting from the start, so two tests are
+/// given the same port).
+#[test]
+fn the_ports_picked_for_a_ledger_are_never_the_systems_to_give() {
+    let first = free_datagram_ports(3);
+    let second = free_datagram_ports(2);
+    let mut all: Vec<u16> = first.iter().chain(&second).copied().collect();
+    for port in &all {
+        let port = u32::from(*port);
+        assert!(PICKED_DATAGRAM_PORTS.contains(&port), "{port}");
+    }
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 5, "{first:?} {second:?}");
 }
 
 /// `gl-node` with `arguments`, run beside `node` with `stdin` given: what it

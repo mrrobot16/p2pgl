@@ -292,5 +292,33 @@
         "edits_need_as_many_typed_entries"
       ]
     ]
+  },
+  "X-R12-the-repos-times-copied": {
+    "file": "xtask/src/revert_check.rs",
+    "old": "        .args([\"-rlp\", \"--checksum\", \"--delete\"])\n",
+    "new": "        .args([\"-a\", \"--checksum\", \"--delete\"])\n",
+    "runs": [
+      [
+        "-p",
+        "xtask",
+        "--bin",
+        "xtask",
+        "a_file_put_back_keeps_a_time_newer_than_the_build"
+      ]
+    ]
+  },
+  "X-R13-files-compared-by-time": {
+    "file": "xtask/src/revert_check.rs",
+    "old": "        .args([\"-rlp\", \"--checksum\", \"--delete\"])\n",
+    "new": "        .args([\"-rlp\", \"--delete\"])\n",
+    "runs": [
+      [
+        "-p",
+        "xtask",
+        "--bin",
+        "xtask",
+        "a_file_put_back_keeps_a_time_newer_than_the_build"
+      ]
+    ]
   }
 }
