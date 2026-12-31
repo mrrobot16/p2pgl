@@ -78,6 +78,12 @@ pub const ADMIN_FIELDS: &[&str] = &[
     "revokeAccess",
     "renameUser",
     "accessList",
+    // 013: logins on this server, the person's setup code among them.
+    "setUpLogin",
+    "removeLogin",
+    "logins",
+    "setSessionLimit",
+    "sessionLimit",
     "createPlaidLinkToken",
     "connectBank",
     "disconnectBank",

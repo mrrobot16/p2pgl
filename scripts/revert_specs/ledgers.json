@@ -1,8 +1,8 @@
 {
   "L-R1-every-name-routes-to-default": {
     "file": "crates/gl-node/src/ledgers.rs",
-    "old": "            self.get(name).await",
-    "new": "            self.get(DEFAULT_LEDGER).await",
+    "old": "            self.get(name).await\n        } else {\n            None\n        };\n        let operator",
+    "new": "            self.get(DEFAULT_LEDGER).await\n        } else {\n            None\n        };\n        let operator",
     "runs": [
       [
         "-p",

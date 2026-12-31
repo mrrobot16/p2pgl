@@ -239,9 +239,20 @@
 - **Decided before the tag** (the maintainer, 2026-12-30): one bank row
   on two entries ships as it is, a person mending it; sign-in comes
   before 0.13.0 and the store after it.
-- **Gate:** pending.
+- **Gate:** passed on the release tree before its commit: fmt, clippy,
+  anchors, names, guard; 2,140 tests passed, 0 failed; its pass recorded
+  for exactly the committed files, so `release.sh` took it.
 - **Release build and checks:** `scripts/release.sh --previous
-  target/release-dist/0.11.0/gl-node-0.11.0-darwin-arm64`, on the
-  committed tree: pending.
+  target/release-dist/0.11.0/gl-node-0.11.0-darwin-arm64`, run by the
+  maintainer on the committed tree: passed. The binaries for macOS (arm64)
+  and Linux (arm64, and amd64 cross-compiled, booted under emulation to a
+  passing health check), the Docker image `openledger/gl-node:0.12.0`,
+  `install.sh`, `SHA256SUMS` and `RELEASE-INFO.txt`, in
+  `target/release-dist/0.12.0/`.
+- **Published** (the maintainer, 2026-12-30): tag `v0.12.0` on 92171bf
+  and the GitHub release "p2pgl 0.12.0 release" with the six files, its
+  text the CHANGELOG's 0.12.0 section. Checked after: the tag on
+  `origin` is the same, and each file published has the checksum built.
 - **Departures from the plan:** the release is a unit of this entry, as
   0.11.0's was of 017's last.
+- **Commit:** 92171bf (on 3322ee2), released as v0.12.0

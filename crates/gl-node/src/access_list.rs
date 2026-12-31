@@ -160,12 +160,20 @@ impl AccessList {
                 matched = Some((user, entry));
             }
         }
-        let (user, entry) = matched.filter(|_| matches == 1)?;
+        let (user, _) = matched.filter(|_| matches == 1)?;
+        self.caller_of(user, today)
+    }
+
+    /// The caller `user` is on `today`, as a session's person
+    /// (`docs/build-log/013-sign-in`): their role as the list has it now,
+    /// none once they are off the list or past their key's expiry day.
+    pub fn caller_of(&self, user: &str, today: NaiveDate) -> Option<Caller> {
+        let entry = self.users.get(user)?;
         if entry.expires.is_some_and(|last| today > last) {
             return None;
         }
         Some(Caller {
-            who: CallerIdentifier::User(user.clone()),
+            who: CallerIdentifier::User(user.to_owned()),
             role: entry.role,
         })
     }

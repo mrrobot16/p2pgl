@@ -1603,6 +1603,45 @@ type LeftOut {
 }
 
 """
+One login on this server, as `logins` lists it: never a hash.
+"""
+type Login {
+	userId: String!
+	email: String!
+	"""
+	Whether the person has set a password.
+	"""
+	passwordSet: Boolean!
+	"""
+	When the setup code waiting to be used lapses, in UTC; none when no
+	code is waiting.
+	"""
+	setupCodeLapses: String
+	"""
+	How many sessions of the person are live.
+	"""
+	sessions: Int!
+}
+
+"""
+What `setUpLogin` returns: the login and, this once, its setup code.
+"""
+type LoginSetup {
+	userId: String!
+	email: String!
+	"""
+	The setup code, 32 hex digits, for the person to set their password
+	with (`POST /set-password`). Shown this once: the server keeps only
+	its SHA-256, so a lost code is replaced by a new `setUpLogin`.
+	"""
+	setupCode: String!
+	"""
+	When the code lapses unused, in UTC: 7 days from now.
+	"""
+	setupCodeLapses: String!
+}
+
+"""
 An entry a row of the bank inbox can be matched to (018 unit 4): what a
 person needs to tell it is the row's payment. Its other fields are
 `transaction(txid:)`'s.
@@ -2001,9 +2040,37 @@ type MutationRoot {
 	grantAccess(name: String, role: AccessRole!, expires: Date, userId: String): GrantedAccess!
 	"""
 	End a person's access: their key is refused on every node once the
-	record reaches it. Admin only.
+	record reaches it, and so are their sessions; their login on this
+	server is removed (013). Admin only.
 	"""
 	revokeAccess(userId: String!): Boolean!
+	"""
+	Set up a person's login on this server (`docs/build-log/013-sign-in`):
+	a setup code, shown this once, for them to set their password with
+	(`POST /set-password`), lasting 7 days unused. `email` is needed for
+	a person with no login here yet, and changes it for one who has; it
+	is trimmed, lowercased and one person's in the company. Their
+	password and every session end at once, so this is also how a
+	forgotten password is replaced. The person must be on the access
+	list. Logins are this server's own: nothing is written to the books.
+	Admin only.
+	"""
+	setUpLogin(userId: String!, email: String): LoginSetup!
+	"""
+	Remove a person's login on this server, and its sessions at once;
+	false when there was none. Their key, if they have one, still works.
+	Admin only.
+	"""
+	removeLogin(userId: String!): Boolean!
+	"""
+	Cap how long a session lasts on this server, in hours from when it
+	began (1 to 87,600), or take the cap off with none (013). It bounds
+	every session, those begun before it included: one with "keep me
+	signed in", which otherwise has no limit, and one without, which
+	otherwise ends an hour after its last use or 12 hours after it
+	began. Answers the cap kept. Admin only.
+	"""
+	setSessionLimit(hours: Int): Int
 	"""
 	Change a person's name; their role, expiry and key stay. Admin only.
 	"""
@@ -2718,6 +2785,17 @@ type QueryRoot {
 	Admin only.
 	"""
 	accessList: [PersonAccess!]!
+	"""
+	The logins set up on this server (`docs/build-log/013-sign-in`): the
+	email, whether a password is set, a setup code's lapse and how many
+	sessions are live; never a hash. Admin only.
+	"""
+	logins: [Login!]!
+	"""
+	The cap on a session's length on this server, in hours from when it
+	began; none, no cap (013, `setSessionLimit`). Admin only.
+	"""
+	sessionLimit: Int
 	"""
 	The banks connected through Plaid (007), on the node that holds this
 	ledger's connections: institution, accounts, last digits. Never a

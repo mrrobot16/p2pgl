@@ -37,6 +37,9 @@ pub struct AccessSource {
     /// `(LedgerDag::access_generation, list)`: refolded only when it moves, so
     /// a request costs a comparison however many access records there are.
     cache: std::sync::Arc<std::sync::Mutex<Option<CachedAccessList>>>,
+    /// The company's logins on this server (`docs/build-log/013-sign-in`),
+    /// opened from the ledger's folder on first use: the one instance.
+    logins: std::sync::Arc<tokio::sync::OnceCell<std::sync::Arc<crate::logins::Logins>>>,
 }
 
 impl AccessSource {
@@ -48,7 +51,53 @@ impl AccessSource {
             ledger,
             admin_nodes,
             cache: std::sync::Arc::default(),
+            logins: std::sync::Arc::default(),
         }
+    }
+
+    /// The company's logins on this server, opened from the folder of its
+    /// `.bean` the first time. A file that can't be read is refused each
+    /// time, never taken as no logins.
+    pub(crate) async fn logins(
+        &self,
+    ) -> Result<std::sync::Arc<crate::logins::Logins>, crate::logins::LoginError> {
+        self.logins
+            .get_or_try_init(|| async {
+                let folder = {
+                    let ledger = self.ledger.read().await;
+                    ledger
+                        .file_path()
+                        .parent()
+                        .map(std::path::Path::to_owned)
+                        .unwrap_or_default()
+                };
+                let folder = if folder.as_os_str().is_empty() {
+                    std::path::PathBuf::from(".")
+                } else {
+                    folder
+                };
+                crate::logins::Logins::shared(&folder)
+            })
+            .await
+            .cloned()
+    }
+
+    /// The caller a session's token is, if any: the session must be live,
+    /// and its person on the access list now, with the role the list gives
+    /// them now (013). A session never carries a role of its own.
+    pub(crate) async fn session_caller(&self, token: &str) -> Option<Caller> {
+        let logins = match self.logins().await {
+            Ok(logins) => logins,
+            Err(error) => {
+                warn!(%error, "a session can't be checked");
+                return None;
+            }
+        };
+        let now = chrono::Utc::now();
+        let session = logins.session(token, now).await?;
+        self.current()
+            .await
+            .caller_of(&session.user_identifier, now.date_naive())
     }
 
     /// The access list as the ledger's access records fold to now.
@@ -156,6 +205,11 @@ impl AuthenticationState {
             return Some(Caller::operator());
         }
         let source = self.access.as_ref()?;
+        // 013: a session's token, by its prefix, is looked up among the
+        // sessions and nowhere else; a key never has the prefix.
+        if key.starts_with(crate::logins::SESSION_PREFIX) {
+            return source.session_caller(key).await;
+        }
         source
             .current()
             .await

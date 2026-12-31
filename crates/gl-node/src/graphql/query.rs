@@ -960,6 +960,22 @@ impl QueryRoot {
         super::access::access_list(context).await
     }
 
+    /// The logins set up on this server (`docs/build-log/013-sign-in`): the
+    /// email, whether a password is set, a setup code's lapse and how many
+    /// sessions are live; never a hash. Admin only.
+    async fn logins(
+        &self,
+        context: &Context<'_>,
+    ) -> async_graphql::Result<Vec<super::logins::PersonLogin>> {
+        super::logins::logins(context).await
+    }
+
+    /// The cap on a session's length on this server, in hours from when it
+    /// began; none, no cap (013, `setSessionLimit`). Admin only.
+    async fn session_limit(&self, context: &Context<'_>) -> async_graphql::Result<Option<i32>> {
+        super::logins::session_limit(context).await
+    }
+
     /// The banks connected through Plaid (007), on the node that holds this
     /// ledger's connections: institution, accounts, last digits. Never a
     /// token. None on any other node (017 unit 4; `me.bankFeed`).
@@ -2105,7 +2121,7 @@ mod tests {
     /// mutation's), WU-R273 (`account`'s with a date).
     #[tokio::test]
     async fn no_heavy_field_takes_its_selection_for_free() {
-        const CHARGED_BY_THE_FIELD: [&str; 15] = [
+        const CHARGED_BY_THE_FIELD: [&str; 16] = [
             "accessList",
             "account",
             "closedPeriodExceptions",
@@ -2114,6 +2130,7 @@ mod tests {
             "health",
             "journal",
             "journalPage",
+            "logins",
             "me",
             "meshPeers",
             "peers",

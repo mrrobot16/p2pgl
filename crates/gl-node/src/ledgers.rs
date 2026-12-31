@@ -39,6 +39,7 @@ use crate::rate_limit::{
     OPERATOR_IDENTITY,
 };
 use crate::request_log::RequestNote;
+use crate::sign_in::Keyless;
 
 /// A ledger's request slots (003, step 3): GraphQL requests it serves at once.
 type Slots = Arc<tokio::sync::Semaphore>;
@@ -136,6 +137,9 @@ pub(crate) fn ledger_router(
             ledger: health.ledger.clone(),
             name: name.to_owned(),
         });
+    // 013: signing in, setting a password and signing out need no key, so
+    // they sit outside the key check, as `/health` does.
+    let keyless = crate::sign_in::routes(authentication.access.clone());
     graphql
         .with_state(schema)
         .merge(download)
@@ -149,6 +153,7 @@ pub(crate) fn ledger_router(
                 .route("/health", get(health_handler))
                 .with_state(health),
         )
+        .merge(keyless)
 }
 
 /// What `/ledger.bean` reads: the company's books, and its name for the file.
@@ -733,23 +738,65 @@ impl Ledgers {
         {
             return auth::unauthorized();
         }
-        let (mut parts, body) = request.into_parts();
-        parts.uri = match rewrite(&parts.uri, path) {
-            Some(uri) => uri,
-            None => {
-                warn!(uri = %parts.uri, "could not rewrite a ledger request's path");
-                return StatusCode::BAD_REQUEST.into_response();
-            }
+        serve(router, name, path, request).await
+    }
+
+    /// Hand `request`, one of the calls made without a key (013's
+    /// `/sign-in`, `/set-password`, `/sign-out`), to ledger `name`'s router
+    /// as its path. Every such call is charged to the strangers' budget, per
+    /// client, whatever its name: so a sign-in costs a stranger as much as
+    /// a request with a wrong key, and a name made up buys none. A ledger not
+    /// served answers what a refusal there answers, a sign-in only once it has
+    /// checked a password as one there does (`Keyless::refused`), so a name
+    /// cannot be probed, the operator's included.
+    pub(crate) async fn dispatch_keyless(
+        &self,
+        name: &str,
+        request: Request,
+        call: crate::sign_in::Keyless,
+    ) -> Response {
+        let logged_name = if is_valid_ledger_name(name) {
+            name
+        } else {
+            "-"
         };
-        let request = Request::from_parts(parts, body);
-        match router
-            .oneshot(request)
-            .instrument(tracing::info_span!("ledger", ledger = %name))
-            .await
-        {
-            Ok(response) => response,
-            Err(infallible) => match infallible {},
+        let allowed = tracing::info_span!("ledger", ledger = %logged_name).in_scope(|| {
+            self.strangers
+                .allow_request(peer_of(&request), request.headers())
+        });
+        if !allowed {
+            return too_many_requests();
         }
+        let served = if is_valid_ledger_name(name) {
+            self.get(name).await
+        } else {
+            None
+        };
+        let Some(Served::Running { router, .. }) = served.as_deref() else {
+            return call.refused().await;
+        };
+        serve(router.clone(), name, call.path(), request).await
+    }
+}
+
+/// Serve `request` on ledger `name`'s `router` as `path`, the query kept.
+async fn serve(router: Router, name: &str, path: &str, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    parts.uri = match rewrite(&parts.uri, path) {
+        Some(uri) => uri,
+        None => {
+            warn!(uri = %parts.uri, "could not rewrite a ledger request's path");
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+    };
+    let request = Request::from_parts(parts, body);
+    match router
+        .oneshot(request)
+        .instrument(tracing::info_span!("ledger", ledger = %name))
+        .await
+    {
+        Ok(response) => response,
+        Err(infallible) => match infallible {},
     }
 }
 
@@ -840,6 +887,63 @@ pub(crate) async fn named_health(
     request: Request<Body>,
 ) -> Response {
     ledgers.dispatch(&name, "/health", request, true).await
+}
+
+/// `/sign-in`: the `default` ledger's (013).
+pub(crate) async fn default_sign_in(State(ledgers): State<Ledgers>, request: Request) -> Response {
+    ledgers
+        .dispatch_keyless(DEFAULT_LEDGER, request, Keyless::SignIn)
+        .await
+}
+
+/// `/ledgers/<name>/sign-in`.
+pub(crate) async fn named_sign_in(
+    State(ledgers): State<Ledgers>,
+    Path(name): Path<String>,
+    request: Request<Body>,
+) -> Response {
+    ledgers
+        .dispatch_keyless(&name, request, Keyless::SignIn)
+        .await
+}
+
+/// `/set-password`: the `default` ledger's (013).
+pub(crate) async fn default_set_password(
+    State(ledgers): State<Ledgers>,
+    request: Request,
+) -> Response {
+    ledgers
+        .dispatch_keyless(DEFAULT_LEDGER, request, Keyless::SetPassword)
+        .await
+}
+
+/// `/ledgers/<name>/set-password`.
+pub(crate) async fn named_set_password(
+    State(ledgers): State<Ledgers>,
+    Path(name): Path<String>,
+    request: Request<Body>,
+) -> Response {
+    ledgers
+        .dispatch_keyless(&name, request, Keyless::SetPassword)
+        .await
+}
+
+/// `/sign-out`: the `default` ledger's (013).
+pub(crate) async fn default_sign_out(State(ledgers): State<Ledgers>, request: Request) -> Response {
+    ledgers
+        .dispatch_keyless(DEFAULT_LEDGER, request, Keyless::SignOut)
+        .await
+}
+
+/// `/ledgers/<name>/sign-out`.
+pub(crate) async fn named_sign_out(
+    State(ledgers): State<Ledgers>,
+    Path(name): Path<String>,
+    request: Request<Body>,
+) -> Response {
+    ledgers
+        .dispatch_keyless(&name, request, Keyless::SignOut)
+        .await
 }
 
 /// A node serving `default` and `acme`, for tests here and in `request_log`.

@@ -38,6 +38,7 @@ mod import_again_tests;
 mod import_tests;
 pub mod imports;
 pub mod inputs;
+pub mod logins;
 mod match_candidates;
 pub mod me;
 pub mod mutation;

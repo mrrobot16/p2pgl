@@ -49,3 +49,12 @@ min_ident_chars = "deny"
 # if it ever does, it has caught a real bug rather than corrupting state.
 [profile.release]
 overflow-checks = true
+
+# 013: a password's hash (Argon2id, 19 MiB) takes seconds unoptimized, and
+# the tests hash many; optimized in test and dev builds too. Release builds
+# are optimized anyway.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

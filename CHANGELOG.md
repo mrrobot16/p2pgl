@@ -7,6 +7,30 @@ break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- **Signing in with an email and a password** (013 unit 1). An admin
+  sets up a person's login on a server with `setUpLogin(userId, email)`,
+  which answers a setup code shown once and lasting 7 days. The person
+  sets a password with it, `POST /set-password` `{code, password}`, and
+  signs in with `POST /sign-in` `{email, password, keepSignedIn}`, which
+  answers a session sent as `X-Api-Key` like a key. `POST /sign-out` ends
+  it. Each call is also `/ledgers/<name>/…`. A session carries the role
+  the access list gives its person at each request. Without
+  `keepSignedIn` it ends an hour after its last request or 12 hours
+  after it began; with it, it has no limit. It also ends at
+  `setSessionLimit(hours)`, the company's cap on this server (read with
+  `sessionLimit`), at sign-out, at a new setup code or password, when the
+  login is removed (`removeLogin`), and when the person is revoked or
+  their key expires. `logins` lists a server's logins without a hash.
+  Logins are kept in `logins.json` in the company's folder on that server
+  only (an Argon2id hash per password, hashes of codes and tokens),
+  never in the books. A refusal of either keyless call answers the same
+  401, `SIGN_IN_REFUSED` or `SETUP_CODE_REFUSED`, for a company not
+  served too. Nothing limits wrong passwords beyond the per-address
+  budget yet. Keys and the operator key work as before. README,
+  *Signing in with an email and a password*.
+
 ## [0.12.0] — 2026-12-30
 
 This release checks a company's books against its bank: a bank row matched

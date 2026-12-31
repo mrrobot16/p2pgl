@@ -543,15 +543,69 @@ impl MutationRoot {
     }
 
     /// End a person's access: their key is refused on every node once the
-    /// record reaches it. Admin only.
+    /// record reaches it, and so are their sessions; their login on this
+    /// server is removed (013). Admin only.
     #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
     async fn revoke_access(
         &self,
         context: &Context<'_>,
         #[graphql(name = "userId")] user_identifier: String,
     ) -> Result<bool> {
-        access::change_access(context, AccessChange::Revoke { user_identifier }).await?;
+        access::change_access(
+            context,
+            AccessChange::Revoke {
+                user_identifier: user_identifier.clone(),
+            },
+        )
+        .await?;
+        super::logins::remove_after_revoke(context, &user_identifier).await;
         Ok(true)
+    }
+
+    /// Set up a person's login on this server (`docs/build-log/013-sign-in`):
+    /// a setup code, shown this once, for them to set their password with
+    /// (`POST /set-password`), lasting 7 days unused. `email` is needed for
+    /// a person with no login here yet, and changes it for one who has; it
+    /// is trimmed, lowercased and one person's in the company. Their
+    /// password and every session end at once, so this is also how a
+    /// forgotten password is replaced. The person must be on the access
+    /// list. Logins are this server's own: nothing is written to the books.
+    /// Admin only.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn set_up_login(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "userId")] user_identifier: String,
+        email: Option<String>,
+    ) -> Result<super::logins::LoginSetup> {
+        super::logins::set_up_login(context, user_identifier, email).await
+    }
+
+    /// Remove a person's login on this server, and its sessions at once;
+    /// false when there was none. Their key, if they have one, still works.
+    /// Admin only.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn remove_login(
+        &self,
+        context: &Context<'_>,
+        #[graphql(name = "userId")] user_identifier: String,
+    ) -> Result<bool> {
+        super::logins::remove_login(context, user_identifier).await
+    }
+
+    /// Cap how long a session lasts on this server, in hours from when it
+    /// began (1 to 87,600), or take the cap off with none (013). It bounds
+    /// every session, those begun before it included: one with "keep me
+    /// signed in", which otherwise has no limit, and one without, which
+    /// otherwise ends an hour after its last use or 12 hours after it
+    /// began. Answers the cap kept. Admin only.
+    #[graphql(complexity = "selection_weight(HEAVY_RESOLVER_COMPLEXITY, child_complexity)")]
+    async fn set_session_limit(
+        &self,
+        context: &Context<'_>,
+        hours: Option<i32>,
+    ) -> Result<Option<i32>> {
+        super::logins::set_session_limit(context, hours).await
     }
 
     /// Change a person's name; their role, expiry and key stay. Admin only.

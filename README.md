@@ -1905,6 +1905,108 @@ past expiry), `NO_ACCESS_LIST` (signing or auth is off) or `NOT_AN_ADMIN_NODE` (
 node is outside `auth.adminNodes`). Names, roles, expiry dates and key hashes
 are part of the books: anyone given the `.bean` sees them, never a key.
 
+### Signing in with an email and a password
+
+Since 0.13.0 (`docs/build-log/013-sign-in`), a person on the access list can
+sign in with an email and a password instead of pasting a key. Sign-in gives
+a **session**, which is sent as `X-Api-Key` like a key and carries the
+person's role as the access list has it at each request. Keys keep working
+alongside, for scripts and integrations, and so does the operator key.
+
+**Logins are each server's own.** A company's logins are kept in
+`logins.json` in its folder, readable only by the node's user. The file holds
+each person's email, the Argon2id hash of their password, the SHA-256 of their
+setup code, and their sessions by the SHA-256 of their tokens: never a
+password, code or token in the clear. Nothing of it is in the books, a
+`.bean` download or the mesh, so a person signs in on the server where their
+login was set up. A company's other servers need one set up there too. A
+login belongs to one company: someone in three companies on one server has
+three logins.
+
+**Setting up a login.** An admin (or the operator key) asks for a setup code:
+
+```graphql
+mutation { setUpLogin(userId: "u_7f3a9c21d4e8b605", email: "ana@example.com") {
+  userId email setupCode setupCodeLapses } }
+```
+
+The code, 32 hex digits, is shown this once and lasts 7 days unused. The
+admin passes it on; the node sends no email. The person sets a password with
+it, 12 to 256 characters with no control character:
+
+```bash
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"code": "…", "password": "…"}' https://ledger.example.com/set-password
+# {"userId":"u_7f3a9c21d4e8b605"}
+```
+
+A code is used once. A new `setUpLogin` for the same person is how a forgotten
+password is replaced: it ends their password and every session at once, and
+`email` can then be left out to keep theirs. An email is trimmed, lowercased,
+and one person's in the company. `removeLogin(userId)` removes a login and its
+sessions; `revokeAccess` removes the person's login on the server it runs on,
+and their sessions are refused on every server once the revoke reaches it.
+`logins` lists the logins of this server: the email, `passwordSet`,
+`setupCodeLapses` and how many `sessions` are live, never a hash. A refused
+call comes back with `INVALID_INPUT` (someone not on the access list, an email
+that is someone else's or isn't one), or `NO_ACCESS_LIST` where the server
+keeps none. These fields are admin only.
+
+**Signing in and out.**
+
+```bash
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"email": "ana@example.com", "password": "…", "keepSignedIn": false}' \
+  https://ledger.example.com/sign-in
+# signed in at 09:00 UTC, unticked: it ends an hour on at the latest
+# {"session":"session_…","userId":"u_7f3a9c21d4e8b605","keepSignedIn":false,"endsBy":"2027-01-04T10:00:00Z"}
+curl -s -X POST -H "X-Api-Key: $SESSION" -H 'Content-Type: application/json' \
+  https://ledger.example.com/sign-out
+# {"signedOut":true}
+```
+
+A company other than `default` is `/ledgers/<name>/sign-in`, and the same for
+`set-password` and `sign-out`. A session ends:
+
+- **without "keep me signed in"**, an hour after its last request or 12
+  hours after it began, whichever comes first;
+- **with it**, never by itself;
+- **in either case**, at the company's cap, at sign-out, when the person's
+  password or setup code is made anew, when their login is removed, and
+  when they are revoked or their key's expiry day passes.
+
+`endsBy` is when it ends at the latest as of now (none: no limit). A person
+has at most 20 sessions; a 21st ends the oldest. Sessions are kept in the
+file, so a restart or an upgrade signs no one out. A session's last use is
+written at most every 5 minutes, so after a restart one without "keep me
+signed in" may end up to 5 minutes early.
+
+**The cap.** `setSessionLimit(hours)` caps every session of the company on
+this server at 1 to 87,600 hours from when it began, those begun before
+included; `setSessionLimit` with no hours takes the cap off, and
+`sessionLimit` reads it. Admin only.
+
+**Refusals tell nothing.** A wrong password, an email no one has, a login with
+no password yet, a person off the access list, a body that can't be read, and
+a company the server doesn't serve all answer the same 401 `SIGN_IN_REFUSED`,
+each once a password has been checked, so the time tells none apart either.
+A setup code used, replaced, lapsed or never made, and a company not served,
+answer the same 401 `SETUP_CODE_REFUSED`. A password outside the rule answers
+400 `INVALID_INPUT`, but only with a good code, which then still works.
+`/sign-out` answers `{"signedOut": true}` whatever was sent, a session or
+not. A logins file the server can't read answers as no logins would, the
+cause in the log; one it can't write answers 500 `INTERNAL`. Each call is a POST with
+`Content-Type: application/json`, as `/graphql` is (the request guard, H-01),
+so a web page can't send one without the browser's CORS check.
+
+**Not yet limited: guessing.** Signing in is charged to the per-address
+budget every request without a key shares (`http.rateLimit.perAddress`), and
+a server hashes at most 4 passwords at once. Nothing else limits wrong
+passwords for one email yet: that is to be decided before real users (013's
+intent). A server older than 0.13.0 has no `/sign-in` and answers it as any
+path it doesn't have, 401 `UNAUTHORIZED` (not `SIGN_IN_REFUSED`), so a client
+can tell it and fall back to asking for a key.
+
 ### Who am I, and the company's label
 
 Any key may ask **`me`**: what a client such as a web UI signs in with.

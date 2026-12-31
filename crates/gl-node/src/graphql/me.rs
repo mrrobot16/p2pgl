@@ -130,10 +130,19 @@ static ROOT_FIELDS: LazyLock<Vec<RootField>> = LazyLock::new(|| {
     fields
 });
 
-/// The people fields (`super::access`): refused, `NO_ACCESS_LIST`, by a
+/// The people fields (`super::access`, and 013's `super::logins`): refused, `NO_ACCESS_LIST`, by a
 /// node without an access list (signing off, or auth off).
-pub(crate) const PEOPLE_FIELDS: &[&str] =
-    &["grantAccess", "revokeAccess", "renameUser", "accessList"];
+pub(crate) const PEOPLE_FIELDS: &[&str] = &[
+    "grantAccess",
+    "revokeAccess",
+    "renameUser",
+    "accessList",
+    "setUpLogin",
+    "removeLogin",
+    "logins",
+    "setSessionLimit",
+    "sessionLimit",
+];
 
 /// The people fields that write an access record: refused,
 /// `NOT_AN_ADMIN_NODE`, by a node outside `auth.adminNodes`.

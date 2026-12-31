@@ -1,0 +1,237 @@
+{
+  "SI-R1-code-kept-after-the-password": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        login.setup_code = None;\n",
+    "new": "",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_setup_code_sets_a_password_once"]]
+  },
+  "SI-R2-code-never-lapses": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "ct_eq(code_hash.as_bytes())) && now < code.lapses {",
+    "new": "ct_eq(code_hash.as_bytes())) {",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_setup_code_lapses_after_seven_days"]]
+  },
+  "SI-R3-rule-judged-before-the-code": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        let code_hash = sha256_hexadecimal(code);\n",
+    "new": "        check_password(password).map_err(SetPasswordRefusal::Password)?;\n        let code_hash = sha256_hexadecimal(code);\n",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "a_password_outside_the_rule_is_refused_and_the_code_kept"],
+      ["-p", "gl-node", "--bin", "gl-node", "the_keyless_calls_refuse_alike"]
+    ]
+  },
+  "SI-R4-new-code-keeps-the-sessions": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "                state.logins.insert(\n                    user_identifier,\n                    Login {\n                        email: email.clone(),\n                        password: None,\n                        setup_code: Some(SetupCode {\n                            sha256: code_hash,\n                            lapses,\n                        }),\n                        sessions: Vec::new(),\n",
+    "new": "                let kept = state.logins.get(&user_identifier).map(|login| login.sessions.clone()).unwrap_or_default();\n                state.logins.insert(\n                    user_identifier,\n                    Login {\n                        email: email.clone(),\n                        password: None,\n                        setup_code: Some(SetupCode {\n                            sha256: code_hash,\n                            lapses,\n                        }),\n                        sessions: kept,\n",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_new_setup_code_ends_the_password_and_the_sessions"]]
+  },
+  "SI-R5-new-code-keeps-the-password": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "                state.logins.insert(\n                    user_identifier,\n                    Login {\n                        email: email.clone(),\n                        password: None,\n                        setup_code: Some(SetupCode {\n                            sha256: code_hash,\n                            lapses,\n                        }),\n                        sessions: Vec::new(),\n",
+    "new": "                let kept = state.logins.get(&user_identifier).and_then(|login| login.password.clone());\n                state.logins.insert(\n                    user_identifier,\n                    Login {\n                        email: email.clone(),\n                        password: kept,\n                        setup_code: Some(SetupCode {\n                            sha256: code_hash,\n                            lapses,\n                        }),\n                        sessions: Vec::new(),\n",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_new_setup_code_ends_the_password_and_the_sessions"]]
+  },
+  "SI-R6-unticked-no-idle-limit": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "            (self.last_use() + Duration::minutes(IDLE_MINUTES))\n                .min(self.began + Duration::hours(UNTICKED_HOURS))\n",
+    "new": "            self.began + Duration::hours(UNTICKED_HOURS)\n",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "an_unticked_session_ends_idle_or_after_twelve_hours"]]
+  },
+  "SI-R7-unticked-no-total-limit": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "            (self.last_use() + Duration::minutes(IDLE_MINUTES))\n                .min(self.began + Duration::hours(UNTICKED_HOURS))\n",
+    "new": "            self.last_use() + Duration::minutes(IDLE_MINUTES)\n",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "an_unticked_session_ends_idle_or_after_twelve_hours"]]
+  },
+  "SI-R8-ticked-given-the-unticked-limits": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        let unticked = (!self.keep_signed_in).then(|| {",
+    "new": "        let unticked = true.then(|| {",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_ticked_session_lasts_until_the_cap"]]
+  },
+  "SI-R9-cap-ignored": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        let capped = limit_hours.map(|hours| self.began + Duration::hours(i64::from(hours)));",
+    "new": "        let capped = None::<u32>.map(|hours| self.began + Duration::hours(i64::from(hours)));",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_ticked_session_lasts_until_the_cap"]]
+  },
+  "SI-R10-changes-kept-in-memory-only": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "    tokio::task::spawn_blocking(move || write_whole(&folder, &bytes))",
+    "new": "    tokio::task::spawn_blocking(move || { let _ = (&folder, &bytes); Ok::<(), std::io::Error>(()) })",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "logins_are_kept_privately_across_a_restart"]]
+  },
+  "SI-R11-file-readable-by-anyone": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        options.mode(0o600);",
+    "new": "        options.mode(0o644);",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "logins_are_kept_privately_across_a_restart"]]
+  },
+  "SI-R12-broken-file-read-as-empty": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "                let state: LoginFile = serde_json::from_slice(&bytes).map_err(|error| {\n                    LoginError::Corrupt(format!(\"line {}, column {}\", error.line(), error.column()))\n                })?;\n",
+    "new": "                let state: LoginFile = serde_json::from_slice(&bytes).unwrap_or(LoginFile { version: FORMAT_VERSION, ..LoginFile::default() });\n",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_broken_file_is_refused"]]
+  },
+  "SI-R13-sessions-unbounded": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        if login.sessions.len() > MAXIMUM_SESSIONS {",
+    "new": "        if false && login.sessions.len() > MAXIMUM_SESSIONS {",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_person_has_at_most_twenty_sessions"]]
+  },
+  "SI-R14-sign-out-ends-nothing": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "                    login.sessions.remove(position);\n                    return Ok(Edited::Changed(true));",
+    "new": "                    let _ = position;\n                    return Ok(Edited::Changed(true));",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "signing_out_ends_one_session"],
+      ["-p", "gl-node", "--bin", "gl-node", "a_person_sets_a_password_signs_in_and_signs_out"]
+    ]
+  },
+  "SI-R15-email-compared-as-typed": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "    ) -> Result<Option<SessionIssued>, LoginError> {\n        let email = email.trim().to_lowercase();",
+    "new": "    ) -> Result<Option<SessionIssued>, LoginError> {\n        let email = email.to_owned();",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "signing_in_needs_the_password_and_the_access_list"]]
+  },
+  "SI-R16-any-password-lets-in": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "found.filter(|_| matched) else {",
+    "new": "found.filter(|_| matched || true) else {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "signing_in_needs_the_password_and_the_access_list"],
+      ["-p", "gl-node", "--bin", "gl-node", "the_keyless_calls_refuse_alike"]
+    ]
+  },
+  "SI-R17-off-the-list-signs-in": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        if !on_access_list(&user_identifier) {",
+    "new": "        if false && !on_access_list(&user_identifier) {",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "signing_in_needs_the_password_and_the_access_list"]]
+  },
+  "SI-R18-one-email-two-people": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        if taken {",
+    "new": "        if false && taken {",
+    "runs": [
+      ["-p", "gl-node", "--bin", "gl-node", "an_email_is_one_persons"],
+      ["-p", "gl-node", "--bin", "gl-node", "the_admin_api_sets_up_logins_for_people_only"]
+    ]
+  },
+  "SI-R19-sessions-never-looked-up": {
+    "file": "crates/gl-node/src/auth.rs",
+    "old": "        if key.starts_with(crate::logins::SESSION_PREFIX) {\n            return source.session_caller(key).await;\n        }\n",
+    "new": "",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_person_sets_a_password_signs_in_and_signs_out"]]
+  },
+  "SI-R20-session-not-judged-by-the-access-list": {
+    "file": "crates/gl-node/src/auth.rs",
+    "old": "        self.current()\n            .await\n            .caller_of(&session.user_identifier, now.date_naive())\n    }",
+    "new": "        Some(Caller { who: crate::access_control::CallerIdentifier::User(session.user_identifier), role: crate::access_control::Role::Read })\n    }",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_sessions_role_is_the_access_lists_now"]]
+  },
+  "SI-R21-unserved-company-answers-the-key-check": {
+    "file": "crates/gl-node/src/ledgers.rs",
+    "old": "            return call.refused().await;",
+    "new": "            return auth::unauthorized();",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "the_keyless_calls_refuse_alike"]]
+  },
+  "SI-R22-keyless-calls-charged-to-no-budget": {
+    "file": "crates/gl-node/src/ledgers.rs",
+    "old": "                .allow_request(peer_of(&request), request.headers())\n        });\n        if !allowed {",
+    "new": "                .allow_request(peer_of(&request), request.headers())\n        });\n        if false && !allowed {",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "the_keyless_calls_are_charged_to_the_strangers_budget"]]
+  },
+  "SI-R23-revoke-keeps-the-login": {
+    "file": "crates/gl-node/src/graphql/mutation.rs",
+    "old": "        super::logins::remove_after_revoke(context, &user_identifier).await;\n",
+    "new": "",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_sessions_role_is_the_access_lists_now"]]
+  },
+  "SI-R24-set-up-login-not-admin-only": {
+    "file": "crates/gl-node/src/access_control.rs",
+    "old": "    \"setUpLogin\",\n",
+    "new": "",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_sessions_role_is_the_access_lists_now"]]
+  },
+  "SI-R25-login-fields-offered-without-an-access-list": {
+    "file": "crates/gl-node/src/graphql/me.rs",
+    "old": "    \"setUpLogin\",\n",
+    "new": "",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_server_without_an_access_list_signs_no_one_in"]]
+  },
+  "SI-R26-login-for-someone-off-the-list": {
+    "file": "crates/gl-node/src/graphql/logins.rs",
+    "old": "    if !list.users.contains_key(&user_identifier) {",
+    "new": "    if false && !list.users.contains_key(&user_identifier) {",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "the_admin_api_sets_up_logins_for_people_only"]]
+  },
+  "SI-R27-change-run-in-the-callers-task": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        tokio::spawn(work).await.map_err(joined)?",
+    "new": "        Ok::<Result<T, LoginError>, tokio::task::JoinError>(work.await).map_err(joined)?",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_change_its_caller_stops_waiting_for_still_lands"]]
+  },
+  "SI-R28-hash-permit-held-by-the-caller": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "    tokio::task::spawn_blocking(move || {\n        let _permit = permit;\n        work()\n    })",
+    "new": "    let _held = permit;\n    tokio::task::spawn_blocking(move || {\n        work()\n    })",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "the_hash_limit_holds_when_callers_stop_waiting"]]
+  },
+  "SI-R29-unknown-email-answered-at-once": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        let matched = hashing(move || {",
+    "new": "        if found.is_none() {\n            return Ok(None);\n        }\n        let matched = hashing(move || {",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "an_unknown_email_is_checked_against_a_hash"]]
+  },
+  "SI-R30-use-seen-only-when-written": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "                session.seen = Some(now);\n",
+    "new": "",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "an_unticked_session_idles_from_its_last_request"]]
+  },
+  "SI-R31-left-behind-login-keeps-its-email": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "login.email == email && current.contains(other)",
+    "new": "login.email == email",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_login_left_behind_gives_up_its_email"]]
+  },
+  "SI-R32-left-behind-login-shares-the-email": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "                    .retain(|other, login| other == &user_identifier || login.email != email);",
+    "new": "                    .retain(|_, _| true);",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_login_left_behind_gives_up_its_email"]]
+  },
+  "SI-R33-an-instance-per-caller": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        if let Some(existing) = open.get(&key).and_then(Weak::upgrade) {",
+    "new": "        if let Some(existing) = open.get(&key).and_then(Weak::upgrade).filter(|_| false) {",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_folder_has_one_instance_of_its_logins"]]
+  },
+  "SI-R34-format-not-checked": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "                if state.version != FORMAT_VERSION {",
+    "new": "                if false && state.version != FORMAT_VERSION {",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_file_of_another_format_is_refused"]]
+  },
+  "SI-R35-file-past-the-limit-written": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAXIMUM_FILE_BYTES {",
+    "new": "    if false && u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAXIMUM_FILE_BYTES {",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_file_past_the_limit_is_not_written"]]
+  },
+  "SI-R36-cap-of-any-length": {
+    "file": "crates/gl-node/src/logins.rs",
+    "old": "        if hours.is_some_and(|hours| hours == 0 || hours > MAXIMUM_LIMIT_HOURS) {",
+    "new": "        if false && hours.is_some_and(|hours| hours == 0 || hours > MAXIMUM_LIMIT_HOURS) {",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_ticked_session_lasts_until_the_cap"]]
+  },
+  "SI-R37-refused-sign-in-answered-at-once": {
+    "file": "crates/gl-node/src/sign_in.rs",
+    "old": "                crate::logins::check_as_a_sign_in_does().await;\n",
+    "new": "",
+    "runs": [["-p", "gl-node", "--bin", "gl-node", "a_refused_sign_in_checks_a_password_wherever_it_is_refused"]]
+  }
+
+}

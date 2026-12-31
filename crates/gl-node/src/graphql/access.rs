@@ -114,7 +114,7 @@ struct PlannedRecord {
     granted: Option<GrantedAccess>,
 }
 
-fn refusal(code: &'static str, message: String) -> async_graphql::Error {
+pub(super) fn refusal(code: &'static str, message: String) -> async_graphql::Error {
     async_graphql::Error::new(message).extend_with(|_, extension| extension.set("code", code))
 }
 
@@ -123,7 +123,7 @@ fn invalid(message: String) -> ServiceError {
 }
 
 /// This node's access list source, or the refusal a node without one gives.
-fn access_source<'a>(context: &Context<'a>) -> Result<&'a AccessSource> {
+pub(super) fn access_source<'a>(context: &Context<'a>) -> Result<&'a AccessSource> {
     context.data_opt::<AccessSource>().ok_or_else(|| {
         refusal(
             "NO_ACCESS_LIST",

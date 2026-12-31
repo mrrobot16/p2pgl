@@ -20,6 +20,7 @@ mod ledger_commit;
 mod ledger_lock;
 mod ledger_runtime;
 mod ledgers;
+mod logins;
 mod mesh_invite;
 mod mesh_peers;
 mod node_init;
@@ -32,6 +33,7 @@ mod rate_limit;
 mod request_guard;
 mod request_log;
 mod secret_store;
+mod sign_in;
 mod start_over;
 mod statement_inbox;
 #[cfg(test)]
@@ -912,6 +914,24 @@ pub(crate) fn application_routes(
             guard_state.clone(),
             request_guard::request_guard,
         ));
+    // 013: signing in, setting a password with a setup code, signing out.
+    // No key; behind the guard, and charged to the strangers' budget when
+    // the request is routed (`Ledgers::dispatch_keyless`).
+    let sign_in_routes = Router::new()
+        .route("/sign-in", post(ledgers::default_sign_in))
+        .route("/ledgers/{name}/sign-in", post(ledgers::named_sign_in))
+        .route("/set-password", post(ledgers::default_set_password))
+        .route(
+            "/ledgers/{name}/set-password",
+            post(ledgers::named_set_password),
+        )
+        .route("/sign-out", post(ledgers::default_sign_out))
+        .route("/ledgers/{name}/sign-out", post(ledgers::named_sign_out))
+        .with_state(ledgers.clone())
+        .layer(middleware::from_fn_with_state(
+            guard_state.clone(),
+            request_guard::request_guard,
+        ));
     let health_routes = Router::new()
         .route("/health", get(ledgers::default_health))
         .route("/ledgers/{name}/health", get(ledgers::named_health))
@@ -928,6 +948,7 @@ pub(crate) fn application_routes(
     Router::new()
         .merge(health_routes)
         .merge(webhook_routes)
+        .merge(sign_in_routes)
         .merge(graphql_routes)
         .merge(node_routes)
         .layer(RequestBodyLimitLayer::new(GRAPHQL_MAXIMUM_BODY_BYTES))

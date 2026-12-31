@@ -60,6 +60,10 @@ ring = { version = "0.17", default-features = false, features = ["alloc", "std"]
 # Decoding a ledger name in the request line as axum's `Path` does (build-log
 # 009); already compiled in through axum.
 percent-encoding = "2"
+# Passwords' hashes, Argon2id (build-log 013). A new crate, RustCrypto's,
+# with what it needs: blake2 and password-hash. `rand` off: salts come from
+# the node's one random source (`access_list::random_bytes`).
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 
 
 [dev-dependencies]

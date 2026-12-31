@@ -339,8 +339,8 @@
   },
   "U-R21-shared-hash-picks-someone": {
     "file": "crates/gl-node/src/access_list.rs",
-    "old": "        let (user, entry) = matched.filter(|_| matches == 1)?;",
-    "new": "        let (user, entry) = matched.filter(|_| matches > 0)?;",
+    "old": "        let (user, _) = matched.filter(|_| matches == 1)?;",
+    "new": "        let (user, _) = matched.filter(|_| matches > 0)?;",
     "runs": [
       [
         "-p",
