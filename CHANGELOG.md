@@ -7,6 +7,70 @@ break compatibility.
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-30
+
+This release checks a company's books against its bank: a bank row matched
+to an entry the books already have, lines cleared and accounts reconciled,
+with their history and undo, and the books closed through a date.
+
+- **Matching.** A waiting bank row, the feed's or a statement's, is matched
+  to an entry the books have, and the matched line keeps what the bank
+  said. Pending suggests the entries a row may be. A match can be taken off
+  and its row waits again, and a transfer takes a row from each of its
+  accounts.
+- **Cleared marks and reconciling.** Lines are marked cleared, and an
+  account is reconciled to a statement: its lines are then reconciled, and
+  the register shows and filters by both. A reconciliation can be undone
+  and a line of it set back; the history lists each reconciliation with a
+  report of its lines and of what changed since.
+- **Closed periods.** An admin closes the books through a date. Writes
+  dated on or before it are refused, and a change made there anyway, by a
+  server that was apart from the others or still on 0.11.0, is listed.
+- **Also:** a statement's row is known by its date, amount and currency
+  as well as its bank id, and marked when another upload of the account
+  has one like it; the voided entries are listed; a start-over refused for
+  its banks names them; an import never writes back what a person deleted,
+  and approving again after an undo restores what the undo deleted.
+
+**Status: pilot,** as 0.11.0. Three changes are under *Breaking*: a
+statement's row of a known `bankId` that says something else is taken as a
+new row, marked; four metadata keys are now the node's; and an entry's
+`tags` and `links` are answered sorted at once. Everything else is
+additive for clients.
+
+**Upgrading:** from 0.11.0, `docs/OPERATIONS.md`, *To 0.12.0*. No config
+key changes, and the installer is 0.11.0's but for its version. **Upgrade
+every server of a company before anyone matches a bank row, marks or
+reconciles lines, or closes the books:** a server on 0.11.0 keeps those
+records and passes them on, but shows none of them, takes a matched entry
+for one booked from the bank, and refuses nothing in a closed period.
+
+**Known limits.**
+
+- The 0.11.0 limits stand (below), but for the import's, mended here, and
+  what was not there yet, which this release adds.
+- **One bank row on two entries** can come of changes made on two servers
+  that hadn't synced. The node writes nothing by itself: a person deletes
+  the entry too many or takes the match off (README, *Between servers*).
+- **Of two lines of one entry on the same account and amount,** a mark
+  knows which by their order alone: with the first edited out, the second
+  takes its mark.
+- **A statement's row booked before the upgrade** is known by its bank id
+  alone until the account's next upload; and a payment that repeats on one
+  day, in two uploads that share no row, is marked though it is another
+  payment.
+- **A statement can be reconciled up to today by the server's clock, in
+  UTC:** a bookkeeper west of it late in the day is a day behind.
+- **A request's fields are each read on their own.** While records
+  arrive, one answer can hold two moments (an entry's history after a
+  change and the journal from just before it); the next read is whole.
+- **Measured** on one machine (10 cores), on books of 50,000 entries: a
+  page of 200 of Pending's rows with their suggestions in 0.02 s, and one
+  call matching 200 rows in 0.9 s; 1,000 lines marked in 0.01 s; a
+  statement of 20,000 lines reconciled in 0.08 s and its undo in 0.01 s;
+  a write in 5.9 ms with the books open or closed. The node's memory at
+  its highest was 0.5 to 0.8 GiB.
+
 ### Breaking
 
 - **A statement's row with a `bankId` the account has is skipped only

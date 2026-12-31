@@ -412,6 +412,10 @@ binary, on one machine (`docs/RELEASE.md`).
 
 ### To 0.12.0, the release with matching (from 0.11.0)
 
+- **An installed server:** `openledger upgrade --version 0.12.0`. The
+  installer is 0.11.0's but for its version, so `--binary` with this
+  release's binary does as well.
+- **No config key** is added or changed.
 - **Upgrade every server of a company before anyone matches a bank row**
   (`matchBankTransactions`). The books agree on 0.11.0 too, but it takes a
   matched entry for one booked from the bank: it marks and locks the
@@ -497,6 +501,13 @@ binary, on one machine (`docs/RELEASE.md`).
   every upgraded server as a change made in a closed period
   (`closedPeriodExceptions`); its opens and closes, written without a
   time, never are.
+- **An import never writes back what a person deleted** (025). The
+  imports waiting on a server are read as they are; after the upgrade an
+  entry of one that the books have deleted, by a person, shows `SKIPPED`
+  where 0.11.0 had it waiting, and one deleted by an undo of its own
+  approval still waits, approved again by restoring it. No file changes.
+  Imports are the server's own: one approved on a server still on 0.11.0
+  writes such entries back, as before.
 
 ### To 0.11.0, the release with starting over (from 0.10.0)
 

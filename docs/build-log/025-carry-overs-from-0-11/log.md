@@ -221,3 +221,27 @@
     each run; an assertion that repeated another dropped.
   - Not changed: the xtask test would fail falsely on a file system
     keeping times to the second (none here or in CI).
+- **Commit:** 3322ee2 (on ffb7b78)
+
+## 2026-12-30 — The 0.12.0 release
+
+- **What changed:**
+  - The version, 0.12.0: `Cargo.toml` (and `Cargo.lock`), the installer's
+    `RELEASE_VERSION`, the README's three answers that show it.
+  - CHANGELOG: `[Unreleased]` became `[0.12.0] — 2026-12-30`, with the
+    release's summary, status, how to upgrade and its known limits, and
+    a new empty `[Unreleased]` above it.
+  - `docs/OPERATIONS.md`, *To 0.12.0*: how an installed server upgrades
+    (the installer is 0.11.0's but for its version), no config key, and
+    the import that passes over what was deleted (unit 1).
+  - Nothing in `deploy/gl-node.production.json`: no config key is added
+    or changed since v0.11.0.
+- **Decided before the tag** (the maintainer, 2026-12-30): one bank row
+  on two entries ships as it is, a person mending it; sign-in comes
+  before 0.13.0 and the store after it.
+- **Gate:** pending.
+- **Release build and checks:** `scripts/release.sh --previous
+  target/release-dist/0.11.0/gl-node-0.11.0-darwin-arm64`, on the
+  committed tree: pending.
+- **Departures from the plan:** the release is a unit of this entry, as
+  0.11.0's was of 017's last.
